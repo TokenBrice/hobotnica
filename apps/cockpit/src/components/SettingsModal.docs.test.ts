@@ -46,11 +46,11 @@ const SECTION_LABELS = new Map(
   ]),
 );
 
-// A bold breadcrumb may wrap across lines; an unmarked one ends with its line.
+// A bold breadcrumb may wrap across lines; an unmarked one ends at line end or sentence punctuation.
 const staleBreadcrumbs = (markdown: string) =>
   [
     ...markdown.matchAll(
-      /\*\*Settings\s*(?:→|->)\s*([^*]+)\*\*|(?<!\*\*)\bSettings\s*(?:→|->)\s*([^*\n`()]+)/g,
+      /\*\*Settings\s*(?:→|->)\s*([^*]+)\*\*|(?<!\*\*)\bSettings\s*(?:→|->)\s*([^*\n`().,;:\]?!]+)/g,
     ),
   ]
     .map(([, bold, plain]) =>
@@ -105,13 +105,17 @@ describe("Settings modal docs parity", () => {
           "**Settings → Source control & issues**",
           "**Settings -> General -> Issue\ntrackers**",
           "Settings → Providers & Auth → System",
+          "Open Settings → Providers & Auth → System.",
           "**Settings → General →\nSystem**, **Settings → Providers & Auth → Connections → Codex**",
           "**Settings -> Voice -> Dictionary**",
+          "Open Settings → General. Then inspect Settings → General → System.",
+          "Check Settings → General, Settings → Voice; Settings → Keybindings: [Settings → General] (Settings → General) Settings → General? Settings → General!",
         ].join("\n\n"),
       ),
     ).toEqual([
       "Settings -> Source control & issues",
       "Settings -> General -> Issue trackers",
+      "Settings -> Providers & Auth -> System",
       "Settings -> Providers & Auth -> System",
     ]);
   });

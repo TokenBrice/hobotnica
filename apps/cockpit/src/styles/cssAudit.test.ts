@@ -106,11 +106,67 @@ function extractBlocks(
 const KEYFRAMES = /@keyframes\s+[\w-]+/gu;
 const REDUCED_MOTION = /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gu;
 const FORCED_COLORS = /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/gu;
+const OVERDRIVE_DESCENDANTS_RE = /^\[data-hud=(["'])overdrive\1\]\s+\*$/u;
+const OVERDRIVE_BEFORE_RE = /^\[data-hud=(["'])overdrive\1\]\s+\*::?before$/iu;
+const OVERDRIVE_AFTER_RE = /^\[data-hud=(["'])overdrive\1\]\s+\*::?after$/iu;
+
+function extractStyleRules(
+  cssBody: string,
+): ReadonlyArray<{ readonly selectors: ReadonlyArray<string>; readonly declarations: string }> {
+  const rules: Array<{ readonly selectors: ReadonlyArray<string>; readonly declarations: string }> =
+    [];
+  let buf = "";
+  for (let i = 0; i < cssBody.length; i += 1) {
+    const ch = cssBody[i]!;
+    if (ch === "{") {
+      const header = buf.trim();
+      buf = "";
+      let depth = 1;
+      let end = i + 1;
+      while (end < cssBody.length && depth > 0) {
+        if (cssBody[end] === "{") depth += 1;
+        else if (cssBody[end] === "}") depth -= 1;
+        end += 1;
+      }
+      if (!header.startsWith("@")) {
+        const selectors = splitTopLevelCommas(header)
+          .map((part) => part.replace(/\s+/gu, " ").trim())
+          .filter((part) => part.length > 0);
+        rules.push({ selectors, declarations: cssBody.slice(i + 1, end - 1) });
+      }
+      i = end - 1;
+      continue;
+    }
+    if (ch === ";") {
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  return rules;
+}
+
+function hasImportantAnimationNone(declarations: string): boolean {
+  return declarations
+    .split(";")
+    .some((decl) => /^animation\s*:\s*none\s*!important$/iu.test(decl.trim()));
+}
 
 function stopsAnimationIn(css: string, media: RegExp): boolean {
-  return extractBlocks(css, media).some(({ body }) =>
-    /(?<![\w-])animation\s*:\s*none\s*!important/u.test(body),
-  );
+  return extractBlocks(css, media).some(({ body }) => {
+    let coversDescendants = false;
+    let coversBefore = false;
+    let coversAfter = false;
+    for (const { selectors, declarations } of extractStyleRules(body)) {
+      if (!hasImportantAnimationNone(declarations)) continue;
+      for (const selector of selectors) {
+        if (OVERDRIVE_DESCENDANTS_RE.test(selector)) coversDescendants = true;
+        else if (OVERDRIVE_BEFORE_RE.test(selector)) coversBefore = true;
+        else if (OVERDRIVE_AFTER_RE.test(selector)) coversAfter = true;
+      }
+    }
+    return coversDescendants && coversBefore && coversAfter;
+  });
 }
 
 function findNonCompositorKeyframeProps(css: string): ReadonlyArray<string> {
@@ -182,10 +238,7 @@ function findUnscopedOverdriveSelectors(css: string): ReadonlyArray<string> {
         continue;
       }
       if (header.startsWith("@")) {
-        if (
-          /^@keyframes\b/iu.test(header) ||
-          /^@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)$/iu.test(header)
-        ) {
+        if (/^@keyframes\b/iu.test(header)) {
           inSkippedAtRule = true;
           skippedDepth = depth;
         }
@@ -397,8 +450,15 @@ describe("cockpit CSS and rendering discipline audit", () => {
   });
 
   it("reads each animation reset from its own media block", () => {
-    const reset = '[data-hud="overdrive"] * { animation: none !important; }';
-    const other = '[data-hud="overdrive"] * { color: red; }';
+    const scope = '[data-hud="overdrive"]';
+    const reset = `${scope} *, ${scope} *::before, ${scope} *::after { animation: none !important; }`;
+    const splitReset = `${scope} * { animation: none !important; } ${scope} *::before { animation: none !important; } ${scope} *::after { animation: none !important; }`;
+    const other = `${scope} *, ${scope} *::before, ${scope} *::after { color: red; }`;
+    const unrelated = ".unrelated { animation: none !important; }";
+    const missingPseudos = `${scope} * { animation: none !important; }`;
+    const missingAfter = `${scope} *, ${scope} *::before { animation: none !important; }`;
+    const missingBefore = `${scope} *, ${scope} *::after { animation: none !important; }`;
+    const narrowed = `${scope} .only-one, ${scope} .only-one::before, ${scope} .only-one::after { animation: none !important; }`;
     const css = (reduced: string, forced: string) =>
       `@media (prefers-reduced-motion: reduce) { ${reduced} }\n@media (forced-colors: active) { ${forced} }`;
     const stops = (source: string) => [
@@ -406,10 +466,16 @@ describe("cockpit CSS and rendering discipline audit", () => {
       stopsAnimationIn(source, FORCED_COLORS),
     ];
     expect(stops(css(reset, reset))).toEqual([true, true]);
+    expect(stops(css(splitReset, reset))).toEqual([true, true]);
     expect(stops(css(other, reset))).toEqual([false, true]);
     expect(stops(css(reset, other))).toEqual([true, false]);
     expect(stops(css(`/* ${reset} */`, reset))).toEqual([false, true]);
     expect(stops(reset)).toEqual([false, false]);
+    expect(stops(css(unrelated, reset))).toEqual([false, true]);
+    expect(stops(css(reset, unrelated))).toEqual([true, false]);
+    expect(stops(css(missingPseudos, reset))).toEqual([false, true]);
+    expect(stops(css(missingAfter, missingBefore))).toEqual([false, false]);
+    expect(stops(css(narrowed, narrowed))).toEqual([false, false]);
   });
 
   it("flags Overdrive selectors that escape, negate, or make the scope optional", () => {
@@ -420,7 +486,10 @@ describe("cockpit CSS and rendering discipline audit", () => {
       :is(${scope}, .plain) .optional { opacity: 1; }
       @media (prefers-reduced-motion: no-preference) { .motion { opacity: 1; } }
       @media (forced-colors: active) { .forced { opacity: 1; } }
-      @media (prefers-reduced-motion: reduce) { .exempt { animation: none !important; } }
+      @media (prefers-reduced-motion: reduce) {
+        ${scope} *, ${scope} *::before, ${scope} *::after { animation: none !important; }
+        .unrelated { animation: none !important; }
+      }
       @keyframes exempt { from { opacity: 0; } }
       .after { opacity: 1; }`;
     expect(findUnscopedOverdriveSelectors(css)).toEqual([
@@ -428,6 +497,7 @@ describe("cockpit CSS and rendering discipline audit", () => {
       `:is(${scope}, .plain) .optional`,
       ".motion",
       ".forced",
+      ".unrelated",
       ".after",
     ]);
   });

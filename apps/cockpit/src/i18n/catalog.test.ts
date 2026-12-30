@@ -125,25 +125,100 @@ function translatorDomain(node: ESTree.Node | null): string | undefined {
   return literalKeys(node.arguments[0])[0];
 }
 
+type ScopeBinding =
+  | { readonly kind: "domain"; readonly domains: Set<string> }
+  | { readonly kind: "caller" }
+  | { readonly kind: "other" };
+
+interface LexicalScope {
+  readonly parent: LexicalScope | null;
+  readonly bindings: Map<string, ScopeBinding>;
+}
+
+function makeScope(parent: LexicalScope | null): LexicalScope {
+  return { parent, bindings: new Map() };
+}
+
+function bindDomain(scope: LexicalScope, name: string, domain: string): void {
+  const existing = scope.bindings.get(name);
+  if (existing?.kind === "domain") {
+    existing.domains.add(domain);
+  } else {
+    scope.bindings.set(name, { kind: "domain", domains: new Set([domain]) });
+  }
+}
+
+function bindPattern(
+  scope: LexicalScope,
+  pattern: ESTree.Node,
+  fallbackKind: "caller" | "other",
+): void {
+  switch (pattern.type) {
+    case "Identifier":
+      scope.bindings.set(pattern.name, { kind: fallbackKind });
+      break;
+    case "AssignmentPattern": {
+      const domain = translatorDomain(pattern.right);
+      if (domain !== undefined && pattern.left.type === "Identifier") {
+        bindDomain(scope, pattern.left.name, domain);
+      } else {
+        bindPattern(scope, pattern.left, fallbackKind);
+      }
+      break;
+    }
+    case "ObjectPattern":
+      for (const property of pattern.properties) {
+        if (property.type === "Property") bindPattern(scope, property.value, fallbackKind);
+        else if (property.type === "RestElement") {
+          bindPattern(scope, property.argument, fallbackKind);
+        }
+      }
+      break;
+    case "ArrayPattern":
+      for (const element of pattern.elements) {
+        if (element !== null) bindPattern(scope, element, fallbackKind);
+      }
+      break;
+    case "RestElement":
+      bindPattern(scope, pattern.argument, fallbackKind);
+      break;
+  }
+}
+
+function resolveBinding(scope: LexicalScope, name: string): ScopeBinding | undefined {
+  for (let current: LexicalScope | null = scope; current !== null; current = current.parent) {
+    const binding = current.bindings.get(name);
+    if (binding !== undefined) return binding;
+  }
+  return undefined;
+}
+
+function resolveDeclaringScope(scope: LexicalScope, name: string): LexicalScope {
+  for (let current: LexicalScope | null = scope; current !== null; current = current.parent) {
+    if (current.bindings.has(name)) return current;
+  }
+  return scope;
+}
+
 function scanSource(file: string, code: string): SourceUsage {
   const literals = new Set<string>();
   const localDomains = new Set<string>();
-  const bindings = new Map<string, Set<string>>();
-  const callerSupplied = new Set<string>();
-  const pending: Array<{ translator: string | null; domain: string | undefined; key: string }> = [];
-  const bind = (name: string, domain: string) =>
-    bindings.set(name, (bindings.get(name) ?? new Set()).add(domain));
-  const visitParameters = (node: { readonly params: ReadonlyArray<ESTree.Node> }) => {
-    for (const param of node.params) {
-      if (param.type === "Identifier") callerSupplied.add(param.name);
-      if (param.type !== "ObjectPattern") continue;
-      for (const property of param.properties) {
-        if (property.type === "Property" && property.value.type === "Identifier") {
-          callerSupplied.add(property.value.name);
-        }
-      }
-    }
+  const pending: Array<{
+    readonly scope: LexicalScope;
+    readonly translator: string | null;
+    readonly domain: string | undefined;
+    readonly key: string;
+  }> = [];
+  let currentScope = makeScope(null);
+
+  const enterFunction = (node: { readonly params: ReadonlyArray<ESTree.Node> }) => {
+    currentScope = makeScope(currentScope);
+    for (const param of node.params) bindPattern(currentScope, param, "caller");
   };
+  const exitScope = () => {
+    currentScope = currentScope.parent ?? currentScope;
+  };
+
   new Visitor({
     Literal(node) {
       if (typeof node.value === "string") literals.add(node.value);
@@ -151,16 +226,31 @@ function scanSource(file: string, code: string): SourceUsage {
     TemplateElement(node) {
       if (node.value.cooked) literals.add(node.value.cooked);
     },
-    FunctionDeclaration: visitParameters,
-    FunctionExpression: visitParameters,
-    ArrowFunctionExpression: visitParameters,
-    VariableDeclarator(node) {
-      const domain = translatorDomain(node.init);
-      if (domain !== undefined && node.id.type === "Identifier") bind(node.id.name, domain);
+    FunctionDeclaration: enterFunction,
+    "FunctionDeclaration:exit": exitScope,
+    FunctionExpression: enterFunction,
+    "FunctionExpression:exit": exitScope,
+    ArrowFunctionExpression: enterFunction,
+    "ArrowFunctionExpression:exit": exitScope,
+    BlockStatement() {
+      currentScope = makeScope(currentScope);
     },
-    AssignmentPattern(node) {
+    "BlockStatement:exit": exitScope,
+    VariableDeclarator(node) {
+      if (node.id.type === "Identifier") {
+        const domain = translatorDomain(node.init);
+        if (domain !== undefined) bindDomain(currentScope, node.id.name, domain);
+        else currentScope.bindings.set(node.id.name, { kind: "other" });
+        return;
+      }
+      bindPattern(currentScope, node.id, "other");
+    },
+    AssignmentExpression(node) {
+      if (node.left.type !== "Identifier") return;
       const domain = translatorDomain(node.right);
-      if (domain !== undefined && node.left.type === "Identifier") bind(node.left.name, domain);
+      if (domain !== undefined) {
+        bindDomain(resolveDeclaringScope(currentScope, node.left.name), node.left.name, domain);
+      }
     },
     CallExpression(node) {
       const own = translatorDomain(node);
@@ -168,18 +258,20 @@ function scanSource(file: string, code: string): SourceUsage {
       const domain = translatorDomain(node.callee);
       const translator = node.callee.type === "Identifier" ? node.callee.name : null;
       if (domain === undefined && translator === null) return;
-      for (const key of literalKeys(node.arguments[0])) pending.push({ translator, domain, key });
+      for (const key of literalKeys(node.arguments[0])) {
+        pending.push({ scope: currentScope, translator, domain, key });
+      }
     },
   }).visit(parseSync(file, code).program);
 
-  const calls = pending.flatMap(({ translator, domain, key }) => {
+  const calls = pending.flatMap(({ scope, translator, domain, key }) => {
     if (domain !== undefined) return [{ key, domains: [domain] }];
     if (translator === null) return [];
-    const bound = bindings.get(translator);
-    if (bound === undefined && translator !== "t") return [];
-    // One name can mean several translators in a file; then any domain the file uses may apply.
-    const exact = bound?.size === 1 && !callerSupplied.has(translator);
-    return [{ key, domains: [...(exact ? bound : localDomains)] }];
+    const binding = resolveBinding(scope, translator);
+    if (binding?.kind === "domain") return [{ key, domains: [...binding.domains] }];
+    if (translator !== "t") return [];
+    // Unresolved dynamic `t(...)` falls back to any catalog domain (caller-supplied) or file domains.
+    return [{ key, domains: binding === undefined ? [...localDomains] : [] }];
   });
   return { file, literals, domains: localDomains, calls };
 }
@@ -248,6 +340,27 @@ it("checks conditional and fallback keys against the domain their translator is 
   expect(
     missing(`${twoTranslators} const label = ({ fleetT }: Props) => fleetT("${composerKey}");`),
   ).toEqual([]);
+
+  // Same-named translators in sibling functions stay isolated to their own lexical scope.
+  expect(
+    missing(
+      `function A() { const t = useT("fleet"); return t("${composerKey}"); }
+       function B() { const t = useT("composer"); return t("${composerKey}"); }`,
+    ),
+  ).toEqual([`fixture.tsx: ${composerKey}`]);
+  expect(
+    missing(
+      `const A = () => { const t = useT("fleet"); const inner = () => t("${composerKey}"); return inner(); };
+       const B = () => { const t = useT("composer"); return t("${composerKey}"); };`,
+    ),
+  ).toEqual([`fixture.tsx: ${composerKey}`]);
+  // A parameter named `t` in one helper does not mask a wrong-domain `const t = useT(...)` in another.
+  expect(
+    missing(
+      `function helper(t: Translator) { return t("${composerKey}"); }
+       function FleetView() { const t = useT("fleet"); return t("${composerKey}"); }`,
+    ),
+  ).toEqual([`fixture.tsx: ${composerKey}`]);
 });
 
 it("keeps every Serbian catalog key referenced by cockpit source or dynamic timeline generators", () => {
