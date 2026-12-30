@@ -2,14 +2,17 @@
 /** Workflow members appear only in transcripts, not provider events. */
 import * as NodePath from "node:path";
 
-import { OrchestrationWorkflowFileError } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { field, text } from "./unknownField.ts";
-import { readContainedWorkflowFile, type WorkflowFileIdentity } from "./workflowFileRead.ts";
+import {
+  OrchestrationWorkflowFileError,
+  readContainedWorkflowFile,
+  type WorkflowFileIdentity,
+} from "./workflowFileRead.ts";
 
 const TRANSCRIPT_READ_BYTE_CAP = 512 * 1024;
 

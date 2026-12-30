@@ -7,6 +7,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 
 const MAX_TOKEN_FILE_BYTES = 4096;
 
@@ -154,8 +155,17 @@ export const ensurePrivateTokenDirectory = Effect.fn(
   }
 });
 
+const isAlreadyExistsError = (error: PlatformError.PlatformError): boolean =>
+  error.reason._tag === "AlreadyExists" ||
+  ("cause" in error.reason &&
+    typeof error.reason.cause === "object" &&
+    error.reason.cause !== null &&
+    "code" in error.reason.cause &&
+    (error.reason.cause as { readonly code?: unknown }).code === "EEXIST");
+
 /**
  * Atomically create a 0600 private token file without overwriting an existing file (`wx` + `link`).
+ * If another process creates a valid token concurrently (`AlreadyExists`), adopt and return it.
  */
 export const createPrivateTokenFile = Effect.fn("PrivateTokenFile.createPrivateTokenFile")(
   function* (
@@ -167,14 +177,27 @@ export const createPrivateTokenFile = Effect.fn("PrivateTokenFile.createPrivateT
   ) {
     const fs = yield* FileSystem.FileSystem;
     const random = yield* SecureRandom.SecureRandom;
+    const platform = yield* HostProcess.Platform;
+    const uid = yield* HostProcess.UserId;
     yield* ensurePrivateTokenDirectory(tokenPath, options);
     const tempPath = `${tokenPath}.${yield* random.uuidV4().pipe(Effect.orDie)}.tmp`;
-    yield* fs
-      .writeFileString(tempPath, `${token}\n`, { flag: "wx", mode: 0o600 })
-      .pipe(
-        Effect.andThen(fs.chmod(tempPath, 0o600)),
-        Effect.andThen(fs.link(tempPath, tokenPath)),
-        Effect.ensuring(fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
-      );
+    return yield* fs.writeFileString(tempPath, `${token}\n`, { flag: "wx", mode: 0o600 }).pipe(
+      Effect.andThen(fs.chmod(tempPath, 0o600)),
+      Effect.andThen(
+        fs.link(tempPath, tokenPath).pipe(
+          Effect.as(token),
+          Effect.catchIf(isAlreadyExistsError, (error) =>
+            Effect.sync(() => inspectPrivateTokenFile(tokenPath, { platform, uid })).pipe(
+              Effect.flatMap((inspection) =>
+                inspection.status === "valid"
+                  ? Effect.succeed(inspection.token)
+                  : Effect.fail(error),
+              ),
+            ),
+          ),
+        ),
+      ),
+      Effect.ensuring(fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+    );
   },
 );

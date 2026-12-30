@@ -117,9 +117,9 @@ const OrchestratorMcpTargetOptionsFromRecord = Schema.Record(
   ),
 );
 
-// The server's `withAdvertisedSchema` annotation (mcp/advertisedJsonSchema.ts), which contracts
-// cannot import: `tools/list` shows this AST in the schema's place, and decoding ignores it.
-const MCP_ADVERTISED_SCHEMA_KEY = "hobotnica/mcp/advertisedSchema";
+// Shared with `apps/server/src/mcp/advertisedJsonSchema.ts`: `tools/list` shows this AST in the
+// schema's place, and decoding ignores it.
+export const MCP_ADVERTISED_SCHEMA_KEY = "hobotnica/mcp/advertisedSchema" as const;
 
 // Decodes both forms, but only invites the record, so each listing carries one shape.
 export const OrchestratorMcpTargetOptions = Schema.Union([

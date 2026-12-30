@@ -1,4 +1,8 @@
-import { ModelSelection, ModelSelectionWire } from "@hobotnica/contracts";
+import {
+  MCP_ADVERTISED_SCHEMA_KEY,
+  ModelSelection,
+  ModelSelectionWire,
+} from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Predicate from "effect/Predicate";
@@ -107,17 +111,15 @@ const copyAst = <A extends SchemaAST.AST>(ast: A, changes: Partial<A>): A =>
 // Effect emits the encoded schema, so carry explicit descriptions across encoding links.
 const restored = new WeakMap<SchemaAST.AST, SchemaAST.AST>();
 
-const ADVERTISED_SCHEMA_KEY = "hobotnica/mcp/advertisedSchema" as const;
-
 export const withAdvertisedSchema = <S extends Schema.Top>(schema: S, advertised: Schema.Top) =>
-  schema.annotate({ [ADVERTISED_SCHEMA_KEY]: advertised.ast });
+  schema.annotate({ [MCP_ADVERTISED_SCHEMA_KEY]: advertised.ast });
 
 // Decode legacy provider IDs, but only invite canonical selections in new calls.
 export const McpModelSelection = withAdvertisedSchema(ModelSelection, ModelSelectionWire);
 
 const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST.AST => {
   const description = inherited ?? SchemaAST.resolveDescription(ast);
-  const override = ast.annotations?.[ADVERTISED_SCHEMA_KEY];
+  const override = ast.annotations?.[MCP_ADVERTISED_SCHEMA_KEY];
   if (override !== undefined) {
     return preserveDescriptions(override as SchemaAST.AST, description);
   }

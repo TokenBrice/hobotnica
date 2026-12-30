@@ -1,4 +1,9 @@
-import { ModelSelection, ThreadId, TrimmedNonEmptyString } from "@hobotnica/contracts";
+import {
+  ModelSelection,
+  OrchestratorMcpTargetOptions,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@hobotnica/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
@@ -177,4 +182,24 @@ it("advertises a description annotated inside an optional key", () => {
   };
   expect(properties.flag.description).toBe("A boolean flag.");
   expect(properties.choice.description).toBe("Two choices.");
+});
+
+it("advertises contract schemas annotated with MCP_ADVERTISED_SCHEMA_KEY using the override", () => {
+  const tool = Tool.make("delegate_example", {
+    parameters: Schema.Struct({
+      options: Schema.optional(OrchestratorMcpTargetOptions),
+    }),
+  });
+  const decode = Schema.decodeUnknownSync(OrchestratorMcpTargetOptions);
+  expect(advertisedJsonSchema(tool).properties).toEqual({
+    options: {
+      type: "object",
+      additionalProperties: { anyOf: [{ type: "string" }, { type: "boolean" }] },
+    },
+  });
+  expect(decode({ effort: "high", fast: true })).toEqual([
+    { id: "effort", value: "high" },
+    { id: "fast", value: true },
+  ]);
+  expect(decode([{ id: "effort", value: "low" }])).toEqual([{ id: "effort", value: "low" }]);
 });

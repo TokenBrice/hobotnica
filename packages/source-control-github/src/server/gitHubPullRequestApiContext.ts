@@ -35,7 +35,7 @@ import {
   GitHubViewerLoginUnavailableError,
   type GitHubPullRequestApiError,
 } from "./gitHubPullRequestApiErrors.ts";
-import type { GitHubPullRequestApi } from "./GitHubPullRequestApi.ts";
+import type { GitHubPullRequestApiShape } from "./gitHubPullRequestApiTypes.ts";
 import { requireValidatedGitHubRepository } from "./gitHubJsonHelpers.ts";
 
 export const isGraphQlClientError = (
@@ -239,7 +239,7 @@ export const makeApiContext = Effect.gen(function* () {
       );
     },
   );
-  const withVerifiedCredential: GitHubPullRequestApi["Service"]["withVerifiedCredential"] = (
+  const withVerifiedCredential: GitHubPullRequestApiShape["withVerifiedCredential"] = (
     input,
     use,
   ) =>
@@ -258,7 +258,7 @@ export const makeApiContext = Effect.gen(function* () {
         ),
       ),
     );
-  const getRoutingIdentity: GitHubPullRequestApi["Service"]["getRoutingIdentity"] = (input) =>
+  const getRoutingIdentity: GitHubPullRequestApiShape["getRoutingIdentity"] = (input) =>
     captureVerifiedCredential(input).pipe(
       Effect.map(({ accountId, viewer }) => ({ accountId, viewer })),
     );

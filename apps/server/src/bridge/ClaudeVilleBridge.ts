@@ -177,10 +177,9 @@ const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeT
   }
 
   const generated = base64UrlEncode(yield* random.randomBytes(TOKEN_BYTES).pipe(Effect.orDie));
-  yield* createPrivateTokenFile(tokenPath, generated, { tightenDirectory: secretsDir }).pipe(
-    Effect.orDie,
-  );
-  return generated;
+  return yield* createPrivateTokenFile(tokenPath, generated, {
+    tightenDirectory: secretsDir,
+  }).pipe(Effect.orDie);
 });
 
 interface IngestAck {
