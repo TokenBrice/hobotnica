@@ -141,32 +141,38 @@ describe("failed launch recovery", () => {
     expect(createStore().getState().pendingLaunch).toBeNull();
   });
 
+  /** A connected store whose shell holds `proj-1`, and the frame that removes it. */
+  async function withProject() {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const requestId = ws.findRequests("orchestration.subscribeShell")[0]!.id;
+    const receive = (...values: ReadonlyArray<unknown>) =>
+      ws.receiveJson({ _tag: "Chunk", requestId, values });
+    receive(
+      {
+        kind: "snapshot",
+        snapshot: {
+          schemaVersion: 2,
+          snapshotSequence: 10,
+          projects: [makeNamedProject("proj-1")],
+          threads: [],
+          archivedThreads: [],
+        },
+      },
+      { kind: "synchronized" },
+    );
+    const remove = () => receive({ kind: "project.removed", projectId: "proj-1", sequence: 11 });
+    return { createStore, remove, store, ws };
+  }
+
   it.each(["settled", "in flight"] as const)(
     "drops a %s launch when its project is removed",
     async (timing) => {
-      const { createStore, initialize } = makeLaunchHarness();
-      const store = createStore();
-      const ws = await initialize(store);
-      const requestId = ws.findRequests("orchestration.subscribeShell")[0]!.id;
-      const receive = (...values: ReadonlyArray<unknown>) =>
-        ws.receiveJson({ _tag: "Chunk", requestId, values });
-      receive(
-        {
-          kind: "snapshot",
-          snapshot: {
-            schemaVersion: 2,
-            snapshotSequence: 10,
-            projects: [makeNamedProject("proj-1")],
-            threads: [],
-            archivedThreads: [],
-          },
-        },
-        { kind: "synchronized" },
-      );
+      const { createStore, remove, store, ws } = await withProject();
       const attempt = store.getState().launchThread(launchInput);
       const rejected = expect(attempt).rejects.toMatchObject({ kind: "fail" });
       const fail = () => failLaunch(ws, { operation: "release-run" });
-      const remove = () => receive({ kind: "project.removed", projectId: "proj-1", sequence: 11 });
       if (timing === "settled") {
         fail();
         await rejected;
@@ -179,6 +185,39 @@ describe("failed launch recovery", () => {
       }
       expect(store.getState().pendingLaunch).toBeNull();
       expect(createStore().getState().pendingLaunch).toBeNull();
+    },
+  );
+
+  it.each([true, false])(
+    "acts on a successful launch only while its project remains (%s)",
+    async (remains) => {
+      const { remove, store, ws } = await withProject();
+      const { text } = launchInput.initialMessage;
+      store.getState().updateThreadDraft("__draft__", (draft) => ({ ...draft, text }));
+      const attempt = store.getState().launchThread({
+        ...launchInput,
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+      });
+      const { threadId } = store.getState().pendingLaunch!.input;
+      if (!remains) remove();
+      // Removal may drop drafts of its own; this one was typed since.
+      store.getState().updateThreadDraft("__draft__", (draft) => ({ ...draft, text }));
+      const { activeThreadId, workspace } = store.getState();
+      finishLaunch(ws, false);
+      await attempt;
+
+      const state = store.getState();
+      expect(state.launchingThreadId).toBeNull();
+      expect(state.pendingLaunch).toBeNull();
+      expect(ws.findRequests("orchestration.subscribeWorktreeSetup")).toHaveLength(remains ? 1 : 0);
+      if (remains) {
+        expect(state.activeThreadId).toBe(threadId);
+        expect(state.draftsByThreadId["__draft__"]).toBeUndefined();
+      } else {
+        expect(state.activeThreadId).toBe(activeThreadId);
+        expect(state.workspace).toBe(workspace);
+        expect(state.draftsByThreadId["__draft__"]?.text).toBe(text);
+      }
     },
   );
 });

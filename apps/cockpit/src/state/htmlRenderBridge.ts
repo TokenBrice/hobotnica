@@ -47,8 +47,10 @@ const OPEN_IMAGE_MAX_GALLERY = 128;
 const MAX_ASSET_IMAGE_URL_LENGTH = 4_096;
 const MAX_DATA_IMAGE_URL_LENGTH = 4 * 1024 * 1024;
 const MAX_OPEN_IMAGE_TOTAL_CHARS = 16 * 1024 * 1024;
-const SAFE_ASSET_IMAGE_URL_PATTERN =
-  /^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s<>"]+$/u;
+const ASSET_IMAGE_URL_PREFIX = "/api/assets/";
+const ASSET_TOKEN_PATTERN = /^[\w.-]+$/u;
+// `%2e`, `%2f` and `%5c` would decode to a dot segment or a separator after this check.
+const UNSAFE_ASSET_SEGMENT_CHARS = /[\\?#\s<>"]|%(?:2[ef]|5c)/iu;
 // Control and format characters (bidi, zero-width, soft hyphen) render invisibly or reorder text.
 const UNSAFE_TEXT_CHARS = /[\p{Cc}\p{Cf}]/gu;
 
@@ -124,14 +126,29 @@ function isSafeExternalHttpUrl(raw: string): boolean {
   }
 }
 
+function isSafeAssetSegment(segment: string): boolean {
+  return (
+    segment !== "" &&
+    segment !== "." &&
+    segment !== ".." &&
+    !UNSAFE_ASSET_SEGMENT_CHARS.test(segment)
+  );
+}
+
+/** `/api/assets/<token>/<path>`, where a workspace page may name files in nested folders. */
+function isSafeAssetImageUrl(url: string): boolean {
+  if (!url.startsWith(ASSET_IMAGE_URL_PREFIX)) return false;
+  const segments = url.slice(ASSET_IMAGE_URL_PREFIX.length).split("/");
+  return (
+    segments.length >= 2 &&
+    ASSET_TOKEN_PATTERN.test(segments[0]!) &&
+    segments.every(isSafeAssetSegment)
+  );
+}
+
 function normalizeSafeLightboxImageUrl(raw: string): string | null {
   const normalized = raw.trim();
-  if (
-    normalized.length <= MAX_ASSET_IMAGE_URL_LENGTH &&
-    SAFE_ASSET_IMAGE_URL_PATTERN.test(normalized) &&
-    !normalized.includes("..") &&
-    !/%2e/i.test(normalized)
-  ) {
+  if (normalized.length <= MAX_ASSET_IMAGE_URL_LENGTH && isSafeAssetImageUrl(normalized)) {
     return normalized;
   }
   if (

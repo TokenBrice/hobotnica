@@ -318,8 +318,38 @@ describe("parseCouncilReport", () => {
     "This helper will pass the config object down to workers.",
     "Wait until the worker is blocked on I/O before retrying.",
     "Checked how the ready state propagates to child panes.",
+    "I approved the previous version.",
+    "The workflow requires two approved reviews.",
+    "The worker is ready.",
+    "Approved reviews are counted per seat.",
+    "2 approved reviews are required.",
+    "Approve once the retry test lands.",
+    "The states are pending, approved, rejected, and expired.",
+    "Runs wait until the queue is ready to merge.",
+    "Seats that approve with comments are counted as warnings.",
   ])("does not infer a verdict from ordinary opening prose: %s", (prose) => {
     expect(parseCouncilReport(prose).verdict).toBeNull();
+  });
+
+  it.each([
+    ["APPROVE", "APPROVE"],
+    ["**Approved.** Clean diff.", "APPROVE"],
+    ["\u2705 APPROVE (high confidence)", "APPROVE"],
+    ["APPROVE: the retry path is sound.", "APPROVE"],
+    ["I approve this change.", "APPROVE"],
+    ["I would approve.", "APPROVE"],
+    ["This PR is approved.", "APPROVE"],
+    ["My verdict is approve.", "APPROVE"],
+    ["Overall, LGTM with one small note on naming.", "APPROVE"],
+    ["No blockers, APPROVE", "APPROVE"],
+    ["Tests are thorough, LGTM.", "APPROVE"],
+    ["Reviewed the full diff - approve.", "APPROVE"],
+    ["Approve with nits.", "APPROVE WITH NITS"],
+    ["Ready.", "READY"],
+    ["This is ready to merge.", "READY"],
+    ["Ship it!", "READY"],
+  ] as const)("reads an opening line that states an approval: %s", (prose, label) => {
+    expect(parseCouncilReport(prose).verdict?.label).toBe(label);
   });
 
   it("unwraps markdown links linearly on pathological repeated brackets without backtracking", () => {

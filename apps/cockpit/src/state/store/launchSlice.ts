@@ -109,11 +109,14 @@ export function createLaunchSlice(
     const openResult = (threadId: string) =>
       openLaunched(threadId, input.projectId, pending.draft !== undefined, origin);
     let current: PendingLaunch = { ...receipt, input };
-    const update = (next: PendingLaunch | null) => {
-      // The receipt may have been discarded, or its project removed, while this attempt ran.
-      if (epoch !== ctx.runtime.epoch || pendingLaunches.get(input.projectId) !== current) return;
+    /** False when the receipt was discarded, or its project removed, while this attempt ran. */
+    const update = (next: PendingLaunch | null): boolean => {
+      if (epoch !== ctx.runtime.epoch || pendingLaunches.get(input.projectId) !== current) {
+        return false;
+      }
       if (next !== null) current = next;
       rememberPendingLaunch(input.projectId, next);
+      return true;
     };
     const markMayHaveCommitted = () => {
       if (!current.mayHaveCommitted) update({ ...current, mayHaveCommitted: true });
@@ -141,8 +144,7 @@ export function createLaunchSlice(
         }
         throw error;
       }
-      if (epoch !== ctx.runtime.epoch) return result;
-      update(null);
+      if (!update(null)) return result;
       if (pending.edited && result.resumed) {
         openResult(result.threadId);
         set({ lastError: EARLIER_LAUNCH_NOTICE });

@@ -499,6 +499,40 @@ function deniesBlocking(text: string): boolean {
   );
 }
 
+const CHANGE_NOUN =
+  "(?:pr|mr|pull\\s+request|changes?|changeset|patch|diff|implementation|revision|commit|branch|fix|design|approach|plan)";
+const CHANGE_SUBJECT = `(?:(?:this|(?:(?:this|the)\\s+)?${CHANGE_NOUN})\\s+(?:(?:is|are|looks|seems)\\s+)?(?:now\\s+)?)`;
+const APPROVAL_FORMS = [
+  `(?:(?:i|we)(?:'d)?\\s+(?:(?:would|can|fully|hereby|recommend(?:\\s+(?:we|to))?)\\s+)*)?approve(?:\\s+(?:of\\s+)?(?:it|this|(?:(?:this|the)\\s+)?(?:(?:current|latest)\\s+)?${CHANGE_NOUN}))?`,
+  `${CHANGE_SUBJECT}?(?:approved|lgtm)`,
+  "conditional\\s+approve",
+  `(?:${CHANGE_SUBJECT}|(?:it|everything|all)(?:\\s+is|'s)\\s+)?ready\\s+(?:to|for)\\s+merge`,
+  `${CHANGE_SUBJECT}?ready`,
+  "(?:let's\\s+)?ship\\s+it",
+].join("|");
+const VERDICT_LEAD =
+  "(?:(?:(?:my|our|the)\\s+)?(?:(?:overall|final)\\s+)?(?:overall|verdict|decision|recommendation|conclusion|assessment|vote)(?:\\s+is)?\\s*[:,]?\\s+(?:to\\s+)?)?";
+// The verdict must close its clause: "Approved reviews are counted" and "Approve once CI passes" go on.
+const VERDICT_TAIL =
+  "(?:\\s+(?:as[- ]is|for\\s+merge|to\\s+merge))?(?:\\s+(?:with|without|but|though)\\b|\\s+and\\s+(?:lgtm|ready|ship|approved?)\\b|\\s*(?:$|[^\\p{L}\\p{N}\\s/_'-]))";
+const STATED_APPROVAL_PATTERN = new RegExp(
+  `^(?:(?:and|so)\\s+)?${VERDICT_LEAD}(?:${APPROVAL_FORMS})${VERDICT_TAIL}`,
+  "iu",
+);
+const TRAILING_APPROVAL_PATTERN = /,\s+(?:so\s+)?(?:approve|lgtm|ship\s+it|ready\s+to\s+merge)$/iu;
+
+/** The sentences that state an approval, as opposed to prose that mentions one. */
+function statedApprovals(sample: string): string {
+  return sample
+    .split(/[.!?;]+(?:\s+|$)|\s+[—–-]\s+/u)
+    .map((sentence) => sentence.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter(
+      (sentence) =>
+        STATED_APPROVAL_PATTERN.test(sentence) || TRAILING_APPROVAL_PATTERN.test(sentence),
+    )
+    .join(". ");
+}
+
 function matchVerdictToken(
   text: string,
   strictProse = false,
@@ -525,10 +559,10 @@ function matchVerdictToken(
   }
 
   const positiveSafe = stripNegatedCouncilPositives(stripped);
-  const terminal = strictProse ? /[.!?)}\]]*\s*$/u : null;
+  const approvals = strictProse ? statedApprovals(positiveSafe) : positiveSafe;
   const matchesTerm = (pattern: RegExp, terminalPattern: RegExp) =>
     strictProse
-      ? sample.length <= 64 && terminalPattern.test(positiveSafe) && terminal !== null
+      ? sample.length <= 64 && terminalPattern.test(positiveSafe)
       : pattern.test(positiveSafe);
 
   if (
@@ -543,9 +577,7 @@ function matchVerdictToken(
     return { label: "FAIL", kind: "block" };
   }
   if (
-    /\b(?:approve(?:d)?\s+with\s+(?:nits|comments|minor)|conditional\s+approve)\b/iu.test(
-      positiveSafe,
-    )
+    /\b(?:approve(?:d)?\s+with\s+(?:nits|comments|minor)|conditional\s+approve)\b/iu.test(approvals)
   ) {
     return { label: "APPROVE WITH NITS", kind: "warning" };
   }
@@ -557,13 +589,10 @@ function matchVerdictToken(
   ) {
     return { label: "WARNING", kind: "warning" };
   }
-  if (/\b(?:approve|approved|lgtm)\b/iu.test(positiveSafe)) {
+  if (/\b(?:approve|approved|lgtm)\b/iu.test(approvals)) {
     return { label: "APPROVE", kind: "approve" };
   }
-  if (
-    /\b(?:ready\s+to\s+merge|ship\s+it)\b/iu.test(positiveSafe) ||
-    matchesTerm(/\bready\b/iu, /\bready[.!?)}\]]*\s*$/iu)
-  ) {
+  if (/\b(?:ready|ship\s+it)\b/iu.test(approvals)) {
     return { label: "READY", kind: "approve" };
   }
   if (matchesTerm(/\b(?:pass|passed)\b/iu, /\b(?:pass|passed)[.!?)}\]]*\s*$/iu)) {

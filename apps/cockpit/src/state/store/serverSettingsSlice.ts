@@ -38,31 +38,34 @@ interface PendingFavorite {
   readonly provider: string;
   readonly model: string;
   favorite: boolean;
-  baselineFavorite: boolean;
   inFlightCount: number;
 }
 
-const isFavorite = (settings: WireServerSettings | null, provider: string, model: string) =>
-  settings?.favorites?.some((item) => item.provider === provider && item.model === model);
+const isFavorite = (settings: WireServerSettings, provider: string, model: string) =>
+  settings.favorites?.some((item) => item.provider === provider && item.model === model);
 
-/** Takes a reply's patched keys, except those the stream has changed since the request left. */
-function mergeSettledSettings(
+/** Holds a NUL, so a favorite never collides with a settings key. */
+const favoriteKey = (provider: string, model: string) => `${provider}\0${model}`;
+
+/** Settings keys and favorites whose value differs between two server states. */
+function changedSettings(
   before: WireServerSettings | null,
-  shown: WireServerSettings,
-  reply: WireServerSettings,
-  patchedKeys: ReadonlyArray<string>,
-): WireServerSettings {
-  const previous = before as Readonly<Record<string, unknown>> | null;
-  const current = shown as unknown as Readonly<Record<string, unknown>>;
-  const settled = Object.fromEntries(
-    Object.entries(reply).filter(
-      ([key]) =>
-        key !== "favorites" &&
-        patchedKeys.includes(key) &&
-        JSON.stringify(previous?.[key]) === JSON.stringify(current[key]),
-    ),
+  after: WireServerSettings,
+): ReadonlyArray<string> {
+  const previous = (before ?? {}) as Readonly<Record<string, unknown>>;
+  const next = after as unknown as Readonly<Record<string, unknown>>;
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])].filter(
+    (key) => key !== "favorites" && JSON.stringify(previous[key]) !== JSON.stringify(next[key]),
   );
-  return { ...shown, ...settled };
+  const favoritesOf = (settings: WireServerSettings | null) =>
+    new Set(settings?.favorites?.map((item) => favoriteKey(item.provider, item.model)));
+  const held = favoritesOf(before);
+  const reported = favoritesOf(after);
+  return [
+    ...keys,
+    ...[...held].filter((key) => !reported.has(key)),
+    ...[...reported].filter((key) => !held.has(key)),
+  ];
 }
 
 /** Server config stream, settings and model favorites, and per-instance provider auth. */
@@ -71,11 +74,14 @@ export function createServerSettingsSlice(ctx: StoreContext) {
   const serverConfigStream = new ManagedRpcStream("subscribeServerConfig");
   const pendingFavoritesByKey = new Map<string, PendingFavorite>();
   const pendingFavoriteChains = new Map<string, Promise<unknown>>();
+  /** What the server last reported, without the optimistic favorites shown in `settings`. */
+  let serverSettings: WireServerSettings | null = null;
+  // One clock orders requests by when they left and stream frames by when they arrived.
+  let settingsClock = 0;
+  let settingsSyncedAt = 0;
+  const settingChangedAt = new Map<string, number>();
   const providerAuthWriteSeq = new Map<string, number>();
   let streamedProvidersRevision = 0;
-  let streamedSettingsRevision = 0;
-  let settingsRequestSeq = 0;
-  let appliedSettingsRequest = 0;
 
   const pendingWorkspaceScans = new Map<string, Promise<ReadonlyArray<WireProviderStatus>>>();
 
@@ -123,43 +129,68 @@ export function createServerSettingsSlice(ctx: StoreContext) {
     return favorites === settings.favorites ? settings : { ...settings, favorites };
   };
 
-  const writeSettings = (settings: WireServerSettings) => {
+  /** Shows the server's settings with the favorites still being saved on top. */
+  const showSettings = () => {
+    const settings = applyPendingModelFavorites(serverSettings);
+    if (settings === null || settings === get().settings) return;
     set((state) => {
       const serverConfig = applyServerSettings(state.serverConfig, settings);
       return { serverConfig, settings: serverConfig.settings };
     });
   };
 
+  const acceptServerSettings = (settings: WireServerSettings | null, at: number) => {
+    if (settings !== null) {
+      for (const key of changedSettings(serverSettings, settings)) settingChangedAt.set(key, at);
+    }
+    serverSettings = settings;
+    settingsSyncedAt = at;
+  };
+
   /**
-   * Sends a settings patch. `isLatest` turns false once the stream pushed settings after the
-   * request left, or a later request's reply landed: this reply may then predate what is shown.
+   * A reply that a stream frame or a later request's reply overtook may predate what is shown. It
+   * still settles what its own patch named, unless that key or favorite has changed since it left.
    */
+  const acceptSettingsReply = (
+    reply: WireServerSettings,
+    patch: SettingsUpdateInput["patch"],
+    sentAt: number,
+  ) => {
+    const isUnchangedSince = (key: string) => (settingChangedAt.get(key) ?? 0) <= sentAt;
+    const favoritePatches = (patch.setModelFavorites ?? []).filter(({ provider, model }) =>
+      isUnchangedSince(favoriteKey(provider, model)),
+    );
+    const patchedKeys = Object.keys(patch).filter(
+      (key) => key !== "favorites" && isUnchangedSince(key),
+    );
+    if (serverSettings === null || sentAt > settingsSyncedAt) {
+      acceptServerSettings(reply, sentAt);
+    } else {
+      let favorites = serverSettings.favorites;
+      for (const { provider, model, favorite } of favoritePatches) {
+        const settled = isFavorite(reply, provider, model) ?? favorite;
+        favorites = applyOptimisticModelFavorite(favorites, provider, model, settled);
+      }
+      const settled = Object.entries(reply).filter(([key]) => patchedKeys.includes(key));
+      serverSettings = { ...serverSettings, ...Object.fromEntries(settled), favorites };
+    }
+    // A saved value equal to the previous one still outranks replies to earlier requests.
+    for (const key of patchedKeys) settingChangedAt.set(key, sentAt);
+    for (const { provider, model } of favoritePatches) {
+      settingChangedAt.set(favoriteKey(provider, model), sentAt);
+    }
+  };
+
   const requestSettings = async (input: SettingsUpdateInput) => {
     const epoch = ctx.runtime.epoch;
-    const request = ++settingsRequestSeq;
-    const revision = streamedSettingsRevision;
+    const sentAt = ++settingsClock;
     const settings = await ctx.call("server.updateSettings", input);
-    const isLatest = revision === streamedSettingsRevision && request > appliedSettingsRequest;
-    if (epoch === ctx.runtime.epoch && isLatest) {
-      appliedSettingsRequest = request;
-      noteAuthoritativeFavorites(settings);
+    // Written before returning: the caller resumes in a later microtask, maybe after a reset.
+    if (epoch === ctx.runtime.epoch) {
+      acceptSettingsReply(settings, input.patch, sentAt);
+      showSettings();
     }
-    return { settings, isCurrent: epoch === ctx.runtime.epoch, isLatest };
-  };
-
-  /** Rollback targets follow what the server last reported, not what it held at the first click. */
-  const noteAuthoritativeFavorites = (settings: WireServerSettings | null) => {
-    if (settings === null) return;
-    for (const entry of pendingFavoritesByKey.values()) {
-      entry.baselineFavorite = isFavorite(settings, entry.provider, entry.model) ?? false;
-    }
-  };
-
-  const writeModelFavorite = (provider: string, model: string, favorite: boolean) => {
-    const settings = get().settings;
-    if (settings === null) return;
-    const favorites = applyOptimisticModelFavorite(settings.favorites, provider, model, favorite);
-    if (favorites !== settings.favorites) writeSettings({ ...settings, favorites });
+    return settings;
   };
 
   /** A unary auth reply lands only if no newer reply or stream frame has written since. */
@@ -188,16 +219,13 @@ export function createServerSettingsSlice(ctx: StoreContext) {
           set((state) => {
             let serverConfig: ServerConfigState = applyServerConfigEvent(state.serverConfig, event);
             if (event.type === "snapshot" || event.type === "settingsUpdated") {
-              streamedSettingsRevision += 1;
-              noteAuthoritativeFavorites(serverConfig.settings);
-            }
-            if (event.type !== "settingsUpdated") streamedProvidersRevision += 1;
-            if (pendingFavoritesByKey.size > 0 && serverConfig.settings !== null) {
-              const merged = applyPendingModelFavorites(serverConfig.settings);
-              if (merged !== null && merged !== serverConfig.settings) {
-                serverConfig = applyServerSettings(serverConfig, merged);
+              acceptServerSettings(serverConfig.settings, ++settingsClock);
+              const shown = applyPendingModelFavorites(serverSettings);
+              if (shown !== null && shown !== serverConfig.settings) {
+                serverConfig = applyServerSettings(serverConfig, shown);
               }
             }
+            if (event.type !== "settingsUpdated") streamedProvidersRevision += 1;
             const resolvedTheme =
               event.type === "snapshot" ? serverConfig.config?.theme : undefined;
             if (resolvedTheme !== undefined) nextServerTheme = resolvedTheme;
@@ -263,44 +291,29 @@ export function createServerSettingsSlice(ctx: StoreContext) {
     },
 
     updateSettings: async (input) => {
-      const before = get().settings;
       const epoch = ctx.runtime.epoch;
       const savesRoster = input.patch.teamRosters !== undefined && get().saveRosterTarget !== null;
       if (savesRoster) set({ saveRosterSaving: true });
       try {
-        const { settings, isCurrent, isLatest } = await requestSettings(input);
-        if (!isCurrent) return settings;
-        const shown = get().settings;
-        writeSettings(
-          isLatest || shown === null
-            ? (applyPendingModelFavorites(settings) ?? settings)
-            : mergeSettledSettings(before, shown, settings, Object.keys(input.patch)),
-        );
-        return settings;
+        return await requestSettings(input);
       } finally {
         if (savesRoster && epoch === ctx.runtime.epoch) set({ saveRosterSaving: false });
       }
     },
 
     toggleModelFavorite: async (provider, model, favorite) => {
-      const key = `${provider}\0${model}`;
+      const key = favoriteKey(provider, model);
       const epoch = ctx.runtime.epoch;
-      let entry = pendingFavoritesByKey.get(key);
-      if (entry === undefined) {
-        entry = {
-          provider,
-          model,
-          favorite,
-          baselineFavorite: isFavorite(get().settings, provider, model) ?? false,
-          inFlightCount: 1,
-        };
-        pendingFavoritesByKey.set(key, entry);
-      } else {
-        entry.favorite = favorite;
-        entry.inFlightCount += 1;
-      }
-      const optimistic = applyPendingModelFavorites(get().settings);
-      if (optimistic !== null) writeSettings(optimistic);
+      const entry = pendingFavoritesByKey.get(key) ?? {
+        provider,
+        model,
+        favorite,
+        inFlightCount: 0,
+      };
+      entry.favorite = favorite;
+      entry.inFlightCount += 1;
+      pendingFavoritesByKey.set(key, entry);
+      showSettings();
 
       const dispatchRpc = async () => {
         if (epoch !== ctx.runtime.epoch) throw new Error("Store reset");
@@ -316,27 +329,15 @@ export function createServerSettingsSlice(ctx: StoreContext) {
       pendingFavoriteChains.set(key, run);
 
       try {
-        const { settings, isCurrent, isLatest } = await run;
-        if (isCurrent) {
-          const settled = isFavorite(settings, provider, model) ?? favorite;
-          entry.inFlightCount -= 1;
-          entry.baselineFavorite = settled;
-          const isSettled = entry.inFlightCount <= 0;
-          if (isSettled) pendingFavoritesByKey.delete(key);
-          if (isLatest) writeSettings(applyPendingModelFavorites(settings) ?? settings);
-          else if (isSettled) writeModelFavorite(provider, model, settled);
-        }
-        return settings;
-      } catch (error) {
+        return await run;
+      } finally {
         if (epoch === ctx.runtime.epoch) {
           entry.inFlightCount -= 1;
           if (entry.inFlightCount <= 0) {
             pendingFavoritesByKey.delete(key);
-            writeModelFavorite(provider, model, entry.baselineFavorite);
+            showSettings();
           }
         }
-        throw error;
-      } finally {
         if (pendingFavoriteChains.get(key) === run) pendingFavoriteChains.delete(key);
       }
     },
@@ -345,10 +346,11 @@ export function createServerSettingsSlice(ctx: StoreContext) {
     unsubscribeProviderAuth: (instanceId) => providerAuthPool.release(instanceId),
 
     startProviderAuth: async (input) => {
+      const epoch = ctx.runtime.epoch;
       const { authState, applied } = await runProviderAuth(input.instanceId, () =>
         ctx.call("provider.auth.start", input),
       );
-      if (applied && isActiveProviderAuthPhase(authState.phase)) {
+      if (applied && epoch === ctx.runtime.epoch && isActiveProviderAuthPhase(authState.phase)) {
         providerAuthPool.attach(input.instanceId);
       }
       return authState;
@@ -372,8 +374,10 @@ export function createServerSettingsSlice(ctx: StoreContext) {
     serverConfigStream,
     providerAuthPool,
     startServerConfigSubscription,
-    applyPendingModelFavorites,
     resetSession: () => {
+      serverSettings = null;
+      settingsSyncedAt = 0;
+      settingChangedAt.clear();
       providerAuthWriteSeq.clear();
       pendingFavoritesByKey.clear();
       pendingFavoriteChains.clear();

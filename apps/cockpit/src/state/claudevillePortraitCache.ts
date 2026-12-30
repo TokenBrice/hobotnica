@@ -215,7 +215,7 @@ function fetchPortraitStatus(
     }
     try {
       const response = await globalThis.fetch(url, {
-        credentials: "include",
+        credentials: "same-origin",
       });
       if (epochAtStart !== cacheEpoch || seqAtStart !== requestSeq) {
         return currentStatus;
@@ -326,6 +326,8 @@ export function refreshClaudeVillePortraitStatus(
 registerClaudeVillePortraitRefresh(refreshClaudeVillePortraitStatus);
 
 export function notifyClaudeVillePortraitLoadError(): void {
+  // An image can still fail after the last portrait unmounted or portraits were turned off.
+  if (enabledSubscriberCount <= 0) return;
   if (!currentStatus.available || errorRefreshTimer !== null) return;
   const now = Date.now();
   const waitMs = Math.max(
@@ -334,7 +336,7 @@ export function notifyClaudeVillePortraitLoadError(): void {
   );
   errorRefreshTimer = setTimeout(() => {
     errorRefreshTimer = null;
-    if (!currentStatus.available) return;
+    if (enabledSubscriberCount <= 0 || !currentStatus.available) return;
     lastErrorRefreshAtMs = Date.now();
     void fetchPortraitStatus({
       bypassCache: true,

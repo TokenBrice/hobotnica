@@ -201,6 +201,56 @@ describe("html render board bridge", () => {
     expect(bounded.images.length).toBeLessThanOrEqual(5);
   });
 
+  it.each([
+    "/api/assets/tok123.sig456/plot.png",
+    "/api/assets/tok123.sig456/charts/plot.png",
+    "/api/assets/tok/a/b/c.webp",
+    "/api/assets/tok/my%20charts/v1..v2.png",
+  ])("opens a rendered page's asset image: %s", (src) => {
+    const images = [{ src, name: "img" }];
+    expect(parseHtmlRenderBridgeMessage({ type: "open-image", src, name: "img" })).toEqual({
+      kind: "open-image",
+      images,
+      index: 0,
+    });
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "hobotnica/notifications/open-image",
+        params: { src, images, index: 0 },
+      }),
+    ).toEqual({ kind: "open-image", images, index: 0 });
+  });
+
+  it.each([
+    "/api/assets/tok",
+    "/api/assets/tok/",
+    "/api/assets//a.png",
+    "/api/assets/../a.png",
+    "/api/assets/tok//a.png",
+    "/api/assets/tok/charts//a.png",
+    "/api/assets/tok/charts/",
+    "/api/assets/tok/./a.png",
+    "/api/assets/tok/charts/../secret.png",
+    "/api/assets/tok/charts/..",
+    "/api/assets/tok/%2e%2e/secret.png",
+    "/api/assets/tok/charts/.%2E/secret.png",
+    "/api/assets/tok/charts%2fa.png",
+    "/api/assets/tok/charts/..%2Fsecret.png",
+    "/api/assets/tok/charts%5ca.png",
+    "/api/assets/tok/charts%5Ca.png",
+    "/api/assets/tok/charts\\a.png",
+    "/api/assets/tok/charts/a.png?foo=1",
+    "/api/assets/tok/charts/a.png#frag",
+    "/api/assets/tok/my charts/a.png",
+    "/api/assets/tok/charts/<a>.png",
+    '/api/assets/tok/charts/"a".png',
+    "/api/other/tok/a.png",
+    "https://evil.test/api/assets/tok/a.png",
+  ])("rejects an unsafe asset image URL: %s", (src) => {
+    expect(parseHtmlRenderBridgeMessage({ type: "open-image", src })).toBeNull();
+  });
+
   it("builds set-selection messages with item states only", () => {
     expect(
       buildBoardSetSelectionMessage([

@@ -2094,7 +2094,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       }
     });
 
-    expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", { credentials: "include" });
+    expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", {
+      credentials: "same-origin",
+    });
     expect(container.querySelectorAll("[data-agent-portrait]")).toHaveLength(0);
     expect(container.querySelectorAll('img[src*="/api/claudeville/portrait"]')).toHaveLength(0);
 

@@ -585,7 +585,7 @@ describe("cockpitStore auth, bootstrap, themes, and lifecycle RPCs", () => {
 
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status?force=1", {
-        credentials: "include",
+        credentials: "same-origin",
       });
 
       // Disable portraits -> subsequent reconnect does NOT fetch status.

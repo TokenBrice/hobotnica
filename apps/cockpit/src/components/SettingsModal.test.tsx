@@ -1628,7 +1628,7 @@ describe("SettingsModal", () => {
     expect(focusInClaudeVille).toHaveBeenCalledWith({});
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy).toHaveBeenNthCalledWith(2, "/api/claudeville/status?force=1", {
-      credentials: "include",
+      credentials: "same-origin",
     });
     expect(container.textContent).toContain("Connected / Focused");
     expect(statusBadge.getAttribute("data-claudeville-status")).toBe("available");
@@ -1642,7 +1642,7 @@ describe("SettingsModal", () => {
     await flushMicrotasks();
     expect(fetchSpy).toHaveBeenCalledTimes(3);
     expect(fetchSpy).toHaveBeenNthCalledWith(3, "/api/claudeville/status?force=1", {
-      credentials: "include",
+      credentials: "same-origin",
     });
     expect(container.textContent).toContain(
       "Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000",

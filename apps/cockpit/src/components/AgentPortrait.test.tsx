@@ -96,7 +96,7 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", {
-      credentials: "include",
+      credentials: "same-origin",
     });
     expect(wrapper?.getAttribute("data-agent-portrait")).toBe("fallback");
     expect(container.querySelector('svg[data-provider-icon="codex"]')).not.toBeNull();
@@ -182,7 +182,7 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
       expect(next.statusEpoch).toBeGreaterThan(1);
     });
     expect(fetchSpy).toHaveBeenLastCalledWith("/api/claudeville/status?force=1", {
-      credentials: "include",
+      credentials: "same-origin",
     });
     const retryPreload = container.querySelector<HTMLImageElement>("img.hidden");
     expect(retryPreload).not.toBeNull();
@@ -332,7 +332,7 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
 
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       expect(fetchSpy).toHaveBeenLastCalledWith("/api/claudeville/status?force=1", {
-        credentials: "include",
+        credentials: "same-origin",
       });
       expect(localStorage.getItem(CLAUDEVILLE_PORTRAIT_AVAILABLE_STORAGE_KEY)).toBe("0");
       expect(container.querySelector("img")).toBeNull();

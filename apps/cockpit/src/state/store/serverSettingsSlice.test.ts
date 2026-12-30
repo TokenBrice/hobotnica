@@ -144,6 +144,66 @@ describe("settings and provider ordering", () => {
     });
   });
 
+  it("keeps the later save when it restores the original value and settles first", async () => {
+    const { base, reply, store } = await setup({ defaultAutoPull: false });
+    const { updateSettings } = store.getState();
+    const first = updateSettings({ patch: { worktreesDirectory: "/b", defaultAutoPull: true } });
+    const second = updateSettings({ patch: { worktreesDirectory: "/a" } });
+    reply("server.updateSettings", 1, base);
+    await second;
+    reply("server.updateSettings", 0, {
+      ...base,
+      worktreesDirectory: "/b",
+      defaultAutoPull: true,
+    });
+    await first;
+    // The superseded key stays; the key only the first save named still lands.
+    expect(store.getState().settings).toMatchObject({
+      worktreesDirectory: "/a",
+      defaultAutoPull: true,
+    });
+  });
+
+  it("keeps a value the stream changed and changed back over an older reply", async () => {
+    const { base, pushSettings, reply, store } = await setup();
+    const update = store.getState().updateSettings({ patch: { worktreesDirectory: "/b" } });
+    pushSettings({ worktreesDirectory: "/b" });
+    pushSettings({});
+    reply("server.updateSettings", 0, { ...base, worktreesDirectory: "/b" });
+    await update;
+    expect(store.getState().settings?.worktreesDirectory).toBe("/a");
+  });
+
+  it("keeps a favorite removed when the stream undid it before the add replied", async () => {
+    const { base, pushSettings, reply, store } = await setup();
+    const other = { provider: "codex", model: "gpt-5.4-mini" };
+    const add = store.getState().toggleModelFavorite("codex", "gpt-6.1-sol", true);
+    const addOther = store.getState().toggleModelFavorite("codex", "gpt-5.4-mini", true);
+    pushSettings({ favorites: [favorite] });
+    pushSettings({ favorites: [] });
+    reply("server.updateSettings", 0, { ...base, favorites: [favorite] });
+    await add;
+    expect(store.getState().settings?.favorites).toEqual([other]);
+    reply("server.updateSettings", 1, { ...base, favorites: [favorite, other] });
+    await addOther;
+    expect(store.getState().settings?.favorites).toEqual([other]);
+  });
+
+  it.each([0, 1, 2, 3, 4, 5])(
+    "leaves settings cleared when the store resets %i microtasks after a save replied",
+    async (microtasks) => {
+      const { base, reply, store } = await setup();
+      const save = store.getState().updateSettings({ patch: { worktreesDirectory: "/b" } });
+      const toggle = store.getState().toggleModelFavorite("codex", "gpt-6.1-sol", true);
+      reply("server.updateSettings", 0, { ...base, worktreesDirectory: "/b" });
+      reply("server.updateSettings", 1, { ...base, favorites: [favorite] });
+      for (let turn = 0; turn < microtasks; turn += 1) await Promise.resolve();
+      store.getState().reset();
+      await Promise.all([save, toggle]);
+      expect(store.getState().settings).toBeNull();
+    },
+  );
+
   it("keeps a streamed value over an older settings reply", async () => {
     const { base, pushSettings, reply, store } = await setup();
     const update = store.getState().updateSettings({ patch: { worktreesDirectory: "/b" } });

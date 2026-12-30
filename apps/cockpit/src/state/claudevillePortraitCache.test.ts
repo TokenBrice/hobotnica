@@ -24,8 +24,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function Probe() {
-  useClaudeVillePortraitStatus();
+function Probe({ enabled }: { readonly enabled?: boolean }) {
+  useClaudeVillePortraitStatus(enabled);
   return null;
 }
 
@@ -43,5 +43,24 @@ it.each([true, false])(
     if (!mounted) act(() => root.render(null));
     await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
     expect(fetchSpy).toHaveBeenCalledTimes(mounted ? 2 : 1);
+  },
+);
+
+it.each(["unmounted", "disabled"] as const)(
+  "ignores a portrait load error that arrives after portraits are %s",
+  async (state) => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({ available: true, assetVersion: "1" }));
+    act(() => root.render(createElement(Probe, { enabled: true })));
+    await act(() => flushMicrotasks());
+    act(() => root.render(state === "disabled" ? createElement(Probe, { enabled: false }) : null));
+
+    notifyClaudeVillePortraitLoadError();
+    expect(vi.getTimerCount()).toBe(0);
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(fetchSpy.mock.calls).toEqual([
+      ["/api/claudeville/status", { credentials: "same-origin" }],
+    ]);
   },
 );
