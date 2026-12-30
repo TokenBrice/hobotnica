@@ -87,8 +87,7 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/hud-composer.css";
 import {
-  elementBoxHeight,
-  syncComposerLayoutHeight,
+  observeComposerLayout,
   syncHighlightMirror,
   tokenizeComposerHighlight,
   useComposerPopup,
@@ -540,7 +539,7 @@ export const Composer = memo(function Composer({
   const innerRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const overdriveRailRef = useRef<HTMLSpanElement | null>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
+  const layoutRef = useRef<ReturnType<typeof observeComposerLayout> | null>(null);
   const lastSubmitAtRef = useRef(Number.NEGATIVE_INFINITY);
   const latestModelSelectionRef = useRef(modelSelection);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks latest modelSelection across async sends so post-send ultrathink cleanup never reverts a concurrent switch
@@ -721,7 +720,7 @@ export const Composer = memo(function Composer({
     [localTeamRosters, repoTeamRosters],
   );
   const suppressedRosterIds = storedDraft.suppressedRosterIds ?? EMPTY_IDS;
-  const deferredDraftText = useDeferredValue(storedDraft.text);
+  const deferredDraftText = useDeferredValue(teamRosters.length > 0 ? storedDraft.text : "");
   const matchedRosters = useMemo(
     () =>
       teamRosters.length === 0
@@ -797,98 +796,21 @@ export const Composer = memo(function Composer({
       ?.scrollIntoView?.({ block: "nearest" });
   }, [clampedSlashIndex, showRosterMenu, showSlashMenu]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- caps textarea and fallback inline height against available pane height so the command deck stays reachable
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keep the height budget tied to the mounted pane and its chrome
   useLayoutEffect(() => {
-    syncComposerLayoutHeight(
-      shellRef.current,
-      innerRef.current,
-      cardRef.current,
-      textareaRef.current,
-    );
-    syncHighlightMirror(textareaRef.current, highlightMirrorRef.current);
-  }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- everything that adds or removes a row beside the textarea changes its height budget
-    canUndoDictation,
-    composerError,
-    draftKey,
-    hasActiveRun,
-    isComposing,
-    isDragOver,
-    matchedRosters,
-    pendingFreshContext,
-    pendingUploads,
-    recipient,
-    serverDraining,
-    storedDraft.attachments,
-    storedDraft.text,
-    textareaRef,
-  ]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-measures composer height budget when pane height, bar height, textarea width, or sibling trays change
-  useEffect(() => {
-    const el = textareaRef.current;
     const shell = shellRef.current;
-    const bar = barRef.current;
-    if (!el) return;
-    const pane =
-      shell?.parentElement?.hasAttribute("data-chat-pane") === true ? shell.parentElement : null;
-    let lastWidth = el.clientWidth;
-    let lastPaneHeight = pane?.clientHeight ?? 0;
-    let lastShellHeight = shell?.clientHeight ?? 0;
-    let lastBarHeight = bar ? elementBoxHeight(bar) : 0;
-
-    let resizeFrame: number | null = null;
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof globalThis.ResizeObserver === "function") {
-      resizeObserver = new globalThis.ResizeObserver(() => {
-        const nextWidth = el.clientWidth;
-        const nextPaneHeight = pane?.clientHeight ?? 0;
-        const nextShellHeight = shell?.clientHeight ?? 0;
-        const nextBarHeight = bar ? elementBoxHeight(bar) : 0;
-        if (
-          nextWidth === lastWidth &&
-          nextPaneHeight === lastPaneHeight &&
-          nextShellHeight === lastShellHeight &&
-          nextBarHeight === lastBarHeight
-        ) {
-          return;
-        }
-        lastWidth = nextWidth;
-        lastPaneHeight = nextPaneHeight;
-        lastShellHeight = nextShellHeight;
-        lastBarHeight = nextBarHeight;
-        if (!pane || typeof requestAnimationFrame === "undefined") {
-          syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
-          return;
-        }
-        // A resized textarea can resize the shell itself. Write only after this observer
-        // delivery so WebKit never drops notifications from a recursing resize.
-        if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-        resizeFrame = requestAnimationFrame(() => {
-          resizeFrame = null;
-          syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
-        });
-      });
-      resizeObserver.observe(el);
-      if (pane) resizeObserver.observe(pane);
-      if (shell && pane) resizeObserver.observe(shell);
-      if (bar) resizeObserver.observe(bar);
-    }
-
-    let mutationObserver: MutationObserver | null = null;
-    if (pane && typeof globalThis.MutationObserver === "function") {
-      mutationObserver = new globalThis.MutationObserver(() => {
-        syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
-      });
-      mutationObserver.observe(pane, { childList: true });
-    }
-
+    const inner = innerRef.current;
+    const card = cardRef.current;
+    const textarea = textareaRef.current;
+    if (!shell || !inner || !card || !textarea) return;
+    const layout = observeComposerLayout(shell, inner, card, textarea);
+    layoutRef.current = layout;
     return () => {
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-      resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
+      layout.disconnect();
+      layoutRef.current = null;
     };
-  }, [textareaRef]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- compact spacing changes shell padding without resizing the observed rows
+  }, [compactBottomSpacing, textareaRef]);
 
   const ultrathinkEnabled =
     Boolean(storedDraft.ultrathink) ||
@@ -1023,7 +945,13 @@ export const Composer = memo(function Composer({
       return;
     }
     if (voiceBusy) {
-      queueSubmitAfterVoice(draftKey, intent, (next) => submitAfterVoice.current?.(draftKey, next));
+      const queuedRunId = activeRunId;
+      queueSubmitAfterVoice(draftKey, intent, (next) => {
+        const liveProjection =
+          threadId === null ? null : rootSession(useCockpitStore.getState(), threadId).projection;
+        if ((selectActiveRun(liveProjection)?.id ?? null) !== queuedRunId) return;
+        submitAfterVoice.current?.(draftKey, next);
+      });
       return;
     }
     const submittedText = storedDraft.text;
@@ -1311,6 +1239,14 @@ export const Composer = memo(function Composer({
     [matchedRosters, storedDraft.text],
   );
   const syntaxHighlightActive = highlightSegments !== null && !isComposing;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- resize the controlled input and align its highlight overlay after DOM updates
+  useLayoutEffect(() => {
+    layoutRef.current?.syncText();
+    if (syntaxHighlightActive) syncHighlightMirror(textareaRef.current, highlightMirrorRef.current);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the controlled value changes scrollHeight and the mirror's scroll position
+  }, [storedDraft.text, syntaxHighlightActive, textareaRef]);
+
   const cardStyle = ultrathinkEnabled
     ? ({ "--hud-ultrathink-c": providerMeta.colorVar } as CSSProperties)
     : undefined;
@@ -1855,6 +1791,7 @@ export const Composer = memo(function Composer({
             <textarea
               ref={textareaRef}
               data-draft-key={voiceEnabled ? draftKey : undefined}
+              data-composing={isComposing ? "true" : undefined}
               value={storedDraft.text}
               data-syntax-active={syntaxHighlightActive ? "true" : undefined}
               onChange={(event) => {
@@ -1895,7 +1832,7 @@ export const Composer = memo(function Composer({
             />
           </div>
 
-          <div ref={barRef} className="hud-composer-bar">
+          <div className="hud-composer-bar">
             {voiceEnabled ? (
               <PanelErrorBoundary inline panelName={t("Voice recording")}>
                 <Suspense fallback={null}>

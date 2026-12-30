@@ -37,7 +37,7 @@ function computeComposerHeightBudget(input: {
   };
 }
 
-export function elementBoxHeight(el: HTMLElement): number {
+function elementBoxHeight(el: HTMLElement): number {
   const offset = el.offsetHeight;
   if (offset > 0) return offset;
   return el.getBoundingClientRect().height;
@@ -49,17 +49,14 @@ function resolveTextareaMinHeight(el: HTMLTextAreaElement): number {
 }
 
 function measurePaneComposerBudget(
+  pane: HTMLElement,
   shell: HTMLElement,
   inner: HTMLElement,
   card: HTMLElement,
   textarea: HTMLTextAreaElement,
+  minTextareaHeight: number,
+  chrome: Set<HTMLElement>,
 ): ComposerHeightBudget {
-  const pane = shell.parentElement;
-  if (pane === null || !pane.hasAttribute("data-chat-pane") || pane.clientHeight <= 0) {
-    return { maxTextareaHeight: DEFAULT_TEXTAREA_MAX_HEIGHT, needsScrollFallback: false };
-  }
-  const minTextareaHeight = resolveTextareaMinHeight(textarea);
-
   let reservedSiblings = 0;
   for (const child of Array.from(pane.children)) {
     if (!(child instanceof HTMLElement) || child === shell) continue;
@@ -72,6 +69,7 @@ function measurePaneComposerBudget(
       if (Number.isFinite(minH) && minH > 0) reservedSiblings += minH;
       continue;
     }
+    chrome.add(child);
     reservedSiblings +=
       elementBoxHeight(child) +
       (Number.parseFloat(style.marginTop) || 0) +
@@ -89,6 +87,7 @@ function measurePaneComposerBudget(
     if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
       continue;
     }
+    chrome.add(child);
     innerExtras += elementBoxHeight(child);
   }
   const cardStyle = globalThis.getComputedStyle(card);
@@ -104,6 +103,7 @@ function measurePaneComposerBudget(
     if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
       continue;
     }
+    chrome.add(child);
     cardExtras += elementBoxHeight(child);
   }
 
@@ -114,54 +114,126 @@ function measurePaneComposerBudget(
   });
 }
 
-function measureFallbackTextareaHeight(
-  el: HTMLTextAreaElement,
-  maxHeight = DEFAULT_TEXTAREA_MAX_HEIGHT,
-  minHeight = DEFAULT_TEXTAREA_MIN_HEIGHT,
-): void {
-  el.style.height = "auto";
-  const nextHeight = Math.min(maxHeight, Math.max(minHeight, el.scrollHeight));
-  el.style.height = `${nextHeight}px`;
+function newlineCount(value: string) {
+  let count = 0;
+  for (let i = value.indexOf("\n"); i !== -1; i = value.indexOf("\n", i + 1)) count++;
+  return count;
 }
 
-export function syncComposerLayoutHeight(
-  shell: HTMLElement | null,
-  inner: HTMLElement | null,
-  card: HTMLElement | null,
-  textarea: HTMLTextAreaElement | null,
-): boolean {
-  if (!textarea) return false;
+function measureFallbackTextareaHeight(
+  el: HTMLTextAreaElement,
+  previous: string,
+  maxHeight: number,
+  minHeight: number,
+): void {
+  const value = el.value;
+  const current = Number.parseFloat(el.style.height) || minHeight;
+  const appended = value.startsWith(previous);
+  const growing =
+    value.length > previous.length && (appended || newlineCount(value) >= newlineCount(previous));
+  // A fixed height floors scrollHeight. Only remove that floor if content could have shrunk.
+  let height = growing ? el.scrollHeight : 0;
+  if (!growing || (!appended && height <= current && current > minHeight)) {
+    el.style.height = "auto";
+    height = el.scrollHeight;
+  }
+  const next = Math.min(maxHeight, Math.max(minHeight, height)) + "px";
+  if (el.style.height !== next) el.style.height = next;
+}
+
+export function observeComposerLayout(
+  shell: HTMLElement,
+  inner: HTMLElement,
+  card: HTMLElement,
+  textarea: HTMLTextAreaElement,
+) {
+  const pane = shell.parentElement?.hasAttribute("data-chat-pane") ? shell.parentElement : null;
+  const nativeSizing = supportsFieldSizingContent();
+  let minHeight = DEFAULT_TEXTAREA_MIN_HEIGHT;
   let maxHeight = DEFAULT_TEXTAREA_MAX_HEIGHT;
-  let needsScroll = false;
-  let constrained = false;
-  if (shell && inner && card) {
-    const pane = shell.parentElement;
-    if (pane !== null && pane.hasAttribute("data-chat-pane") && pane.clientHeight > 0) {
-      const budget = measurePaneComposerBudget(shell, inner, card, textarea);
-      maxHeight = budget.maxTextareaHeight;
-      needsScroll = budget.needsScrollFallback;
-      constrained = true;
+  let previous: string | null = null;
+  let chrome = new Set<HTMLElement>();
+  let lastWidth = textarea.clientWidth;
+  let resizeFrame: number | null = null;
+
+  function syncText() {
+    if (previous === textarea.value) return;
+    if (textarea.value.length === 0) {
+      if (textarea.style.height) textarea.style.height = "";
+    } else if (!nativeSizing) {
+      measureFallbackTextareaHeight(textarea, previous ?? textarea.value, maxHeight, minHeight);
     }
+    previous = textarea.value;
   }
-  if (shell) {
-    if (constrained) {
-      shell.style.setProperty("--hud-composer-input-max", `${maxHeight}px`);
-    } else {
-      shell.style.removeProperty("--hud-composer-input-max");
+
+  function remeasure() {
+    minHeight = resolveTextareaMinHeight(textarea);
+    const nextChrome = new Set<HTMLElement>();
+    const budget =
+      pane && pane.clientHeight > 0
+        ? measurePaneComposerBudget(pane, shell, inner, card, textarea, minHeight, nextChrome)
+        : null;
+    for (const el of chrome) if (!nextChrome.has(el)) resizeObserver?.unobserve(el);
+    for (const el of nextChrome) if (!chrome.has(el)) resizeObserver?.observe(el);
+    chrome = nextChrome;
+
+    maxHeight = budget?.maxTextareaHeight ?? DEFAULT_TEXTAREA_MAX_HEIGHT;
+    const property = "--hud-composer-input-max";
+    const max = budget ? maxHeight + "px" : "";
+    if (shell.style.getPropertyValue(property) !== max) {
+      if (max) shell.style.setProperty(property, max);
+      else shell.style.removeProperty(property);
     }
-    if (needsScroll) {
-      shell.setAttribute("data-composer-scroll", "true");
-    } else {
-      shell.removeAttribute("data-composer-scroll");
+    const attr = "data-composer-scroll";
+    if (budget?.needsScrollFallback) {
+      if (shell.getAttribute(attr) !== "true") shell.setAttribute(attr, "true");
+    } else if (shell.hasAttribute(attr)) {
+      shell.removeAttribute(attr);
     }
+    previous = null;
+    syncText();
   }
-  if (textarea.value.length === 0) {
-    textarea.style.height = "";
-    return needsScroll;
+
+  // Observe the rows reserving space, never the growing shell or flexible timeline.
+  const resizeObserver =
+    typeof globalThis.ResizeObserver === "function"
+      ? new globalThis.ResizeObserver((entries) => {
+          const width = textarea.clientWidth;
+          if (width === lastWidth && entries.every(({ target }) => target === textarea)) return;
+          lastWidth = width;
+          if (!pane || typeof requestAnimationFrame === "undefined") {
+            remeasure();
+            return;
+          }
+          // Defer writes beyond observer delivery to avoid recursive resize in WebKit.
+          if (resizeFrame !== null) return;
+          resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = null;
+            remeasure();
+          });
+        })
+      : null;
+  resizeObserver?.observe(textarea);
+  if (pane) resizeObserver?.observe(pane);
+  const mutations =
+    pane && typeof globalThis.MutationObserver === "function"
+      ? new globalThis.MutationObserver(remeasure)
+      : null;
+  if (pane) {
+    mutations?.observe(pane, { childList: true });
+    mutations?.observe(inner, { childList: true });
+    mutations?.observe(card, { childList: true });
   }
-  if (supportsFieldSizingContent()) return needsScroll;
-  measureFallbackTextareaHeight(textarea, maxHeight, resolveTextareaMinHeight(textarea));
-  return needsScroll;
+  remeasure();
+
+  return {
+    syncText,
+    disconnect() {
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      resizeObserver?.disconnect();
+      mutations?.disconnect();
+    },
+  };
 }
 
 interface ComposerHighlightSegment {

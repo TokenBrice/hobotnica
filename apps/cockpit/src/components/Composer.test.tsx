@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerProps, type ComposerSubmitPayload } from "./Composer.tsx";
+import * as voiceBridge from "../state/voiceBridge.ts";
 import * as providerOptions from "../state/providerOptions.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
@@ -2161,6 +2162,74 @@ describe("Composer slash commands and layout", () => {
     onStopActiveRun.mockClear();
     onChangeInteractionMode.mockClear();
   });
+
+  it("marks only active IME composition on the voice textarea", () => {
+    render();
+    const textarea = textareaRef.current!;
+    expect(textarea.hasAttribute("data-composing")).toBe(false);
+    act(
+      () =>
+        void textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })),
+    );
+    expect(textarea.dataset.composing).toBe("true");
+    act(
+      () => void textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })),
+    );
+    expect(textarea.hasAttribute("data-composing")).toBe(false);
+  });
+
+  it.each([
+    ["steer", "A", "B"],
+    ["restart", "A", "B"],
+    ["send", null, "B"],
+    ["steer", "A", "A"],
+    ["send", null, null],
+  ] as const)(
+    "checks the queued voice %s against the live run (%s to %s)",
+    async (intent, before, after) => {
+      const queue = vi
+        .spyOn(voiceBridge, "queueSubmitAfterVoice")
+        .mockImplementation(() => undefined);
+      const session = (id: string | null) => ({
+        ...createInitialActiveThreadState(),
+        threadId: "slash",
+        projection: makeProjection(
+          "slash",
+          id
+            ? makeRunningTurn(makeActiveRun("slash", id), {
+                supportsActiveSteering: intent === "steer",
+                supportsSteeringByInterruptRestart: intent === "restart",
+              })
+            : {},
+        ),
+      });
+      useCockpitStore.setState({
+        activeThreadId: "slash",
+        activeThread: session(before),
+        voiceBusyDraftKey: "slash",
+      });
+      render({
+        hasActiveRun: before !== null,
+        modelSelection: makeActiveRun("slash", "A").modelSelection,
+      });
+      type("partial");
+      await press({ key: "Enter", ctrlKey: true });
+      expect(queue).toHaveBeenCalledExactlyOnceWith("slash", intent, expect.any(Function));
+      type("final transcript");
+      act(() =>
+        useCockpitStore.setState({ activeThread: session(after), voiceBusyDraftKey: null }),
+      );
+      await act(async () => queue.mock.calls[0]![2](intent));
+      if (before === after) {
+        expect(onSubmitMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text: "final transcript", intent }),
+        );
+      } else {
+        expect(onSubmitMessage).not.toHaveBeenCalled();
+        expect(draftText()).toBe("final transcript");
+      }
+    },
+  );
 
   it("applies a mode command and keeps its text, and refuses text after /stop", async () => {
     render();
