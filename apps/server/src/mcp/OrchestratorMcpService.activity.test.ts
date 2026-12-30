@@ -921,30 +921,16 @@ it.effect("readThread returns the newest items that fit the response budget", ()
       {
         ...scope,
         thread: undefined,
-        client: { sessionId: "session-1", label: "claude.ai", access: "read-only" },
+        client: { sessionId: "session-1", label: "claude.ai", access: "approval-required" },
       },
       read,
     );
     const fromStart = yield* service.readThread(scope, { ...read, afterPosition: -1 });
-    const linked = yield* service.readThread(
-      {
-        ...scope,
-        thread: undefined,
-        client: {
-          sessionId: "laptop",
-          label: "T3 Code · laptop",
-          access: "auto",
-          linked: true,
-        },
-      },
-      read,
-    );
 
     expect(pageOptions).toEqual([
       { beforePosition: Number.POSITIVE_INFINITY, limit: 100, view: "activity" },
       { beforePosition: Number.POSITIVE_INFINITY, limit: 100, view: "activity" },
       { afterPosition: -1, limit: 100, view: "activity" },
-      { beforePosition: Number.POSITIVE_INFINITY, limit: 100, view: "activity" },
     ]);
     // Claude Code saves results over ~50k chars of this JSON to a file instead of showing them.
     expect(JSON.stringify(result).length).toBeLessThan(31_000);
@@ -959,9 +945,6 @@ it.effect("readThread returns the newest items that fit the response budget", ()
     expect(fromStart.items[0]?.position).toBe(0);
     expect(fromStart.hasMore).toBe(true);
     expect(fromStart.nextPosition).toBe(fromStart.items.at(-1)?.position);
-    expect(linked.items.at(-1)?.position).toBe(99);
-    expect(linked.earlierPosition).toBe(linked.items[0]?.position);
-    expect(linked.hasMore).toBe(false);
 
     // Only an agent's page is short, so it holds more items.
     expect(result.items.length).toBeGreaterThan(outside.items.length);
@@ -973,20 +956,18 @@ it.effect("readThread returns the newest items that fit the response budget", ()
       text: "x".repeat(1_500),
       updatedAt: expect.any(String),
     });
-    for (const full of [outside, linked]) {
-      expect(full.items.at(-1)).toMatchObject({
-        visibility: "local",
-        sourceThreadId: parentThreadId,
-        messageId: null,
-        createdBy: null,
-        creationSource: null,
-        status: "completed",
-        title: null,
-        textTruncated: false,
-        nextTextOffset: null,
-      });
-      expect(full.thread).toMatchObject({ settled: false, archived: false, branch: null });
-    }
+    expect(outside.items.at(-1)).toMatchObject({
+      visibility: "local",
+      sourceThreadId: parentThreadId,
+      messageId: null,
+      createdBy: null,
+      creationSource: null,
+      status: "completed",
+      title: null,
+      textTruncated: false,
+      nextTextOffset: null,
+    });
+    expect(outside.thread).toMatchObject({ settled: false, archived: false, branch: null });
   }).pipe(Effect.provide(layer));
 });
 

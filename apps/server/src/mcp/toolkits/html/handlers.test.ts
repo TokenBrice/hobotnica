@@ -105,7 +105,11 @@ it.effect("only inlines workspace images for supervised HTML tool callers", () =
     );
     yield* Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const call = (name: "html_preview" | "html_render", image: string) =>
+      const call = (
+        name: "html_preview" | "html_render",
+        image: string,
+        caller: McpInvocationContext.McpInvocationScope = scope,
+      ) =>
         server
           .callTool({
             name,
@@ -115,7 +119,7 @@ it.effect("only inlines workspace images for supervised HTML tool callers", () =
             },
           })
           .pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
             Effect.provideService(McpSchema.McpServerClient, client),
           );
       for (const name of ["html_preview", "html_render"] as const) {
@@ -144,6 +148,12 @@ it.effect("only inlines workspace images for supervised HTML tool callers", () =
       yield* checkAllowed(inside);
       caller = { ...caller, runtimeMode: "full-access" };
       yield* checkAllowed(outside);
+      // It writes the reply's attachment, not the checkout.
+      const readOnly = yield* call("html_render", inside, {
+        ...scope,
+        workspaceAccess: "read_only",
+      });
+      expect(readOnly.isError, JSON.stringify(readOnly.content)).toBeFalsy();
     }).pipe(Effect.provide(registration));
   }).pipe(
     Effect.provide(configTest("t3-mcp-html-scope-").pipe(Layer.provideMerge(layerNodePlatform))),

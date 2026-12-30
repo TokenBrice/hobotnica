@@ -30,23 +30,27 @@ copying another declaration's fields ([`McpToolAccess.test.ts`](../../apps/serve
 "refuses a declaration or handlers layer that only wears another's fields"). Pick the narrowest
 declaration:
 
-| Declaration                       | Use for                                                               |
-| --------------------------------- | --------------------------------------------------------------------- |
-| `reads`, `readsAsCaller`          | Reads; `AsCaller` requires a thread caller.                           |
-| `readsHistory`                    | Reads that scan thread history, two at a time across all callers.     |
-| `actsAsCaller`, `reportsAsCaller` | Changes to the calling thread itself.                                 |
-| `writes`, `writesWithCapability`  | Changes owned by no thread, optionally gated by a handler capability. |
-| `writesThreads`, `startsThreads`  | Changes to or creation of other threads within the caller's modes.    |
-| `writesEnvironment`               | Changes to the checkout or environment (worktrees, repositories).     |
-| `either`                          | One tool with two rules per call.                                     |
+| Declaration                       | Use for                                                            | In plan mode           |
+| --------------------------------- | ------------------------------------------------------------------ | ---------------------- |
+| `reads`, `readsAsCaller`          | Reads; `AsCaller` requires a thread caller.                        | Allowed                |
+| `readsHistory`                    | Reads that scan thread history, two at a time across all callers.  | Allowed                |
+| `actsAsCaller`, `reportsAsCaller` | Changes to the calling thread itself.                              | Allowed                |
+| `writes`                          | Changes owned by no thread.                                        | Allowed                |
+| `writesWithCapability`            | Forge and issue tracker writes, gated by a handler capability.     | Refused                |
+| `writesThreads`, `startsThreads`  | Changes to or creation of other threads within the caller's modes. | Plan-mode threads only |
+| `writesEnvironment`               | Changes to the checkout or environment (worktrees, repositories).  | Refused                |
+| `either`                          | One tool with two rules per call.                                  | Per branch             |
 
 - **`readsHistory` protects the Cockpit.** A burst of history reads could occupy every SQLite reader,
   so they share two permits.
-- **Read-only runs and clients cannot write.** Write declarations refuse a run whose
-  `workspaceAccess` is `"read_only"` and an outside client approved for read-only access.
-  `reportsAsCaller` alone skips the workspace check, because reporting on the caller's own thread
-  does not touch the checkout. `Tool.Readonly` does not change this: an `actsAsCaller` tool that is
-  annotated read-only is still hidden from and refused to read-only runs.
+- **Read-only runs cannot write.** Write declarations refuse a run whose `workspaceAccess` is
+  `"read_only"`. `reportsAsCaller` alone skips the check, because reporting on the caller's own
+  thread (`send_to_user`, `html_render`) does not touch the checkout. `Tool.Readonly` does not change
+  this: an `actsAsCaller` tool annotated read-only is still hidden from and refused to those runs, so
+  every tool Claude pre-approves for them must be listed and callable there.
+- **Plan mode cannot write outside Hobotnica.** `writesWithCapability` hides the nine forge and issue
+  writes from a plan-mode thread and refuses their calls. Linking (`link_pull_request`, `link_issue`)
+  uses `writesThread` and keeps working.
 - **Discovery follows the declarations.** Each HTTP server collects the discovery rules while
   building its handlers. Listing and search apply them to the current request before deferred
   activation. A mixed tool stays visible when either branch is available. Discovery can use the
@@ -152,3 +156,6 @@ unset or default fields, while outside clients keep every field.
   deliberate addition, in the same change, and say why in the PR.
 - [`AgentInstructionsSmoke.test.ts`](../../apps/server/src/provider/AgentInstructionsSmoke.test.ts)
   requires every advertised tool to have a non-empty description and valid JSON Schema.
+- **`tools/list` carries no `outputSchema`.** Effect derives one from each `success` schema, which
+  made up three quarters of the response. `withAdvertisedSchemas` drops it, and `toolListWireBytes`
+  caps the whole response body, protocol metadata included.

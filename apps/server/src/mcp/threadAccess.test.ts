@@ -80,12 +80,6 @@ it.effect("reports a missing thread without removed linked-environment tool hint
     expect(error.code).toBe("thread_not_found");
     expect(error.message).toBe("The thread was not found.");
 
-    const peerLink = yield* readBare([], {
-      ...client,
-      client: { ...claudeCode, linked: true },
-    });
-    expect(peerLink.message).toBe("The thread was not found.");
-
     const fencedThread = ThreadId.make("thread:started-by-fenced-link");
     const fenced = yield* readBare(
       [

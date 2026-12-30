@@ -7,6 +7,7 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  MessageId,
   NodeId,
   type OrchestrationV2Run,
   ProjectId,
@@ -49,9 +50,8 @@ import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { configTest, makeStubAdapter } from "../testUtils/layers.ts";
 
-// A linked environment's session drives this one's real orchestrator through
-// its real T3 tools. What the link starts carries its origin, and the link
-// changes only that.
+// Threads a linked environment started keep its origin. Their agents drive this environment's real
+// orchestrator through its real tools: what they start carries the origin, and they change only that.
 
 const instanceId = ProviderInstanceId.make("codex");
 const projectId = ProjectId.make("project:link-origin");
@@ -91,7 +91,6 @@ const layerLaunches = Layer.effect(
             branch: null,
             worktreePath: null,
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
-            ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
             createdBy: input.createdBy,
             creationSource: input.creationSource,
           })
@@ -200,22 +199,63 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-const clientScope = (
-  sessionId: string,
-  linked: boolean,
-  access: McpInvocationContext.McpClientCaller["access"],
-): McpInvocationContext.McpInvocationScope => ({
+const claudeCode: McpInvocationContext.McpInvocationScope = {
   environmentId: EnvironmentId.make("environment:box"),
-  requestNamespace: `client:${sessionId}`,
+  requestNamespace: "client:claude-code",
   thread: undefined,
-  client: { sessionId, label: `T3 Code · ${sessionId}`, access, linked },
+  client: { sessionId: "claude-code", label: "Claude Code", access: "full-access" },
   capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
   issuedAt: 0,
+};
+
+/** A thread the named link started, in the modes that link was paired with. */
+const linkedThread = Effect.fn("test.linkedThread")(function* (
+  sessionId: string,
+  access: "auto" | "full-access",
+  name: string,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`thread:${sessionId}:${name}`);
+  yield* orchestrator.dispatch({
+    ...commands.threadCreate({
+      commandId: CommandId.make(`create:${threadId}`),
+      threadId,
+      projectId,
+      title: `${name} of ${sessionId}`,
+      modelSelection: { instanceId, model: "gpt-5" },
+      runtimeMode: access,
+    }),
+    linkOrigin: { sessionId, label: `T3 Code · ${sessionId}`, access },
+  });
+  return threadId;
 });
-const laptop = clientScope("laptop", true, "auto");
-const desk = clientScope("desk", true, "auto");
-const trusted = clientScope("trusted", true, "full-access");
-const claudeCode = clientScope("claude-code", false, "full-access");
+
+/** The running agent of a thread the named link started. */
+const linkedCaller = Effect.fn("test.linkedCaller")(function* (
+  sessionId: string,
+  access: "auto" | "full-access",
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = yield* linkedThread(sessionId, access, "agent");
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`start:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}`),
+      text: "Work for the link.",
+    }),
+  );
+  return {
+    ...claudeCode,
+    requestNamespace: `provider:${sessionId}`,
+    thread: {
+      threadId,
+      providerSessionId: `provider:${sessionId}`,
+      providerInstanceId: instanceId,
+    },
+    client: undefined,
+  } satisfies McpInvocationContext.McpInvocationScope;
+});
 
 const call = (
   scope: McpInvocationContext.McpInvocationScope,
@@ -268,11 +308,11 @@ const usersOwnThread = Effect.gen(function* () {
   return threadId;
 });
 
-it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts", (it) => {
-  it.effect("is stamped, and so is the work it derives", () =>
+it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link started", (it) => {
+  it.effect("keeps its origin, and so does the work it derives", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const launched = yield* launch(laptop, "Started from the laptop");
+      const launched = yield* linkedThread("laptop", "auto", "source");
       const shell = yield* projections.getThreadShell(launched);
       assert.deepEqual(shell?.linkOrigin, {
         sessionId: "laptop",
@@ -319,16 +359,13 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       const plain = yield* launch(claudeCode, "Started by Claude Code");
       assert.equal((yield* projections.getThreadShell(plain))?.linkOrigin, undefined);
 
-      // A link's delegated task names its parent there; only a link's launch may.
-      const delegatedFrom = {
-        environmentId: "environment-laptop",
-        threadId: "thread:laptop-parent",
-        title: "Laptop parent",
-      };
-      const task = yield* launch(laptop, "Delegated from the laptop", { delegatedFrom });
-      assert.deepEqual((yield* projections.getThreadShell(task))?.delegatedFrom, delegatedFrom);
-      const claimed = yield* launch(claudeCode, "Claims a parent", { delegatedFrom });
-      assert.equal((yield* projections.getThreadShell(claimed))?.delegatedFrom, undefined);
+      // Nor may it claim a parent in another environment.
+      const claimed = yield* call(claudeCode, "hobotnica_thread_launch", {
+        projectId,
+        title: "Claims a parent",
+        delegatedFrom: { environmentId: "environment-laptop", threadId: "thread:parent" },
+      }).pipe(Effect.flip);
+      assert.include(claimed.message, 'Unknown argument "delegatedFrom"');
     }),
   );
 
@@ -336,20 +373,25 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const users = yield* usersOwnThread;
-      const ownLaunch = yield* launch(laptop, "The laptop's");
+      const laptop = yield* linkedCaller("laptop", "auto");
+      const desk = yield* linkedCaller("desk", "auto");
+      const laptops = yield* linkedThread("laptop", "auto", "other");
       const rename = (scope: McpInvocationContext.McpInvocationScope, threadId: ThreadId) =>
         call(scope, "hobotnica_thread_update", {
           threadId,
           action: "rename",
-          title: `Renamed by ${scope.client!.sessionId}`,
+          title: `Renamed by ${scope.requestNamespace}`,
         });
 
       // The link may change what it started.
-      assert.equal((yield* rename(laptop, ownLaunch)).isError, false);
-      assert.equal((yield* projections.getThreadShell(ownLaunch))?.title, "Renamed by laptop");
+      assert.equal((yield* rename(laptop, laptops)).isError, false);
+      assert.equal(
+        (yield* projections.getThreadShell(laptops))?.title,
+        "Renamed by provider:laptop",
+      );
       // Not the user's own thread, nor another link's.
       assert.equal(failureCode(yield* rename(laptop, users)), "capability_denied");
-      assert.equal(failureCode(yield* rename(desk, ownLaunch)), "capability_denied");
+      assert.equal(failureCode(yield* rename(desk, laptops)), "capability_denied");
       assert.equal((yield* projections.getThreadShell(users))?.title, "The user's own");
       // An ordinary outside agent is not fenced.
       assert.equal((yield* rename(claudeCode, users)).isError, false);
@@ -372,16 +414,16 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sql = yield* SqlClient.SqlClient;
-      const threadId = yield* launch(trusted, "Before rename");
+      const threadId = yield* launch(claudeCode, "Before rename");
       const update = () =>
-        call(trusted, "hobotnica_thread_update", {
+        call(claudeCode, "hobotnica_thread_update", {
           threadId,
           action: "rename",
           title: "First rename",
           clientRequestId: "rename:1",
         });
       const commandId = CommandId.make(
-        `command:mcp:client%3Atrusted:thread-update:${encodeURIComponent(threadId)}:rename:rename%3A1`,
+        `command:mcp:client%3Aclaude-code:thread-update:${encodeURIComponent(threadId)}:rename:rename%3A1`,
       );
       const decodeResult = Schema.decodeUnknownEffect(ThreadMetadataMcpUpdateResult);
       const original = yield* update();
@@ -411,8 +453,9 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const users = yield* usersOwnThread;
-      const launched = yield* launch(trusted, "Started from the desk");
-      assert.deepEqual((yield* projections.getThreadShell(launched))?.linkOrigin, {
+      const trusted = yield* linkedCaller("trusted", "full-access");
+      const agent = yield* projections.getThreadShell(trusted.thread.threadId);
+      assert.deepEqual(agent?.linkOrigin, {
         sessionId: "trusted",
         label: "T3 Code · trusted",
         access: "full-access",

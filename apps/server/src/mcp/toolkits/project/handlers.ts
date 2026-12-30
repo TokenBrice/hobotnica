@@ -82,12 +82,7 @@ const agentProjectRow = ({
 });
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  hobotnica_thread_launch: McpToolAccess.startsThreads(
-    (input) => input,
-    launchThread,
-    // The launched thread carries the caller's link, if it has one.
-    "stamped",
-  ),
+  hobotnica_thread_launch: McpToolAccess.startsThreads((input) => input, launchThread),
   hobotnica_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;

@@ -113,7 +113,8 @@ const handlers = {
     McpToolAccess.actsAsCaller(previewHtml),
     McpToolAccess.readsAsCaller(previewHtml),
   ),
-  html_render: McpToolAccess.actsAsCaller((input) =>
+  // Writes only the caller's own reply attachment, never the checkout, so read-only runs may call it.
+  html_render: McpToolAccess.reportsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");

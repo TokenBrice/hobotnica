@@ -1042,19 +1042,17 @@ it.effect("search names the calling thread, so an agent can tell its own match a
   ),
 );
 
-it.effect("a read-only client reads threads and is refused every write before it runs", () =>
+it.effect("a read-only run reads threads and is refused every write before it runs", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const call = (name: string, args: Record<string, unknown>) =>
-      server
-        .callTool({ name, arguments: args })
-        .pipe(
-          Effect.provideService(
-            McpInvocationContext.McpInvocationContext,
-            clientScope("read-only"),
-          ),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
+      server.callTool({ name, arguments: args }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          workspaceAccess: "read_only",
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
 
     const configuration = yield* call("hobotnica_thread_configure", {
       threadId: "other-project-thread",

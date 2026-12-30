@@ -26,8 +26,14 @@ import { liveThreadShell, waveFixture, waveFixtureReads } from "./McpToolAccess.
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as PullRequestMcpService from "./PullRequestMcpService.ts";
+import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import * as OrchestratorV2 from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -42,6 +48,9 @@ import { ProjectId } from "@hobotnica/contracts";
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
 const fullAccessThreadId = ThreadId.make("thread:full-access");
+const fullAccessPlanThreadId = ThreadId.make("thread:full-access-plan");
+const linkedThreadId = ThreadId.make("thread:linked");
+const fullAccessLinkedThreadId = ThreadId.make("thread:linked-full-access");
 const endedThreadId = ThreadId.make("thread:ended");
 const backgroundThreadId = ThreadId.make("thread:background");
 const oldProviderThreadId = ThreadId.make("thread:old-provider-background");
@@ -62,6 +71,22 @@ const shells = new Map([
     liveThreadShell(planThreadId, { runtimeMode: "approval-required", interactionMode: "plan" }),
   ],
   [fullAccessThreadId, liveThreadShell(fullAccessThreadId)],
+  [fullAccessPlanThreadId, liveThreadShell(fullAccessPlanThreadId, { interactionMode: "plan" })],
+  [
+    linkedThreadId,
+    {
+      ...liveThreadShell(linkedThreadId, { runtimeMode: "auto" }),
+      linkOrigin: { sessionId: "laptop", label: "Laptop", access: "auto" as const },
+    },
+  ],
+  // A full-access link's agents can do anything this environment's user can.
+  [
+    fullAccessLinkedThreadId,
+    {
+      ...liveThreadShell(fullAccessLinkedThreadId),
+      linkOrigin: { sessionId: "desk", label: "Desk", access: "full-access" as const },
+    },
+  ],
   [endedThreadId, liveThreadShell(endedThreadId, { activeRunId: null })],
   [backgroundThreadId, backgroundShell(backgroundThreadId, ProviderInstanceId.make("codex"))],
   [oldProviderThreadId, backgroundShell(oldProviderThreadId, ProviderInstanceId.make("claude"))],
@@ -137,6 +162,10 @@ const ProbeToolkit = Toolkit.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
   ),
+  Tool.make("reports_as_caller", probe).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
   Tool.make("writes", probe),
   Tool.make("writes_with_capability", probe),
   Tool.make("writes_threads", {
@@ -157,6 +186,7 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
   reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
   acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
+  reports_as_caller: McpToolAccess.reportsAsCaller(() => ran),
   writes: McpToolAccess.writes(() => ran),
   writes_with_capability: McpToolAccess.writesWithCapability(() => ran),
   writes_threads: McpToolAccess.writesThreads(
@@ -165,8 +195,10 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   ),
   starts_threads: McpToolAccess.startsThreads(
     (input) => input,
-    (_, modes) => Effect.succeed({ ran: `${modes.runtimeMode}/${modes.interactionMode}` }),
-    "stamped",
+    (_, { runtimeMode, interactionMode, linkOrigin }) =>
+      Effect.succeed({
+        ran: `${runtimeMode}/${interactionMode}${linkOrigin === undefined ? "" : ` for ${linkOrigin.sessionId}`}`,
+      }),
   ),
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
 };
@@ -203,6 +235,7 @@ export const refusedAtCompileTime = () => {
       reads: unchecked,
       reads_as_caller: unchecked,
       acts_as_caller: unchecked,
+      reports_as_caller: unchecked,
       writes: unchecked,
       writes_with_capability: unchecked,
       writes_threads: unchecked,
@@ -257,63 +290,115 @@ const mismatchedProvider = {
 };
 const supervisedClient = clientCaller("approval-required");
 const fullAccessClient = clientCaller("full-access");
-const readOnlyClient = clientCaller("read-only");
-const linkedClient: McpInvocationContext.McpInvocationScope = {
-  ...supervisedClient,
-  client: { ...supervisedClient.client!, linked: true },
-};
-// A full-access link's agents can do anything this environment's user can.
-const fullAccessLinkedClient: McpInvocationContext.McpInvocationScope = {
-  ...fullAccessClient,
-  client: { ...fullAccessClient.client!, linked: true },
-};
+const readOnlyRun = { ...fullAccess, workspaceAccess: "read_only" } as const;
+const fullAccessPlan = threadCaller(fullAccessPlanThreadId);
+const linked = threadCaller(linkedThreadId);
+const fullAccessLinked = threadCaller(fullAccessLinkedThreadId);
+/** The caller as `tools/list` sees it, with its thread's shell read for discovery. */
+const discovering = (
+  scope: McpInvocationContext.McpInvocationScope,
+): McpInvocationContext.McpInvocationScope => ({
+  ...scope,
+  discoveryThread: shells.get(scope.thread!.threadId)!,
+});
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
 
 it("lists only permitted branches without assuming a target thread", () => {
-  const linkedThread = {
-    ...fullAccess,
-    discoveryThread: { ...liveThreadShell(fullAccessThreadId), linkOrigin: linkedClient.client! },
-  };
-  const narrowed = {
-    ...fullAccessClient,
-    client: {
-      ...fullAccessClient.client!,
-      narrowedTo: { runtimeMode: "full-access", interactionMode: "plan" },
-    },
-  } as const;
-  const readOnly = { ...fullAccess, workspaceAccess: "read_only" } as const;
-  for (const scope of [readOnly, readOnlyClient]) {
-    expect(probeHandlers.writes_threads.discoverable(scope)).toBe(false);
-    expect(probeHandlers.starts_threads.discoverable(scope)).toBe(false);
+  const readOnly = discovering(readOnlyRun);
+  for (const tool of [
+    "acts_as_caller",
+    "writes",
+    "writes_with_capability",
+    "writes_threads",
+    "starts_threads",
+    "writes_environment",
+  ] as const) {
+    expect(probeHandlers[tool].discoverable(readOnly), tool).toBe(false);
+  }
+  expect(probeHandlers.reads.discoverable(readOnly)).toBe(true);
+  expect(probeHandlers.reports_as_caller.discoverable(readOnly)).toBe(true);
+
+  const fenced = discovering(linked);
+  expect(probeHandlers.writes_with_capability.discoverable(fenced)).toBe(false);
+  expect(probeHandlers.writes.discoverable(fenced)).toBe(false);
+  expect(probeHandlers.writes_threads.discoverable(fenced)).toBe(true);
+  expect(probeHandlers.starts_threads.discoverable(fenced)).toBe(true);
+  expect(probeHandlers.writes_with_capability.discoverable(discovering(fullAccessLinked))).toBe(
+    true,
+  );
+
+  for (const scope of [discovering(plan), discovering(fullAccessPlan)]) {
+    expect(probeHandlers.writes_with_capability.discoverable(scope)).toBe(false);
     expect(probeHandlers.writes_environment.discoverable(scope)).toBe(false);
+    expect(probeHandlers.writes_threads.discoverable(scope)).toBe(true);
     expect(probeHandlers.reads.discoverable(scope)).toBe(true);
   }
-  for (const scope of [linkedThread, linkedClient]) {
-    expect(probeHandlers.writes_with_capability.discoverable(scope)).toBe(false);
-    expect(probeHandlers.writes.discoverable(scope)).toBe(false);
-    expect(probeHandlers.writes_threads.discoverable(scope)).toBe(true);
-    expect(probeHandlers.starts_threads.discoverable(scope)).toBe(true);
-  }
-  expect(probeHandlers.writes_with_capability.discoverable(fullAccessLinkedClient)).toBe(true);
-  expect(probeHandlers.writes_environment.discoverable(narrowed)).toBe(false);
-  expect(
-    probeHandlers.writes_environment.discoverable({
-      ...plan,
-      discoveryThread: liveThreadShell(planThreadId, { interactionMode: "plan" }),
-    }),
-  ).toBe(false);
+  expect(probeHandlers.writes_with_capability.discoverable(discovering(supervised))).toBe(true);
+  expect(probeHandlers.writes_with_capability.discoverable(supervisedClient)).toBe(true);
   expect(probeHandlers.writes_environment.discoverable(fullAccessClient)).toBe(true);
 });
+
+it.effect("plan mode hides exactly the forge and issue writes, keeping reads and links", () =>
+  Effect.gen(function* () {
+    const discovery: McpToolAccess.Discovery["Service"] = new Map();
+    yield* Layer.build(
+      Layer.merge(
+        McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer),
+        McpToolAccess.HandlersLayer.layer(IssuesHandlers.layer),
+      ),
+    ).pipe(Effect.scoped, Effect.provideService(McpToolAccess.Discovery, discovery));
+    const listed = (scope: McpInvocationContext.McpInvocationScope) =>
+      [...discovery].flatMap(([name, discoverable]) => (discoverable(scope) ? [name] : []));
+    const inPlan = new Set(listed(discovering(fullAccessPlan)));
+    expect(
+      listed(discovering(fullAccess))
+        .filter((name) => !inPlan.has(name))
+        .sort(),
+    ).toEqual([
+      "ci_rerun",
+      "comment_on_issue",
+      "create_issue",
+      "pull_request_create",
+      "pull_request_merge",
+      "pull_request_respond",
+      "pull_request_review",
+      "pull_request_update",
+      "set_issue_state",
+    ]);
+    for (const kept of [
+      "link_issue",
+      "unlink_issue",
+      "link_pull_request",
+      "unlink_pull_request",
+      "read_issue",
+      "pull_request_read",
+    ]) {
+      expect(inPlan.has(kept), kept).toBe(true);
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(PullRequestMcpService.PullRequestMcpService)({}),
+        Layer.mock(IssueService.IssueService)({}),
+        Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+        Layer.mock(OrchestratorV2.OrchestratorV2)({}),
+      ),
+    ),
+  ),
+);
 
 it.effect.each([
   ["reads", ended, {}, "ran"],
   ["reads", supervisedClient, {}, "ran"],
-  ["reads", readOnlyClient, {}, "ran"],
+  ["reads", readOnlyRun, {}, "ran"],
 
-  ["writes", readOnlyClient, {}, "capability_denied"],
-  ["writes_threads", readOnlyClient, { threadId: supervisedThreadId }, "capability_denied"],
-  ["starts_threads", readOnlyClient, {}, "capability_denied"],
-  ["writes_environment", readOnlyClient, {}, "capability_denied"],
+  ["acts_as_caller", readOnlyRun, {}, "capability_denied"],
+  ["reports_as_caller", readOnlyRun, {}, "ran"],
+  ["reports_as_caller", ended, {}, "parent_not_active"],
+  ["writes", readOnlyRun, {}, "capability_denied"],
+  ["writes_threads", readOnlyRun, { threadId: supervisedThreadId }, "capability_denied"],
+  ["starts_threads", readOnlyRun, {}, "capability_denied"],
+  ["writes_environment", readOnlyRun, {}, "capability_denied"],
 
   ["reads_as_caller", ended, {}, "ran"],
   ["acts_as_caller", supervised, {}, "ran"],
@@ -333,12 +418,18 @@ it.effect.each([
   ["writes_environment", previewOnly, {}, "capability_denied"],
 
   ["writes_with_capability", previewOnly, {}, "ran"],
-  ["writes_with_capability", readOnlyClient, {}, "capability_denied"],
+  ["writes_with_capability", readOnlyRun, {}, "capability_denied"],
+  ["writes_with_capability", plan, {}, "capability_denied"],
+  ["writes_with_capability", fullAccessPlan, {}, "capability_denied"],
+  ["writes_with_capability", supervised, {}, "ran"],
+  ["writes_with_capability", supervisedClient, {}, "ran"],
   ["writes_with_capability", ended, {}, "parent_not_active"],
-  ["writes", linkedClient, {}, "capability_denied"],
-  ["writes_with_capability", linkedClient, {}, "capability_denied"],
-  ["writes", fullAccessLinkedClient, {}, "ran"],
-  ["writes_with_capability", fullAccessLinkedClient, {}, "ran"],
+  ["writes", linked, {}, "capability_denied"],
+  ["writes_with_capability", linked, {}, "capability_denied"],
+  ["writes_environment", linked, {}, "capability_denied"],
+  ["writes", fullAccessLinked, {}, "ran"],
+  ["writes_with_capability", fullAccessLinked, {}, "ran"],
+  ["writes_environment", fullAccessLinked, {}, "ran"],
 
   ["writes_threads", supervised, {}, "ran"],
   ["writes_threads", supervised, { threadId: planThreadId }, "ran"],
@@ -348,6 +439,9 @@ it.effect.each([
     { threadId: fullAccessThreadId },
     "runtime_mode_escalation_denied",
   ],
+  ["writes_threads", linked, {}, "ran"],
+  ["writes_threads", linked, { threadId: supervisedThreadId }, "capability_denied"],
+  ["writes_threads", fullAccessPlan, {}, "ran"],
   ["writes_threads", plan, { threadId: supervisedThreadId }, "interaction_mode_escalation_denied"],
   ["writes_threads", fullAccess, { threadId: supervisedThreadId }, "ran"],
   ["writes_threads", ended, { threadId: supervisedThreadId }, "parent_not_active"],
@@ -362,6 +456,7 @@ it.effect.each([
 
   ["starts_threads", supervised, {}, "approval-required/default"],
   ["starts_threads", supervised, { runtimeMode: "full-access" }, "runtime_mode_escalation_denied"],
+  ["starts_threads", linked, {}, "auto/default for laptop"],
   ["starts_threads", plan, {}, "approval-required/plan"],
   ["starts_threads", plan, { interactionMode: "default" }, "interaction_mode_escalation_denied"],
   ["starts_threads", fullAccess, { runtimeMode: "auto", interactionMode: "plan" }, "auto/plan"],

@@ -18,7 +18,7 @@ import {
   TurnItemId,
 } from "@hobotnica/contracts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
-import { formatThreadLink, hostedThreadLink } from "@hobotnica/shared/threadLinks";
+import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -161,7 +161,7 @@ describe("OrchestratorMcpService thread lookup", () => {
         for (const link of [
           `hobotnica-thread://v2/${ref.environmentId}/${ref.threadId}`,
           formatThreadLink(ref, "Delegated task"),
-          hostedThreadLink(ref),
+          `https://app.hobotnica.local/threads/${encodeURIComponent(ref.environmentId)}/${encodeURIComponent(ref.threadId)}`,
         ]) {
           const read = yield* mcp
             .readThread(client, { threadId: ThreadId.make(link) })
@@ -438,56 +438,6 @@ describe("OrchestratorMcpService thread lookup", () => {
           }),
         ),
       );
-    }),
-  );
-
-  it.effect("records the linked environment's thread that sent a message", () =>
-    Effect.gen(function* () {
-      const target = liveThreadShell(ThreadId.make("thread:target"));
-      const sender = {
-        environmentId: EnvironmentId.make("environment:a"),
-        threadId: ThreadId.make("thread:orc"),
-        title: "orc lead",
-      };
-      const linked = (senderThread?: typeof sender): McpInvocationScope => ({
-        ...client,
-        client: {
-          sessionId: "link-a",
-          label: "A",
-          access: "full-access",
-          linked: true,
-          ...(senderThread === undefined ? {} : { senderThread }),
-        },
-      });
-      const sendAs = (scope: McpInvocationScope) =>
-        Effect.gen(function* () {
-          const inputs: Array<ThreadManagementService.ThreadManagementSendInput> = [];
-          const sent = yield* Ref.make(0);
-          yield* Effect.gen(function* () {
-            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-            yield* mcp.sendToThread(scope, { threadId: target.id, message: "hello" });
-          }).pipe(
-            Effect.provide(
-              service([target], sent, {
-                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
-                sendToThread: (input) => {
-                  inputs.push(input);
-                  return Effect.succeed({
-                    run: { id: RunId.make("run:sent"), status: "running" },
-                    delivery: "started",
-                    dispatch: { sequence: 1, storedEvents: [] },
-                  } as never);
-                },
-              }),
-            ),
-          );
-          return inputs[0];
-        });
-
-      const fromLink = yield* sendAs(linked(sender));
-      assert.deepStrictEqual(fromLink?.linkedSender, sender);
-      assert.isUndefined(fromLink?.senderThreadId);
-      assert.isUndefined((yield* sendAs(linked()))?.linkedSender);
     }),
   );
 

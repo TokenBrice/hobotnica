@@ -64,21 +64,18 @@ it.effect("refuses thread-owned capabilities to a caller signed in from outside 
   });
 });
 
-it("acts at a client's approved modes, narrowed by what it asked for", () => {
-  const modes = (
-    access: McpInvocationContext.McpClientCaller["access"],
-    narrowedTo?: McpInvocationContext.ClientModes,
-  ) =>
+it("caps a client at its approved runtime mode", () => {
+  const ceiling = (access: McpInvocationContext.McpClientCaller["access"]) =>
     McpInvocationContext.clientModeCeiling({
       sessionId: "session-1",
       label: "Claude Code",
       access,
-      narrowedTo,
     });
 
-  expect(
-    modes("full-access", { runtimeMode: "approval-required", interactionMode: "plan" }),
-  ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
-  expect(modes("auto-accept-edits").runtimeMode).toBe("auto-accept-edits");
-  expect(modes("full-access").runtimeMode).toBe("full-access");
+  expect(ceiling("auto-accept-edits")).toEqual({
+    runtimeMode: "auto-accept-edits",
+    interactionMode: "default",
+  });
+  expect(ceiling("full-access").runtimeMode).toBe("full-access");
+  expect(McpInvocationContext.clientModeCeiling(undefined).runtimeMode).toBe("approval-required");
 });

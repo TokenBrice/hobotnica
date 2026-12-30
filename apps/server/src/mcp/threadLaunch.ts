@@ -10,8 +10,6 @@ import {
   type TaskFolderError,
   type ServerProvider,
   type ChatAttachment,
-  type OrchestrationV2DelegatedFrom,
-  type OrchestrationV2WorkflowOrigin,
   type ProviderInteractionMode,
   type RuntimeMode,
 } from "@hobotnica/contracts";
@@ -59,8 +57,6 @@ export interface ThreadLaunchInput {
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
   readonly clientRequestId?: string | undefined;
-  readonly delegatedFrom?: OrchestrationV2DelegatedFrom | undefined;
-  readonly workflowRun?: OrchestrationV2WorkflowOrigin | undefined;
 }
 
 function worktreeCheckHint(
@@ -447,12 +443,6 @@ export const launchThread = Effect.fnUntraced(function* (
     createdBy: "agent",
     creationSource: "mcp",
     ...(linkOrigin === undefined ? {} : { linkOrigin }),
-    // Kept only alongside linkOrigin: thread.create drops it otherwise.
-    ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-    // A link's word for it, like `delegatedFrom`: nothing else may name a run.
-    ...(linkOrigin === undefined || input.workflowRun === undefined
-      ? {}
-      : { workflowRun: input.workflowRun }),
   }).pipe(
     Effect.mapError((error) => {
       if (error._tag === "AttachmentClaimError") {

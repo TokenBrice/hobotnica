@@ -685,24 +685,24 @@ it.effect("preview_snapshot saves only for a live caller that may write", () =>
 it.effect("refuses preview tools to a client outside a thread before they run", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const readOnly = {
+    const outside = {
       ...invocation,
       thread: undefined,
       requestNamespace: "client:session-1",
-      client: { sessionId: "session-1", label: "Claude Code", access: "read-only" as const },
+      client: { sessionId: "session-1", label: "Claude Code", access: "full-access" as const },
     };
     const click = yield* server
       .callTool({ name: "preview_act", arguments: { action: "click", locator: "text=Send" } })
       .pipe(
         Effect.flip,
-        Effect.provideService(McpInvocationContext.McpInvocationContext, readOnly),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, outside),
         Effect.provideService(McpSchema.McpServerClient, client),
       );
     expect(click.message).toContain("Tool 'preview_act' not found");
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("advertises the compact input schema for every registered tool", () =>
+it.effect("advertises the compact input schema and no output schema for every tool", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const tools: Record<string, Tool.Any> = PreviewToolkit.tools;
@@ -710,6 +710,7 @@ it.effect("advertises the compact input schema for every registered tool", () =>
     expect(server.tools.length).toBe(Object.keys(tools).length);
     for (const { tool } of server.tools) {
       expect(tool.inputSchema, tool.name).toEqual(advertisedJsonSchema(tools[tool.name]!));
+      expect(tool, tool.name).not.toHaveProperty("outputSchema");
     }
   }).pipe(Effect.provide(layerTest)),
 );

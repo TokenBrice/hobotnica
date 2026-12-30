@@ -25,7 +25,6 @@ import {
   assertFullAccessNamingLink,
   assertNotLinked,
   assertSameLink,
-  callerLinkOrigin,
   fencingLinkOrigin,
 } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -104,35 +103,31 @@ export class Declaration<out Handler> {
   }
 }
 
-const writeDenial = (scope: McpInvocationContext.McpInvocationScope, workspace = true) =>
-  workspace && scope.workspaceAccess === "read_only"
-    ? "This tool changes the environment, and this run has read-only workspace access."
-    : scope.client?.access === "read-only"
-      ? "This tool changes the environment, and this MCP client was approved for read-only access."
-      : undefined;
-
-export const canWrite: DiscoveryRule = (scope) => writeDenial(scope) === undefined;
+export const canWrite: DiscoveryRule = (scope) => scope.workspaceAccess !== "read_only";
 export const canActAsCaller: DiscoveryRule = (scope) =>
   scope.thread !== undefined && canWrite(scope);
 const unfenced: DiscoveryRule = (scope) =>
-  fencingLinkOrigin({ scope, caller: scope.discoveryThread }) === undefined;
+  fencingLinkOrigin({ caller: scope.discoveryThread }) === undefined;
 
-const requireWriteAccess = (workspace = true) =>
-  McpInvocationContext.McpInvocationContext.pipe(
-    Effect.flatMap((scope) => {
-      const message = writeDenial(scope, workspace);
-      return message === undefined
-        ? Effect.void
-        : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
-    }),
-  );
+const requireWriteAccess = McpInvocationContext.McpInvocationContext.pipe(
+  Effect.flatMap((scope) =>
+    canWrite(scope)
+      ? Effect.void
+      : Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "This tool changes the environment, and this run has read-only workspace access.",
+          }),
+        ),
+  ),
+);
 
-const liveWritingCaller = (workspace?: boolean) =>
-  requireWriteAccess(workspace).pipe(Effect.andThen(loadCaller()), Effect.tap(assertLiveCaller));
+const liveCaller = loadCaller().pipe(Effect.tap(assertLiveCaller));
 
-const writingCaller = liveWritingCaller();
+const writingCaller = requireWriteAccess.pipe(Effect.andThen(liveCaller));
 
-const orchestratingCaller = requireWriteAccess().pipe(
+const orchestratingCaller = requireWriteAccess.pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
 );
@@ -285,14 +280,11 @@ export const reportsAsCaller = <P, A, E, R>(
       Effect.gen(function* () {
         yield* requireThreadCaller;
         if (options?.allowSubagents === false) yield* forbidSubagent;
-        yield* liveWritingCaller(false);
+        yield* liveCaller;
         return yield* handle(params);
       }),
     true,
-    (scope) =>
-      scope.thread !== undefined &&
-      writeDenial(scope, false) === undefined &&
-      matchesAccessOptions(scope, options),
+    (scope) => scope.thread !== undefined && matchesAccessOptions(scope, options),
   );
 
 /**
@@ -323,7 +315,13 @@ export const writes = <P, A, E, R>(
       (options?.linkedCallers === "allowed" || unfenced(scope)),
   );
 
-/** Requires handler capability checks, not thread control; linked work is refused the same way. */
+const planModeRefusal =
+  "This tool changes a forge or issue tracker, and this thread is in plan mode. Describe the change in the plan instead.";
+
+/**
+ * External writes, such as pull requests and issues. Requires handler capability checks, not thread
+ * control; linked work is refused the same way, and so is plan mode.
+ */
 export const writesWithCapability = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   threads?: (params: P) => ReadonlyArray<ThreadId | undefined>,
@@ -331,6 +329,13 @@ export const writesWithCapability = <P, A, E, R>(
   declare(
     (params: P) =>
       writingCaller.pipe(
+        Effect.tap(({ limits }) =>
+          limits.interactionMode === "plan"
+            ? Effect.fail(
+                new OrchestratorMcpFailure({ code: "capability_denied", message: planModeRefusal }),
+              )
+            : Effect.void,
+        ),
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() =>
           threads === undefined
@@ -339,7 +344,8 @@ export const writesWithCapability = <P, A, E, R>(
         ),
       ),
     false,
-    (scope) => canWrite(scope) && unfenced(scope),
+    (scope) =>
+      canWrite(scope) && unfenced(scope) && scope.discoveryThread?.interactionMode !== "plan",
   );
 
 export const writesThreads = <P, A, E, R>(
@@ -418,8 +424,7 @@ export interface StartedModes {
 
 /**
  * Starts threads with the modes `modes` requests, which may not be broader
- * than the caller's. `linked` says what a linked caller gets: threads stamped
- * with its `linkOrigin`, or a refusal where the tool cannot carry one.
+ * than the caller's. A linked caller's threads are stamped with its `linkOrigin`.
  */
 export const startsThreads = <P, A, E, R>(
   modes: (params: P) => {
@@ -427,7 +432,6 @@ export const startsThreads = <P, A, E, R>(
     readonly interactionMode?: ProviderInteractionMode | undefined;
   },
   handle: (params: P, modes: StartedModes) => Effect.Effect<A, E, R>,
-  linked: "stamped" | { readonly refused: string },
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
     const requested = modes(params);
@@ -437,18 +441,17 @@ export const startsThreads = <P, A, E, R>(
         caller.limits.interactionMode,
         requested.interactionMode,
       ),
-      linkOrigin: callerLinkOrigin(caller),
+      linkOrigin: caller.caller?.linkOrigin,
     } satisfies StartedModes;
   });
   return declare(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
-        if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         return yield* handle(params, yield* started(caller, params));
       }),
     false,
-    (scope) => canWrite(scope) && (linked === "stamped" || unfenced(scope)),
+    canWrite,
   );
 };
 

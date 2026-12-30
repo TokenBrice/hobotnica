@@ -5,10 +5,9 @@ import * as Schema from "effect/Schema";
 import { markdownCodeBlocks } from "./markdownText.ts";
 import { THREAD_LINK_PROTOCOL, THREAD_LINK_SCHEME } from "./mcpIdentity.ts";
 
-const DEFAULT_HOSTED_APP_URL = "https://app.hobotnica.local";
 const V1_PREFIX = `${THREAD_LINK_SCHEME}v1/`;
 const V2_PREFIX = `${THREAD_LINK_SCHEME}v2/`;
-const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
+const HOSTED_PREFIX = "https://app.hobotnica.local/threads/";
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+";
 const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
 const THREAD_HREF = String.raw`${THREAD_LINK_PROTOCOL}:\/\/v[12]\/`;
@@ -149,19 +148,6 @@ const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
 interface ThreadLink {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId;
-}
-
-// Escapes even URL-safe punctuation, so a sentence's closing period never reads as part of an id.
-const hostedSegment = (id: string) =>
-  encodeURIComponent(id).replace(
-    /[.!~*'()]/g,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-
-/** Opens the thread from anywhere: the hosted app offers the desktop app, the mobile app, or itself. */
-export function hostedThreadLink(ref: ScopedThreadRef, origin = DEFAULT_HOSTED_APP_URL): string {
-  const path = `/threads/${hostedSegment(ref.environmentId)}/${hostedSegment(ref.threadId)}`;
-  return new URL(path, origin).toString();
 }
 
 const HOSTED_PATH = new RegExp(`^(${HOSTED_SEGMENT})/(${HOSTED_SEGMENT})$`);

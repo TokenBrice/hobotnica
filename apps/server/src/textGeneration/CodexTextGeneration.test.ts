@@ -19,9 +19,17 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcessSpawner } from "effect/process";
+import * as TestClock from "effect/testing/TestClock";
 import { createModelSelection } from "@hobotnica/shared/model";
 import { expect } from "vite-plus/test";
 
@@ -87,7 +95,7 @@ interface FakeCodexInput {
   forbidArg?: string;
   stdinMustContain?: string;
   stdinMustNotContain?: string;
-  mcpServers?: ReadonlyArray<{ name: string; enabled: boolean }> | number;
+  mcpServers?: ReadonlyArray<{ name: string; enabled: boolean }>;
   requiredCwd?: string;
   requireInstructions?: string;
   requireMcpServersOff?: ReadonlyArray<string>;
@@ -134,7 +142,6 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
               "}",
             ]),
         "if (isMcpList) {",
-        '  if (typeof check.mcpServers === "number") process.exit(check.mcpServers);',
         "  process.stdout.write(JSON.stringify(check.mcpServers));",
         "  process.exit(0);",
         "}",
@@ -278,6 +285,97 @@ function withFakeCodexEnv<A, E, R>(
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
 }
+
+type McpListing =
+  | "exit code"
+  | "invalid JSON"
+  | "timeout"
+  | "spawn error"
+  | ReadonlyArray<{ readonly name: string; readonly enabled: boolean }>;
+
+/** Generates a branch name while each `codex mcp list` answers with the next of `listings`. */
+const generateWithListings = Effect.fn("test.generateWithListings")(function* (
+  listings: ReadonlyArray<McpListing>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const spawned: Array<"mcp list" | "exec"> = [];
+  let execArgs = "";
+  const stalled = yield* Queue.unbounded<void>();
+  const exited = (stdout: string, code = 0) => {
+    const exitCode = ChildProcessSpawner.ExitCode(code);
+    return processHandle(Stream.encodeText(Stream.make(stdout)), Effect.succeed(exitCode));
+  };
+  const processHandle = (
+    stdout: Stream.Stream<Uint8Array>,
+    exitCode: Effect.Effect<ChildProcessSpawner.ExitCode>,
+  ) =>
+    ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(900_000_000 + spawned.length),
+      exitCode,
+      exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
+      isRunning: Effect.succeed(false),
+      kill: () => Effect.void,
+      unref: Effect.succeed(Effect.void),
+      stdin: Sink.drain,
+      stdout,
+      stderr: Stream.empty,
+      all: stdout,
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+    });
+  const spawner = ChildProcessSpawner.make((command) =>
+    Effect.gen(function* () {
+      if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected pipeline");
+      if (!command.args.includes("mcp")) {
+        spawned.push("exec");
+        const args = command.args.map(String);
+        execArgs = args.join(" ");
+        const outputPath = args[args.indexOf("--output-last-message") + 1]!;
+        yield* fs.writeFileString(outputPath, JSON.stringify({ branch: "remove-default-shapes" }));
+        return exited("");
+      }
+      const listing = listings[spawned.length];
+      spawned.push("mcp list");
+      switch (listing) {
+        case undefined:
+          return yield* Effect.die("unexpected extra codex mcp list");
+        case "exit code":
+          return exited("[]", 1);
+        case "invalid JSON":
+          return exited("not json");
+        case "timeout":
+          yield* Queue.offer(stalled, undefined);
+          return processHandle(Stream.never, Effect.never);
+        case "spawn error":
+          return yield* PlatformError.systemError({
+            _tag: "PermissionDenied",
+            module: "ChildProcess",
+            method: "spawn",
+            description: "test spawn failure",
+          });
+        default:
+          return exited(JSON.stringify(listing));
+      }
+    }),
+  );
+  const textGeneration = yield* makeCodexTextGeneration(decodeCodexSettings({}), {}).pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+  );
+  // Each stalled listing ends only when the test clock passes its limit.
+  yield* Queue.take(stalled).pipe(
+    Effect.andThen(TestClock.adjust("10 seconds")),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+  const result = yield* textGeneration
+    .generateBranchName({
+      cwd: process.cwd(),
+      message: "Remove default shapes from characters",
+      modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+    })
+    .pipe(Effect.result);
+  return { result, spawned, execArgs };
+}, Effect.scoped);
 
 it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
   it.effect.each(["exec", "mcp list"] as const)(
@@ -504,24 +602,50 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     }),
   );
 
-  it.effect("still generates when Codex cannot list its MCP servers", () =>
-    withFakeCodexEnv(
-      {
-        output: JSON.stringify({ branch: "remove-default-shapes" }),
-        mcpServers: 2,
-        requireArg: "--config features.plugins=false --config features.apps=false --ephemeral",
-        forbidArg: "mcp_servers=",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const result = yield* textGeneration.generateBranchName({
-            cwd: process.cwd(),
-            message: "Remove default shapes from characters",
-            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-          });
-          expect(result.branch).toBe("remove-default-shapes");
-        }),
-    ),
+  it.effect.each(["exit code", "invalid JSON", "timeout", "spawn error"] as const)(
+    "never runs codex exec when listing MCP servers fails twice: %s",
+    (failure) =>
+      Effect.gen(function* () {
+        const { error, spawned } = yield* generateWithListings([failure, failure]).pipe(
+          Effect.map(({ result, spawned }) => ({ error: Result.getFailure(result), spawned })),
+        );
+        expect(spawned).toEqual(["mcp list", "mcp list"]);
+        expect(Option.getOrThrow(error)).toMatchObject({
+          _tag: "TextGenerationError",
+          operation: "generateBranchName",
+          detail: expect.stringContaining(
+            {
+              "exit code": "(exit code 1)",
+              "invalid JSON": "(invalid JSON)",
+              timeout: "(timed out)",
+              "spawn error": "(the process did not start)",
+            }[failure],
+          ),
+        });
+      }),
+  );
+
+  it.effect.each(["exit code", "invalid JSON", "timeout", "spawn error"] as const)(
+    "generates with MCP servers off when the listing succeeds after one failure: %s",
+    (failure) =>
+      Effect.gen(function* () {
+        const { result, spawned, execArgs } = yield* generateWithListings([
+          failure,
+          [{ name: "augmenter", enabled: true }],
+        ]);
+        expect(spawned).toEqual(["mcp list", "mcp list", "exec"]);
+        expect(Result.getOrThrow(result).branch).toBe("remove-default-shapes");
+        expect(execArgs).toContain("mcp_servers.augmenter.enabled=false");
+      }),
+  );
+
+  it.effect("generates after one listing when Codex has no MCP servers", () =>
+    Effect.gen(function* () {
+      const { result, spawned, execArgs } = yield* generateWithListings([[]]);
+      expect(spawned).toEqual(["mcp list", "exec"]);
+      expect(Result.getOrThrow(result).branch).toBe("remove-default-shapes");
+      expect(execArgs).not.toContain("mcp_servers");
+    }),
   );
 
   it.effect("keeps plugins and apps off over launch args that turn them on", () =>

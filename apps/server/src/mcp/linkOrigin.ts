@@ -9,31 +9,19 @@ import * as Effect from "effect/Effect";
 import { assertFullAccess, type Caller } from "./threadAccess.ts";
 
 /**
- * Below full access, work a link starts here (all of it carries that session in `linkOrigin`)
- * may change only work from the same link: not the user's threads, projects or settings, nor
- * this environment's links. Reads are not fenced. It is a routing rule for Hobotnica's tools;
+ * Below full access, work a linked environment started here (all of it carries that session in
+ * `linkOrigin`) may change only work from the same link: not the user's threads, projects or
+ * settings. Nothing starts a link's work anymore, but its threads remain. Reads are not fenced. It is a routing rule for Hobotnica's tools;
  * agents still run as this environment's user, so a full-access link is not fenced at all.
  */
 
 type LinkCaller = {
-  readonly scope: Caller["scope"];
   readonly caller: Pick<OrchestrationV2ThreadShell, "linkOrigin"> | undefined;
 };
 
-/** The link a caller acts for: its own session, or the link that started its thread. */
-export const callerLinkOrigin = (caller: LinkCaller): OrchestrationV2LinkOrigin | undefined =>
-  caller.caller?.linkOrigin ??
-  (caller.scope.client?.linked === true
-    ? {
-        sessionId: caller.scope.client.sessionId,
-        label: caller.scope.client.label,
-        access: caller.scope.client.access,
-      }
-    : undefined);
-
 /** The link that fences a caller, if any: one paired below full access. */
 export const fencingLinkOrigin = (caller: LinkCaller) => {
-  const origin = callerLinkOrigin(caller);
+  const origin = caller.caller?.linkOrigin;
   return origin !== undefined && linkOriginIsFenced(origin) ? origin : undefined;
 };
 

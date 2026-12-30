@@ -15,7 +15,8 @@ Permission modes never stop an agent from asking clarifying questions. Subagent 
 
 Below **Full access**, Hobotnica's built-in pull request tool needs your approval each time a push would run local Git hooks (`pre-push`, `reference-transaction`, or `hook.<name>.command`). The prompt names the branch and the hook files or commands.
 
-- Declining cancels the push. There is no "always allow" option, and Plan mode prompts too.
+- Declining cancels the push. There is no "always allow" option.
+- In Plan mode, Hobotnica's pull request, CI rerun, and issue tools refuse every change, so no prompt appears. Agents can still read and link pull requests and issues.
 - For MCP calls from a thread, the provider adapter must show Hobotnica's prompt and record your approval. If the adapter cannot show it, Hobotnica skips the prompt and leaves hooks off. An unsolicited acceptance from the client does not count as your approval.
 - If the MCP client lacks prompt support, Hobotnica pushes without running hooks and informs the agent.
 - Direct shell commands (`git push`, `gh pr create`) follow the provider's normal command approval rules instead.

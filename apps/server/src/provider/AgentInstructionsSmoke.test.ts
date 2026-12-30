@@ -161,7 +161,6 @@ describe("AgentInstructionsSmoke", () => {
     const update = advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_update).properties;
     expect(update).toHaveProperty("defaultModelSelection");
     // The server refuses an argument no tool advertises, so a foreign environment never runs here.
-    // Only external-only hobotnica_thread_launch carries origin provenance (delegatedFrom/workflowRun).
     const environmentIdPaths = SERVER_MCP_TOOLKITS.flatMap((toolkit) =>
       Object.values<Tool.Any>(toolkit.tools).flatMap((tool) =>
         findAdvertisedPropertyPaths(advertisedJsonSchema(tool), "environmentId").map(
@@ -169,10 +168,7 @@ describe("AgentInstructionsSmoke", () => {
         ),
       ),
     );
-    expect(environmentIdPaths).toEqual([
-      "hobotnica_thread_launch.delegatedFrom.environmentId",
-      "hobotnica_thread_launch.workflowRun.environmentId",
-    ]);
+    expect(environmentIdPaths).toEqual([]);
     const delegateProperties = advertisedJsonSchema(
       OrchestratorToolkit.tools.delegate_task,
     ).properties;

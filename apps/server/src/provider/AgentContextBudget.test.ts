@@ -49,6 +49,7 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import { makeThreadProjection } from "../mcp/OrchestratorMcpService.testkit.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/claudeQueryOptions.ts";
+import { CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS } from "../orchestration-v2/Adapters/ClaudeAdapterV2.mcp.ts";
 import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/claudeIdentity.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -326,8 +327,14 @@ it.effect("asks Claude Code and Antigravity to load exactly the direct tools up 
 it.effect("agent context stays within the committed budget", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
-    // The model sees these fields. outputSchema and annotations are protocol metadata.
+    // The model sees these fields; annotations are protocol metadata, which toolListWireBytes counts.
     const advertisedTools = mcp.tools.map(({ tool }) => tool);
+    expect(
+      advertisedTools.flatMap(({ name, outputSchema }) =>
+        outputSchema === undefined ? [] : [name],
+      ),
+      "outputSchema is unread and costs three times the rest of tools/list",
+    ).toEqual([]);
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
@@ -509,9 +516,14 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       ...threadScope("deepseek", { subagent: true, outputSchema: true }),
       workspaceAccess: "read_only",
     } satisfies McpThreadInvocationScope;
+    const claudeReviewer = {
+      ...threadScope(CLAUDE_PROVIDER, { subagent: true, outputSchema: true }),
+      workspaceAccess: "read_only",
+    } satisfies McpThreadInvocationScope;
     const readOnlyRun = threadScope("deepseek", { subagent: true });
     const threadScopes = [
       reviewer,
+      claudeReviewer,
       readOnlyRun,
       ...Object.values(budgetScopes),
       ...BUILT_IN_DRIVERS.map((driver) => threadScope(driver.driverKind)),
@@ -715,9 +727,8 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       const deferred = scope === budgetScopes.deferredFirstList;
       const response = yield* request(scope, deferred, "tools/list");
       expect(response.status, scope.requestNamespace).toBe(200);
-      const { result } = yield* Effect.promise(() =>
-        HttpServerResponse.toWeb(response).json(),
-      ).pipe(Effect.flatMap(decodeList));
+      const wireBody = yield* Effect.promise(() => HttpServerResponse.toWeb(response).text());
+      const { result } = yield* decodeList(JSON.parse(wireBody));
       const listed = new Set(result.tools.map(({ name }) => name));
       for (const retired of RETIRED_TOOLS) expect(listed.has(retired), retired).toBe(false);
       for (const [name, budgetScope] of Object.entries(budgetScopes)) {
@@ -727,6 +738,13 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
             toolListBytes(result.tools),
             budget.callerToolListJsonBytes[name as keyof typeof budgetScopes],
           ]);
+          if (name === "topLevelFull" || name === "deferredFirstList") {
+            callerBudgetChecks.push([
+              `toolListWireBytes.${name}`,
+              utf8Bytes(wireBody),
+              budget.toolListWireBytes[name],
+            ]);
+          }
         }
       }
       expect(listed.has("tool_search")).toBe(deferred);
@@ -756,7 +774,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         ]);
         continue;
       }
-      const readOnly = scope === reviewer || scope === readOnlyRun;
+      const readOnly = scope === reviewer || scope === claudeReviewer || scope === readOnlyRun;
       if (readOnly) {
         for (const name of [
           "delegate_task",
@@ -767,7 +785,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           "request_secret",
           "hobotnica_thread_send",
           "preview_open",
-          "html_render",
           "link_pull_request",
           "pull_request_create",
           "create_issue",
@@ -781,6 +798,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           "hobotnica_pending_request",
           "preview_snapshot",
           "html_preview",
+          "html_render",
         ]) {
           expect(listed.has(name), name).toBe(true);
         }
@@ -789,6 +807,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           Effect.flatMap(decodeList),
         );
         expect(page.result.tools.map(({ name }) => name).sort()).toEqual([
+          ...(scope === claudeReviewer ? ["hobotnica_background_wait"] : []),
           "hobotnica_thread_wait",
           "orchestrator_capabilities",
           "send_to_user",
@@ -855,6 +874,32 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       expect(searched, scope.requestNamespace).toEqual(listed);
     }
     expectBudgets(callerBudgetChecks);
+    // Claude pre-approves these for read-only runs, so each must be listed and get past access there.
+    const listedToClaudeReviewer = yield* request(claudeReviewer, false, "tools/list").pipe(
+      Effect.flatMap((response) => Effect.promise(() => HttpServerResponse.toWeb(response).json())),
+      Effect.flatMap(decodeList),
+    );
+    const reviewerTools = new Set(listedToClaudeReviewer.result.tools.map(({ name }) => name));
+    const readOnlyArguments: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+      hobotnica_background_wait: { taskId: "background-task" },
+      hobotnica_thread_wait: { threadId: "context-budget-other" },
+      hobotnica_thread_search: { query: "budget" },
+      html_render: { html: "<p>Report</p>", title: "Report", height: 240 },
+      send_to_user: { message: "Report" },
+      hobotnica_submit_output: { json: "{}" },
+    };
+    for (const allowed of CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS) {
+      const name = allowed.replace(/^mcp__hobotnica__/, "");
+      expect(reviewerTools.has(name), `${name} is listed to a read-only run`).toBe(true);
+      const response = yield* request(claudeReviewer, false, "tools/call", {
+        name,
+        arguments: readOnlyArguments[name] ?? {},
+      });
+      const text = yield* Effect.promise(() => HttpServerResponse.toWeb(response).text());
+      // Most then reach a mocked service and fail there; a refusal or a bad argument stops earlier.
+      expect(JSON.parse(text), `${name}: ${text}`).toHaveProperty("result");
+      expect(text, name).not.toContain("capability_denied");
+    }
     {
       const name = "hobotnica_worktree_cleanup";
       const { tools: found } = yield* exposure
@@ -879,11 +924,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       name: "delegate_task",
       arguments: { task: "test" },
     });
-    expect(yield* Effect.promise(() => HttpServerResponse.toWeb(deniedWrite).json())).toMatchObject(
-      {
-        result: { isError: true },
-      },
-    );
+    const deniedBody = yield* Effect.promise(() => HttpServerResponse.toWeb(deniedWrite).json());
+    expect(deniedBody).toMatchObject({ result: { isError: true } });
+    expect(JSON.stringify(deniedBody)).toContain("capability_denied");
     for (const scope of [tracked, trackerless]) {
       const response = yield* request(scope, false, "tools/call", {
         name: "tool_search",

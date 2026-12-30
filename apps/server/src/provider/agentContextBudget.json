@@ -15,5 +15,9 @@
     "topLevelNoPreviewNoForgeWithTracker": 30674,
     "subagent": 36492,
     "deferredFirstList": 10006
+  },
+  "toolListWireBytes": {
+    "topLevelFull": 54100,
+    "deferredFirstList": 11550
   }
 }
