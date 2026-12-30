@@ -11,6 +11,7 @@ export interface RemoteDictationInput {
   readonly mode: "append" | "replace";
   readonly rawText?: string | undefined;
   readonly cleaned?: boolean | undefined;
+  readonly captureId?: string | null | undefined;
 }
 
 type VoiceActions = Pick<
@@ -21,6 +22,7 @@ type VoiceActions = Pick<
   | "releaseHotkey"
   | "queueSubmitAfterVoice"
   | "deliverRemoteDictation"
+  | "suspendRemoteCapture"
 >;
 interface VoiceHooks {
   readonly cancelActive: () => boolean;
@@ -38,6 +40,13 @@ let hooks: VoiceHooks | undefined;
 let recordingShortcut = false;
 let pressed: string | undefined;
 let loading: Promise<VoiceActions> | undefined;
+interface QueuedOperation {
+  readonly run: (actions: VoiceActions) => void;
+  /** Stands in when the voice session never loads. */
+  readonly fallback?: (() => void) | undefined;
+}
+// Operations waiting for the lazy voice session, in arrival order.
+let queue: QueuedOperation[] = [];
 // Owner of a remote capture until the lazy voice session has loaded and can answer for it.
 let pendingRemoteOwner: { readonly captureId: string | null; readonly draftKey: string } | null =
   null;
@@ -60,6 +69,7 @@ export function resetVoiceBridgeForTest(): void {
   recordingShortcut = false;
   pressed = undefined;
   loading = undefined;
+  queue = [];
   pendingRemoteOwner = null;
   targets.clear();
 }
@@ -81,20 +91,41 @@ export function cancelActiveVoiceCapture(): boolean {
 
 export function notifyVoiceRuntimeReset(): void {
   pressed = undefined;
-  loading = undefined;
-  pendingRemoteOwner = null;
+  abandonQueue();
   hooks?.onRuntimeReset();
 }
 
-function withVoice(run: (actions: VoiceActions) => void) {
-  if (hooks?.actions) return run(hooks.actions);
-  const pending = (loading ??= import("./voiceSession.ts"));
+/** The server may keep a CLI capture running, but its state events are lost until the socket is back. */
+export function notifyVoiceDisconnect(): void {
+  pendingRemoteOwner = null;
+  if (loading || hooks?.actions) withVoice((actions) => actions.suspendRemoteCapture());
+}
+
+function abandonQueue() {
+  const abandoned = queue;
+  queue = [];
+  loading = undefined;
+  pendingRemoteOwner = null;
+  for (const { fallback } of abandoned) fallback?.();
+}
+
+function drainQueue(actions: VoiceActions) {
+  for (let next = queue.shift(); next; next = queue.shift()) next.run(actions);
+}
+
+function withVoice(run: QueuedOperation["run"], fallback?: QueuedOperation["fallback"]) {
+  queue.push({ run, fallback });
+  // The session registers its actions before its import settles, so drain earlier operations first.
+  if (hooks?.actions) return drainQueue(hooks.actions);
+  if (loading) return;
+  const pending = import("./voiceSession.ts");
+  loading = pending;
   void pending.then(
     (actions) => {
-      if (loading === pending) run(actions);
+      if (loading === pending) drainQueue(actions);
     },
     () => {
-      if (loading === pending) loading = undefined;
+      if (loading === pending) abandonQueue();
     },
   );
 }
@@ -135,23 +166,21 @@ export function deliverRemoteDictation(
   input: RemoteDictationInput,
   applyDictation?: CockpitStoreState["applyExternalDictation"],
 ) {
-  pendingRemoteOwner = null;
-  if (hooks?.actions) {
-    hooks.actions.deliverRemoteDictation(draftKey, input, applyDictation);
-    return;
-  }
-  if (loading) {
-    // Queued behind the states that are still waiting for the session to load.
-    withVoice((actions) => actions.deliverRemoteDictation(draftKey, input, applyDictation));
-    return;
-  }
-  applyDictation?.({
-    draftKey,
-    text: input.text,
-    mode: input.mode,
-    rawText: input.rawText,
-    cleaned: input.cleaned,
-  });
+  if (!input.captureId || pendingRemoteOwner?.captureId === input.captureId)
+    pendingRemoteOwner = null;
+  const applyDirectly = () =>
+    applyDictation?.({
+      draftKey,
+      text: input.text,
+      mode: input.mode,
+      rawText: input.rawText,
+      cleaned: input.cleaned,
+    });
+  if (!loading && !hooks?.actions) return applyDirectly();
+  withVoice(
+    (actions) => actions.deliverRemoteDictation(draftKey, input, applyDictation),
+    applyDirectly,
+  );
 }
 
 export const queueSubmitAfterVoice: VoiceActions["queueSubmitAfterVoice"] = (...args) =>

@@ -194,7 +194,7 @@ function isValidDraft(value: unknown): value is ComposerDraft {
   return typeof record.text === "string" && Array.isArray(record.attachments);
 }
 
-function isPersistableDraft(draft: ComposerDraft, legacy = false): boolean {
+export function isPersistableDraft(draft: ComposerDraft, legacy = false): boolean {
   return (
     draft.text !== "" ||
     draft.attachments.length > 0 ||
@@ -267,7 +267,12 @@ export function prunePersistedDrafts(storage?: StorageLike | null): void {
   const resolved = resolveStorage(storage);
   if (resolved === null) return;
   try {
-    if (resolved.length <= MAX_PERSISTED_THREADS) return;
+    // Count keys before parsing any draft: the other cockpit keys share this storage.
+    let draftKeys = 0;
+    for (let index = 0; index < resolved.length; index += 1) {
+      if (resolved.key(index)?.startsWith(DRAFTS_KEY_PREFIX)) draftKeys += 1;
+    }
+    if (draftKeys <= MAX_PERSISTED_THREADS) return;
     const entries = readDraftKeys(resolved);
     const drafts = Object.fromEntries(
       [...entries].filter((entry): entry is [string, ComposerDraft] => entry[1] !== undefined),

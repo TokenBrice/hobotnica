@@ -15,13 +15,16 @@ import {
   useVoiceSession,
 } from "../state/voiceSession.ts";
 
+// Speech RMS never nears full scale, so clipping shows only in the sample peak.
+const CLIPPING_PEAK = 0.98;
+
 function VoiceLevelMeter() {
-  const { levels, next } = useSyncExternalStore(subscribeVoiceLevels, getVoiceLevelSnapshot);
+  const { levels, peaks, next } = useSyncExternalStore(subscribeVoiceLevels, getVoiceLevelSnapshot);
   return (
     <svg aria-hidden="true" width="72" height="18" viewBox="0 0 72 18" shapeRendering="crispEdges">
       {Array.from({ length: 24 }, (_, i) => {
-        const rms = levels[(next + levels.length - 24 + i) % levels.length]!;
-        const height = 2 + Math.round(Math.sqrt(rms) * 8) * 2;
+        const index = (next + levels.length - 24 + i) % levels.length;
+        const height = 2 + Math.round(Math.sqrt(levels[index]!) * 8) * 2;
         return (
           <rect
             key={i}
@@ -29,7 +32,7 @@ function VoiceLevelMeter() {
             y={(18 - height) / 2}
             width={2}
             height={height}
-            fill={rms > 0.9 ? "var(--status-failed)" : "var(--accent-brand)"}
+            fill={peaks[index]! >= CLIPPING_PEAK ? "var(--status-failed)" : "var(--accent-brand)"}
           />
         );
       })}

@@ -26,6 +26,7 @@ import {
   deliverRemoteDictation,
   notifyVoiceRuntimeReset,
   notifyRemoteVoiceState,
+  notifyVoiceDisconnect,
   remoteVoiceDraftKey,
 } from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
@@ -240,7 +241,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
   const persistedNav = readPersistedNavigation(storage);
 
-  return create<CockpitStoreState>((set, get) => {
+  return create<CockpitStoreState>((set, get, api) => {
     const ctx: StoreContext = {
       set,
       get,
@@ -458,6 +459,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     }
 
     function disposeCoreStreams() {
+      reportedLocation = null;
       serverSettings.serverConfigStream.dispose();
       shellStream.dispose();
       cancelShellRecovery?.();
@@ -617,6 +619,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           set((state) => disconnectedSessions(state, false));
           knownProjectIdentitiesSequence = null;
           for (const pool of streamPools) pool.forgetHandles();
+          notifyVoiceDisconnect();
         },
         onDefect: (error) => {
           set({ lastError: error.message });
@@ -1342,7 +1345,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           cleaned: command.cleaned,
         };
         if (remote) {
-          deliverRemoteDictation(draftKey, dictation, get().applyExternalDictation);
+          deliverRemoteDictation(
+            draftKey,
+            { ...dictation, captureId: command.captureId },
+            get().applyExternalDictation,
+          );
         } else {
           get().applyExternalDictation({ draftKey, ...dictation });
         }
@@ -1384,11 +1391,47 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
     };
 
-    const windowPresence = () => ({
-      windowId: uiCommandsWindowId,
-      visible: globalThis.document?.visibilityState !== "hidden",
-      focused: globalThis.document?.hasFocus() ?? false,
-    });
+    // Registered by the new-thread pane; `undefined` until one has been shown.
+    let newThreadProjectId: string | null | undefined;
+    // Thread and project last sent to the server; null while no command stream is open.
+    let reportedLocation: ReturnType<typeof activeLocation> | null = null;
+
+    function activeLocation() {
+      const { activeThreadId, activeThread, shell, selectedProjectFilterId } = get();
+      if (activeThreadId === null) {
+        return {
+          activeThreadId,
+          activeProjectId:
+            newThreadProjectId === undefined ? selectedProjectFilterId : newThreadProjectId,
+        };
+      }
+      return {
+        activeThreadId,
+        activeProjectId:
+          (shell.threadsById[activeThreadId] ?? shell.archivedThreadsById[activeThreadId])
+            ?.projectId ??
+          (activeThread.threadId === activeThreadId
+            ? activeThread.projection?.thread.projectId
+            : undefined) ??
+          null,
+      };
+    }
+
+    const windowPresence = () => {
+      reportedLocation = activeLocation();
+      return {
+        windowId: uiCommandsWindowId,
+        visible: globalThis.document?.visibilityState !== "hidden",
+        focused: globalThis.document?.hasFocus() ?? false,
+        ...reportedLocation,
+      };
+    };
+
+    const reportLocationChange = () => {
+      if (reportedLocation === null || shallow(reportedLocation, activeLocation())) return;
+      get().markWindowPresence();
+    };
+    api.subscribe(reportLocationChange);
 
     const startUiCommandsSubscription = () => {
       const client = ctx.connectedClient();
@@ -1502,6 +1545,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ...projects.actions,
       ...subagents.actions,
       ...launches.actions,
+      setNewThreadDraftProjectId: (projectId) => {
+        launches.actions.setNewThreadDraftProjectId(projectId);
+        newThreadProjectId = projectId;
+        reportLocationChange();
+      },
       ...createRpcActions(ctx),
       getVoiceRuntime: () => ({ epoch: runtime.epoch, client: ctx.connectedClient() }),
 
@@ -2016,6 +2064,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         threadSubagentsRequests.clear();
         serverSettings.resetSession();
         launches.clear();
+        newThreadProjectId = undefined;
 
         initializeInFlight = null;
         clearRootThemeTokens();

@@ -4,6 +4,7 @@ import type {
   WireVoiceShortcutMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { useSyncExternalStore } from "react";
+import { shallow } from "zustand/shallow";
 import { getT } from "../i18n/index.ts";
 import type { RpcSubscriptionHandle } from "../wire/rpcClient.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
@@ -44,13 +45,17 @@ interface Recording {
   readonly baselineText: string;
   readonly selectionStart: number;
   readonly selectionEnd: number;
-  readonly restoreCursor?: (offset: number, text: string) => void;
 }
 
 interface ActiveSession {
   readonly epoch: number;
-  readonly draftKey?: string;
-  liveAnchor?: LiveVoiceAnchor;
+  readonly draftKey: string;
+  liveAnchor: LiveVoiceAnchor;
+  /** Latest partial not yet written to the draft, and the frame that will write it. */
+  pendingPartial?: string | undefined;
+  frame?: number | undefined;
+  /** Where the live words last left the caret; a caret elsewhere belongs to the user. */
+  lastCaretOffset?: number;
   stream?: RpcSubscriptionHandle;
   stopping: boolean;
   stopOnReady?: boolean;
@@ -75,8 +80,22 @@ let snapshot = idle;
 const listeners = new Set<() => void>();
 const levelListeners = new Set<() => void>();
 const levels = new Float32Array(64);
-let levelSnapshot = { levels, next: 0, levelVersion: 0 };
+const peaks = new Float32Array(64);
+let levelSnapshot = { levels, peaks, next: 0, levelVersion: 0 };
 let active: ActiveSession | null = null;
+/** A CLI capture cut off by a disconnect; it resumes if the server reports the same capture again. */
+let suspended: { readonly captureId: string; readonly session: ActiveSession } | null = null;
+const MAX_CANCELLED_CAPTURES = 16;
+const cancelledCaptureIds = new Set<string>();
+
+function rememberCancelledCapture(captureId: string) {
+  cancelledCaptureIds.delete(captureId);
+  cancelledCaptureIds.add(captureId);
+  if (cancelledCaptureIds.size > MAX_CANCELLED_CAPTURES) {
+    const [oldest] = cancelledCaptureIds;
+    cancelledCaptureIds.delete(oldest!);
+  }
+}
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -96,45 +115,185 @@ export function subscribeVoiceLevels(listener: () => void) {
 export const getVoiceLevelSnapshot = () => levelSnapshot;
 
 export function resetVoiceSessionForTest(): void {
+  if (active) dropPendingPartial(active);
   active?.stream?.unsubscribe();
   active = null;
+  suspended = null;
+  cancelledCaptureIds.clear();
   snapshot = idle;
   levels.fill(0);
-  levelSnapshot = { levels, next: 0, levelVersion: 0 };
+  peaks.fill(0);
+  levelSnapshot = { levels, peaks, next: 0, levelVersion: 0 };
   listeners.clear();
   levelListeners.clear();
 }
 
 function publishLevel(next: number) {
-  levelSnapshot = { levels, next, levelVersion: levelSnapshot.levelVersion + 1 };
+  levelSnapshot = { levels, peaks, next, levelVersion: levelSnapshot.levelVersion + 1 };
   for (const listener of levelListeners) listener();
 }
 
+function resetLevels() {
+  levels.fill(0);
+  peaks.fill(0);
+  publishLevel(0);
+}
+
 function publish(next: VoiceSnapshot) {
-  snapshot = next;
+  const changed = !shallow(snapshot, next);
+  if (changed) snapshot = next;
   const voiceBusyDraftKey = active ? next.ownerDraftKey : null;
   if (useCockpitStore.getState().voiceBusyDraftKey !== voiceBusyDraftKey) {
     useCockpitStore.setState({ voiceBusyDraftKey });
   }
+  if (!changed) return;
   for (const listener of listeners) listener();
 }
 
-function restoreActiveLiveDraft(session: ActiveSession | null) {
-  if (!session?.draftKey || !session.liveAnchor) return;
-  const state = useCockpitStore.getState();
-  const currentText = state.draftsByThreadId[session.draftKey]?.text ?? "";
-  const restored = restoreLiveVoiceDraft(session.liveAnchor, currentText);
+const draftText = (draftKey: string) =>
+  useCockpitStore.getState().draftsByThreadId[draftKey]?.text ?? "";
+
+function paneTextarea(draftKey: string): HTMLTextAreaElement | null {
+  // Looked up on every use: a draft can move to another pane while it is being dictated.
+  const field = getVoicePaneTarget(draftKey)?.getTextarea();
+  return field?.isConnected && field.dataset.draftKey === draftKey ? field : null;
+}
+
+const isComposing = (field: HTMLTextAreaElement | null) => field?.dataset.composing === "true";
+
+/** Writes `text` through `write`, then puts the caret after the live words or back where the user had it. */
+function writeAndRestoreCaret(
+  session: ActiveSession,
+  { text, cursorOffset, mapOffset }: ReturnType<typeof applyLiveVoiceTranscript>,
+  write: () => void,
+) {
+  const { draftKey } = session;
+  const field = paneTextarea(draftKey);
+  // Read before the write: replacing a controlled value moves the browser caret.
+  const caret =
+    field && document.activeElement === field
+      ? { start: field.selectionStart, end: field.selectionEnd }
+      : null;
+  write();
+  if (typeof requestAnimationFrame !== "function") return;
+  // Wait for the controlled value to commit without stealing focus from another pane or dialog.
+  requestAnimationFrame(() => {
+    const target = paneTextarea(draftKey);
+    if (!target || target.value !== text || isComposing(target)) return;
+    const focused = document.activeElement === target;
+    const { lastCaretOffset } = session;
+    if (
+      focused &&
+      caret &&
+      lastCaretOffset !== undefined &&
+      (caret.start !== lastCaretOffset || caret.end !== lastCaretOffset)
+    ) {
+      target.setSelectionRange(mapOffset(caret.start), mapOffset(caret.end));
+      return;
+    }
+    if (cursorOffset === text.length) target.scrollTop = target.scrollHeight;
+    const canFocus =
+      document.activeElement === document.body && !target.closest('[data-pane-active="false"]');
+    if (!focused && !canFocus) return;
+    target.setSelectionRange(cursorOffset, cursorOffset);
+    session.lastCaretOffset = cursorOffset;
+    if (canFocus) target.focus();
+  });
+}
+
+function dropPendingPartial(session: ActiveSession) {
+  if (session.frame !== undefined) cancelAnimationFrame(session.frame);
+  session.frame = undefined;
+  session.pendingPartial = undefined;
+}
+
+function writePendingPartial(session: ActiveSession) {
+  const { draftKey, pendingPartial } = session;
+  if (pendingPartial === undefined) return;
+  dropPendingPartial(session);
+  const currentText = draftText(draftKey);
+  const applied = applyLiveVoiceTranscript(session.liveAnchor, currentText, pendingPartial);
+  session.liveAnchor = applied.nextAnchor;
+  if (applied.text === currentText) return;
+  writeAndRestoreCaret(session, applied, () =>
+    useCockpitStore.getState().writeLiveDictationDraft(draftKey, applied.text),
+  );
+}
+
+function queuePartial(session: ActiveSession, text: string | undefined) {
+  const partial = text?.trim();
+  if (!partial) return;
+  session.pendingPartial = partial;
+  const write = () => {
+    session.frame = undefined;
+    // Rewriting the field would break an IME composition. The next partial or the final catches up.
+    if (!isComposing(paneTextarea(session.draftKey))) writePendingPartial(session);
+  };
+  if (typeof requestAnimationFrame !== "function") write();
+  else session.frame ??= requestAnimationFrame(write);
+}
+
+function revertLiveDraft(session: ActiveSession) {
+  dropPendingPartial(session);
+  const restored = restoreLiveVoiceDraft(session.liveAnchor, draftText(session.draftKey));
   if (restored !== null) {
-    state.updateThreadDraft(session.draftKey, (draft) => ({ ...draft, text: restored }));
+    useCockpitStore.getState().writeLiveDictationDraft(session.draftKey, restored);
   }
 }
 
-function finish(next = idle, options?: { readonly restoreLiveDraft?: boolean }) {
+/** Keeps live words the capture can no longer finalize, with Undo back to the draft without them. */
+function keepLiveDraft(session: ActiveSession) {
+  writePendingPartial(session);
+  const { draftKey, liveAnchor } = session;
+  const text = draftText(draftKey);
+  const previousText = restoreLiveVoiceDraft(liveAnchor, text);
+  if (previousText === null || previousText === text) return;
+  useCockpitStore.getState().applyExternalDictation({
+    draftKey,
+    text,
+    mode: "replace",
+    previousText,
+    insertedText: liveAnchor.lastPartialText,
+  });
+}
+
+function finalizeDictation(
+  session: ActiveSession,
+  input: Pick<RemoteDictationInput, "text" | "rawText" | "cleaned">,
+  apply: CockpitStoreState["applyExternalDictation"],
+) {
+  dropPendingPartial(session);
+  const { draftKey, liveAnchor } = session;
+  const { text, rawText, cleaned } = input;
+  const currentText = draftText(draftKey);
+  const merged = applyLiveVoiceTranscript(liveAnchor, currentText, text, rawText);
+  const rawDraftText =
+    cleaned && rawText && rawText !== text
+      ? applyLiveVoiceTranscript(liveAnchor, currentText, rawText).text
+      : undefined;
+  writeAndRestoreCaret(session, merged, () =>
+    apply({
+      draftKey,
+      text: merged.text,
+      mode: "replace",
+      previousText: merged.previousText,
+      insertedText: text,
+      rawText,
+      cleaned,
+      rawDraftText,
+    }),
+  );
+}
+
+function finish(next = idle, liveDraft?: "keep" | "revert") {
   const session = active;
-  if (options?.restoreLiveDraft) restoreActiveLiveDraft(session);
-  const stream = session?.stream;
+  if (session) {
+    if (liveDraft === "revert") revertLiveDraft(session);
+    else if (liveDraft === "keep") keepLiveDraft(session);
+    else dropPendingPartial(session);
+  }
   active = null;
-  stream?.unsubscribe();
+  session?.stream?.unsubscribe();
   publish(next);
 }
 
@@ -147,39 +306,15 @@ function fail(errorCode: string, errorMessage: string) {
       errorCode,
       errorMessage,
     },
-    { restoreLiveDraft: true },
+    "keep",
   );
 }
 
 function current(session: ActiveSession) {
   if (active !== session) return false;
   if (session.epoch === useCockpitStore.getState().getVoiceRuntime().epoch) return true;
-  finish();
+  finish(idle, "keep");
   return false;
-}
-
-function restoreTextareaCursor(
-  draftKey: string,
-  getTextarea: () => HTMLTextAreaElement | null,
-  offset: number,
-  text: string,
-) {
-  if (typeof requestAnimationFrame !== "function") return;
-  // Wait for the controlled value to commit without stealing focus from another pane or dialog.
-  requestAnimationFrame(() => {
-    const target = getTextarea();
-    if (!target?.isConnected || target.dataset.draftKey !== draftKey || target.value !== text)
-      return;
-    if (offset === text.length) {
-      target.scrollTop = target.scrollHeight;
-    }
-    const canFocus =
-      document.activeElement === document.body && !target.closest('[data-pane-active="false"]');
-    if (document.activeElement === target || canFocus) {
-      target.setSelectionRange(offset, offset);
-      if (canFocus) target.focus();
-    }
-  });
 }
 
 export function startFromPane(
@@ -195,7 +330,6 @@ export function startFromPane(
     baselineText: field.value,
     selectionStart: field.selectionStart,
     selectionEnd: field.selectionEnd,
-    restoreCursor: (offset, text) => restoreTextareaCursor(draftKey, getTextarea, offset, text),
   });
 }
 
@@ -210,8 +344,8 @@ export function startRecording(input: Recording) {
     stopping: false,
   };
   active = session;
-  levels.fill(0);
-  publishLevel(0);
+  suspended = null;
+  resetLevels();
   publish({ ...idle, phase: "starting", ownerDraftKey: draftKey });
   if (!client) {
     fail("disconnected", getT("shell")("Connect to the server to record audio."));
@@ -235,52 +369,24 @@ export function startRecording(input: Recording) {
         break;
       case "level":
         levels[levelSnapshot.next] = event.rms;
+        peaks[levelSnapshot.next] = event.peak;
         publishLevel((levelSnapshot.next + 1) % levels.length);
         break;
-      case "partial": {
-        const partial = event.text.trim();
-        if (!partial || !session.liveAnchor) break;
-        const state = useCockpitStore.getState();
-        const currentText = state.draftsByThreadId[draftKey]?.text ?? "";
-        const applied = applyLiveVoiceTranscript(session.liveAnchor, currentText, partial);
-        session.liveAnchor = applied.nextAnchor;
-        if (applied.text !== currentText) {
-          state.updateThreadDraft(draftKey, (draft) => ({ ...draft, text: applied.text }));
-          input.restoreCursor?.(applied.cursorOffset, applied.text);
-        }
+      case "partial":
+        queuePartial(session, event.text);
         break;
-      }
       case "transcribing":
         publish({ ...snapshot, phase: "transcribing", truncatedByCap: event.truncatedByCap });
         break;
       case "cleaning":
         publish({ ...snapshot, phase: "cleaning" });
         break;
-      case "completed": {
-        const state = useCockpitStore.getState();
-        const currentText = state.draftsByThreadId[draftKey]?.text ?? "";
-        const anchor = session.liveAnchor ?? createLiveVoiceAnchor(input);
-        const finalMerged = applyLiveVoiceTranscript(anchor, currentText, event.text);
-        const rawDraftText =
-          event.cleaned && event.rawText && event.rawText !== event.text
-            ? applyLiveVoiceTranscript(anchor, currentText, event.rawText).text
-            : undefined;
-        state.applyExternalDictation({
-          draftKey,
-          text: finalMerged.text,
-          mode: "replace",
-          previousText: finalMerged.previousText,
-          insertedText: event.text,
-          rawText: event.rawText,
-          cleaned: event.cleaned,
-          rawDraftText,
-        });
+      case "completed":
+        finalizeDictation(session, event, useCockpitStore.getState().applyExternalDictation);
         complete(draftKey);
-        input.restoreCursor?.(finalMerged.cursorOffset, finalMerged.text);
         break;
-      }
       case "cancelled":
-        finish(idle, { restoreLiveDraft: true });
+        finish(idle, "revert");
         break;
       case "error":
         fail(event.code, event.message);
@@ -330,23 +436,37 @@ export async function stopRecording() {
   if (phase !== "recording" || !captureId) return;
   session.stopping = true;
   try {
-    await useCockpitStore.getState().stopVoiceCapture({ captureId });
+    const { stopping } = await useCockpitStore.getState().stopVoiceCapture({ captureId });
+    // The recorder was not running yet or already ended, so a later stop must reach the server.
+    if (!stopping) session.stopping = false;
   } catch (error) {
     if (current(session) && snapshot.phase === "recording")
       fail("stop_failed", errorMessageOf(error));
   }
 }
 
+/** The first cancel only disarms a queued send. The next one discards the capture. */
 export function cancelRecording(): boolean {
+  if (!active || !current(active)) return false;
+  if (snapshot.queuedSubmitIntent !== null) {
+    clearQueuedSubmit();
+    return true;
+  }
+  return discardCapture();
+}
+
+function discardCapture(): boolean {
   const { captureId } = snapshot;
   if (!active || !current(active)) return false;
   // Before ready the stream interrupt alone targets this request. An unscoped cancel can hit another capture.
-  if (captureId)
+  if (captureId) {
+    rememberCancelledCapture(captureId);
     void useCockpitStore
       .getState()
       .cancelVoiceCapture({ captureId })
       .catch(() => undefined);
-  finish(idle, { restoreLiveDraft: true });
+  }
+  finish(idle, "revert");
   return true;
 }
 
@@ -390,57 +510,37 @@ function complete(draftKey: string) {
   });
 }
 
+/** The remote session a dictation finalizes; a stale capture never completes a newer one. */
+function sessionForDictation(draftKey: string, captureId: string | null | undefined) {
+  if (active) {
+    const matches = !captureId || !snapshot.captureId || snapshot.captureId === captureId;
+    return snapshot.remote && active.draftKey === draftKey && matches ? active : null;
+  }
+  return captureId && suspended?.captureId === captureId && suspended.session.draftKey === draftKey
+    ? suspended.session
+    : null;
+}
+
 export function deliverRemoteDictation(
   draftKey: string,
   input: RemoteDictationInput,
   applyDictation?: CockpitStoreState["applyExternalDictation"],
 ) {
-  const state = useCockpitStore.getState();
-  const apply = applyDictation ?? state.applyExternalDictation;
-  const session = active;
-  if (
-    session &&
-    snapshot.remote &&
-    session.draftKey === draftKey &&
-    session.liveAnchor &&
-    session.liveAnchor.lastRenderedText !== null
-  ) {
-    const currentText = state.draftsByThreadId[draftKey]?.text ?? "";
-    const finalMerged = applyLiveVoiceTranscript(session.liveAnchor, currentText, input.text);
-    const rawDraftText =
-      input.cleaned && input.rawText && input.rawText !== input.text
-        ? applyLiveVoiceTranscript(session.liveAnchor, currentText, input.rawText).text
-        : undefined;
-    apply({
-      draftKey,
-      text: finalMerged.text,
-      mode: "replace",
-      previousText: finalMerged.previousText,
-      insertedText: input.text,
-      rawText: input.rawText,
-      cleaned: input.cleaned,
-      rawDraftText,
-    });
-    complete(draftKey);
-    const paneTarget = getVoicePaneTarget(draftKey);
-    if (paneTarget) {
-      restoreTextareaCursor(
-        draftKey,
-        paneTarget.getTextarea,
-        finalMerged.cursorOffset,
-        finalMerged.text,
-      );
-    }
-    return;
+  const { captureId, mode, text, rawText, cleaned } = input;
+  if (captureId && cancelledCaptureIds.has(captureId)) return;
+  const apply = applyDictation ?? useCockpitStore.getState().applyExternalDictation;
+  const session = sessionForDictation(draftKey, captureId);
+  if (session && mode === "append") finalizeDictation(session, input, apply);
+  else {
+    // Undo of a full replacement must not bring back unfinished live words.
+    const previousText = session
+      ? (restoreLiveVoiceDraft(session.liveAnchor, draftText(draftKey)) ?? undefined)
+      : undefined;
+    apply({ draftKey, text, mode, previousText, rawText, cleaned });
   }
-  apply({
-    draftKey,
-    text: input.text,
-    mode: input.mode,
-    rawText: input.rawText,
-    cleaned: input.cleaned,
-  });
-  if (snapshot.remote && snapshot.ownerDraftKey === draftKey) complete(draftKey);
+  if (session === null) return;
+  suspended = null;
+  if (session === active) complete(draftKey);
 }
 
 export async function skipCleanup() {
@@ -454,19 +554,38 @@ export async function skipCleanup() {
   }
 }
 
+function startRemoteSession(draftKey: string): ActiveSession {
+  const baselineText = draftText(draftKey);
+  const field = paneTextarea(draftKey);
+  const caret =
+    field && document.activeElement === field && field.value === baselineText ? field : null;
+  return {
+    epoch: useCockpitStore.getState().getVoiceRuntime().epoch,
+    draftKey,
+    liveAnchor: createLiveVoiceAnchor({
+      baselineText,
+      selectionStart: caret?.selectionStart ?? baselineText.length,
+      selectionEnd: caret?.selectionEnd ?? baselineText.length,
+    }),
+    stopping: false,
+  };
+}
+
 export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: string) {
   if (active && !snapshot.remote) return;
   const { phase, captureId, startedAtMs, errorMessage, truncatedByCap, partialText } = command;
+  if (captureId && cancelledCaptureIds.has(captureId)) return;
   if (phase === "idle") {
     if (snapshot.remote && (!captureId || snapshot.captureId === captureId)) {
-      finish(idle, { restoreLiveDraft: true });
+      finish(idle, "revert");
     }
     return;
   }
   const same = active && snapshot.captureId === captureId;
   if (!same && active && phase !== "recording") return;
   const previous = same ? snapshot : idle;
-  const ownerDraftKey = previous.ownerDraftKey ?? draftKey;
+  const resumed = !same && suspended?.captureId === captureId ? suspended.session : null;
+  const ownerDraftKey = previous.ownerDraftKey ?? resumed?.draftKey ?? draftKey;
   if (phase === "error") {
     finish(
       {
@@ -477,44 +596,18 @@ export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: s
         ownerDraftKey,
         errorMessage: errorMessage || getT("shell")("Voice capture failed."),
       },
-      { restoreLiveDraft: true },
+      "keep",
     );
     return;
   }
   if (!same) {
-    const baselineText = useCockpitStore.getState().draftsByThreadId[ownerDraftKey]?.text ?? "";
-    active = {
-      epoch: useCockpitStore.getState().getVoiceRuntime().epoch,
-      draftKey: ownerDraftKey,
-      liveAnchor: createLiveVoiceAnchor({
-        baselineText,
-        selectionStart: baselineText.length,
-        selectionEnd: baselineText.length,
-      }),
-      stopping: false,
-    };
-    levels.fill(0);
-    publishLevel(0);
+    // The hub coalesces states, so the idle that ended the previous capture may never arrive.
+    if (active) revertLiveDraft(active);
+    active = resumed ?? startRemoteSession(ownerDraftKey);
+    suspended = null;
+    resetLevels();
   }
-  const partial = partialText?.trim();
-  if (partial && active?.liveAnchor) {
-    const state = useCockpitStore.getState();
-    const currentText = state.draftsByThreadId[ownerDraftKey]?.text ?? "";
-    const applied = applyLiveVoiceTranscript(active.liveAnchor, currentText, partial);
-    active.liveAnchor = applied.nextAnchor;
-    if (applied.text !== currentText) {
-      state.updateThreadDraft(ownerDraftKey, (draft) => ({ ...draft, text: applied.text }));
-      const paneTarget = getVoicePaneTarget(ownerDraftKey);
-      if (paneTarget) {
-        restoreTextareaCursor(
-          ownerDraftKey,
-          paneTarget.getTextarea,
-          applied.cursorOffset,
-          applied.text,
-        );
-      }
-    }
-  }
+  if (active) queuePartial(active, partialText);
   publish({
     ...previous,
     remote: true,
@@ -526,6 +619,15 @@ export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: s
     truncatedByCap: truncatedByCap ?? previous.truncatedByCap,
     errorMessage: errorMessage ?? null,
   });
+}
+
+/** In-app captures fail through their own stream. A CLI capture has none, so release its controls here. */
+export function suspendRemoteCapture() {
+  if (!active || !snapshot.remote) return;
+  const { captureId } = snapshot;
+  const session = active;
+  finish(idle, "keep");
+  suspended = captureId ? { captureId, session } : null;
 }
 
 const AUTO_HOLD_THRESHOLD_MS = 300;
@@ -560,7 +662,11 @@ export function releaseHotkey(releasedAtMs: number | null) {
 
 registerVoiceBridge({
   cancelActive: cancelRecording,
-  onRuntimeReset: () => finish(),
+  onRuntimeReset: () => {
+    finish(idle, "keep");
+    suspended = null;
+    cancelledCaptureIds.clear();
+  },
   actions: {
     getVoiceSnapshot,
     pressHotkey,
@@ -568,8 +674,9 @@ registerVoiceBridge({
     remoteState,
     queueSubmitAfterVoice,
     deliverRemoteDictation,
+    suspendRemoteCapture,
   },
 });
 useCockpitStore.subscribe((state, previous) => {
-  if (previous.settings?.voice?.enabled && !state.settings?.voice?.enabled) cancelRecording();
+  if (previous.settings?.voice?.enabled && !state.settings?.voice?.enabled) discardCapture();
 });

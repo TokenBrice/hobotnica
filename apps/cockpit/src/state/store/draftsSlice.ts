@@ -4,6 +4,7 @@ import {
   formatGitHobotnicaDraftMarkdown,
 } from "../gitHobotnicaDraft.ts";
 import {
+  isPersistableDraft,
   prunePersistedDrafts,
   removePersistedDraft,
   writePersistedDraft,
@@ -12,12 +13,18 @@ import {
 } from "../localPersistence.ts";
 import type { ShellState } from "../shellReducer.ts";
 import type { StoreContext } from "./context.ts";
-import { DRAFT_PERSIST_DEBOUNCE_MS, EMPTY_COMPOSER_DRAFT, omitKey } from "./storeHelpers.ts";
+import {
+  DRAFT_PERSIST_DEBOUNCE_MS,
+  EMPTY_COMPOSER_DRAFT,
+  LIVE_DICTATION_PERSIST_MAX_WAIT_MS,
+  omitKey,
+} from "./storeHelpers.ts";
 import { errorMessageOf } from "../valueHelpers.ts";
 import type { CockpitStoreState, LastDictationUndo, PendingDraftUpload } from "./types.ts";
 
 type DraftActionKeys =
   | "applyExternalDictation"
+  | "writeLiveDictationDraft"
   | "useRawDictationTranscript"
   | "undoLastDictation"
   | "updateThreadDraft"
@@ -56,18 +63,26 @@ function isUploading(uploads: PendingUploads, draftKey: string, uploadId: string
 export function createDraftsSlice(ctx: StoreContext) {
   const { set, get, storage } = ctx;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  let livePersistTimer: ReturnType<typeof setTimeout> | null = null;
   const dirtyDraftKeys = new Set<string>();
+  // Only a key this window has not stored yet can push storage over its limit.
+  const knownPersistedDraftKeys = new Set<string>();
   const uploadRunToken = new Map<string, { draftKey: string; projectId: string | undefined }>();
   // Owners of drafts whose thread row has left the shell, for a project removed in a later frame.
   const departedDraftProjects = new Map<string, string>();
 
+  const clearPersistTimers = () => {
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    if (livePersistTimer !== null) clearTimeout(livePersistTimer);
+    persistTimer = null;
+    livePersistTimer = null;
+  };
+
   const flushPersistedDrafts = () => {
-    if (persistTimer !== null) {
-      clearTimeout(persistTimer);
-      persistTimer = null;
-    }
+    clearPersistTimers();
     if (dirtyDraftKeys.size === 0) return;
     const { draftsByThreadId } = get();
+    let addedKey = false;
     for (const threadId of dirtyDraftKeys) {
       const draft = Object.hasOwn(draftsByThreadId, threadId)
         ? draftsByThreadId[threadId]
@@ -76,9 +91,16 @@ export function createDraftsSlice(ctx: StoreContext) {
         draft === undefined
           ? removePersistedDraft(threadId, storage)
           : writePersistedDraft(threadId, draft, storage);
-      if (saved) dirtyDraftKeys.delete(threadId);
+      if (!saved) continue;
+      dirtyDraftKeys.delete(threadId);
+      if (draft === undefined || !isPersistableDraft(draft)) {
+        knownPersistedDraftKeys.delete(threadId);
+      } else if (!knownPersistedDraftKeys.has(threadId)) {
+        knownPersistedDraftKeys.add(threadId);
+        addedKey = true;
+      }
     }
-    prunePersistedDrafts(storage);
+    if (addedKey) prunePersistedDrafts(storage);
   };
 
   const schedulePersistedDraftsWrite = (threadId: string) => {
@@ -88,10 +110,7 @@ export function createDraftsSlice(ctx: StoreContext) {
   };
 
   const cancelPersistTimer = () => {
-    if (persistTimer !== null) {
-      clearTimeout(persistTimer);
-      persistTimer = null;
-    }
+    clearPersistTimers();
     dirtyDraftKeys.clear();
   };
 
@@ -214,6 +233,21 @@ export function createDraftsSlice(ctx: StoreContext) {
             }),
         },
       );
+      flushPersistedDrafts();
+    },
+
+    writeLiveDictationDraft: (draftKey, text) => {
+      const current = get().draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
+      if (current.text === text) return;
+      set((state) => ({
+        draftsByThreadId: {
+          ...state.draftsByThreadId,
+          [draftKey]: { ...current, text, updatedAtMs: Date.now() },
+        },
+      }));
+      dirtyDraftKeys.add(draftKey);
+      // Partials keep arriving, so a debounce would never settle while the user speaks.
+      livePersistTimer ??= setTimeout(flushPersistedDrafts, LIVE_DICTATION_PERSIST_MAX_WAIT_MS);
     },
 
     useRawDictationTranscript: (draftKey) => {

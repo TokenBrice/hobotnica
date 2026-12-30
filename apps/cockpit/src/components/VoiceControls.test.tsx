@@ -122,6 +122,12 @@ describe("VoiceControls in the composer", () => {
     expect(a.textContent).toContain("00:01");
     expect(a.querySelectorAll('svg[width="72"] rect')).toHaveLength(24);
     expect(a.querySelector('svg[width="72"] rect:last-child')?.getAttribute("height")).toBe("18");
+    const lastBar = () => a.querySelector('svg[width="72"] rect:last-child')?.getAttribute("fill");
+    expect(lastBar()).toBe("var(--status-failed)");
+    act(() =>
+      handlers.onValue({ type: "level", captureId: "a", rms: 0.95, peak: 0.97, elapsedMs: 100 }),
+    );
+    expect(lastBar()).toBe("var(--accent-brand)");
     expect(b.textContent).toContain("Recording in another pane");
     expect(button("Send message (Enter)").disabled).toBe(false);
     act(() => {

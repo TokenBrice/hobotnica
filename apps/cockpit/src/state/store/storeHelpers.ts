@@ -83,7 +83,8 @@ export function applyAutoOpenFleet(
   return next ?? fleetOpenByThreadId;
 }
 
-const MAX_DICTATION_BYTES = 32 * 1024;
+const MAX_EXTERNAL_DICTATION_BYTES = 32 * 1024;
+const MAX_VOICE_DICTATION_BYTES = 64 * 1024;
 const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function sanitizeOptionalFocusId(value: unknown): string | null {
@@ -93,7 +94,14 @@ function sanitizeOptionalFocusId(value: unknown): string | null {
   return trimmed;
 }
 
-function sanitizeDictation(value: string, limit = MAX_DICTATION_BYTES) {
+function isCaptureId(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === "string" && value !== "" && value.length <= 256 && value.trim() === value)
+  );
+}
+
+function sanitizeDictation(value: string, limit: number) {
   return sanitizeDraftText(preBoundRawInput(value, limit * 2), limit);
 }
 
@@ -122,11 +130,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
           phase !== "transcribing" &&
           phase !== "cleaning" &&
           phase !== "error") ||
-        (captureId !== null &&
-          (typeof captureId !== "string" ||
-            !captureId ||
-            captureId.length > 256 ||
-            captureId.trim() !== captureId)) ||
+        !isCaptureId(captureId) ||
         (startedAtMs !== undefined &&
           (typeof startedAtMs !== "number" || !Number.isFinite(startedAtMs) || startedAtMs < 0)) ||
         (truncatedByCap !== undefined && typeof truncatedByCap !== "boolean") ||
@@ -142,28 +146,34 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
         targetThreadId,
         ...(startedAtMs !== undefined && { startedAtMs }),
         ...(truncatedByCap !== undefined && { truncatedByCap }),
-        ...(partialText !== undefined && { partialText: sanitizeDictation(partialText) }),
+        ...(partialText !== undefined && {
+          partialText: sanitizeDictation(partialText, MAX_VOICE_DICTATION_BYTES),
+        }),
         ...(errorMessage !== undefined && { errorMessage: sanitizeDictation(errorMessage, 1024) }),
       };
     }
-    const { mode, receivedAt, rawText, cleaned } = record;
+    const { mode, receivedAt, rawText, cleaned, captureId } = record;
     if (
       (source !== "external_dictation" && source !== "voice_control") ||
       (mode !== "append" && mode !== "replace") ||
       typeof record.text !== "string" ||
       (rawText !== undefined && typeof rawText !== "string") ||
-      (cleaned !== undefined && typeof cleaned !== "boolean")
+      (cleaned !== undefined && typeof cleaned !== "boolean") ||
+      (captureId !== undefined && !isCaptureId(captureId))
     )
       return null;
-    const text = sanitizeDictation(record.text);
+    const limit =
+      source === "voice_control" ? MAX_VOICE_DICTATION_BYTES : MAX_EXTERNAL_DICTATION_BYTES;
+    const text = sanitizeDictation(record.text, limit);
     if (!text.trim()) return null;
     return {
       type: "insertDictation",
       source,
       mode,
       text,
-      ...(rawText !== undefined && { rawText: sanitizeDictation(rawText) }),
+      ...(rawText !== undefined && { rawText: sanitizeDictation(rawText, limit) }),
       ...(cleaned !== undefined && { cleaned }),
+      ...(captureId !== undefined && { captureId }),
       targetThreadId,
       receivedAt:
         typeof receivedAt === "string" && Number.isFinite(Date.parse(receivedAt))
@@ -224,6 +234,7 @@ export function mergeSubagentSummaryPages(
 }
 
 export const DRAFT_PERSIST_DEBOUNCE_MS = 250;
+export const LIVE_DICTATION_PERSIST_MAX_WAIT_MS = 2_000;
 export const HIGHLIGHT_WAVE_AUTO_CLEAR_MS = 2_200;
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   text: "",

@@ -631,6 +631,8 @@ export interface CockpitStoreState {
     readonly rawDraftText?: string | undefined;
     readonly cleaned?: boolean | undefined;
   }) => void;
+  /** Streams live dictation into a draft without dropping the Undo of an earlier dictation. */
+  readonly writeLiveDictationDraft: (draftKey: string, text: string) => void;
   readonly useRawDictationTranscript: (draftKey: string) => boolean;
   readonly undoLastDictation: (draftKey: string) => boolean;
   readonly updateThreadDraft: (

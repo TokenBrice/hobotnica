@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   DEFAULT_PERSISTED_UI_PREFS,
@@ -179,6 +179,18 @@ describe("localPersistence", () => {
     expect(reloaded["thread-0"]?.text).toBe("recently edited oldest key");
     expect(reloaded["thread-1"]).toBeUndefined();
     expect(reloaded["thread-100"]?.text).toBe("draft 100");
+  });
+
+  it("does not parse drafts while unrelated keys fill the storage", () => {
+    const storage = makeMemoryStorage();
+    for (let i = 0; i < 100; i += 1) storage.setItem(`other-${i}`, "{}");
+    for (let i = 0; i < 100; i += 1) {
+      writePersistedDraft(`thread-${i}`, { text: `draft ${i}`, attachments: [] }, storage);
+    }
+    const getItem = vi.spyOn(storage, "getItem");
+    prunePersistedDrafts(storage);
+    expect(getItem).not.toHaveBeenCalled();
+    expect(storage.length).toBe(200);
   });
 
   it("migrates a reappearing legacy record without replacing per-key drafts", () => {

@@ -1,5 +1,5 @@
 import type { WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { CockpitRpcClient, CockpitRpcError } from "../wire/rpcClient.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import {
@@ -9,6 +9,8 @@ import {
   handleVoiceHotkeyKeyUp,
   handleVoiceWindowBlur,
   notifyRemoteVoiceState,
+  notifyVoiceDisconnect,
+  notifyVoiceRuntimeReset,
   registerVoicePaneTarget,
   setVoiceShortcutRecorderActive,
 } from "./voiceBridge.ts";
@@ -42,6 +44,55 @@ function pressHotkeyEvent(event: KeyboardEvent) {
   return handleVoiceHotkeyKeyDown(event, settings, activeThreadId);
 }
 
+const draft = (key = "thread-a") => useCockpitStore.getState().draftsByThreadId[key]?.text;
+const remote = {
+  type: "voiceStateChanged",
+  source: "voice_control",
+  phase: "recording",
+  targetThreadId: null,
+  captureId: "r1",
+  startedAtMs: 250,
+} as const;
+
+/** Stubs animation frames; the returned function runs the frames queued so far. */
+function stubFrames() {
+  let nextId = 1;
+  const frames = new Map<number, () => void>();
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => {
+    frames.set(nextId, run);
+    return nextId++;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  return () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const run of due) run();
+  };
+}
+
+/** A mounted composer field that commits the store draft like the controlled textarea. */
+function mountField(draftKey: string) {
+  const field = document.createElement("textarea");
+  field.dataset.draftKey = draftKey;
+  document.body.append(field);
+  const commit = () => {
+    const text = draft(draftKey) ?? "";
+    if (field.value !== text) field.value = text;
+  };
+  commit();
+  const unsubscribe = useCockpitStore.subscribe(commit);
+  const unregister = registerVoicePaneTarget(draftKey, {
+    projectId: null,
+    getTextarea: () => field,
+  });
+  onTestFinished(() => {
+    unregister();
+    unsubscribe();
+    field.remove();
+  });
+  return field;
+}
+
 function setup() {
   const client = new CockpitRpcClient();
   const unsubscribe = vi.fn();
@@ -56,14 +107,12 @@ function setup() {
     activeThreadId: "thread-a",
   });
   original.updateThreadDraft("thread-a", (draft) => ({ ...draft, text: "Ћ old!" }));
-  const restoreCursor = vi.fn();
   const input = {
     draftKey: "thread-a",
     projectId: "project",
     baselineText: "Ћ old!",
     selectionStart: 2,
     selectionEnd: 5,
-    restoreCursor,
   };
   startRecording(input);
   const handlers = subscribe.mock.calls[0]![2];
@@ -75,12 +124,17 @@ function setup() {
     unsubscribe,
     stopVoiceCapture,
     cancelVoiceCapture,
-    restoreCursor,
   };
 }
 
 describe("voice session", () => {
+  beforeEach(() => {
+    // Partials apply synchronously without animation frames.
+    vi.stubGlobal("requestAnimationFrame", undefined);
+  });
+
   afterEach(() => {
+    vi.unstubAllGlobals();
     original.reset();
     useCockpitStore.setState(original, true);
     vi.restoreAllMocks();
@@ -88,7 +142,7 @@ describe("voice session", () => {
   });
 
   it("isolates level frames and inserts into the original pane with undo after stopping", async () => {
-    const { input, subscribe, handlers, unsubscribe, stopVoiceCapture, restoreCursor } = setup();
+    const { input, subscribe, handlers, unsubscribe, stopVoiceCapture } = setup();
     expect(getVoiceSnapshot().phase).toBe("starting");
     startRecording({ ...input, draftKey: "thread-b" });
     expect(subscribe).toHaveBeenCalledExactlyOnceWith(
@@ -108,14 +162,21 @@ describe("voice session", () => {
     const off = subscribeVoiceLevels(notify);
     const store = useCockpitStore.getState();
     for (let i = 0; i < 65; i++) {
-      handlers.onValue({ type: "level", captureId: "a", rms: i / 64, peak: 1, elapsedMs: i * 50 });
+      handlers.onValue({
+        type: "level",
+        captureId: "a",
+        rms: i / 64,
+        peak: i === 64 ? 1 : 0.5,
+        elapsedMs: i * 50,
+      });
     }
     off();
     expect(notify).toHaveBeenCalledTimes(65);
-    const { levels, levelVersion, next } = getVoiceLevelSnapshot();
+    const { levels, peaks, levelVersion, next } = getVoiceLevelSnapshot();
     expect(levels).toBeInstanceOf(Float32Array);
     expect(levels).toHaveLength(64);
     expect(levels[0]).toBe(1);
+    expect([peaks[0], peaks[1], peaks.length]).toEqual([1, 0.5, 64]);
     expect(next).toBe(1);
     expect(levelVersion).toBe(version + 65);
     expect(getVoiceSnapshot()).toBe(initial);
@@ -137,7 +198,6 @@ describe("voice session", () => {
     handlers.onEnd?.();
     expect(getVoiceSnapshot().phase).toBe("idle");
     expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(restoreCursor).toHaveBeenCalledWith(3, "Ћ Џ!");
     const state = useCockpitStore.getState();
     expect(state.activeThreadId).toBe("thread-b");
     expect(state.draftsByThreadId["thread-b"]).toBeUndefined();
@@ -162,11 +222,10 @@ describe("voice session", () => {
   });
 
   it("streams live partial text directly into the composer, preserves pre-dictation undo and raw fallback", () => {
-    const { handlers, restoreCursor } = setup();
+    const { handlers } = setup();
     handlers.onValue(ready);
     handlers.onValue({ type: "partial", captureId: "a", text: "live" });
     expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ live!");
-    expect(restoreCursor).toHaveBeenLastCalledWith(6, "Ћ live!");
     handlers.onValue({ type: "partial", captureId: "a", text: "live words" });
     expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ live words!");
     handlers.onValue({
@@ -176,7 +235,7 @@ describe("voice session", () => {
       cleaned: true,
     });
     const state = useCockpitStore.getState();
-    expect(state.draftsByThreadId["thread-a"]?.text).toBe("Ћ Live words.!");
+    expect(state.draftsByThreadId["thread-a"]?.text).toBe("Ћ Live words!");
     expect(state.lastDictationUndo).toMatchObject({
       draftKey: "thread-a",
       previousText: "Ћ old!",
@@ -189,24 +248,144 @@ describe("voice session", () => {
     expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
   });
 
-  it("reverts unedited live partial text on cancel or error, without clobbering manual edits", () => {
+  it("reverts unedited live text on cancel but keeps it with Undo on error", () => {
     const { handlers, input, subscribe } = setup();
     handlers.onValue(ready);
     handlers.onValue({ type: "partial", captureId: "a", text: "temporary" });
-    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ temporary!");
+    expect(draft()).toBe("Ћ temporary!");
     cancelRecording();
-    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+    expect(draft()).toBe("Ћ old!");
+    expect(useCockpitStore.getState().lastDictationUndo).toBeNull();
 
     startRecording(input);
     const second = subscribe.mock.calls[1]![2];
     second.onValue(ready);
     second.onValue({ type: "partial", captureId: "a", text: "partial" });
-    original.updateThreadDraft("thread-a", (draft) => ({
-      ...draft,
-      text: draft.text + " typed",
+    original.updateThreadDraft("thread-a", (current) => ({
+      ...current,
+      text: current.text + " typed",
     }));
     second.onValue({ type: "error", captureId: "a", code: "network_error", message: "lost" });
-    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ partial! typed");
+    expect(getVoiceSnapshot().phase).toBe("error");
+    expect(draft()).toBe("Ћ partial! typed");
+    expect(useCockpitStore.getState().lastDictationUndo).toMatchObject({ insertedText: "partial" });
+    expect(original.undoLastDictation("thread-a")).toBe(true);
+    expect(draft()).toBe("Ћ old! typed");
+  });
+
+  it("keeps the Undo of an earlier dictation while a new one streams", () => {
+    const { handlers, input, subscribe } = setup();
+    handlers.onValue(ready);
+    handlers.onValue(completed);
+    const undo = useCockpitStore.getState().lastDictationUndo;
+    startRecording({ ...input, baselineText: "Ћ Џ!", selectionStart: 3, selectionEnd: 3 });
+    const second = subscribe.mock.calls[1]![2];
+    second.onValue({ ...ready, captureId: "b" });
+    second.onValue({ type: "partial", captureId: "b", text: "live" });
+    expect(draft()).toBe("Ћ Џ live!");
+    expect(useCockpitStore.getState().lastDictationUndo).toBe(undo);
+    cancelRecording();
+    expect(original.undoLastDictation("thread-a")).toBe(true);
+    expect(draft()).toBe("Ћ old!");
+  });
+
+  it("writes only the latest partial per frame and flushes it on error", () => {
+    const runFrames = stubFrames();
+    const { handlers, input, subscribe } = setup();
+    handlers.onValue(ready);
+    const writes = vi.fn();
+    onTestFinished(
+      useCockpitStore.subscribe((state, previous) => {
+        if (state.draftsByThreadId !== previous.draftsByThreadId) writes();
+      }),
+    );
+    handlers.onValue({ type: "partial", captureId: "a", text: "one" });
+    handlers.onValue({ type: "partial", captureId: "a", text: "one two" });
+    expect(draft()).toBe("Ћ old!");
+    runFrames();
+    expect(draft()).toBe("Ћ one two!");
+    expect(writes).toHaveBeenCalledOnce();
+    handlers.onValue({ type: "partial", captureId: "a", text: "one two three" });
+    handlers.onValue({ type: "error", captureId: "a", code: "network_error", message: "lost" });
+    expect(draft()).toBe("Ћ one two three!");
+
+    dismissError();
+    startRecording({ ...input, baselineText: draft()!, selectionStart: 0, selectionEnd: 0 });
+    const second = subscribe.mock.calls[1]![2];
+    second.onValue({ ...ready, captureId: "b" });
+    second.onValue({ type: "partial", captureId: "b", text: "late" });
+    cancelRecording();
+    runFrames();
+    expect(draft()).toBe("Ћ one two three!");
+  });
+
+  it("follows the live words with the caret until the user moves it", () => {
+    const runFrames = stubFrames();
+    const { handlers } = setup();
+    const field = mountField("thread-a");
+    field.focus();
+    handlers.onValue(ready);
+    const partial = (text: string) => {
+      handlers.onValue({ type: "partial", captureId: "a", text });
+      runFrames();
+      runFrames();
+    };
+    partial("one");
+    expect([field.value, field.selectionStart]).toEqual(["Ћ one!", 5]);
+    partial("one two");
+    expect(field.selectionStart).toBe(9);
+    field.setSelectionRange(1, 1);
+    partial("one two three");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([1, 1]);
+    field.setSelectionRange(field.value.length, field.value.length);
+    partial("one two three four");
+    expect(field.selectionStart).toBe(field.value.length);
+
+    field.dataset.composing = "true";
+    partial("one two three four five");
+    expect(field.value).toBe("Ћ one two three four!");
+    delete field.dataset.composing;
+    handlers.onValue({ ...completed, text: "One two three four five" });
+    runFrames();
+    expect(field.value).toBe("Ћ One two three four five!");
+    expect(field.selectionStart).toBe(field.value.length);
+  });
+
+  it("restores the caret in the pane that shows the draft now", () => {
+    const runFrames = stubFrames();
+    const { handlers } = setup();
+    const before = mountField("thread-a");
+    handlers.onValue(ready);
+    const after = mountField("thread-a");
+    after.focus();
+    handlers.onValue(completed);
+    runFrames();
+    expect(after.selectionStart).toBe(3);
+    expect(document.activeElement).toBe(after);
+    expect(before.isConnected).toBe(true);
+  });
+
+  it("disarms a queued send on the first cancel and discards the capture on the second", () => {
+    const { handlers, cancelVoiceCapture } = setup();
+    handlers.onValue(ready);
+    queueSubmitAfterVoice("thread-a", "send", vi.fn());
+    expect(cancelActiveVoiceCapture()).toBe(true);
+    expect(getVoiceSnapshot()).toMatchObject({ phase: "recording", queuedSubmitIntent: null });
+    expect(cancelVoiceCapture).not.toHaveBeenCalled();
+    expect(cancelActiveVoiceCapture()).toBe(true);
+    expect(cancelVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+    expect(getVoiceSnapshot().phase).toBe("idle");
+  });
+
+  it("allows another stop when the server was not recording", async () => {
+    const { handlers, stopVoiceCapture } = setup();
+    handlers.onValue(ready);
+    stopVoiceCapture.mockResolvedValueOnce({ stopping: false });
+    await stopRecording();
+    expect(getVoiceSnapshot().phase).toBe("recording");
+    await stopRecording();
+    await stopRecording();
+    expect(stopVoiceCapture).toHaveBeenCalledTimes(2);
   });
 
   it("interrupts a pending start and ignores late events from an earlier capture", () => {
@@ -242,7 +421,7 @@ describe("voice session", () => {
   });
 
   it.each(["epoch", "reset", "cancelled"])("discards a stale completion after %s", (reason) => {
-    const { handlers, runtime, unsubscribe, restoreCursor } = setup();
+    const { handlers, runtime, unsubscribe } = setup();
     handlers.onValue(ready);
     if (reason === "epoch") runtime.epoch++;
     if (reason === "reset") {
@@ -252,7 +431,6 @@ describe("voice session", () => {
     if (reason === "cancelled") handlers.onValue({ type: "cancelled", captureId: "a" });
     handlers.onValue(completed);
     expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(restoreCursor).not.toHaveBeenCalled();
     expect(getVoiceSnapshot().phase).toBe("idle");
     expect(useCockpitStore.getState().lastDictationUndo).toBeNull();
   });
@@ -411,7 +589,7 @@ describe("voice session", () => {
     expect(getVoiceSnapshot().phase).toBe("idle");
   });
 
-  it("streams remote CLI partial text into the composer, finalizes cleanly, and reverts on cancel or error", async () => {
+  it("streams remote CLI partial text into the composer, finalizes cleanly, and reverts on cancel only", async () => {
     const { handlers } = setup();
     handlers.onValue({ type: "cancelled", captureId: "a" });
     const base = {
@@ -469,19 +647,100 @@ describe("voice session", () => {
     notifyRemoteVoiceState({ ...base, captureId: null, phase: "idle" }, "thread-a");
     expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
 
-    // Remote error reverts unedited live partial text, but preserves manual edits.
+    // Remote error keeps the live text and offers Undo.
     notifyRemoteVoiceState({ ...base, captureId: "r3", partialText: "temp" }, "thread-a");
-    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old! temp");
     notifyRemoteVoiceState(
       { ...base, captureId: "r3", phase: "error", errorMessage: "failed" },
       "thread-a",
     );
-    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+    expect(draft()).toBe("Ћ old! temp");
+    expect(useCockpitStore.getState().undoLastDictation("thread-a")).toBe(true);
+    expect(draft()).toBe("Ћ old!");
 
     notifyRemoteVoiceState({ ...base, captureId: "r4", partialText: "keep" }, "thread-a");
-    original.updateThreadDraft("thread-a", (draft) => ({ ...draft, text: "manual edit" }));
+    original.updateThreadDraft("thread-a", (current) => ({ ...current, text: "manual edit" }));
     notifyRemoteVoiceState({ ...base, captureId: null, phase: "idle" }, "thread-a");
-    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("manual edit");
+    expect(draft()).toBe("manual edit");
+  });
+
+  it("publishes nothing when a remote state repeats", () => {
+    setup();
+    cancelRecording();
+    notifyRemoteVoiceState(remote, "thread-a");
+    const before = getVoiceSnapshot();
+    notifyRemoteVoiceState({ ...remote, partialText: "hello" }, "thread-a");
+    expect(getVoiceSnapshot()).toBe(before);
+  });
+
+  it("inserts a CLI dictation without partials at the focused caret", () => {
+    setup();
+    cancelRecording();
+    const field = mountField("thread-a");
+    field.focus();
+    field.setSelectionRange(1, 1);
+    notifyRemoteVoiceState(remote, "thread-a");
+    deliverRemoteDictation("thread-a", { text: "fast", mode: "append", captureId: "r1" });
+    expect(draft()).toBe("Ћ fast old!");
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(original.undoLastDictation("thread-a")).toBe(true);
+    expect(draft()).toBe("Ћ old!");
+  });
+
+  it("reverts the previous capture's live text when its idle state was coalesced away", () => {
+    setup();
+    cancelRecording();
+    notifyRemoteVoiceState({ ...remote, partialText: "stale" }, "thread-a");
+    notifyRemoteVoiceState({ ...remote, captureId: "r2", partialText: "fresh" }, "thread-a");
+    expect(draft()).toBe("Ћ old! fresh");
+  });
+
+  it("does not complete a newer capture with the dictation of an older one", () => {
+    setup();
+    cancelRecording();
+    notifyRemoteVoiceState({ ...remote, captureId: "r2", partialText: "live" }, "thread-a");
+    deliverRemoteDictation("thread-b", { text: "old", mode: "append", captureId: "r1" });
+    deliverRemoteDictation("thread-a", { text: "older", mode: "append", captureId: "r0" });
+    expect(draft("thread-b")).toBe("old");
+    expect(getVoiceSnapshot()).toMatchObject({ phase: "recording", captureId: "r2" });
+    deliverRemoteDictation("thread-a", { text: "live words", mode: "append", captureId: "r2" });
+    expect(draft()).toBe("Ћ old! live words older");
+    expect(getVoiceSnapshot().phase).toBe("idle");
+  });
+
+  it("drops late events of a cancelled capture", () => {
+    setup();
+    cancelRecording();
+    notifyRemoteVoiceState({ ...remote, partialText: "live" }, "thread-a");
+    cancelRecording();
+    notifyRemoteVoiceState({ ...remote, phase: "transcribing" }, "thread-a");
+    deliverRemoteDictation("thread-a", { text: "live", mode: "append", captureId: "r1" });
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(draft()).toBe("Ћ old!");
+  });
+
+  it("keeps CLI text over a disconnect and resumes the same capture without repeating it", () => {
+    setup();
+    cancelRecording();
+    notifyRemoteVoiceState({ ...remote, partialText: "hello" }, "thread-a");
+    notifyVoiceDisconnect();
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(draft()).toBe("Ћ old! hello");
+    expect(useCockpitStore.getState().lastDictationUndo).toMatchObject({ previousText: "Ћ old!" });
+    notifyRemoteVoiceState({ ...remote, partialText: "hello world" }, "thread-b");
+    expect(draft()).toBe("Ћ old! hello world");
+    notifyVoiceDisconnect();
+    deliverRemoteDictation("thread-a", { text: "Hello world.", mode: "append", captureId: "r1" });
+    expect(draft()).toBe("Ћ old! Hello world.");
+  });
+
+  it("keeps live text when the runtime resets", () => {
+    const { handlers } = setup();
+    handlers.onValue(ready);
+    handlers.onValue({ type: "partial", captureId: "a", text: "live" });
+    notifyVoiceRuntimeReset();
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(draft()).toBe("Ћ live!");
+    expect(useCockpitStore.getState().lastDictationUndo).toMatchObject({ previousText: "Ћ old!" });
   });
 
   it.each(["cancel", "error", "reset", "clear"])("drops queued intent on %s", async (reason) => {

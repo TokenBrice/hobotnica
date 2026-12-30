@@ -1341,6 +1341,52 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
     }
   });
 
+  it("keeps the capture of a CLI dictation", () => {
+    const command = {
+      type: "insertDictation",
+      source: "voice_control",
+      mode: "append",
+      targetThreadId: null,
+      text: "hello",
+      receivedAt: T0,
+    };
+    for (const captureId of ["abc", null]) {
+      expect(validateCockpitUiCommand({ ...command, captureId })).toEqual({
+        ...command,
+        captureId,
+      });
+    }
+    expect(validateCockpitUiCommand(command)).toEqual(command);
+  });
+
+  it("reports the active thread and project once per change while connected", async () => {
+    const { store, ws } = await connectedStore();
+    const reported = () =>
+      ws
+        .findRequests("cockpit.markWindowPresence")
+        .map(({ payload }) => payload as Record<string, unknown>)
+        .map(({ activeThreadId, activeProjectId }) => [activeThreadId, activeProjectId]);
+    expect(ws.findRequests("cockpit.subscribeUiCommands")[0]!.payload).toMatchObject({
+      activeThreadId: null,
+      activeProjectId: null,
+    });
+    store.getState().setNewThreadDraftProjectId("proj-draft");
+    store.getState().setNewThreadDraftProjectId("proj-draft");
+    expect(reported()).toEqual([[null, "proj-draft"]]);
+    syncLaunchShell(ws, "one");
+    const { projectId } = store.getState().shell.threadsById.one!;
+    store.getState().selectThread("one");
+    store.getState().updateThreadDraft("one", (draft) => ({ ...draft, text: "typing" }));
+    expect(reported()).toEqual([
+      [null, "proj-draft"],
+      ["one", projectId],
+    ]);
+    // Focus order on the server depends on every explicit report.
+    store.getState().markWindowPresence();
+    expect(reported()).toHaveLength(3);
+    store.getState().reset();
+  });
+
   it("bounds untrusted dictation and clears undo on edit, submission, discard and reset", async () => {
     const { store, ws } = await connectedStore();
     const requestId = ws.findRequests("cockpit.subscribeUiCommands")[0]!.id;
@@ -1372,13 +1418,15 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
     dictate({ text: 1 });
     dictate({ cleaned: 1 });
     dictate({ rawText: false });
+    dictate({ captureId: " " });
+    dictate({ captureId: 1 });
     expect(store.getState().draftsByThreadId).toEqual({});
     store.getState().updateThreadDraft("one", (draft) => ({ ...draft, text: "First" }));
-    dictate({ source: "voice_control", rawText: "\u0000" + "ћ".repeat(20000), cleaned: true });
+    dictate({ source: "voice_control", rawText: "\u0000" + "ћ".repeat(40000), cleaned: true });
     expect(store.getState().draftsByThreadId.one?.text).toBe("First hello");
     expect(store.getState().useRawDictationTranscript("two")).toBe(false);
     expect(store.getState().useRawDictationTranscript("one")).toBe(true);
-    expect(store.getState().draftsByThreadId.one?.text).toBe("First " + "ћ".repeat(16384));
+    expect(store.getState().draftsByThreadId.one?.text).toBe("First " + "ћ".repeat(32768));
     expect(store.getState().useRawDictationTranscript("one")).toBe(false);
     expect(store.getState().undoLastDictation("one")).toBe(true);
     expect(store.getState().draftsByThreadId.one?.text).toBe("First");

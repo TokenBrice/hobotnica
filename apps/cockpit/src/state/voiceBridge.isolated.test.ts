@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import {
   deliverRemoteDictation,
@@ -56,10 +56,34 @@ it("completes a dictation that arrives before the voice session has loaded", asy
   expect(applyDictation).toHaveBeenCalledExactlyOnceWith({
     draftKey: "thread-a",
     text: "hello",
-    mode: "append",
+    mode: "replace",
+    previousText: "",
+    insertedText: "hello",
     rawText: undefined,
     cleaned: undefined,
+    rawDraftText: undefined,
   });
+});
+
+it("applies queued dictation directly when the runtime resets before the session loads", async () => {
+  const applyDictation = vi.fn();
+  notifyRemoteVoiceState(recording, "thread-a");
+  deliverRemoteDictation(
+    "thread-a",
+    { text: "first", mode: "append", captureId: "a" },
+    applyDictation,
+  );
+  deliverRemoteDictation("thread-a", { text: "second", mode: "append" }, applyDictation);
+  notifyVoiceRuntimeReset();
+  expect(applyDictation.mock.calls.map(([input]) => input.text)).toEqual(["first", "second"]);
+  await loadVoiceSession();
+  expect(applyDictation).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a newer pending capture when an older dictation arrives", () => {
+  notifyRemoteVoiceState({ ...recording, captureId: "b" }, "thread-b");
+  deliverRemoteDictation("thread-a", { text: "old", mode: "append", captureId: "a" }, vi.fn());
+  expect(remoteVoiceDraftKey()).toBe("thread-b");
 });
 
 it("forgets a pending remote capture on idle and on reset", () => {
@@ -69,4 +93,30 @@ it("forgets a pending remote capture on idle and on reset", () => {
   notifyRemoteVoiceState(recording, "thread-a");
   notifyVoiceRuntimeReset();
   expect(remoteVoiceDraftKey()).toBeNull();
+});
+
+it("applies queued dictation directly when the voice session fails to load", async () => {
+  vi.resetModules();
+  vi.doMock("./voiceSession.ts", () => {
+    throw new Error("chunk unavailable");
+  });
+  onTestFinished(() => {
+    vi.doUnmock("./voiceSession.ts");
+    vi.resetModules();
+  });
+  const bridge = await import("./voiceBridge.ts");
+  const applied: string[] = [];
+  const settled = Promise.withResolvers<void>();
+  bridge.notifyRemoteVoiceState(recording, "thread-a");
+  for (const text of ["first", "second"]) {
+    bridge.deliverRemoteDictation("thread-a", { text, mode: "append" }, (input) => {
+      applied.push(input.text);
+      if (applied.length === 2) settled.resolve();
+    });
+  }
+  bridge.notifyRemoteVoiceState({ ...recording, captureId: "b" }, "thread-b");
+  expect(bridge.remoteVoiceDraftKey()).toBe("thread-b");
+  await settled.promise;
+  expect(applied).toEqual(["first", "second"]);
+  expect(bridge.remoteVoiceDraftKey()).toBeNull();
 });

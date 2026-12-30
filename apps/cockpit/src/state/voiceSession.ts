@@ -15,5 +15,6 @@ export {
   startRecording,
   stopRecording,
   subscribeVoiceLevels,
+  suspendRemoteCapture,
   useVoiceSession,
 } from "./voiceSessionCore.ts";
