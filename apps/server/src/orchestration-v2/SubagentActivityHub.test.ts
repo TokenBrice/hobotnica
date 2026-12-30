@@ -3859,4 +3859,179 @@ describe("SubagentActivityHub domain event stream", () => {
         assert.equal((yield* readActivity())?.lastTurnActivityAtMs, settledAt);
       }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "handles prepared-run retry, protects active run ownership from late/queued runs, and ignores post-delete cancellations",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make({
+          cockpitThrottleMs: 0,
+          bridgeThrottleMs: 0,
+        });
+        const t0 = DateTime.makeUnsafe("2026-06-15T12:00:00.000Z");
+        const t1 = DateTime.makeUnsafe("2026-06-15T12:00:05.000Z");
+        const t2 = DateTime.makeUnsafe("2026-06-15T12:00:10.000Z");
+        const t3 = DateTime.makeUnsafe("2026-06-15T12:00:15.000Z");
+        const t4 = DateTime.makeUnsafe("2026-06-15T12:00:20.000Z");
+        const threadId = ThreadId.make("thread-run-ownership");
+        const projectId = ProjectId.make("project-run-ownership");
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-thread"),
+          type: "thread.created",
+          threadId,
+          occurredAt: t0,
+          payload: threadFixture({
+            id: threadId,
+            projectId,
+            title: "Run ownership root",
+            modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+            createdAt: t0,
+            updatedAt: t0,
+          }),
+        });
+
+        // 1. Failed run -> prepared-run.retry reopens the same run id to preparing -> running.
+        const run1 = runFixture({
+          id: RunId.make("run-own-1"),
+          threadId,
+          ordinal: 1,
+          userMessageId: MessageId.make("msg-own-1"),
+          modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+          status: "failed",
+          requestedAt: t0,
+          completedAt: t0,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r1-failed"),
+          type: "run.updated",
+          threadId,
+          runId: run1.id,
+          occurredAt: t0,
+          payload: run1,
+        });
+        assert.equal(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === threadId)?.phase,
+          "failed",
+        );
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r1-retry"),
+          type: "run.updated",
+          threadId,
+          runId: run1.id,
+          occurredAt: t1,
+          payload: { ...run1, status: "preparing", completedAt: null },
+        });
+        const retried = (yield* hub.getSnapshot()).find((entry) => entry.key === threadId)!;
+        assert.equal(retried.phase, "starting");
+        assert.isNull(retried.completedAtMs);
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r1-running"),
+          type: "run.updated",
+          threadId,
+          runId: run1.id,
+          occurredAt: t1,
+          payload: { ...run1, status: "running", startedAt: t1, completedAt: null },
+        });
+        assert.equal(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === threadId)?.phase,
+          "thinking",
+        );
+
+        // 2. Queued run 2 and cancelled queued run 2 must not clobber active run 1's phase/model.
+        const run2Queued = runFixture({
+          id: RunId.make("run-own-2-queued"),
+          threadId,
+          ordinal: 2,
+          userMessageId: MessageId.make("msg-own-2"),
+          modelSelection: { instanceId: CLAUDE_INSTANCE, model: "claude-opus-4-6" },
+          status: "queued",
+          requestedAt: t2,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r2-queued"),
+          type: "run.created",
+          threadId,
+          runId: run2Queued.id,
+          occurredAt: t2,
+          payload: run2Queued,
+        });
+        let current = (yield* hub.getSnapshot()).find((entry) => entry.key === threadId)!;
+        assert.equal(current.phase, "thinking");
+        assert.equal(current.model, "gpt-5.4");
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r2-cancelled"),
+          type: "run.updated",
+          threadId,
+          runId: run2Queued.id,
+          occurredAt: t2,
+          payload: { ...run2Queued, status: "cancelled", completedAt: t2 },
+        });
+        current = (yield* hub.getSnapshot()).find((entry) => entry.key === threadId)!;
+        assert.equal(current.phase, "thinking");
+        assert.equal(current.model, "gpt-5.4");
+        assert.isNull(current.completedAtMs);
+
+        // 3. Real run 3 starts; a late run 1 completion/update must not overwrite run 3.
+        const run3 = runFixture({
+          id: RunId.make("run-own-3"),
+          threadId,
+          ordinal: 3,
+          userMessageId: MessageId.make("msg-own-3"),
+          modelSelection: { instanceId: CLAUDE_INSTANCE, model: "claude-sonnet-4-6" },
+          status: "running",
+          requestedAt: t3,
+          startedAt: t3,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r3-running"),
+          type: "run.updated",
+          threadId,
+          runId: run3.id,
+          occurredAt: t3,
+          payload: run3,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r1-late-completed"),
+          type: "run.updated",
+          threadId,
+          runId: run1.id,
+          occurredAt: t3,
+          payload: { ...run1, status: "completed", startedAt: t1, completedAt: t3 },
+        });
+        current = (yield* hub.getSnapshot()).find((entry) => entry.key === threadId)!;
+        assert.equal(current.phase, "thinking");
+        assert.equal(current.model, "claude-sonnet-4-6");
+        assert.isNull(current.completedAtMs);
+
+        // 4. ThreadDeletion emits thread.deleted followed by run.updated (cancelled); entry must stay gone.
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-deleted"),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: t4,
+          payload: threadFixture({
+            id: threadId,
+            projectId,
+            title: "Run ownership root",
+            modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+            createdAt: t0,
+            updatedAt: t4,
+            deletedAt: t4,
+          }),
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-own-r3-delete-cancel"),
+          type: "run.updated",
+          threadId,
+          runId: run3.id,
+          occurredAt: t4,
+          payload: { ...run3, status: "cancelled", completedAt: t4 },
+        });
+        assert.isUndefined((yield* hub.getSnapshot()).find((entry) => entry.key === threadId));
+      }).pipe(Effect.scoped),
+  );
 });

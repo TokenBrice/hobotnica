@@ -15,6 +15,7 @@ import {
   type ThreadPullRequestWatch,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -29,7 +30,11 @@ import * as EventSinkTestkit from "./EventSink.testkit.ts";
 import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { make as makeWatchReactor, subscribeWatchBaselines } from "./PullRequestWatchReactor.ts";
+import {
+  MAX_FINISHED_COMMAND_IDS,
+  make as makeWatchReactor,
+  subscribeWatchBaselines,
+} from "./PullRequestWatchReactor.ts";
 import { events, messageFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 it.effect("queues only distinct PRs during a transcript burst", () =>
@@ -561,4 +566,77 @@ it.effect(
       assert.equal(yield* Ref.get(detailReads), 3);
       assert.isTrue((yield* Ref.get(syncs)).every((sync) => sync.wake === undefined));
     }),
+);
+
+it.effect("caps the finished close-command set at MAX_FINISHED_COMMAND_IDS", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:bounded-finished");
+    const listeners = new Map<string, (event: OrchestrationV2DomainEvent) => void>();
+    const watchReads = yield* Ref.make(0);
+    const filled = yield* Deferred.make<void>();
+    const reaccepted = yield* Deferred.make<void>();
+    const reactor = yield* makeWatchReactor.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(EventSink.EventSinkV2)({
+            listen: (type, handler) =>
+              Effect.sync(() => {
+                listeners.set(type, handler as (event: OrchestrationV2DomainEvent) => void);
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadsWithPullRequests: () =>
+              Ref.updateAndGet(watchReads, (count) => count + 1).pipe(
+                Effect.tap((count) =>
+                  count === MAX_FINISHED_COMMAND_IDS + 1
+                    ? Deferred.succeed(filled, undefined)
+                    : count === MAX_FINISHED_COMMAND_IDS + 2
+                      ? Deferred.succeed(reaccepted, undefined)
+                      : Effect.void,
+                ),
+                Effect.as([]),
+              ),
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({}),
+          Layer.mock(PullRequestService.PullRequestService)({}),
+          Layer.succeed(
+            SecureRandom.SecureRandom,
+            SecureRandom.make((size) => new Uint8Array(size).fill(7)),
+          ),
+        ),
+      ),
+    );
+    yield* reactor.start();
+    const emitTurnItem = listeners.get("turn-item.updated")!;
+    assert.isDefined(emitTurnItem);
+    const emitClose = (id: string) =>
+      emitTurnItem({
+        id: EventId.make(`evt:${id}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id,
+          type: "command_execution",
+          status: "completed",
+          input: "gh pr merge 42",
+          output: "",
+        },
+      } as unknown as OrchestrationV2DomainEvent);
+
+    // Emit MAX_FINISHED_COMMAND_IDS + 1 distinct completed close commands.
+    for (let index = 0; index <= MAX_FINISHED_COMMAND_IDS; index += 1) {
+      emitClose(`cmd:${index}`);
+    }
+    yield* Deferred.await(filled);
+    const readsAfterFill = yield* Ref.get(watchReads);
+    assert.equal(readsAfterFill, MAX_FINISHED_COMMAND_IDS + 1);
+
+    // The newest ID is still deduplicated, while the evicted oldest ID (cmd:0) is accepted again.
+    emitClose(`cmd:${MAX_FINISHED_COMMAND_IDS}`);
+    emitClose("cmd:0");
+    yield* Deferred.await(reaccepted);
+    assert.equal(yield* Ref.get(watchReads), readsAfterFill + 1);
+  }),
 );

@@ -342,3 +342,139 @@ it.effect("delivers a due timer continuation during the switch cooldown", () =>
     }).pipe(Effect.provide(layer));
   }),
 );
+
+it.effect(
+  "backs off persistently refused auto-resumes, gives up visibly after 5 attempts, and lets due idle",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(nowMs);
+      const source = failedThread(60_000, 10_000);
+      const resetAt = source.usageLimitResetAt!;
+      let limitRecovery: ProjectionStore.ProjectionLimitRecoveryCandidate["limitRecovery"] = {
+        runId: source.latestRunId!,
+        resetAt,
+        autoResume: true,
+        requestId: CommandId.make("arm:refused"),
+      };
+      const attemptTimes: Array<number> = [];
+      const giveUps: Array<OrchestrationV2ServerCommand> = [];
+      let candidateQueries = 0;
+      const layer = UsageLimitRecoveryWorker.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getLimitRecoveryCandidates: () =>
+                Effect.sync(() => {
+                  candidateQueries += 1;
+                  return [{ ...source, limitRecovery }];
+                }),
+              getLimitRecoveryWakeAt: () => Effect.succeed(null),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamReactorEvents: () => Stream.never,
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              dispatch: (command) =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((time) => {
+                    if (command.type === "thread.metadata.update") {
+                      giveUps.push(command);
+                      limitRecovery = {
+                        runId: command.limitRecovery!.runId,
+                        resetAt: command.limitRecovery!.resetAt,
+                        autoResume: command.limitRecovery!.autoResume,
+                        requestId: command.commandId,
+                      };
+                      return Effect.succeed({ sequence: 1, storedEvents: [] });
+                    }
+                    attemptTimes.push(time - nowMs);
+                    return Effect.fail("worktree cleanup pending" as never);
+                  }),
+                ),
+            }),
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed({
+                ...DEFAULT_SERVER_SETTINGS,
+                autoResumeLimitedThreads: true,
+              }),
+              streamChanges: Stream.never,
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* TestClock.adjust("10 minutes");
+        assert.deepEqual(attemptTimes, [0, 10_000, 30_000, 70_000, 150_000]);
+        assert.equal(attemptTimes.length, UsageLimitRecoveryWorker.MAX_RECOVERY_ATTEMPTS);
+        assert.equal(giveUps.length, 1);
+        const giveUp = giveUps[0]!;
+        assert.equal(giveUp.type, "thread.metadata.update");
+        assert.deepEqual(giveUp.type === "thread.metadata.update" ? giveUp.limitRecovery : null, {
+          runId: source.latestRunId,
+          resetAt,
+          autoResume: false,
+        });
+        // No polling after exhaustion: only the 5 attempt sweeps ran over 10 virtual minutes.
+        assert.equal(candidateQueries, 5);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("recovers a transiently refused auto-resume once the cause clears", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(nowMs);
+    const source = failedThread(60_000, 10_000);
+    const resetAt = source.usageLimitResetAt!;
+    const armed = {
+      ...source,
+      limitRecovery: {
+        runId: source.latestRunId!,
+        resetAt,
+        autoResume: true,
+        requestId: CommandId.make("arm:transient"),
+      },
+    };
+    const attemptTimes: Array<number> = [];
+    let resumed = false;
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () => Effect.sync(() => (resumed ? [] : [armed])),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamReactorEvents: () => Stream.never,
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((time) => {
+                  attemptTimes.push(time - nowMs);
+                  if (attemptTimes.length < 3) {
+                    return Effect.fail("temporarily busy" as never);
+                  }
+                  resumed = true;
+                  return Effect.succeed({ sequence: 1, storedEvents: [] });
+                }),
+              ),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              autoResumeLimitedThreads: true,
+            }),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust("5 minutes");
+      assert.isTrue(resumed);
+      assert.deepEqual(attemptTimes, [0, 10_000, 30_000]);
+    }).pipe(Effect.provide(layer));
+  }),
+);

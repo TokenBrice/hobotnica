@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ThreadId } from "@hobotnica/contracts";
+import { EnvironmentId, ProjectId, ProviderSessionId, ThreadId } from "@hobotnica/contracts";
+import type { AgentScopeShape } from "@hobotnica/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -937,5 +938,77 @@ it.effect.each([false, true])(
       assert.isTrue(config?.browserToolsAvailable);
       assert.isTrue(config?.capabilities?.has("preview"));
       assert.isFalse(config?.capabilities?.has("device"));
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 drops MCP credential reservations when open is interrupted before openSession",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const clearStarted = yield* Deferred.make<void>();
+      const clearCount = yield* Ref.make(0);
+      const agentScope = {
+        clear: () =>
+          Ref.updateAndGet(clearCount, (count) => count + 1).pipe(
+            Effect.flatMap((count) =>
+              count === 2
+                ? Deferred.succeed(clearStarted, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.void,
+            ),
+          ),
+        wrap: () => Effect.die("unused"),
+        oomKilled: () => Effect.succeed(false),
+        stop: () => Effect.void,
+        kill: () => Effect.succeed(false),
+      } satisfies AgentScopeShape;
+
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-reservation-interrupt");
+        const firstSessionId = ProviderSessionId.make("session-reservation-first");
+        const secondSessionId = ProviderSessionId.make("session-reservation-second");
+
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* manager.open({
+          threadId,
+          providerSessionId: firstSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const issued = (yield* Ref.get(mcpConfigs)).at(-1);
+        const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.isDefined(yield* registry.resolve(token!));
+
+        // Second open reserves the existing credential, then gets interrupted during agentScope.clear.
+        const secondOpen = yield* manager
+          .open({
+            threadId,
+            providerSessionId: secondSessionId,
+            modelSelection,
+            runtimePolicy,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(clearStarted);
+        yield* Fiber.interrupt(secondOpen);
+
+        // Closing the first session must revoke the credential instead of seeing a leaked reservation.
+        yield* manager.close(firstSessionId);
+        assert.isUndefined(yield* registry.resolve(token!));
+      });
+
+      yield* effect.pipe(
+        Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, mcpConfigs, agentScope })),
+        Effect.scoped,
+      );
     }),
 );

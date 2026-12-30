@@ -2886,4 +2886,86 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }).pipe(Effect.provide(fixture.layerCleanup));
     }),
   );
+
+  it.effect("interrupts pending settle script completion observers when cleanup scope closes", () =>
+    Effect.gen(function* () {
+      const own = appThread("scoped-completion", "settled", "/worktrees/scoped");
+      const completionStarted = yield* Deferred.make<void>();
+      const completionInterrupted = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [own],
+        existingWorktreePaths: ["/worktrees/scoped"],
+        runForThread: (input) =>
+          Effect.succeed({
+            status: "started" as const,
+            scriptId: "teardown",
+            scriptName: "Teardown",
+            scriptCommand: "echo bye",
+            terminalId: `term:${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+            completion: Deferred.succeed(completionStarted, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(completionInterrupted, undefined)),
+            ),
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* runSettlementCleanup(own);
+        yield* Deferred.await(completionStarted);
+      }).pipe(Effect.provide(fixture.layerCleanup));
+
+      yield* Deferred.await(completionInterrupted);
+    }),
+  );
+
+  it.effect(
+    "clears threadSweepStates via ensuring so a thread can re-sweep after an interrupted sweep",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const thread = makeThread("interrupted-sweep");
+        const sweepCalls = yield* Ref.make(0);
+        const secondSweep = yield* Deferred.make<void>();
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([thread]),
+          projections: {
+            getSettlementCandidates: (threadId?: ThreadId) =>
+              threadId === undefined
+                ? Effect.succeed([])
+                : Ref.updateAndGet(sweepCalls, (count) => count + 1).pipe(
+                    Effect.flatMap((count) =>
+                      count === 1
+                        ? Effect.interrupt
+                        : Deferred.succeed(secondSweep, undefined).pipe(Effect.as([])),
+                    ),
+                  ),
+          } as unknown as ProjectionStore.ProjectionStoreV2Shape,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+          const event = (id: string) =>
+            ({
+              id: EventId.make(id),
+              type: "run.background-work-cancelled",
+              threadId: thread.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: {},
+            }) as unknown as OrchestrationV2DomainEvent;
+          yield* fixture.publishEvent(event("evt:sweep-1"));
+          yield* reactor.drain;
+          assert.equal(yield* Ref.get(sweepCalls), 1);
+
+          // Because threadSweepStates was cleared in ensuring, a second event still sweeps this thread.
+          yield* fixture.publishEvent(event("evt:sweep-2"));
+          yield* Deferred.await(secondSweep);
+          yield* reactor.drain;
+          assert.equal(yield* Ref.get(sweepCalls), 2);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
 });

@@ -733,20 +733,26 @@ export const make = Effect.gen(function* () {
   const threadSweepSlots = yield* Semaphore.make(8);
   // One sweep per thread at a time; events during a running sweep coalesce into one more pass.
   const threadSweepStates = new Map<ThreadId, "queued" | "running" | "rerun">();
-  const sweepThread = (
-    threadId: ThreadId,
-  ): Effect.Effect<void, Effect.Error<ReturnType<typeof runSweep>>> =>
-    Effect.sync(() => threadSweepStates.set(threadId, "running")).pipe(
-      Effect.andThen(runSweep(null, threadId)),
-      threadSweepSlots.withPermits(1),
-      Effect.andThen(
-        Effect.suspend(() => {
-          if (threadSweepStates.get(threadId) === "rerun") return sweepThread(threadId);
-          threadSweepStates.delete(threadId);
-          return Effect.void;
-        }),
+  const sweepThread = Effect.fn("ThreadSettlementServiceV2.sweepThread")(
+    function* (threadId: ThreadId) {
+      while (true) {
+        yield* Effect.sync(() => {
+          threadSweepStates.set(threadId, "running");
+        }).pipe(Effect.andThen(runSweep(null, threadId)), threadSweepSlots.withPermits(1));
+        if (threadSweepStates.get(threadId) !== "rerun") {
+          return;
+        }
+      }
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            threadSweepStates.delete(threadId);
+          }),
+        ),
       ),
-    );
+  );
   const enqueueThread = (threadId: ThreadId) =>
     Effect.suspend(() => {
       const state = threadSweepStates.get(threadId);
@@ -878,6 +884,7 @@ export const layerCleanup = Layer.effect(
     const scripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     const secrets = yield* SecretRequests.SecretRequests;
+    const settleCompletions = yield* FiberSet.make<unknown, unknown>();
 
     const path = yield* Path.Path;
     const isWindows = yield* HostProcess.isWindows;
@@ -1071,7 +1078,7 @@ export const layerCleanup = Layer.effect(
               }),
             );
             if (run.status === "started" && run.completion) {
-              yield* restore(run.completion).pipe(Effect.forkDetach);
+              yield* FiberSet.run(settleCompletions)(Effect.interruptible(run.completion));
             }
           }),
         );

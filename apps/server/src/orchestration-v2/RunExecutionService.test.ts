@@ -1563,12 +1563,12 @@ it.effect("ingests new member threads of an owned child after the root turn term
           },
         },
       });
+      const observed = yield* Deferred.await(childMessageIngested).pipe(
+        Effect.timeoutOption("2 seconds"),
+      );
+      assert.isTrue(Option.isSome(observed), "child message was not ingested after root terminal");
     }).pipe(Effect.provide(layerTest));
 
-    const observed = yield* Deferred.await(childMessageIngested).pipe(
-      Effect.timeoutOption("2 seconds"),
-    );
-    assert.isTrue(Option.isSome(observed), "child message was not ingested after root terminal");
     assert.deepEqual(yield* Ref.get(order), ["root-finalized", "member-thread", "child-message"]);
   }),
 );
@@ -1692,6 +1692,7 @@ it.effect("ends a nested native subagent and its thread when the root run is int
           sandboxPolicy: { type: "readOnly", access: { type: "fullAccess" }, networkAccess: false },
         },
       });
+      return yield* Deferred.await(finalized);
     }).pipe(Effect.provide(layerTest));
 
     const ended = (yield* Deferred.await(finalized)).flatMap((event) =>
@@ -2409,10 +2410,9 @@ it.effect(
             },
           },
         });
+        const closed = yield* Deferred.await(ingestionDone).pipe(Effect.timeoutOption("2 seconds"));
+        assert.isTrue(Option.isSome(closed), "event ingestion fiber did not finish");
       }).pipe(Effect.provide(layerTest));
-
-      const closed = yield* Deferred.await(ingestionDone).pipe(Effect.timeoutOption("2 seconds"));
-      assert.isTrue(Option.isSome(closed), "event ingestion fiber did not finish");
 
       const events = yield* Ref.get(written);
       const subagentEvents = events.flatMap((event) =>
@@ -2692,10 +2692,9 @@ it.effect("settles native subagents when a workspace handoff completes the root 
           },
         },
       });
+      const closed = yield* Deferred.await(ingestionDone).pipe(Effect.timeoutOption("2 seconds"));
+      assert.isTrue(Option.isSome(closed), "settled children must end event ingestion");
     }).pipe(Effect.provide(layerTest));
-
-    const closed = yield* Deferred.await(ingestionDone).pipe(Effect.timeoutOption("2 seconds"));
-    assert.isTrue(Option.isSome(closed), "settled children must end event ingestion");
 
     const events = yield* Ref.get(written);
     const statusOf = (type: OrchestrationV2DomainEvent["type"], id: string) =>
@@ -4531,10 +4530,10 @@ function runBackgroundItemScenario(
           },
         },
       });
-    }).pipe(Effect.provide(layerTest));
 
-    // No timeout: tests advance the TestClock, which would fire it early.
-    yield* Deferred.await(ingestionDone);
+      // No timeout: tests advance the TestClock, which would fire it early.
+      yield* Deferred.await(ingestionDone);
+    }).pipe(Effect.provide(layerTest));
 
     return yield* Ref.get(observed);
   });
@@ -4973,4 +4972,346 @@ it.effect("drops a child's held text once the child is handed to another run", (
 
     assert.deepEqual(yield* Ref.get(staleWrites), []);
   }),
+);
+
+it.effect(
+  "interrupts the provider event consumer immediately when startRootRun is interrupted before startTurn",
+  () =>
+    Effect.gen(function* () {
+      const key = "interrupt-before-start-turn";
+      const ids = backgroundScenarioIds(key);
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const enteredRosterLoad = yield* Deferred.make<void>();
+      const startTurnCalls = yield* Ref.make(0);
+      const subscriptionCloses = yield* Ref.make(0);
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>();
+      const layerTest = RunExecutionService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerTurnItemPositionsTest,
+            mockEventSink({}),
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+            Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+              ingestNormalized: () => Effect.succeed([]),
+            }),
+            ServerSettings.layerTest(),
+            Layer.succeed(RunFinalizationService.RunFinalizationObserver, {
+              refresh: () => Effect.void,
+              refreshAfterTurn: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+        const startFiber = yield* runExecution
+          .startRootRun({
+            commandId: CommandId.make(`command:${key}`),
+            appThread: rootAppThread(ids.threadId),
+            providerSessionId: ProviderSessionId.make(`session:${key}`),
+            session: {
+              driver,
+              events: Stream.empty,
+              subscribeEvents: Effect.succeed({
+                events: Stream.fromQueue(events),
+                close: Ref.update(subscriptionCloses, (count) => count + 1),
+              }),
+              startTurn: () => Ref.update(startTurnCalls, (count) => count + 1),
+              interruptTurn: () => Effect.void,
+            } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+            run: {
+              id: ids.runId,
+              threadId: ids.threadId,
+              ordinal: 1,
+              providerInstanceId,
+            } as OrchestrationV2Run,
+            rootNode: {
+              id: ids.rootNodeId,
+              providerTurnId: null,
+            } as OrchestrationV2ExecutionNode,
+            checkpointScope: {
+              id: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+            } as OrchestrationV2CheckpointScope,
+            providerThread: {
+              id: ids.providerThreadId,
+              driver,
+            } as OrchestrationV2ProviderThread,
+            attempt: {
+              id: ids.attemptId,
+              providerTurnId: null,
+            } as OrchestrationV2RunAttempt,
+            attemptId: ids.attemptId,
+            providerTurnOrdinal: 1,
+            loadPendingBackgroundTasks: () =>
+              Deferred.succeed(enteredRosterLoad, undefined).pipe(Effect.andThen(Effect.never)),
+            message: {
+              messageId: MessageId.make(`message:${key}`),
+              text: "interrupted before start",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+            },
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            runtimePolicy: {
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: process.cwd(),
+              approvalPolicy: "never",
+              sandboxPolicy: {
+                type: "readOnly",
+                access: { type: "fullAccess" },
+                networkAccess: false,
+              },
+            },
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(enteredRosterLoad);
+        yield* Fiber.interrupt(startFiber);
+
+        assert.equal(yield* Ref.get(subscriptionCloses), 1);
+        assert.equal(yield* Ref.get(startTurnCalls), 0);
+        assert.deepEqual(yield* runExecution.liveProviderWork, []);
+      }).pipe(Effect.provide(layerTest));
+    }),
+);
+
+it.effect(
+  "closes the provider event consumer after the Stop grace period when startTurn is interrupted without a late turn",
+  () =>
+    Effect.gen(function* () {
+      const key = "interrupt-during-start-turn-grace";
+      const ids = backgroundScenarioIds(key);
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const enteredStartTurn = yield* Deferred.make<void>();
+      const subscriptionClosed = yield* Deferred.make<void>();
+      const subscriptionCloses = yield* Ref.make(0);
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>();
+      const layerTest = RunExecutionService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerTurnItemPositionsTest,
+            mockEventSink({}),
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+            Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+              ingestNormalized: () => Effect.succeed([]),
+            }),
+            ServerSettings.layerTest(),
+            Layer.succeed(RunFinalizationService.RunFinalizationObserver, {
+              refresh: () => Effect.void,
+              refreshAfterTurn: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+        const startFiber = yield* runExecution
+          .startRootRun({
+            commandId: CommandId.make(`command:${key}`),
+            appThread: rootAppThread(ids.threadId),
+            providerSessionId: ProviderSessionId.make(`session:${key}`),
+            session: {
+              driver,
+              events: Stream.empty,
+              subscribeEvents: Effect.succeed({
+                events: Stream.fromQueue(events),
+                close: Ref.update(subscriptionCloses, (count) => count + 1).pipe(
+                  Effect.andThen(Deferred.succeed(subscriptionClosed, undefined)),
+                ),
+              }),
+              startTurn: () =>
+                Deferred.succeed(enteredStartTurn, undefined).pipe(Effect.andThen(Effect.never)),
+              interruptTurn: () => Effect.void,
+            } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+            run: {
+              id: ids.runId,
+              threadId: ids.threadId,
+              ordinal: 1,
+              providerInstanceId,
+            } as OrchestrationV2Run,
+            rootNode: {
+              id: ids.rootNodeId,
+              providerTurnId: null,
+            } as OrchestrationV2ExecutionNode,
+            checkpointScope: {
+              id: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+            } as OrchestrationV2CheckpointScope,
+            providerThread: {
+              id: ids.providerThreadId,
+              driver,
+            } as OrchestrationV2ProviderThread,
+            attempt: {
+              id: ids.attemptId,
+              providerTurnId: null,
+            } as OrchestrationV2RunAttempt,
+            attemptId: ids.attemptId,
+            providerTurnOrdinal: 1,
+            message: {
+              messageId: MessageId.make(`message:${key}`),
+              text: "interrupted during start",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+            },
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            runtimePolicy: {
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: process.cwd(),
+              approvalPolicy: "never",
+              sandboxPolicy: {
+                type: "readOnly",
+                access: { type: "fullAccess" },
+                networkAccess: false,
+              },
+            },
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(enteredStartTurn);
+        yield* Fiber.interrupt(startFiber);
+
+        // Consumer remains alive briefly for late-starting turns before the grace period expires.
+        assert.equal(yield* Ref.get(subscriptionCloses), 0);
+        yield* TestClock.adjust(
+          Duration.millis(RunExecutionService.INTERRUPTED_START_CONSUMER_GRACE_MS),
+        );
+        yield* Deferred.await(subscriptionClosed);
+        assert.equal(yield* Ref.get(subscriptionCloses), 1);
+        assert.deepEqual(yield* runExecution.liveProviderWork, []);
+      }).pipe(Effect.provide(layerTest));
+    }),
+);
+
+it.effect(
+  "interrupts a late-starting turn during the Stop grace period after startTurn is interrupted",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const key = "interrupt-during-start-turn-late-turn";
+      const ids = backgroundScenarioIds(key);
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const enteredStartTurn = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2InterruptInput>();
+      const subscriptionClosed = yield* Deferred.make<void>();
+      const subscriptionCloses = yield* Ref.make(0);
+      const stopped = yield* Ref.make(false);
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>();
+      const layerTest = RunExecutionService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerTurnItemPositionsTest,
+            mockEventSink({
+              writeIfRunCurrent: () => Effect.succeed({ committed: false, storedEvents: [] }),
+            }),
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+            Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+              ingestNormalized: () => Effect.succeed([]),
+            }),
+            ServerSettings.layerTest(),
+            Layer.succeed(RunFinalizationService.RunFinalizationObserver, {
+              refresh: () => Effect.void,
+              refreshAfterTurn: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+        const startFiber = yield* runExecution
+          .startRootRun({
+            commandId: CommandId.make(`command:${key}`),
+            appThread: rootAppThread(ids.threadId),
+            providerSessionId: ProviderSessionId.make(`session:${key}`),
+            session: {
+              driver,
+              events: Stream.empty,
+              subscribeEvents: Effect.succeed({
+                events: Stream.fromQueue(events),
+                close: Ref.update(subscriptionCloses, (count) => count + 1).pipe(
+                  Effect.andThen(Deferred.succeed(subscriptionClosed, undefined)),
+                ),
+              }),
+              startTurn: () =>
+                Deferred.succeed(enteredStartTurn, undefined).pipe(Effect.andThen(Effect.never)),
+              interruptTurn: (call: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
+                Deferred.succeed(interrupted, call).pipe(Effect.asVoid),
+            } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+            run: {
+              id: ids.runId,
+              threadId: ids.threadId,
+              ordinal: 1,
+              providerInstanceId,
+            } as OrchestrationV2Run,
+            rootNode: {
+              id: ids.rootNodeId,
+              providerTurnId: null,
+            } as OrchestrationV2ExecutionNode,
+            checkpointScope: {
+              id: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+            } as OrchestrationV2CheckpointScope,
+            providerThread: {
+              id: ids.providerThreadId,
+              driver,
+            } as OrchestrationV2ProviderThread,
+            attempt: {
+              id: ids.attemptId,
+              providerTurnId: null,
+            } as OrchestrationV2RunAttempt,
+            attemptId: ids.attemptId,
+            providerTurnOrdinal: 1,
+            shouldStartProviderTurn: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
+            shouldFinalizeRun: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
+            message: {
+              messageId: MessageId.make(`message:${key}`),
+              text: "interrupted during start with late turn",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+            },
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            runtimePolicy: {
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: process.cwd(),
+              approvalPolicy: "never",
+              sandboxPolicy: {
+                type: "readOnly",
+                access: { type: "fullAccess" },
+                networkAccess: false,
+              },
+            },
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(enteredStartTurn);
+        yield* Ref.set(stopped, true);
+        yield* Fiber.interrupt(startFiber);
+
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: {
+            id: ids.rootProviderTurnId,
+            providerThreadId: ids.providerThreadId,
+            nodeId: ids.rootNodeId,
+            runAttemptId: ids.attemptId,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        });
+        const call = yield* Deferred.await(interrupted);
+        assert.equal(call.providerTurnId, ids.rootProviderTurnId);
+        yield* Queue.offer(events, rootTerminalEvent(ids, "interrupted"));
+        yield* Deferred.await(subscriptionClosed);
+        assert.equal(yield* Ref.get(subscriptionCloses), 1);
+      }).pipe(Effect.provide(layerTest));
+    }),
 );

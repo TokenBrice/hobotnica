@@ -38,8 +38,60 @@ import {
   pendingStoppedDelegatedTasks,
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
+  type BackgroundWorkLossCause,
 } from "../RestartBackgroundNote.ts";
+import { runRanAfter } from "@hobotnica/shared/orchestrationV2ThreadError";
 import type { TurnStartProjection } from "./attempt.ts";
+
+export function inferBackgroundWorkLossCause(input: {
+  readonly projection: Pick<TurnStartProjection, "runs" | "providerSessions">;
+  readonly providerThread: Pick<OrchestrationV2ProviderThread, "id" | "providerSessionId">;
+  readonly run: Pick<
+    OrchestrationV2Run,
+    "id" | "ordinal" | "completedAt" | "userMessageId" | "providerThreadId"
+  >;
+  readonly compactionMessageIds: () => ReadonlySet<string>;
+}): BackgroundWorkLossCause {
+  const providerThreadId = input.run.providerThreadId;
+  if (providerThreadId === null) return "server_restart";
+  const sameThreadRuns = input.projection.runs.filter(
+    (candidate) => candidate.providerThreadId === providerThreadId,
+  );
+  const latestSource = sameThreadRuns.reduce<OrchestrationV2Run | undefined>(
+    (latest, source) =>
+      (source.restartCancelledBackgroundWork?.length ?? 0) > 0 &&
+      runRanAfter(input.run, source) &&
+      (latest === undefined || runRanAfter(source, latest))
+        ? source
+        : latest,
+    undefined,
+  );
+  if (latestSource === undefined) return "server_restart";
+  // Server restart recovery never records lost background work on a failed run.
+  if (latestSource.status === "failed") return "provider_exit";
+  const session =
+    input.providerThread.providerSessionId === null
+      ? undefined
+      : input.projection.providerSessions.find(
+          (candidate) => candidate.id === input.providerThread.providerSessionId,
+        );
+  if (session?.status === "error") return "provider_exit";
+  // A provider subprocess exit under a live server leaves the session ready instead of stopped,
+  // unless an intervening compaction reopened the session after a server restart.
+  if (
+    session?.status === "ready" &&
+    !sameThreadRuns.some(
+      (candidate) =>
+        candidate.id !== input.run.id &&
+        runRanAfter(candidate, latestSource) &&
+        runRanAfter(input.run, candidate) &&
+        input.compactionMessageIds().has(candidate.userMessageId),
+    )
+  ) {
+    return "provider_exit";
+  }
+  return "server_restart";
+}
 
 export const selectPendingHandoffs = ({
   projection,
@@ -227,10 +279,19 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
             subagentRunIds: stoppedRunIds,
           })).subagents,
         });
+  const lossCause =
+    restartCancelledWork.length === 0
+      ? "server_restart"
+      : inferBackgroundWorkLossCause({
+          projection,
+          providerThread,
+          run,
+          compactionMessageIds,
+        });
   const restartNote = [
     restartCancelledWork.length === 0
       ? ""
-      : restartCancelledBackgroundWorkNote(restartCancelledWork),
+      : restartCancelledBackgroundWorkNote(restartCancelledWork, lossCause),
     stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
   ]
     .filter((part) => part !== "")

@@ -1348,3 +1348,89 @@ it.effect(
       );
     }).pipe(Effect.provide(layerNodePlatform)),
 );
+
+it.effect(
+  "ProviderSessionManagerV2 serializes single-thread detach with concurrent open on the same session",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const flushStarted = yield* Deferred.make<void>();
+      const allowFlush = yield* Deferred.make<void>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "provider-session-manager-single-detach-open",
+        });
+        const firstThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-single-detach-open-a",
+          projectId,
+        });
+        const secondThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-single-detach-open-b",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: firstThreadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: firstThreadId, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: secondThreadId, now }),
+          ],
+        });
+
+        const firstRuntime = yield* manager.open({
+          threadId: firstThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        // Keep one subscriber open so releaseEntry invokes flushOutput during detach.
+        const subscription = yield* firstRuntime.subscribeEvents!;
+        const detachFiber = yield* manager
+          .detach({ providerSessionId, threadId: firstThreadId })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(flushStarted);
+
+        const openFiber = yield* manager
+          .open({
+            threadId: secondThreadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+
+        yield* Deferred.succeed(allowFlush, undefined);
+        yield* Fiber.join(detachFiber);
+        yield* subscription.close;
+        const secondRuntime = yield* Fiber.join(openFiber);
+        assert.notStrictEqual(secondRuntime, firstRuntime);
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.equal((yield* Ref.get(state)).openCount, 2);
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            flushOutput: () => (marker) =>
+              Deferred.succeed(flushStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(allowFlush)),
+                Effect.andThen(marker.acknowledge),
+              ),
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);

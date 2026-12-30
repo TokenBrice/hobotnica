@@ -160,11 +160,11 @@ export const makeSessionEventPump = ({
     // Stops the stalled turn; its interrupted terminal is then reported as the retry's failure.
     const stopStalledRetry = Effect.fn("ProviderSessionManager.stopStalledRetry")(
       function* (item: ProviderRetryItem) {
-        if (runningRetries.get(item.providerTurnId) !== item) return true;
+        if (runningRetries.get(item.providerTurnId) !== item) return "obsolete" as const;
         // The terminal this stop causes must not interrupt the stop itself.
         stallTimers.delete(item.providerTurnId);
         const current = (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId));
-        if (current?.runtime !== entry.runtime) return true;
+        if (current?.runtime !== entry.runtime) return "obsolete" as const;
         const { providerThread } = yield* projectionStore
           .getProviderControlContext(item.threadId, {
             providerThreadId: item.providerThreadId,
@@ -176,14 +176,14 @@ export const makeSessionEventPump = ({
           (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId))?.runtime !==
             entry.runtime
         )
-          return true;
-        if (providerThread === undefined) return false;
+          return "obsolete" as const;
+        if (providerThread === undefined) return "attempted" as const;
         stalledRetries.set(item.providerTurnId, item);
         yield* entry.exposedRuntime.interruptTurn({
           providerThread,
           providerTurnId: item.providerTurnId,
         });
-        return true;
+        return "attempted" as const;
       },
       (effect, item) =>
         effect.pipe(
@@ -194,7 +194,7 @@ export const makeSessionEventPump = ({
                   providerSessionId: entry.runtime.providerSessionId,
                   providerTurnId: item.providerTurnId,
                   cause,
-                }).pipe(Effect.as(false)),
+                }).pipe(Effect.as("attempted" as const)),
           ),
         ),
     );
@@ -294,24 +294,30 @@ export const makeSessionEventPump = ({
           Duration.millis(item.retry.retryDelayMs ?? 0),
         );
         yield* Effect.gen(function* () {
-          let failures = 0;
+          let attempts = 0;
           const self = yield* Effect.fiber;
           while (runningRetries.get(item.providerTurnId) === item) {
             stallTimers.set(item.providerTurnId, self);
             activeSinceCheck.delete(item.providerTurnId);
             // Allow late terminals from an unconfirmed Stop before retrying.
-            yield* Effect.sleep(failures === 0 ? window : Duration.minutes(1));
+            yield* Effect.sleep(attempts === 0 ? window : Duration.minutes(1));
             if (runningRetries.get(item.providerTurnId) !== item) return;
             if (activeSinceCheck.has(item.providerTurnId)) {
               stalledRetries.delete(item.providerTurnId);
-              failures = 0;
+              attempts = 0;
               continue;
             }
-            if (failures >= 3) break;
-            if (yield* stopStalledRetry(item)) return;
-            failures++;
+            if (attempts >= 3) break;
+            if ((yield* stopStalledRetry(item)) === "obsolete") return;
+            attempts++;
           }
-          if (runningRetries.get(item.providerTurnId) !== item) return;
+          if (
+            runningRetries.get(item.providerTurnId) !== item ||
+            (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId))?.runtime !==
+              entry.runtime
+          ) {
+            return;
+          }
           yield* Deferred.fail(
             stalledSession,
             new ProviderAdapter.ProviderAdapterEventStreamError({

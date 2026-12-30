@@ -177,7 +177,15 @@ export const makeMcpCredentials = Effect.fnUntraced(function* ({
                 (resolved.thread.subagent === true) === subagent
               ) {
                 if (forge !== undefined && forge !== existing.forge) {
-                  yield* mcpSessions.set({ ...existing, forge });
+                  yield* mcpSessions
+                    .set({ ...existing, forge })
+                    .pipe(
+                      Effect.onError(() =>
+                        Effect.sync(() =>
+                          dropMcpCredentialReservation(threadId, existing.providerSessionId),
+                        ),
+                      ),
+                    );
                 }
                 return { mcpCredentialId: existing.providerSessionId, issued: false };
               }

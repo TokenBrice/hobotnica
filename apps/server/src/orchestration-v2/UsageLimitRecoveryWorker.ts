@@ -39,6 +39,18 @@ const makeDueHint = () => {
 };
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+export const MAX_RECOVERY_ATTEMPTS = 5;
+export const INITIAL_RECOVERY_BACKOFF_MS = 10_000;
+const MAX_RECOVERY_BACKOFF_MS = 5 * 60 * 1_000;
+
+interface RecoveryRetryState {
+  readonly failures: number;
+  readonly retryAtMs: number;
+  readonly exhausted: boolean;
+}
+
+const recoveryBackoffDelayMs = (failures: number) =>
+  Math.min(INITIAL_RECOVERY_BACKOFF_MS * 2 ** Math.max(0, failures - 1), MAX_RECOVERY_BACKOFF_MS);
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
@@ -112,6 +124,7 @@ const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const due = makeDueHint();
+  const retryStates = new Map<string, RecoveryRetryState>();
   const providers = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   if (Option.isSome(providers)) {
     yield* forkParked(
@@ -158,48 +171,122 @@ const makeSweep = Effect.gen(function* () {
       autoSwitch,
     });
     let acted = false;
+    let earliestRetryAtMs = Infinity;
+    const seenKeys = new Set<string>();
+    const recordFailure = (key: string): RecoveryRetryState => {
+      const failures = (retryStates.get(key)?.failures ?? 0) + 1;
+      const exhausted = failures >= MAX_RECOVERY_ATTEMPTS;
+      const state: RecoveryRetryState = {
+        failures,
+        retryAtMs: exhausted ? Infinity : nowMs + recoveryBackoffDelayMs(failures),
+        exhausted,
+      };
+      retryStates.set(key, state);
+      if (!exhausted) earliestRetryAtMs = Math.min(earliestRetryAtMs, state.retryAtMs);
+      return state;
+    };
+    const isDeferredByBackoff = (key: string): boolean => {
+      seenKeys.add(key);
+      const state = retryStates.get(key);
+      if (state === undefined) return false;
+      if (state.exhausted) return true;
+      if (nowMs < state.retryAtMs) {
+        earliestRetryAtMs = Math.min(earliestRetryAtMs, state.retryAtMs);
+        return true;
+      }
+      return false;
+    };
+
     for (const thread of candidates) {
       if (autoSwitch && (thread.nextEligibleSwitchAt ?? 0) <= nowMs) {
-        const result = yield* orchestrator.autoSwitchLimitRecovery(thread).pipe(Effect.result);
-        if (result._tag === "Failure") {
-          acted = true;
-          yield* Effect.logWarning("orchestration-v2.limit-recovery.switch-failed", {
-            threadId: thread.id,
-            cause: result.failure,
-          });
-          continue;
-        }
-        if (result.success) {
-          acted = true;
-          continue;
+        const switchKey = `switch:${thread.id}:${thread.latestRunId ?? "none"}`;
+        if (!isDeferredByBackoff(switchKey)) {
+          const result = yield* orchestrator.autoSwitchLimitRecovery(thread).pipe(Effect.result);
+          if (result._tag === "Failure") {
+            const state = recordFailure(switchKey);
+            yield* Effect.logWarning(
+              state.exhausted
+                ? "orchestration-v2.limit-recovery.switch-exhausted"
+                : "orchestration-v2.limit-recovery.switch-failed",
+              {
+                threadId: thread.id,
+                attempts: state.failures,
+                cause: result.failure,
+              },
+            );
+          } else {
+            retryStates.delete(switchKey);
+            if (result.success) {
+              acted = true;
+              continue;
+            }
+          }
         }
       }
       const command = limitRecoveryCommand(thread, preferences.autoResumeLimitedThreads, nowMs);
       if (command === null) continue;
-      acted = true;
-      yield* Effect.gen(function* () {
-        if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
-          yield* orchestrator.autoArmLimitRecovery({
-            commandId: command.commandId,
-            threadId: command.threadId,
-            limitRecovery: command.limitRecovery,
-          });
-        } else {
-          yield* threads.dispatch(command);
-        }
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("orchestration-v2.limit-recovery.dispatch-failed", {
-            threadId: thread.id,
-            cause,
-          }),
-        ),
+      const commandKey = `command:${command.commandId}`;
+      if (isDeferredByBackoff(commandKey)) continue;
+      const dispatchExit = yield* Effect.exit(
+        command.type === "thread.metadata.update" && command.limitRecovery != null
+          ? orchestrator.autoArmLimitRecovery({
+              commandId: command.commandId,
+              threadId: command.threadId,
+              limitRecovery: command.limitRecovery,
+            })
+          : threads.dispatch(command),
       );
+      if (dispatchExit._tag === "Success") {
+        retryStates.delete(commandKey);
+        acted = true;
+        continue;
+      }
+      const state = recordFailure(commandKey);
+      yield* Effect.logWarning(
+        state.exhausted
+          ? "orchestration-v2.limit-recovery.dispatch-exhausted"
+          : "orchestration-v2.limit-recovery.dispatch-failed",
+        {
+          threadId: thread.id,
+          attempts: state.failures,
+          cause: dispatchExit.cause,
+        },
+      );
+      if (
+        state.exhausted &&
+        command.type === "message.dispatch" &&
+        thread.latestRunId != null &&
+        thread.usageLimitResetAt != null
+      ) {
+        // Surface exhaustion on the thread by disarming auto-resume so the user can recover manually.
+        yield* threads
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`limit-give-up:${command.commandId}`),
+            threadId: thread.id,
+            limitRecovery: {
+              runId: thread.latestRunId,
+              resetAt: thread.usageLimitResetAt,
+              autoResume: false,
+            },
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.limit-recovery.give-up-failed", {
+                threadId: thread.id,
+                cause,
+              }),
+            ),
+          );
+      }
     }
-    // A sweep that acted, or failed to, re-checks on the next tick.
+    for (const key of retryStates.keys()) {
+      if (!seenKeys.has(key)) retryStates.delete(key);
+    }
+    // A sweep that successfully mutated state re-checks on the next tick; failed attempts wait for backoff.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now, autoSwitch);
-    yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
+    yield* due.record(readVersion, Math.min(wakeAt ?? Infinity, earliestRetryAtMs), nowMs);
   });
 });
 

@@ -162,8 +162,17 @@ interface ProviderThreadVersion {
 }
 
 interface RunVersion {
+  readonly status: OrchestrationV2Run["status"];
   readonly statusRank: number;
   readonly eventTimeMs: number;
+  readonly wasActive: boolean;
+}
+
+interface ThreadRunOwner {
+  readonly runId: RunId;
+  readonly ordinal: number;
+  readonly status: OrchestrationV2Run["status"];
+  readonly requestedAtMs: number;
 }
 
 interface Subscriber {
@@ -513,6 +522,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   const subagentVersions = new Map<string, SubagentVersion>();
   const providerThreadVersions = new Map<string, ProviderThreadVersion>();
   const runVersions = new Map<string, RunVersion>();
+  const threadRunOwners = new Map<ThreadId, ThreadRunOwner>();
+  const deletedThreadIds = new Map<ThreadId, number>();
   const seenToolItemIdsByKey = new Map<string, Set<string>>();
   const activeToolsByKey = new Map<
     string,
@@ -1767,8 +1778,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         runVersions,
         runId,
         {
+          status: event.status,
           statusRank: 2,
           eventTimeMs: Math.max(nowMs, prevRun?.eventTimeMs ?? nowMs),
+          wasActive: true,
         },
         MAX_VERSION_ENTRIES,
       );
@@ -1938,6 +1951,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
 
   const ingestProviderEvent: SubagentActivityHubShape["ingestProviderEvent"] = (input) =>
     Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
+      if (deletedThreadIds.has(input.threadId)) return Effect.void;
       const event = input.event;
       switch (event.type) {
         case "command_output.delta":
@@ -1991,15 +2005,23 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   const ingestDomainEvent: SubagentActivityHubShape["ingestDomainEvent"] = (event) =>
     Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
       const occurredAtMs = DateTime.toEpochMillis(event.occurredAt);
+      if (event.type === "thread.created") {
+        if (event.payload.deletedAt === null) deletedThreadIds.delete(event.threadId);
+        return handleThreadMetadata(event.payload, nowMs);
+      }
+      if (event.type !== "thread.deleted" && deletedThreadIds.has(event.threadId)) {
+        return Effect.void;
+      }
       switch (event.type) {
         case "wave.created":
         case "wave.settled":
           return syncWaveTeam(event);
-        case "thread.created":
         case "thread.metadata-updated":
         case "thread.model-selection-updated":
           return handleThreadMetadata(event.payload, nowMs);
         case "thread.deleted": {
+          setBoundedLru(deletedThreadIds, event.threadId, occurredAtMs, MAX_THREAD_META);
+          threadRunOwners.delete(event.threadId);
           threadMeta.delete(event.threadId);
           checkedNonChildThreads.delete(event.threadId);
           const removedAdmission = awaitingAdmissionThreads.delete(event.threadId);
@@ -2023,24 +2045,73 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               run.startedAt !== null ? DateTime.toEpochMillis(run.startedAt) : 0,
               DateTime.toEpochMillis(run.requestedAt),
             );
+            const requestedAtMs = DateTime.toEpochMillis(run.requestedAt);
             const prevRun = runVersions.get(run.id);
-            if (prevRun !== undefined) {
+            const isPreparedRetry =
+              event.type === "run.updated" &&
+              prevRun !== undefined &&
+              prevRun.status === "failed" &&
+              run.status === "preparing" &&
+              run.completedAt === null &&
+              occurredAtMs >= prevRun.eventTimeMs;
+            if (prevRun !== undefined && !isPreparedRetry) {
               if (prevRun.statusRank >= 2 && nextRank < 2) return;
               if (runTimeMs < prevRun.eventTimeMs) return;
               if (runTimeMs === prevRun.eventTimeMs && nextRank < prevRun.statusRank) return;
             }
+            const runWasActive =
+              (prevRun?.wasActive ?? false) ||
+              run.status === "preparing" ||
+              run.status === "starting" ||
+              run.status === "running" ||
+              run.status === "waiting" ||
+              run.startedAt !== null;
             setBoundedLru(
               runVersions,
               run.id,
               {
-                statusRank: Math.max(
-                  nextRank,
-                  prevRun?.eventTimeMs === runTimeMs ? prevRun.statusRank : nextRank,
-                ),
+                status: run.status,
+                statusRank: isPreparedRetry
+                  ? nextRank
+                  : Math.max(
+                      nextRank,
+                      prevRun?.eventTimeMs === runTimeMs ? prevRun.statusRank : nextRank,
+                    ),
                 eventTimeMs: Math.max(runTimeMs, prevRun?.eventTimeMs ?? runTimeMs),
+                wasActive: runWasActive,
               },
               MAX_VERSION_ENTRIES,
             );
+            const isQueuedOnly =
+              run.status === "queued" ||
+              ((run.status === "cancelled" || run.status === "rolled_back") && !runWasActive);
+            const currentOwner = threadRunOwners.get(run.threadId);
+            if (currentOwner !== undefined && currentOwner.runId !== run.id) {
+              if (isQueuedOnly) return;
+              if (run.ordinal < currentOwner.ordinal) return;
+              if (
+                run.ordinal === currentOwner.ordinal &&
+                (requestedAtMs < currentOwner.requestedAtMs ||
+                  (requestedAtMs === currentOwner.requestedAtMs &&
+                    runStatusRank(currentOwner.status) < 2 &&
+                    nextRank >= 2))
+              ) {
+                return;
+              }
+            }
+            if (!isQueuedOnly) {
+              setBoundedLru(
+                threadRunOwners,
+                run.threadId,
+                {
+                  runId: run.id,
+                  ordinal: run.ordinal,
+                  status: run.status,
+                  requestedAtMs,
+                },
+                MAX_THREAD_META,
+              );
+            }
 
             const { entry, created } = yield* resolveOrCreateEntry({
               threadId: run.threadId,

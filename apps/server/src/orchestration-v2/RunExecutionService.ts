@@ -59,6 +59,10 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 
+const INTERRUPTED_START_CONSUMER_GRACE_MS = 2 * 60 * 1_000;
+
+export { INTERRUPTED_START_CONSUMER_GRACE_MS };
+
 export interface ProviderEventRoutingState {
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
   // After root settlement, new children belong to the live run unless their coordinator still holds this run open.
@@ -1231,10 +1235,16 @@ export const layer: Layer.Layer<
           input.session.subscribeEvents === undefined
             ? { events: input.session.events, close: Effect.void }
             : yield* input.session.subscribeEvents;
+        let eventSubscriptionClosed = false;
+        const closeEventSubscription = Effect.suspend(() => {
+          if (eventSubscriptionClosed) return Effect.void;
+          eventSubscriptionClosed = true;
+          return eventSubscription.close;
+        });
         const inheritedBackgroundTurnItems = yield* (
           input.loadInheritedBackgroundTurnItems?.() ?? Effect.succeed([])
         ).pipe(
-          Effect.onError(() => eventSubscription.close),
+          Effect.onError(() => closeEventSubscription),
           Effect.mapError(
             (cause) =>
               new RunExecutionStartError({
@@ -1866,7 +1876,7 @@ export const layer: Layer.Layer<
             const fiber = yield* Effect.sleep(Duration.millis(Math.max(0, at - now))).pipe(
               Effect.andThen(Queue.offer(idleFlushTicks, { type: "idle_flush", at })),
               Effect.asVoid,
-              Effect.forkDetach,
+              Effect.forkIn(scope),
             );
             idleFlushWake = { at, fiber };
           });
@@ -2219,7 +2229,7 @@ export const layer: Layer.Layer<
                   });
                 }),
             ),
-            Effect.ensuring(eventSubscription.close),
+            Effect.ensuring(closeEventSubscription),
             (consume) =>
               Effect.sync(() => {
                 liveProviderWork.set(input.attempt.id, {
@@ -2234,8 +2244,13 @@ export const layer: Layer.Layer<
                   }),
                 ),
               ),
-            Effect.forkDetach,
+            Effect.forkIn(scope),
           );
+
+        let startPhase: "before_start" | "starting" | "handed_off" = "before_start";
+        const interruptProviderEventConsumer = Fiber.interrupt(providerEventFiber).pipe(
+          Effect.ensuring(closeEventSubscription),
+        );
 
         // A provider turn is a sign that the session is still alive. Keep
         // its already-issued MCP credential valid even when the agent goes
@@ -2246,141 +2261,174 @@ export const layer: Layer.Layer<
             message: "Failed to refresh MCP credential liveness.",
           }),
         );
-        yield* touchMcpCredential;
-        const providerThread = yield* loadProviderThread;
-        // A snapshot this run already ingested is newer than the reloaded roster.
-        yield* Ref.update(latestProviderThread, (latest) =>
-          latest === input.providerThread ? providerThread : latest,
-        );
-        const turnInput = {
-          appThread: input.appThread,
-          threadId: input.run.threadId,
-          runId: input.run.id,
-          runOrdinal: input.run.ordinal,
-          providerTurnOrdinal: input.providerTurnOrdinal,
-          ...(input.nativeThreadHasTurns === undefined
-            ? {}
-            : { nativeThreadHasTurns: input.nativeThreadHasTurns }),
-          ...(input.run.restartContinuationOfRunId === undefined
-            ? {}
-            : {
-                restartContinuationOfRunId: input.run.restartContinuationOfRunId,
-              }),
-          attemptId: input.attemptId,
-          rootNodeId: input.rootNode.id,
-          providerThread,
-          message: input.message,
-          modelSelection: input.modelSelection,
-          runtimePolicy: input.runtimePolicy,
-        };
-        // Check after the roster read: ingestion or a Stop can settle the run while
-        // it awaits. A failed ownership read fails the start below.
-        const shouldStart =
-          input.shouldStartProviderTurn === undefined
-            ? Exit.succeed(true)
-            : yield* Effect.exit(input.shouldStartProviderTurn());
-        if (Exit.isSuccess(shouldStart) && !shouldStart.value) {
-          yield* Fiber.interrupt(providerEventFiber);
-          return;
-        }
-
-        const compact =
-          input.message.attachments.length === 0 &&
-          input.message.text.trim().toLowerCase() === "/compact";
-        const { message: _message, ...resumeInput } = turnInput;
-        const startTurn = Effect.suspend(() =>
-          input.resume === true
-            ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
-              Effect.fail(
-                new ProviderAdapter.ProviderAdapterTurnStartError({
-                  driver: input.session.driver,
-                  threadId: input.run.threadId,
-                  providerThreadId: input.providerThread.id,
-                  runId: input.run.id,
-                  cause: new ProviderAdapter.ProviderResumeUnsupportedError({
-                    driver: input.session.driver,
-                    providerThreadId: input.providerThread.id,
-                  }),
+        yield* Effect.gen(function* () {
+          yield* touchMcpCredential;
+          const providerThread = yield* loadProviderThread;
+          // A snapshot this run already ingested is newer than the reloaded roster.
+          yield* Ref.update(latestProviderThread, (latest) =>
+            latest === input.providerThread ? providerThread : latest,
+          );
+          const turnInput = {
+            appThread: input.appThread,
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            runOrdinal: input.run.ordinal,
+            providerTurnOrdinal: input.providerTurnOrdinal,
+            ...(input.nativeThreadHasTurns === undefined
+              ? {}
+              : { nativeThreadHasTurns: input.nativeThreadHasTurns }),
+            ...(input.run.restartContinuationOfRunId === undefined
+              ? {}
+              : {
+                  restartContinuationOfRunId: input.run.restartContinuationOfRunId,
                 }),
-              ))
-            : compact
-              ? (input.session.compactThread?.({
-                  ...turnInput,
-                  ...(input.run.maintenanceExpiresAt === undefined
-                    ? {}
-                    : { maintenanceExpiresAt: input.run.maintenanceExpiresAt }),
+            attemptId: input.attemptId,
+            rootNodeId: input.rootNode.id,
+            providerThread,
+            message: input.message,
+            modelSelection: input.modelSelection,
+            runtimePolicy: input.runtimePolicy,
+          };
+          // Check after the roster read: ingestion or a Stop can settle the run while
+          // it awaits. A failed ownership read fails the start below.
+          const shouldStart =
+            input.shouldStartProviderTurn === undefined
+              ? Exit.succeed(true)
+              : yield* Effect.exit(input.shouldStartProviderTurn());
+          if (Exit.isSuccess(shouldStart) && !shouldStart.value) {
+            yield* interruptProviderEventConsumer;
+            return;
+          }
+
+          const compact =
+            input.message.attachments.length === 0 &&
+            input.message.text.trim().toLowerCase() === "/compact";
+          const { message: _message, ...resumeInput } = turnInput;
+          const startTurn = Effect.suspend(() => {
+            startPhase = "starting";
+            return input.resume === true
+              ? (input.session.resumeTurn?.({
+                  ...resumeInput,
+                  messageId: input.message.messageId,
                 }) ??
-                Effect.fail(
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: input.session.driver,
-                    threadId: input.run.threadId,
-                    providerThreadId: input.providerThread.id,
-                    runId: input.run.id,
-                    cause: new ProviderAdapter.ProviderCompactionUnsupportedError({
+                  Effect.fail(
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
                       driver: input.session.driver,
+                      threadId: input.run.threadId,
                       providerThreadId: input.providerThread.id,
+                      runId: input.run.id,
+                      cause: new ProviderAdapter.ProviderResumeUnsupportedError({
+                        driver: input.session.driver,
+                        providerThreadId: input.providerThread.id,
+                      }),
                     }),
-                  }),
-                ))
-              : input.session.startTurn(turnInput),
-        );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
-          // Wait for acceptance so abandoned startup cannot leave a refresher
-          // on the already-detached ingestion fiber.
-          Effect.tap(() =>
-            Fiber.await(providerEventFiber).pipe(
-              Effect.raceFirst(touchMcpCredential.pipe(Effect.delay("1 hour"), Effect.forever)),
-              Effect.forkDetach,
+                  ))
+              : compact
+                ? (input.session.compactThread?.({
+                    ...turnInput,
+                    ...(input.run.maintenanceExpiresAt === undefined
+                      ? {}
+                      : { maintenanceExpiresAt: input.run.maintenanceExpiresAt }),
+                  }) ??
+                  Effect.fail(
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: input.session.driver,
+                      threadId: input.run.threadId,
+                      providerThreadId: input.providerThread.id,
+                      runId: input.run.id,
+                      cause: new ProviderAdapter.ProviderCompactionUnsupportedError({
+                        driver: input.session.driver,
+                        providerThreadId: input.providerThread.id,
+                      }),
+                    }),
+                  ))
+                : input.session.startTurn(turnInput);
+          });
+          yield* Effect.andThen(shouldStart, startTurn).pipe(
+            // Wait for acceptance so abandoned startup cannot leave a refresher
+            // on the already-detached ingestion fiber.
+            Effect.tap(() =>
+              Effect.sync(() => {
+                startPhase = "handed_off";
+              }).pipe(
+                Effect.andThen(
+                  Fiber.await(providerEventFiber).pipe(
+                    Effect.raceFirst(
+                      touchMcpCredential.pipe(Effect.delay("1 hour"), Effect.forever),
+                    ),
+                    Effect.forkIn(scope),
+                  ),
+                ),
+              ),
             ),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logError("orchestration V2 provider turn start failed", {
-              runId: input.run.id,
-              cause,
-            }).pipe(
-              Effect.andThen(Fiber.interrupt(providerEventFiber)),
-              Effect.andThen(Ref.get(latestProviderThread)),
-              Effect.flatMap((providerThread) =>
-                Ref.get(latestTurnItemOrdinal).pipe(
-                  Effect.flatMap((latestItemOrdinal) =>
-                    Ref.get(openRunOwnedSubagents).pipe(
-                      Effect.flatMap((openSubagents) =>
-                        persistRunFailure({
-                          run: input.run,
-                          rootNode: input.rootNode,
-                          checkpointScope: input.checkpointScope,
-                          providerThread,
-                          attempt: input.attempt,
-                          writeIfRunCurrent: {
-                            activeAttemptId: input.attempt.id,
-                            expectedStatus: "running",
-                          },
-                          openRunOwnedSubagents: openSubagents,
-                          terminal: makeFailedTerminalEvent(
-                            makeProviderFailure({
-                              cause: Cause.squash(cause),
-                              class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                            }),
-                            latestItemOrdinal + 1,
-                          ),
-                          failureItemPersisted: false,
-                          refreshAfterTurn,
-                        }),
+            Effect.catchCause((cause) =>
+              Effect.logError("orchestration V2 provider turn start failed", {
+                runId: input.run.id,
+                cause,
+              }).pipe(
+                Effect.andThen(interruptProviderEventConsumer),
+                Effect.andThen(Ref.get(latestProviderThread)),
+                Effect.flatMap((providerThread) =>
+                  Ref.get(latestTurnItemOrdinal).pipe(
+                    Effect.flatMap((latestItemOrdinal) =>
+                      Ref.get(openRunOwnedSubagents).pipe(
+                        Effect.flatMap((openSubagents) =>
+                          persistRunFailure({
+                            run: input.run,
+                            rootNode: input.rootNode,
+                            checkpointScope: input.checkpointScope,
+                            providerThread,
+                            attempt: input.attempt,
+                            writeIfRunCurrent: {
+                              activeAttemptId: input.attempt.id,
+                              expectedStatus: "running",
+                            },
+                            openRunOwnedSubagents: openSubagents,
+                            terminal: makeFailedTerminalEvent(
+                              makeProviderFailure({
+                                cause: Cause.squash(cause),
+                                class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                              }),
+                              latestItemOrdinal + 1,
+                            ),
+                            failureItemPersisted: false,
+                            refreshAfterTurn,
+                          }),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              Effect.mapError(
-                (writeCause) =>
-                  new RunExecutionStartError({
-                    commandId: input.commandId,
-                    runId: input.run.id,
-                    cause: { start: cause, write: writeCause },
-                  }),
+                Effect.mapError(
+                  (writeCause) =>
+                    new RunExecutionStartError({
+                      commandId: input.commandId,
+                      runId: input.run.id,
+                      cause: { start: cause, write: writeCause },
+                    }),
+                ),
               ),
             ),
-          ),
+          );
+        }).pipe(
+          Effect.onExit((exit) => {
+            if (Exit.isSuccess(exit) || startPhase === "handed_off") return Effect.void;
+            if (!Cause.hasInterruptsOnly(exit.cause) || startPhase === "before_start") {
+              return interruptProviderEventConsumer;
+            }
+            // Keep the consumer alive for a bounded grace period when Stop interrupts an
+            // in-flight startTurn so a late-starting turn can still be caught and interrupted.
+            return Effect.interruptible(
+              Fiber.await(providerEventFiber).pipe(
+                Effect.raceFirst(
+                  Effect.sleep(Duration.millis(INTERRUPTED_START_CONSUMER_GRACE_MS)).pipe(
+                    Effect.andThen(interruptProviderEventConsumer),
+                  ),
+                ),
+                Effect.asVoid,
+              ),
+            ).pipe(Effect.ensuring(closeEventSubscription), Effect.forkIn(scope), Effect.asVoid);
+          }),
         );
       }),
     } satisfies RunExecutionServiceV2Shape);

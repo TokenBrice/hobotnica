@@ -1,3 +1,4 @@
+import { AgentScope, type AgentScopeShape } from "@hobotnica/shared/AgentScope";
 import * as NetAddress from "effect/net/NetAddress";
 import {
   EnvironmentId,
@@ -561,6 +562,7 @@ export function layerTest(input: {
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+  readonly agentScope?: AgentScopeShape;
   readonly subagentActivityHubLayer?: Layer.Layer<SubagentActivityHub.SubagentActivityHub>;
 }) {
   const layerConfiguredEventSink =
@@ -660,6 +662,7 @@ export function layerTest(input: {
           layerConfiguredMcpRegistry,
           layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
+          ...(input.agentScope === undefined ? [] : [Layer.succeed(AgentScope, input.agentScope)]),
           ...(input.subagentActivityHubLayer === undefined ? [] : [input.subagentActivityHubLayer]),
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),

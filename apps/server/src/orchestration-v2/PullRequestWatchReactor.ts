@@ -298,6 +298,8 @@ export const subscribeWatchBaselines = Effect.fn("PullRequestWatchReactor.subscr
 );
 
 /** @public */
+export const MAX_FINISHED_COMMAND_IDS = 4_096;
+
 export const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const outbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
@@ -1015,6 +1017,15 @@ export const make = Effect.gen(function* () {
     // Reading a thread's watches as its agent's merge or close ends lets them end at once.
     const agentReads = yield* FiberMap.make<string>();
     const finished = new Set<string>();
+    const markFinished = (id: string) => {
+      finished.delete(id);
+      finished.add(id);
+      while (finished.size > MAX_FINISHED_COMMAND_IDS) {
+        const oldest = finished.values().next().value;
+        if (oldest === undefined) break;
+        finished.delete(oldest);
+      }
+    };
     const commandEvents = yield* Queue.unbounded<
       OrchestrationV2DomainEvent & { readonly type: "run.updated" | "turn-item.updated" }
     >();
@@ -1051,7 +1062,7 @@ export const make = Effect.gen(function* () {
         agentEnds.set(event.threadId, commands);
         commands.set(item.id, changeRequestsClosedBy(item.input));
         if (isOrchestrationV2WorkActive(item.status)) return Effect.void;
-        finished.add(item.id);
+        markFinished(item.id);
         const done = Effect.sync(() => {
           commands.delete(item.id);
           if (commands.size === 0 && agentEnds.get(event.threadId) === commands) {

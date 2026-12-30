@@ -8,16 +8,41 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import type { LiveSessionEntry, ProviderSessionEventSignal } from "./sessionTypes.ts";
 
 export const makeSubscribers = Effect.gen(function* () {
+  const layerScope = yield* Effect.scope;
   const nextSubscriberId = yield* Ref.make(0);
   const subscriberReleaseCleanup = new WeakMap<
     Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
     Effect.Effect<void>
   >();
+  const closedQueues = new WeakSet<Queue.Queue<ProviderSessionEventSignal, Cause.Done>>();
   /** Flush markers each subscriber has yet to reach. */
   const unreachedFlushes = new WeakMap<
     Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
     Set<Effect.Effect<void>>
   >();
+
+  // Run afterDrain at most once, when the last closing subscriber finishes draining.
+  const attachAfterDrain = (
+    queues: Iterable<Queue.Queue<ProviderSessionEventSignal, Cause.Done>>,
+    afterDrain: Effect.Effect<void>,
+  ): Effect.Effect<void> => {
+    const targets = [...queues];
+    if (targets.length === 0) return Effect.void;
+    const open = targets.filter((queue) => !closedQueues.has(queue));
+    const runAfterDrain = Effect.forkIn(Effect.interruptible(afterDrain), layerScope).pipe(
+      Effect.asVoid,
+    );
+    if (open.length === 0) return runAfterDrain;
+    let remaining = open.length;
+    const onSubscriberClosed = Effect.suspend(() => {
+      remaining -= 1;
+      return remaining === 0 ? runAfterDrain : Effect.void;
+    });
+    for (const queue of open) {
+      subscriberReleaseCleanup.set(queue, onSubscriberClosed);
+    }
+    return Effect.void;
+  };
 
   const publishToSubscribers = (
     subscribers: Ref.Ref<ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>>,
@@ -71,15 +96,14 @@ export const makeSubscribers = Effect.gen(function* () {
       cause: detail,
     });
     const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
+    yield* attachAfterDrain(subscribers.values(), afterDrain);
     yield* Effect.forEach(
       subscribers.values(),
-      (queue) => {
-        subscriberReleaseCleanup.set(queue, afterDrain);
-        return Queue.offer(queue, {
+      (queue) =>
+        Queue.offer(queue, {
           type: "failure",
           cause: cause ?? Cause.fail(error),
-        });
-      },
+        }),
       { discard: true },
     );
   });
@@ -105,14 +129,8 @@ export const makeSubscribers = Effect.gen(function* () {
     afterDrain: Effect.Effect<void>,
   ) {
     const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
-    yield* Effect.forEach(
-      subscribers.values(),
-      (queue) => {
-        subscriberReleaseCleanup.set(queue, afterDrain);
-        return Queue.end(queue);
-      },
-      { discard: true },
-    );
+    yield* attachAfterDrain(subscribers.values(), afterDrain);
+    yield* Effect.forEach(subscribers.values(), (queue) => Queue.end(queue), { discard: true });
   });
 
   const makeEventSubscription = Effect.fn("ProviderSessionManager.makeEventSubscription")(
@@ -148,12 +166,13 @@ export const makeSubscribers = Effect.gen(function* () {
             }),
           ),
         ),
-        // Detached so the consumer's run failure is not ordered behind release cleanup.
+        // Forked in layerScope so the consumer's run failure is not ordered behind release cleanup.
         Effect.andThen(
           Effect.suspend(() => {
+            closedQueues.add(queue);
             const cleanup = subscriberReleaseCleanup.get(queue);
             subscriberReleaseCleanup.delete(queue);
-            return cleanup === undefined ? Effect.void : Effect.forkDetach(cleanup);
+            return cleanup ?? Effect.void;
           }),
         ),
       );

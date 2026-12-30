@@ -20,6 +20,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -158,6 +159,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const setupCompletions = yield* FiberSet.make<unknown, unknown>();
     const {
       makeRunControls,
       readInheritedBackgroundTurnItems,
@@ -448,7 +450,7 @@ export const layer: Layer.Layer<
                 });
                 if (setup.status !== "started" || !setup.completion) return;
                 if (setup.async) {
-                  yield* setup.completion.pipe(Effect.forkDetach);
+                  yield* FiberSet.run(setupCompletions)(setup.completion);
                 } else {
                   const { exitCode } = yield* setup.completion;
                   if (exitCode !== 0)

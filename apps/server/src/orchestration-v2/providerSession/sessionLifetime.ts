@@ -4,7 +4,7 @@ import type {
   ThreadId,
   ProviderThreadId,
 } from "@hobotnica/contracts";
-import type * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -169,43 +169,45 @@ export const makeSessionLifetime = ({
       return [Option.none<LiveSessionEntry>(), yield* DateTime.now] as const;
     }
     const remove = (keepRequested: boolean) =>
-      Effect.zip(
-        Ref.modify(sessions, (current) => {
-          const existing = current.get(key);
-          if (existing !== candidate) {
-            return [existing === undefined ? "gone" : "changed", current] as const;
-          }
-          if (
-            input.onlyIfIdleGeneration !== undefined &&
-            (existing.busyTurns.size > 0 ||
-              attaching.has(existing.runtime) ||
-              existing.idleGeneration !== input.onlyIfIdleGeneration)
-          ) {
-            return ["kept", current] as const;
-          }
-          const own = input.keepIfBusyOtherThan;
-          if (
-            keepRequested ||
-            (own !== undefined &&
-              [...existing.busyTurns].some((turnKey) => !isOwnBusyTurn(turnKey, own)))
-          ) {
-            if (own === undefined) return ["kept", current] as const;
-            // The caller settled its own turns; one whose end never arrives must not keep
-            // the session from going idle once the turn it was kept for ends.
-            const kept = new Map(current);
-            kept.set(key, {
-              ...existing,
-              busyTurns: new Set(
-                [...existing.busyTurns].filter((turnKey) => !isOwnBusyTurn(turnKey, own)),
-              ),
-            });
-            return ["kept", kept] as const;
-          }
-          const updated = new Map(current);
-          updated.delete(key);
-          return ["removed", updated] as const;
-        }),
-        DateTime.now,
+      Effect.uninterruptible(
+        Effect.zip(
+          Ref.modify(sessions, (current) => {
+            const existing = current.get(key);
+            if (existing !== candidate) {
+              return [existing === undefined ? "gone" : "changed", current] as const;
+            }
+            if (
+              input.onlyIfIdleGeneration !== undefined &&
+              (existing.busyTurns.size > 0 ||
+                attaching.has(existing.runtime) ||
+                existing.idleGeneration !== input.onlyIfIdleGeneration)
+            ) {
+              return ["kept", current] as const;
+            }
+            const own = input.keepIfBusyOtherThan;
+            if (
+              keepRequested ||
+              (own !== undefined &&
+                [...existing.busyTurns].some((turnKey) => !isOwnBusyTurn(turnKey, own)))
+            ) {
+              if (own === undefined) return ["kept", current] as const;
+              // The caller settled its own turns; one whose end never arrives must not keep
+              // the session from going idle once the turn it was kept for ends.
+              const kept = new Map(current);
+              kept.set(key, {
+                ...existing,
+                busyTurns: new Set(
+                  [...existing.busyTurns].filter((turnKey) => !isOwnBusyTurn(turnKey, own)),
+                ),
+              });
+              return ["kept", kept] as const;
+            }
+            const updated = new Map(current);
+            updated.delete(key);
+            return ["removed", updated] as const;
+          }),
+          DateTime.now,
+        ),
       );
     const [outcome, releasedAt] = yield* (input.keepIf ?? Effect.succeed(false)).pipe(
       Effect.flatMap(remove),
@@ -293,6 +295,29 @@ export const makeSessionLifetime = ({
     if (entry !== undefined) yield* flushEntryOutput(entry);
   });
 
+  const revokeMcpCredentials = (entry: LiveSessionEntry) =>
+    // Revoke recorded credentials after process death, except those held by live replacements.
+    Ref.get(sessions).pipe(
+      Effect.flatMap((current) =>
+        Effect.forEach(
+          entry.mcpCredentialIdByThread,
+          ([threadId, mcpCredentialId]) => {
+            // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
+            const heldElsewhere =
+              isMcpCredentialReserved(threadId, mcpCredentialId) ||
+              Array.from(current.values()).some(
+                (other) =>
+                  other !== entry &&
+                  (other.attachedThreadIds.has(threadId) ||
+                    other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
+              );
+            return heldElsewhere ? Effect.void : clearMcpSession(threadId, mcpCredentialId);
+          },
+          { discard: true },
+        ),
+      ),
+    );
+
   const releaseEntry = (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
@@ -305,114 +330,127 @@ export const makeSessionLifetime = ({
     readonly gracefulSubscribers?: boolean;
     readonly eventStreamCause?: Cause.Cause<ProviderAdapter.ProviderAdapterV2Error>;
   }) =>
-    Effect.acquireUseRelease(
-      removeLiveEntry(input),
-      ([entry, releasedAt]) =>
-        Option.match(entry, {
-          onNone: () => Effect.void,
-          onSome: (entry) =>
-            Effect.gen(function* () {
-              const detachedThread =
-                input.detachedThreadId === undefined
-                  ? {}
-                  : { detachedThreadId: input.detachedThreadId };
-              const releasedProviderThreads = yield* readReleasedProviderThreads({
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const callerFiber = yield* Effect.fiber;
+        const [entryOption, releasedAt] = yield* restore(removeLiveEntry(input));
+        if (Option.isNone(entryOption)) return;
+        const entry = entryOption.value;
+        // Once removed from `sessions`, teardown must finish even if the caller is interrupted so
+        // the runtime scope, idle unload timers, subscribers, and release records cannot leak.
+        let callerWaiting = true;
+        const teardownFiber = yield* Effect.interruptible(
+          Effect.gen(function* () {
+            const detachedThread =
+              input.detachedThreadId === undefined
+                ? {}
+                : { detachedThreadId: input.detachedThreadId };
+            if (input.cancelIdleFiber !== false) {
+              yield* cancelIdleFiber(entry.idleFiber);
+            }
+            yield* Effect.forEach(
+              entry.idleThreadUnloads?.values() ?? [],
+              (pending) =>
+                pending.fiber === null || pending.fiber === callerFiber
+                  ? Effect.void
+                  : cancelIdleFiber(pending.fiber),
+              { discard: true },
+            );
+            const readExit = yield* Effect.exit(
+              readReleasedProviderThreads({
                 entry,
                 reason: input.reason,
                 ...detachedThread,
-              });
-              if (input.cancelIdleFiber !== false) {
-                yield* cancelIdleFiber(entry.idleFiber);
-              }
-              // Without a live pump the marker never arrives. After `keepIfBusyOtherThan` settled
-              // its own turns, flushed rows would reopen them, so that caller flushes first.
-              if (
-                input.reason !== "server_shutdown" &&
-                input.gracefulSubscribers !== true &&
-                input.eventStreamCause === undefined &&
-                input.keepIfBusyOtherThan === undefined
-              ) {
-                yield* flushEntryOutput(entry);
-              }
-              // Queued events can persist tool calls after the release-time scan.
-              const afterDrain = Effect.forEach(
-                releasedProviderThreads,
-                (thread) =>
-                  writeReleasedToolCallEvents(thread, releasedAt).pipe(
-                    Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
-                  ),
-                { discard: true },
-              ).pipe(logReleaseFailure(input.providerSessionId));
-              if (input.gracefulSubscribers === true) {
-                yield* endSubscribers(entry, afterDrain);
-              } else if (input.reason === "server_shutdown") {
-                yield* interruptSubscribers(entry);
-              } else {
-                yield* failSubscribers(
-                  entry,
-                  input.detail ?? `Provider session released: ${input.reason}.`,
-                  afterDrain,
-                  input.eventStreamCause,
-                  input.detachedThreadId,
-                );
-              }
-              const closeExit = yield* closeScopeWithin(entry.scope, {
-                providerSessionId: input.providerSessionId,
-                reason: input.reason,
-              });
-              const records = {
-                entry,
-                reason: input.reason,
-                ...(input.detail === undefined ? {} : { detail: input.detail }),
-                releasedProviderThreads,
-                releasedAt,
-                ...detachedThread,
-              };
-              const recorded = yield* Effect.exit(writeReleaseRecords(records));
-              if (Exit.isFailure(recorded)) {
-                yield* retryReleaseRecords(records);
-                return yield* recorded;
-              }
-              if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
-                return yield* Effect.failCause(closeExit.value.cause);
-              }
-            }).pipe(
-              withMetrics({
-                counter: providerSessionsTotal,
-                attributes: {
-                  provider: entry.runtime.driver,
-                  operation: "release",
-                  reason: input.reason,
-                },
               }),
-            ),
-        }),
-      ([entry]) =>
-        Option.match(entry, {
-          onNone: () => Effect.void,
-          onSome: (entry) =>
-            // Revoke recorded credentials after process death, except those held by live replacements.
-            Ref.get(sessions).pipe(
-              Effect.flatMap((current) =>
-                Effect.forEach(
-                  entry.mcpCredentialIdByThread,
-                  ([threadId, mcpCredentialId]) => {
-                    // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
-                    const heldElsewhere =
-                      isMcpCredentialReserved(threadId, mcpCredentialId) ||
-                      Array.from(current.values()).some(
-                        (other) =>
-                          other !== entry &&
-                          (other.attachedThreadIds.has(threadId) ||
-                            other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
-                      );
-                    return heldElsewhere ? Effect.void : clearMcpSession(threadId, mcpCredentialId);
-                  },
-                  { discard: true },
+            );
+            const releasedProviderThreads = Exit.isSuccess(readExit) ? readExit.value : [];
+            // Without a live pump the marker never arrives. After `keepIfBusyOtherThan` settled
+            // its own turns, flushed rows would reopen them, so that caller flushes first.
+            if (
+              input.reason !== "server_shutdown" &&
+              input.gracefulSubscribers !== true &&
+              input.eventStreamCause === undefined &&
+              input.keepIfBusyOtherThan === undefined
+            ) {
+              yield* flushEntryOutput(entry);
+            }
+            // Queued events can persist tool calls after the release-time scan.
+            const afterDrain = Effect.forEach(
+              releasedProviderThreads,
+              (thread) =>
+                writeReleasedToolCallEvents(thread, releasedAt).pipe(
+                  Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
                 ),
-              ),
+              { discard: true },
+            ).pipe(logReleaseFailure(input.providerSessionId));
+            if (input.gracefulSubscribers === true) {
+              yield* endSubscribers(entry, afterDrain);
+            } else if (input.reason === "server_shutdown") {
+              yield* interruptSubscribers(entry);
+            } else {
+              yield* failSubscribers(
+                entry,
+                input.detail ?? `Provider session released: ${input.reason}.`,
+                afterDrain,
+                input.eventStreamCause,
+                input.detachedThreadId,
+              );
+            }
+            const closeExit = yield* closeScopeWithin(entry.scope, {
+              providerSessionId: input.providerSessionId,
+              reason: input.reason,
+            });
+            const records = {
+              entry,
+              reason: input.reason,
+              ...(input.detail === undefined ? {} : { detail: input.detail }),
+              releasedProviderThreads,
+              releasedAt,
+              ...detachedThread,
+            };
+            const recorded = yield* Effect.exit(writeReleaseRecords(records));
+            if (Exit.isFailure(recorded)) {
+              yield* retryReleaseRecords(records);
+              return yield* recorded;
+            }
+            if (Exit.isFailure(readExit)) {
+              return yield* Effect.failCause(readExit.cause);
+            }
+            if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
+              return yield* Effect.failCause(closeExit.value.cause);
+            }
+          }).pipe(
+            withMetrics({
+              counter: providerSessionsTotal,
+              attributes: {
+                provider: entry.runtime.driver,
+                operation: "release",
+                reason: input.reason,
+              },
+            }),
+            Effect.ensuring(revokeMcpCredentials(entry)),
+            Effect.exit,
+            Effect.tap((exit) =>
+              !callerWaiting && Exit.isFailure(exit)
+                ? Effect.logWarning("orchestration-v2.provider-session-release-failed", {
+                    providerSessionId: input.providerSessionId,
+                    cause: exit.cause,
+                  })
+                : Effect.void,
             ),
-        }),
+          ),
+        ).pipe(Effect.forkDetach({ startImmediately: true }));
+        const teardownExit = yield* restore(Fiber.join(teardownFiber)).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              callerWaiting = false;
+            }),
+          ),
+        );
+        if (Exit.isFailure(teardownExit)) {
+          return yield* Effect.failCause(teardownExit.cause);
+        }
+      }),
     ).pipe(
       Effect.catchCause((cause) =>
         Effect.fail(
@@ -504,6 +542,7 @@ export const makeSessionLifetime = ({
             threadId: pending.threadId,
             providerThreadId,
             generation: pending.generation,
+            runtime: probedRuntime,
             archiveOnly: true,
           }),
         { discard: true },
@@ -673,11 +712,17 @@ export const makeSessionLifetime = ({
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
     update: (current: IdleThreadUnload | undefined) => IdleThreadUnload | undefined,
+    expectedRuntime?: LiveSessionEntry["runtime"],
   ) =>
     Ref.modify(sessions, (current) => {
       const key = sessionKey(providerSessionId);
       const entry = current.get(key);
-      if (entry === undefined) return [undefined, current] as const;
+      if (
+        entry === undefined ||
+        (expectedRuntime !== undefined && entry.runtime !== expectedRuntime)
+      ) {
+        return [undefined, current] as const;
+      }
       const previous = entry.idleThreadUnloads.get(providerThreadId);
       const next = update(previous);
       const idleThreadUnloads = new Map(entry.idleThreadUnloads);
@@ -737,12 +782,17 @@ export const makeSessionLifetime = ({
           threadId: pending.threadId,
           providerThreadId,
           generation,
+          runtime,
         }),
       ),
       Effect.forkIn(layerScope),
     );
-    const previous = yield* updateIdleThreadUnload(providerSessionId, providerThreadId, (current) =>
-      current?.generation === pending.generation ? { ...current, generation, fiber } : current,
+    const previous = yield* updateIdleThreadUnload(
+      providerSessionId,
+      providerThreadId,
+      (current) =>
+        current?.generation === pending.generation ? { ...current, generation, fiber } : current,
+      runtime,
     );
     yield* cancelIdleFiber(previous?.generation === pending.generation ? previous.fiber : fiber);
   });
@@ -783,6 +833,7 @@ export const makeSessionLifetime = ({
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;
     readonly generation: number;
+    readonly runtime: LiveSessionEntry["runtime"];
     /** Session release unloads only the threads it would archive, and never waits. */
     readonly archiveOnly?: boolean;
   }): Effect.fn.Return<void> {
@@ -795,6 +846,7 @@ export const makeSessionLifetime = ({
         const unloadThread = entry?.exposedRuntime.unloadThread;
         if (
           entry === undefined ||
+          entry.runtime !== input.runtime ||
           pending === undefined ||
           pending.generation !== input.generation ||
           unloadThread === undefined ||

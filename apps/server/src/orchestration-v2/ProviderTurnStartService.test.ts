@@ -84,6 +84,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { ProviderSessionOpenError } from "./providerSession/sessionTypes.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import { abandonedProviderTurns } from "./turnStart/loadNativeThread.ts";
+import { inferBackgroundWorkLossCause, prepareHandoffHistory } from "./turnStart/handoffHistory.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -2241,13 +2242,19 @@ effectIt.effect.each([
         .pipe(Effect.as({} as never), Effect.orDie),
     );
 
-    const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(setupStarted);
-    if (input.async) yield* Fiber.join(startup);
-    else expect(harness.open).not.toHaveBeenCalled();
-    yield* Deferred.succeed(setupDone, { exitCode: input.exitCode, durationMs: 0 });
-    yield* Deferred.await(completionObserved);
-    yield* Fiber.join(startup);
+    yield* Effect.gen(function* () {
+      const turnStart = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+      const run = harness.projection().runs.at(-1)!;
+      const startup = yield* turnStart
+        .start({ threadId: run.threadId, runId: run.id })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(setupStarted);
+      if (input.async) yield* Fiber.join(startup);
+      else expect(harness.open).not.toHaveBeenCalled();
+      yield* Deferred.succeed(setupDone, { exitCode: input.exitCode, durationMs: 0 });
+      yield* Deferred.await(completionObserved);
+      yield* Fiber.join(startup);
+    }).pipe(Effect.provide(harness.layer));
 
     const failed = !input.async && input.exitCode !== 0;
     expect(harness.projection().runs.at(-1)?.status).toBe(failed ? "failed" : "running");
@@ -2269,6 +2276,56 @@ effectIt.effect.each([
       ]);
     }
   }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
+);
+
+effectIt.effect(
+  "interrupts async restored setup completion observers when ProviderTurnStartService scope closes",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const worktreesDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-restore-setup-scoped-",
+      });
+      const worktreePath = path.join(worktreesDir, "project", "restore");
+      const completionStarted = yield* Deferred.make<void>();
+      const completionInterrupted = yield* Deferred.make<void>();
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        worktreesDir,
+        worktreePath,
+        fileSystem,
+        failReadsAfterRunning: true,
+        runSetup: () =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "setup",
+            terminalId: "setup-test",
+            cwd: worktreePath,
+            async: true,
+            completion: Deferred.succeed(completionStarted, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(completionInterrupted, undefined)),
+            ),
+          }),
+      });
+      harness.createWorktree.mockImplementation(() =>
+        fileSystem
+          .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })
+          .pipe(Effect.as({} as never), Effect.orDie),
+      );
+
+      yield* Effect.gen(function* () {
+        const turnStart = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+        const run = harness.projection().runs.at(-1)!;
+        yield* turnStart.start({ threadId: run.threadId, runId: run.id });
+        yield* Deferred.await(completionStarted);
+      }).pipe(Effect.provide(harness.layer));
+
+      yield* Deferred.await(completionInterrupted);
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 effectIt.effect.each([
@@ -4232,4 +4289,200 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
+);
+
+effectIt.effect.each([
+  {
+    name: "mid-turn provider crash on failed run",
+    sourceStatus: "failed" as const,
+    sessionStatus: "stopped" as const,
+    withCompaction: false,
+    expectedCause: "provider_exit" as const,
+    expectedSnippet: "the agent runtime process exited",
+  },
+  {
+    name: "idle provider session crash with error status",
+    sourceStatus: "completed" as const,
+    sessionStatus: "error" as const,
+    withCompaction: false,
+    expectedCause: "provider_exit" as const,
+    expectedSnippet: "the agent runtime process exited",
+  },
+  {
+    name: "idle provider subprocess exit under a ready session",
+    sourceStatus: "completed" as const,
+    sessionStatus: "ready" as const,
+    withCompaction: false,
+    expectedCause: "provider_exit" as const,
+    expectedSnippet: "the agent runtime process exited",
+  },
+  {
+    name: "server restart with stopped session",
+    sourceStatus: "completed" as const,
+    sessionStatus: "stopped" as const,
+    withCompaction: false,
+    expectedCause: "server_restart" as const,
+    expectedSnippet: "the Hobotnica server restarted",
+  },
+  {
+    name: "server restart followed by /compact reopening the session",
+    sourceStatus: "completed" as const,
+    sessionStatus: "ready" as const,
+    withCompaction: true,
+    expectedCause: "server_restart" as const,
+    expectedSnippet: "the Hobotnica server restarted",
+  },
+])(
+  "preserves background-work loss cause in handoffHistory ($name)",
+  ({ sourceStatus, sessionStatus, withCompaction, expectedCause, expectedSnippet }) =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-10-20T12:00:00.000Z");
+      const threadId = ThreadId.make("thread:loss-cause");
+      const providerThreadId = ProviderThreadId.make("provider-thread:loss-cause");
+      const providerSessionId = ProviderSessionId.make("provider-session:loss-cause");
+      const instanceId = ProviderInstanceId.make("codex");
+      const modelSelection = { instanceId, model: "gpt-5.4" };
+      const lostWork = [{ kind: "shell" as const, label: "npm run dev", id: "cmd-1" }];
+      const sourceRun = {
+        id: RunId.make("run:loss-cause:1"),
+        threadId,
+        ordinal: 1,
+        status: sourceStatus,
+        providerInstanceId: instanceId,
+        modelSelection,
+        userMessageId: MessageId.make("msg:loss-cause:1"),
+        providerThreadId,
+        rootNodeId: NodeId.make("node:loss-cause:1"),
+        activeAttemptId: RunAttemptId.make("attempt:loss-cause:1"),
+        requestedAt: now,
+        startedAt: now,
+        completedAt: DateTime.makeUnsafe("2026-10-20T12:01:00.000Z"),
+        restartCancelledBackgroundWork: lostWork,
+      } as unknown as OrchestrationV2ThreadProjection["runs"][number];
+      const compactionMessageId = MessageId.make("msg:loss-cause:compact");
+      const compactionRun = {
+        ...sourceRun,
+        id: RunId.make("run:loss-cause:compact"),
+        ordinal: 2,
+        status: "completed" as const,
+        userMessageId: compactionMessageId,
+        activeAttemptId: RunAttemptId.make("attempt:loss-cause:compact"),
+        completedAt: DateTime.makeUnsafe("2026-10-20T12:02:00.000Z"),
+        restartCancelledBackgroundWork: undefined,
+      } as unknown as OrchestrationV2ThreadProjection["runs"][number];
+      const nextMessageId = MessageId.make("msg:loss-cause:next");
+      const nextRun = {
+        ...sourceRun,
+        id: RunId.make("run:loss-cause:next"),
+        ordinal: withCompaction ? 3 : 2,
+        status: "starting" as const,
+        userMessageId: nextMessageId,
+        activeAttemptId: RunAttemptId.make("attempt:loss-cause:next"),
+        completedAt: null,
+        restartCancelledBackgroundWork: undefined,
+      } as unknown as OrchestrationV2ThreadProjection["runs"][number];
+      const providerThread = {
+        id: providerThreadId,
+        threadId,
+        providerSessionId,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: instanceId,
+        nativeThreadRef: { driver: ProviderDriverKind.make("codex"), nativeId: "native-1" },
+        status: "idle" as const,
+        createdAt: now,
+        updatedAt: now,
+      } as unknown as OrchestrationV2ThreadProjection["providerThreads"][number];
+      const providerSession = {
+        id: providerSessionId,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: instanceId,
+        status: sessionStatus,
+        lastError: sessionStatus === "error" ? "CLI exited unexpectedly" : null,
+        updatedAt: now,
+      } as unknown as OrchestrationV2ThreadProjection["providerSessions"][number];
+      const providerMessage = {
+        id: nextMessageId,
+        threadId,
+        runId: nextRun.id,
+        role: "user" as const,
+        text: "Continue please",
+        attachments: [],
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        streaming: false,
+        createdAt: now,
+      } as unknown as OrchestrationV2ThreadProjection["messages"][number];
+      const messages = withCompaction
+        ? [
+            {
+              ...providerMessage,
+              id: compactionMessageId,
+              runId: compactionRun.id,
+              text: "/compact",
+            },
+            providerMessage,
+          ]
+        : [providerMessage];
+      const runs = withCompaction ? [sourceRun, compactionRun, nextRun] : [sourceRun, nextRun];
+      const projection = {
+        thread: {
+          id: threadId,
+          projectId: ProjectId.make("project:loss-cause"),
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        },
+        runs,
+        attempts: [],
+        providerThreads: [providerThread],
+        providerTurns: withCompaction
+          ? [
+              {
+                runAttemptId: compactionRun.activeAttemptId,
+                providerThreadId,
+                status: "completed" as const,
+              },
+            ]
+          : [],
+        providerSessions: [providerSession],
+        contextHandoffs: [],
+        contextTransfers: [],
+        messages,
+      } as unknown as Parameters<typeof prepareHandoffHistory>[0]["projection"];
+
+      expect(
+        inferBackgroundWorkLossCause({
+          projection,
+          providerThread,
+          run: nextRun,
+          compactionMessageIds: () => new Set(withCompaction ? [compactionMessageId] : []),
+        }),
+      ).toBe(expectedCause);
+
+      const prepared = yield* prepareHandoffHistory({
+        contextHandoffService: {} as Parameters<
+          typeof prepareHandoffHistory
+        >[0]["contextHandoffService"],
+        idAllocator: yield* IdAllocator.IdAllocatorV2.pipe(Effect.provide(IdAllocator.layer)),
+        projectionStore: {} as Parameters<typeof prepareHandoffHistory>[0]["projectionStore"],
+        matchedRosterContext: () => Effect.succeed(""),
+        threadId,
+        projection,
+        run: nextRun,
+        providerThread,
+        delegatedTransfer: undefined,
+        providerMessage,
+        resolvedRuntimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+        },
+        session: {
+          driver: ProviderDriverKind.make("codex"),
+          providerSession: {
+            capabilities: { turns: { supportsNativeGoals: false } },
+          },
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      });
+      expect(prepared.restartNote).toContain(expectedSnippet);
+      expect(prepared.restartNote).toContain("npm run dev");
+    }),
 );
