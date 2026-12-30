@@ -10,15 +10,23 @@ import { isLoopbackIpAddress } from "@hobotnica/shared/hostClassification";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Pull from "effect/Pull";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  type HttpClientResponse,
+} from "effect/http";
 import { Agent, WebSocket } from "undici";
 
 interface SpeechInput {
@@ -34,7 +42,7 @@ interface TranscriptionInput extends SpeechInput {
 export interface StreamTranscriptionInput extends SpeechInput {
   readonly pcmChunks: Stream.Stream<Uint8Array>;
 }
-export type StreamTranscriptionDialect = "openai" | "vllm" | "whisperlivekit";
+export type StreamTranscriptionDialect = "openai" | "vllm" | "whisperlivekit" | "deepgram";
 export type StreamTranscriptionEvent =
   | { readonly type: "dialect"; readonly dialect: StreamTranscriptionDialect }
   | { readonly type: "partial"; readonly text: string }
@@ -61,7 +69,12 @@ const MAX_TRANSCRIPT_BYTES = 1024 * 1024;
 const MAX_WS_FRAME_BYTES = 64 * 1024;
 const MAX_TRANSCRIPT_TEXT_BYTES = 64 * 1024;
 const MAX_WS_WIRE_BYTES = 4 * 1024 * 1024;
-const MAX_PROMPT_REJECTIONS = 64;
+const MAX_CACHE_ENTRIES = 64;
+const ENDPOINT_CACHE_TTL_MS = 60_000;
+const MAX_LISTEN_CONTEXT_CHARS = 1000;
+// About 2 s of 16 kHz mono s16le PCM, kept so a connection that fails early loses no speech.
+const MAX_REPLAY_BYTES = 64 * 1024;
+const PCM_QUEUE_FRAMES = 16;
 const COMMIT_IDLE_MS = 5000;
 export const REALTIME_COMMIT_MAX_MS = 12000;
 const COMMIT_MAX_MS = REALTIME_COMMIT_MAX_MS;
@@ -71,13 +84,19 @@ const REALTIME_CHUNK_BYTES = 3200;
 const decodeTranscript = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ text: Schema.String })),
 );
-const decodeRealtimeFrame = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const emptyTranscript = () =>
   new VoiceTranscriptionError({ code: "empty_transcript", detail: "No speech was detected." });
 const oversized = () =>
   new VoiceTranscriptionError({
     code: "invalid_response",
     detail: "The local speech service returned an oversized transcript.",
+  });
+const networkError = (detail: string, cause?: unknown) =>
+  new VoiceTranscriptionError({
+    code: "network_error",
+    detail,
+    ...(cause === undefined ? {} : { cause }),
   });
 const timedOut = () =>
   Effect.fail(
@@ -88,25 +107,72 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function realtimeUrl(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
-  const wsBase = trimmed.replace(/^http(s?):\/\//i, "ws$1://");
-  return `${wsBase}/v1/realtime?intent=transcription`;
+function normalizeBaseUrl(baseUrl: string): string {
+  return (URL.parse(baseUrl)?.href ?? baseUrl).replace(/\/+$/, "");
 }
 
-function joinTranscriptParts(committed: ReadonlyArray<string>, active: string): string {
+function webSocketUrl(baseUrl: string, path: string): string {
+  return baseUrl.replace(/\/+$/, "").replace(/^http(s?):\/\//i, "ws$1://") + path;
+}
+
+function listenUrl(input: SpeechInput, context: string | undefined): string {
+  const query = new URLSearchParams({
+    encoding: "linear16",
+    sample_rate: "16000",
+    channels: "1",
+    interim_results: "true",
+    endpointing: "false",
+  });
+  const language = input.language.trim();
+  if (language && language !== "auto") query.set("language", language);
+  if (context) query.set("context", context);
+  return webSocketUrl(input.baseUrl, `/v1/listen?${query}`);
+}
+
+function joinTranscriptParts(parts: ReadonlyArray<string>): string {
   let out = "";
-  for (const part of committed) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    out = out ? `${out} ${trimmed}` : trimmed;
+  for (const part of parts) {
+    const text = part.trim();
+    if (!text) continue;
+    // A trailing apostrophe is a French elision, as in "l'" + "application".
+    const attached = !out || /[([{«„'’]$/u.test(out) || /^[.,!?;:)\]}»”]/u.test(text);
+    out += attached ? text : ` ${text}`;
   }
-  const activeTrimmed = active.trimStart();
-  if (!activeTrimmed) return out;
-  if (!out) return activeTrimmed;
-  return /[\s([{«„]$/u.test(out) || /^[\s.,!?;:)\]}»”]/u.test(activeTrimmed)
-    ? out + activeTrimmed
-    : `${out} ${activeTrimmed}`;
+  return out;
+}
+
+function encodePcm16(samples: Int16Array): Uint8Array {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i++) view.setInt16(i * 2, samples[i]!, true);
+  return bytes;
+}
+
+/**
+ * Linear 16 kHz to 24 kHz resampler. Outputs sit 2/3 of an input sample apart and trail the newest
+ * input, so every sample pair yields three outputs at once and no chunk boundary needs lookahead.
+ */
+function makeUpsampler(): (pcm: Uint8Array) => Uint8Array {
+  let previous: number | undefined;
+  let second = false;
+  return (pcm) => {
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    const count = Math.floor(pcm.byteLength / 2);
+    const out = new Int16Array(count + Math.floor((count + (second ? 1 : 0)) / 2));
+    let written = 0;
+    const push = (sample: number) => {
+      out[written++] = Math.max(-32768, Math.min(32767, Math.round(sample)));
+    };
+    for (let i = 0; i < count; i++) {
+      const sample = view.getInt16(i * 2, true);
+      const from = previous ?? sample;
+      push(from + ((sample - from) * (second ? 1 : 2)) / 3);
+      if (second) push(sample);
+      second = !second;
+      previous = sample;
+    }
+    return encodePcm16(out);
+  };
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -114,6 +180,8 @@ function encodeBase64(bytes: Uint8Array): string {
 }
 
 function extractErrorDetail(event: Record<string, unknown>): string {
+  if (typeof event.description === "string" && event.description.trim())
+    return event.description.trim();
   if (
     isRecord(event.error) &&
     typeof event.error.message === "string" &&
@@ -124,6 +192,181 @@ function extractErrorDetail(event: Record<string, unknown>): string {
   if (typeof event.message === "string" && event.message.trim()) return event.message.trim();
   return "The local realtime speech service returned an error.";
 }
+
+function listenTranscript(event: Record<string, unknown>): string | null {
+  if (!isRecord(event.channel) || !Array.isArray(event.channel.alternatives)) return null;
+  const best: unknown = event.channel.alternatives[0];
+  return isRecord(best) && typeof best.transcript === "string" ? best.transcript : null;
+}
+
+function remember<A>(cache: Map<string, A>, key: string, value: A): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
+}
+
+type StreamEvents = Queue.Queue<StreamTranscriptionEvent, VoiceTranscriptionError | Cause.Done>;
+
+/** Rechunks the capture into fixed frames and replays the first ones when a connection is retried. */
+const makeAudioSource = Effect.fnUntraced(function* (pcmChunks: Stream.Stream<Uint8Array>) {
+  const frames = yield* Queue.bounded<Uint8Array, Cause.Done>(PCM_QUEUE_FRAMES);
+  const staging = new Uint8Array(REALTIME_CHUNK_BYTES);
+  let staged = 0;
+  yield* pcmChunks.pipe(
+    Stream.runForEach((chunk) =>
+      Effect.gen(function* () {
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const take = Math.min(REALTIME_CHUNK_BYTES - staged, chunk.byteLength - offset);
+          staging.set(chunk.subarray(offset, offset + take), staged);
+          staged += take;
+          offset += take;
+          if (staged === REALTIME_CHUNK_BYTES) {
+            staged = 0;
+            yield* Queue.offer(frames, staging.slice());
+          }
+        }
+      }),
+    ),
+    Effect.andThen(
+      Effect.suspend(() =>
+        staged > 0 ? Queue.offer(frames, staging.slice(0, staged)) : Effect.void,
+      ),
+    ),
+    Effect.andThen(Queue.end(frames)),
+    Effect.catchCause((cause) => Queue.failCause(frames, cause)),
+    Effect.forkScoped,
+  );
+  let replay: Uint8Array[] | null = [];
+  let replayBytes = 0;
+  // A frame taken by a sender that is being interrupted must still reach the replay buffer.
+  const next = Effect.uninterruptibleMask((restore) =>
+    restore(Queue.take(frames)).pipe(
+      Effect.map((frame) => {
+        replayBytes += frame.byteLength;
+        if (replayBytes > MAX_REPLAY_BYTES) replay = null;
+        replay?.push(frame);
+        return frame;
+      }),
+    ),
+  );
+  return {
+    canReplay: () => replay !== null,
+    dropReplay: () => {
+      replay = null;
+    },
+    /** Sends every frame from the start of the capture, returning once the capture has ended. */
+    sendAll: Effect.fnUntraced(
+      function* (send: (frame: Uint8Array) => Effect.Effect<void, VoiceTranscriptionError>) {
+        for (const frame of replay ?? []) yield* send(frame);
+        while (true) yield* send(yield* next);
+      },
+      Pull.catchDone(() => Effect.void),
+    ),
+  };
+});
+type AudioSource = Effect.Success<ReturnType<typeof makeAudioSource>>;
+
+function makeTranscript(events: StreamEvents, audio: AudioSource) {
+  const committedSegments: string[] = [];
+  let activeBuffer = "";
+  let lastEmitted = "";
+  const renderedText = Effect.fnUntraced(function* () {
+    const text = joinTranscriptParts([...committedSegments, activeBuffer]);
+    if (
+      Buffer.byteLength(activeBuffer) > MAX_TRANSCRIPT_TEXT_BYTES ||
+      Buffer.byteLength(text) > MAX_TRANSCRIPT_TEXT_BYTES
+    )
+      return yield* oversized();
+    return text;
+  });
+  return {
+    isEmpty: () => !lastEmitted && !activeBuffer && committedSegments.length === 0,
+    append: (delta: string) => {
+      activeBuffer += delta;
+    },
+    setActive: (text: string) => {
+      activeBuffer = text;
+    },
+    commit: (text: string) => {
+      if (text.trim()) committedSegments.push(text.trim());
+      activeBuffer = "";
+    },
+    replace: (text: string) => {
+      committedSegments.length = 0;
+      activeBuffer = text;
+    },
+    emitPartial: Effect.fnUntraced(function* () {
+      const text = yield* renderedText();
+      if (!text || text === lastEmitted) return;
+      lastEmitted = text;
+      audio.dropReplay();
+      yield* Queue.offer(events, { type: "partial", text });
+    }),
+    finalize: Effect.fnUntraced(function* () {
+      const text = yield* renderedText();
+      if (!text) return yield* emptyTranscript();
+      yield* Queue.offer(events, { type: "final", text });
+      yield* Queue.end(events);
+    }),
+  };
+}
+
+/** Tracks the wait for the final transcript once the capture has ended. */
+function makeCommitDeadline() {
+  let committed = false;
+  let idleDeadline = 0;
+  return {
+    committed: () => committed,
+    refresh: Effect.fnUntraced(function* () {
+      if (committed) idleDeadline = (yield* monotonicMillis) + COMMIT_IDLE_MS;
+    }),
+    /** Sends the end-of-audio message, then fails if the service stops making progress. */
+    commit: Effect.fnUntraced(function* (send: Effect.Effect<void, VoiceTranscriptionError>) {
+      const now = yield* monotonicMillis;
+      const hardDeadline = now + COMMIT_MAX_MS;
+      idleDeadline = now + COMMIT_IDLE_MS;
+      committed = true;
+      yield* send;
+      while (true) {
+        const remaining = Math.min(idleDeadline, hardDeadline) - (yield* monotonicMillis);
+        if (remaining <= 0) return yield* timedOut();
+        yield* Effect.sleep(remaining);
+      }
+    }),
+  };
+}
+
+/** Reads bounded JSON events until the handler returns an outcome. */
+const readEvents = Effect.fnUntraced(function* <A>(
+  readFrames: Effect.Effect<ReadonlyArray<string>, VoiceTranscriptionError>,
+  handle: (
+    event: Record<string, unknown>,
+  ) => Effect.Effect<A | undefined, VoiceTranscriptionError, Scope.Scope>,
+) {
+  let receivedBytes = 0;
+  while (true) {
+    for (const frame of yield* readFrames) {
+      const frameBytes = Buffer.byteLength(frame);
+      receivedBytes += frameBytes;
+      if (frameBytes > MAX_WS_FRAME_BYTES || receivedBytes > MAX_WS_WIRE_BYTES)
+        return yield* oversized();
+      const event = yield* decodeJson(frame).pipe(
+        Effect.mapError(
+          (cause) =>
+            new VoiceTranscriptionError({
+              code: "invalid_response",
+              detail: "The local speech service returned an invalid transcript.",
+              cause,
+            }),
+        ),
+      );
+      if (!isRecord(event)) continue;
+      const outcome = yield* handle(event);
+      if (outcome !== undefined) return outcome;
+    }
+  }
+});
 
 const lookupLoopback: NodeNet.LookupFunction = (hostname, options, callback) => {
   NodeDns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
@@ -153,19 +396,19 @@ const make = Effect.gen(function* () {
         ? (url: string) => new WebSocket(url, { dispatcher })
         : construct,
   );
-  const rejectedPrompts = new Set<string>();
+  const rejectedPrompts = new Map<string, true>();
+  const whisperLiveKitEndpoints = new Map<
+    string,
+    { readonly detected: boolean; readonly expiresAt: number }
+  >();
+  const listenUnsupportedUntil = new Map<string, number>();
   const promptFor = (input: SpeechInput) => {
-    const key = JSON.stringify([URL.parse(input.baseUrl)?.href.replace(/\/+$/, ""), input.model]);
+    const key = JSON.stringify([normalizeBaseUrl(input.baseUrl), input.model]);
     const prompt =
       input.sendPrompt !== false && !rejectedPrompts.has(key) ? input.prompt?.trim() : undefined;
     return { key, prompt };
   };
-  const rememberRejection = (key: string) => {
-    rejectedPrompts.add(key);
-    if (rejectedPrompts.size > MAX_PROMPT_REJECTIONS) {
-      rejectedPrompts.delete(rejectedPrompts.values().next().value!);
-    }
-  };
+  const rememberRejection = (key: string) => remember(rejectedPrompts, key, true);
   const request = Effect.fn("VoiceTranscription.request")(function* (
     baseUrl: string,
     path: string,
@@ -206,6 +449,44 @@ const make = Effect.gen(function* () {
     }
     return response;
   });
+  const readBody = Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse) {
+    let bytes = 0;
+    return yield* response.stream.pipe(
+      Stream.tap((chunk) => {
+        bytes += chunk.byteLength;
+        return bytes > MAX_TRANSCRIPT_BYTES
+          ? Effect.fail("Speech service response too large" as const)
+          : Effect.void;
+      }),
+      Stream.decodeText(),
+      Stream.mkString,
+    );
+  });
+  const isWhisperLiveKit = Effect.fn("VoiceTranscription.isWhisperLiveKit")(function* (
+    baseUrl: string,
+  ) {
+    const key = normalizeBaseUrl(baseUrl);
+    const cached = whisperLiveKitEndpoints.get(key);
+    if (cached && (yield* Clock.currentTimeMillis) < cached.expiresAt) return cached.detected;
+    const detected = yield* request(baseUrl, "/v1/models").pipe(
+      Effect.flatMap(readBody),
+      Effect.flatMap(decodeJson),
+      Effect.map(
+        (body) =>
+          isRecord(body) &&
+          Array.isArray(body.data) &&
+          body.data.some((model) => isRecord(model) && model.owned_by === "whisperlivekit"),
+      ),
+      Effect.scoped,
+      Effect.timeoutOrElse({ duration: "1500 millis", orElse: timedOut }),
+      Effect.orElseSucceed(() => false),
+    );
+    remember(whisperLiveKitEndpoints, key, {
+      detected,
+      expiresAt: (yield* Clock.currentTimeMillis) + ENDPOINT_CACHE_TTL_MS,
+    });
+    return detected;
+  });
   const transcribe = Effect.fn("VoiceTranscription.transcribe")(
     function* (input: TranscriptionInput) {
       const form = new FormData();
@@ -226,16 +507,7 @@ const make = Effect.gen(function* () {
         form.delete("prompt");
         response = yield* request(input.baseUrl, "/v1/audio/transcriptions", form);
       }
-      let bytes = 0;
-      const body = yield* response.stream.pipe(
-        Stream.tap((chunk) => {
-          bytes += chunk.byteLength;
-          return bytes > MAX_TRANSCRIPT_BYTES
-            ? Effect.fail("Transcript response too large" as const)
-            : Effect.void;
-        }),
-        Stream.decodeText(),
-        Stream.mkString,
+      const body = yield* readBody(response).pipe(
         Effect.flatMap(decodeTranscript),
         Effect.mapError(
           (cause) =>
@@ -279,261 +551,281 @@ const make = Effect.gen(function* () {
           StreamTranscriptionEvent,
           VoiceTranscriptionError | Cause.Done
         >();
+        const endpoint = normalizeBaseUrl(input.baseUrl);
         const run = Effect.gen(function* () {
-          const socket = yield* Socket.makeWebSocket(realtimeUrl(input.baseUrl), {
-            openTimeout: "3 seconds",
-            highWaterMark: 256 * 1024,
-          }).pipe(Effect.provideService(Socket.WebSocketConstructor, wsConstructor.value));
-          const pull = yield* Socket.readerString(socket).pipe(
-            Effect.mapError(
-              (cause) =>
-                new VoiceTranscriptionError({
-                  code: "network_error",
-                  detail: "Could not open the local realtime speech stream.",
-                  cause,
-                }),
-            ),
-          );
-          const readFrames = pull.pipe(
-            Effect.mapError(
-              (cause) =>
-                new VoiceTranscriptionError({
-                  code: "network_error",
-                  detail: "The local realtime speech stream closed unexpectedly.",
-                  cause,
-                }),
-            ),
-          );
-          const writer = yield* socket.writer;
-          const sendJson = (payload: Record<string, unknown>) =>
-            writer.write(JSON.stringify(payload)).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new VoiceTranscriptionError({
-                    code: "network_error",
-                    detail: "Could not write to the local realtime speech stream.",
-                    cause,
-                  }),
-              ),
-            );
-          let committed = false;
-          let configured = false;
-          let idleDeadline = 0;
-          let promptSent = false;
-          const { key, prompt } = promptFor(input);
-          const handshake = yield* Effect.sleep("4 seconds").pipe(
-            Effect.andThen(
-              Queue.fail(
-                events,
-                new VoiceTranscriptionError({
-                  code: "timeout",
-                  detail: "The local realtime speech handshake timed out.",
-                }),
-              ),
-            ),
-            Effect.forkScoped,
-          );
-
-          const startSender = Effect.fn("VoiceTranscription.realtimeSend")(function* (
-            openAiDialect: boolean,
-          ) {
-            const staging = new Uint8Array(REALTIME_CHUNK_BYTES);
-            let staged = 0;
-            const flush = Effect.fnUntraced(function* (bytes: Uint8Array) {
-              if (!bytes.byteLength) return;
-              yield* sendJson({ type: "input_audio_buffer.append", audio: encodeBase64(bytes) });
-            });
-            yield* input.pcmChunks.pipe(
-              Stream.runForEach((chunk) =>
-                Effect.gen(function* () {
-                  let offset = 0;
-                  while (offset < chunk.byteLength) {
-                    const space = REALTIME_CHUNK_BYTES - staged;
-                    const take = Math.min(space, chunk.byteLength - offset);
-                    staging.set(chunk.subarray(offset, offset + take), staged);
-                    staged += take;
-                    offset += take;
-                    if (staged === REALTIME_CHUNK_BYTES) {
-                      yield* flush(staging);
-                      staged = 0;
-                    }
-                  }
-                }),
-              ),
-            );
-            if (staged > 0) {
-              yield* flush(staging.subarray(0, staged));
-              staged = 0;
-            }
-            const now = yield* monotonicMillis;
-            const hardDeadline = now + COMMIT_MAX_MS;
-            idleDeadline = now + COMMIT_IDLE_MS;
-            committed = true;
-            yield* sendJson(
-              openAiDialect
-                ? { type: "input_audio_buffer.commit" }
-                : { type: "input_audio_buffer.commit", final: true },
-            );
-            while (true) {
-              const remaining = Math.min(idleDeadline, hardDeadline) - (yield* monotonicMillis);
-              if (remaining <= 0) return yield* timedOut();
-              yield* Effect.sleep(remaining);
-            }
-          });
-
-          const committedSegments: string[] = [];
-          let activeBuffer = "";
-          let receivedBytes = 0;
-          let lastEmitted = "";
-          const renderedText = Effect.fnUntraced(function* () {
-            const text = joinTranscriptParts(committedSegments, activeBuffer);
-            if (
-              Buffer.byteLength(activeBuffer) > MAX_TRANSCRIPT_TEXT_BYTES ||
-              Buffer.byteLength(text) > MAX_TRANSCRIPT_TEXT_BYTES
-            )
-              return yield* oversized();
-            return text.trim();
-          });
-          const emitPartial = Effect.fnUntraced(function* () {
-            const text = yield* renderedText();
-            if (text && text !== lastEmitted) {
-              lastEmitted = text;
-              yield* Queue.offer(events, { type: "partial", text });
-            }
-          });
-          const finalize = Effect.fnUntraced(function* () {
-            const text = yield* renderedText();
-            if (!text) {
-              return yield* emptyTranscript();
-            }
-            yield* Queue.offer(events, { type: "final", text });
-            yield* Queue.end(events);
-          });
-
-          const configureSession = Effect.fnUntraced(function* (
-            dialect: StreamTranscriptionDialect,
-          ) {
-            if (configured) return;
-            configured = true;
-            yield* Fiber.interrupt(handshake);
+          const audio = yield* makeAudioSource(input.pcmChunks);
+          let lastDialect: StreamTranscriptionDialect | null = null;
+          const announce = Effect.fnUntraced(function* (dialect: StreamTranscriptionDialect) {
+            if (dialect === lastDialect) return;
+            lastDialect = dialect;
             yield* Queue.offer(events, { type: "dialect", dialect });
-            const language = input.language.trim();
-            promptSent = dialect !== "vllm" && !!prompt;
-            if (dialect === "openai") {
-              const transcription: Record<string, string> = { model: input.model };
-              if (language && language !== "auto") transcription.language = language;
-              if (prompt) transcription.prompt = prompt;
-              yield* sendJson({
-                type: "session.update",
-                session: {
-                  input_audio_format: "pcm16",
-                  input_audio_transcription: transcription,
-                  turn_detection: null,
-                },
-              });
-            } else {
-              // Both vLLM and WhisperLiveKit switch to 16 kHz PCM16 on top-level session.update.
-              const update: Record<string, unknown> = {
-                type: "session.update",
-                model: input.model,
-              };
-              if (dialect === "whisperlivekit") {
-                if (language && language !== "auto") update.language = language;
-                if (prompt) update.prompt = prompt;
-              }
-              yield* sendJson(update);
-              yield* sendJson({ type: "input_audio_buffer.commit" });
+          });
+          const openSocket = (url: string) =>
+            Socket.makeWebSocket(url, {
+              openTimeout: "3 seconds",
+              highWaterMark: 256 * 1024,
+            }).pipe(Effect.provideService(Socket.WebSocketConstructor, wsConstructor.value));
+          const failTranscription = Effect.fnUntraced(function* (
+            event: Record<string, unknown>,
+            transcript: ReturnType<typeof makeTranscript>,
+            promptSent: boolean,
+          ) {
+            const detail = extractErrorDetail(event);
+            if (promptSent && transcript.isEmpty() && /prompt|context/i.test(detail)) {
+              rememberRejection(promptFor(input).key);
+              if (audio.canReplay()) return "prompt_rejected" as const;
             }
-            yield* startSender(dialect === "openai").pipe(
-              Effect.catchCause((cause) => Queue.failCause(events, cause)),
+            return yield* new VoiceTranscriptionError({ code: "http_error", detail });
+          });
+
+          const listen = Effect.fn("VoiceTranscription.listen")(function* (
+            prompt: string | undefined,
+          ) {
+            const context = prompt?.slice(0, MAX_LISTEN_CONTEXT_CHARS).trim();
+            const socket = yield* openSocket(listenUrl(input, context));
+            const opened = yield* Effect.result(Socket.readerString(socket));
+            if (opened._tag === "Failure") {
+              remember(
+                listenUnsupportedUntil,
+                endpoint,
+                (yield* Clock.currentTimeMillis) + ENDPOINT_CACHE_TTL_MS,
+              );
+              return "unavailable" as const;
+            }
+            yield* announce("deepgram");
+            // Socket causes hold the URL, whose query carries the prompt, so none are attached here.
+            const readFrames = opened.success.pipe(
+              Effect.mapError(() =>
+                networkError("The local realtime speech stream closed unexpectedly."),
+              ),
+            );
+            const writer = yield* socket.writer;
+            const send = (data: string | Uint8Array) =>
+              writer
+                .write(data)
+                .pipe(
+                  Effect.mapError(() =>
+                    networkError("Could not write to the local realtime speech stream."),
+                  ),
+                );
+            const transcript = makeTranscript(events, audio);
+            const deadline = makeCommitDeadline();
+            const senderFailure = yield* Deferred.make<never, VoiceTranscriptionError>();
+            yield* audio.sendAll(send).pipe(
+              Effect.andThen(deadline.commit(send('{"type":"CloseStream"}'))),
+              Effect.catchCause((cause) => Deferred.failCause(senderFailure, cause)),
               Effect.forkScoped,
             );
-          });
+            let greeted = false;
+            return yield* readEvents(
+              readFrames,
+              Effect.fnUntraced(function* (event) {
+                switch (event.type) {
+                  case "Results": {
+                    const text = listenTranscript(event);
+                    if (text === null) return;
+                    if (event.is_final === true) transcript.commit(text);
+                    else transcript.setActive(text);
+                    yield* deadline.refresh();
+                    yield* transcript.emitPartial();
+                    return;
+                  }
+                  case "Metadata":
+                    // WhisperLiveKit greets with zero-duration metadata, which can arrive after a
+                    // short capture has already committed. Only the later summary ends the stream.
+                    if (!greeted && event.duration === 0) {
+                      greeted = true;
+                      return;
+                    }
+                    if (!deadline.committed()) return;
+                    yield* transcript.finalize();
+                    return "done" as const;
+                  case "Error":
+                    return yield* failTranscription(event, transcript, !!context);
+                }
+              }),
+            ).pipe(Effect.raceFirst(Deferred.await(senderFailure)));
+          }, Effect.scoped);
 
-          let committedItemId: string | null = null;
-          while (true) {
-            for (const frame of yield* readFrames) {
-              const frameBytes = Buffer.byteLength(frame);
-              receivedBytes += frameBytes;
-              if (frameBytes > MAX_WS_FRAME_BYTES || receivedBytes > MAX_WS_WIRE_BYTES)
-                return yield* oversized();
-              const parsed = yield* decodeRealtimeFrame(frame).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new VoiceTranscriptionError({
-                      code: "invalid_response",
-                      detail: "The local speech service returned an invalid transcript.",
-                      cause,
-                    }),
+          const realtime = Effect.fn("VoiceTranscription.realtime")(function* (
+            prompt: string | undefined,
+          ) {
+            const socket = yield* openSocket(
+              webSocketUrl(input.baseUrl, "/v1/realtime?intent=transcription"),
+            );
+            const readFrames = (yield* Socket.readerString(socket).pipe(
+              Effect.mapError((cause) =>
+                networkError("Could not open the local realtime speech stream.", cause),
+              ),
+            )).pipe(
+              Effect.mapError((cause) =>
+                networkError("The local realtime speech stream closed unexpectedly.", cause),
+              ),
+            );
+            const writer = yield* socket.writer;
+            const sendJson = (payload: Record<string, unknown>) =>
+              writer
+                .write(JSON.stringify(payload))
+                .pipe(
+                  Effect.mapError((cause) =>
+                    networkError("Could not write to the local realtime speech stream.", cause),
+                  ),
+                );
+            const transcript = makeTranscript(events, audio);
+            const deadline = makeCommitDeadline();
+            const senderFailure = yield* Deferred.make<never, VoiceTranscriptionError>();
+            const handshake = yield* Effect.sleep("4 seconds").pipe(
+              Effect.andThen(
+                Deferred.fail(
+                  senderFailure,
+                  new VoiceTranscriptionError({
+                    code: "timeout",
+                    detail: "The local realtime speech handshake timed out.",
+                  }),
                 ),
-              );
-              if (!isRecord(parsed) || typeof parsed.type !== "string") continue;
-              switch (parsed.type) {
-                case "session.created":
-                  yield* configureSession(
-                    !isRecord(parsed.session)
+              ),
+              Effect.forkScoped,
+            );
+            let configured: StreamTranscriptionDialect | null = null;
+            let promptSent = false;
+            const configureSession = Effect.fnUntraced(function* (
+              dialect: "openai" | "vllm" | "whisperlivekit",
+            ) {
+              if (configured) return;
+              configured = dialect;
+              yield* Fiber.interrupt(handshake);
+              yield* announce(dialect);
+              const language = input.language.trim();
+              promptSent = dialect !== "vllm" && !!prompt;
+              if (dialect === "openai") {
+                const transcription: Record<string, string> = { model: input.model };
+                if (language && language !== "auto") transcription.language = language;
+                if (prompt) transcription.prompt = prompt;
+                yield* sendJson({
+                  type: "session.update",
+                  session: {
+                    input_audio_format: "pcm16",
+                    input_audio_transcription: transcription,
+                    turn_detection: null,
+                  },
+                });
+              } else {
+                // Both vLLM and WhisperLiveKit switch to 16 kHz PCM16 on top-level session.update.
+                const update: Record<string, unknown> = {
+                  type: "session.update",
+                  model: input.model,
+                };
+                if (dialect === "whisperlivekit") {
+                  if (language && language !== "auto") update.language = language;
+                  if (prompt) update.prompt = prompt;
+                }
+                yield* sendJson(update);
+                yield* sendJson({ type: "input_audio_buffer.commit" });
+              }
+              // OpenAI's pcm16 input format is fixed at 24 kHz.
+              const upsample = dialect === "openai" ? makeUpsampler() : undefined;
+              yield* audio
+                .sendAll((frame) =>
+                  sendJson({
+                    type: "input_audio_buffer.append",
+                    audio: encodeBase64(upsample ? upsample(frame) : frame),
+                  }),
+                )
+                .pipe(
+                  Effect.andThen(
+                    deadline.commit(
+                      sendJson(
+                        dialect === "openai"
+                          ? { type: "input_audio_buffer.commit" }
+                          : { type: "input_audio_buffer.commit", final: true },
+                      ),
+                    ),
+                  ),
+                  Effect.catchCause((cause) => Deferred.failCause(senderFailure, cause)),
+                  Effect.forkScoped,
+                );
+            });
+            const appendDelta = Effect.fnUntraced(function* (delta: unknown) {
+              if (typeof delta !== "string" || !delta) return;
+              yield* deadline.refresh();
+              transcript.append(delta);
+              yield* transcript.emitPartial();
+            });
+
+            let committedItemId: string | null = null;
+            const handleOpenAi = Effect.fnUntraced(function* (event: Record<string, unknown>) {
+              switch (event.type) {
+                case "input_audio_buffer.committed":
+                  if (deadline.committed() && typeof event.item_id === "string" && event.item_id)
+                    committedItemId = event.item_id;
+                  return;
+                case "conversation.item.input_audio_transcription.delta":
+                case "response.audio_transcript.delta":
+                  return yield* appendDelta(event.delta);
+                case "conversation.item.input_audio_transcription.completed": {
+                  const text = typeof event.transcript === "string" ? event.transcript : "";
+                  if (text.trim() || deadline.committed()) transcript.commit(text);
+                  if (
+                    deadline.committed() &&
+                    (committedItemId === null || event.item_id === committedItemId)
+                  ) {
+                    yield* transcript.finalize();
+                    return "done" as const;
+                  }
+                  yield* deadline.refresh();
+                  yield* transcript.emitPartial();
+                  return;
+                }
+              }
+            });
+            const handleTranscription = Effect.fnUntraced(function* (
+              event: Record<string, unknown>,
+            ) {
+              switch (event.type) {
+                case "transcription.delta":
+                case "transcription.text.delta":
+                  yield* configureSession("vllm");
+                  return yield* appendDelta(event.delta);
+                case "transcription.done":
+                  if (!deadline.committed()) return;
+                  transcript.replace(typeof event.text === "string" ? event.text : "");
+                  yield* transcript.finalize();
+                  return "done" as const;
+              }
+            });
+            return yield* readEvents(
+              readFrames,
+              Effect.fnUntraced(function* (event) {
+                if (event.type === "error")
+                  return yield* failTranscription(event, transcript, promptSent);
+                if (event.type === "session.created")
+                  return yield* configureSession(
+                    !isRecord(event.session)
                       ? "vllm"
-                      : typeof parsed.id === "string"
+                      : typeof event.id === "string"
                         ? "whisperlivekit"
                         : "openai",
                   );
-                  break;
-                case "input_audio_buffer.committed":
-                  if (committed && typeof parsed.item_id === "string" && parsed.item_id) {
-                    committedItemId = parsed.item_id;
-                  }
-                  break;
-                case "transcription.delta":
-                case "transcription.text.delta":
-                case "conversation.item.input_audio_transcription.delta":
-                case "response.audio_transcript.delta":
-                  if (!configured) yield* configureSession("vllm");
-                  if (typeof parsed.delta === "string" && parsed.delta) {
-                    if (committed) idleDeadline = (yield* monotonicMillis) + COMMIT_IDLE_MS;
-                    activeBuffer += parsed.delta;
-                    yield* emitPartial();
-                  }
-                  break;
-                case "transcription.done":
-                  if (!committed) break;
-                  committedSegments.length = 0;
-                  activeBuffer = typeof parsed.text === "string" ? parsed.text : "";
-                  yield* finalize();
-                  return;
-                case "conversation.item.input_audio_transcription.completed":
-                  if (typeof parsed.transcript === "string" && parsed.transcript.trim()) {
-                    committedSegments.push(parsed.transcript.trim());
-                    activeBuffer = "";
-                  } else if (committed) {
-                    activeBuffer = "";
-                  }
-                  if (
-                    committed &&
-                    (committedItemId === null || parsed.item_id === committedItemId)
-                  ) {
-                    yield* finalize();
-                    return;
-                  }
-                  if (committed) idleDeadline = (yield* monotonicMillis) + COMMIT_IDLE_MS;
-                  yield* emitPartial();
-                  break;
-                case "error": {
-                  const detail = extractErrorDetail(parsed);
-                  if (
-                    promptSent &&
-                    !activeBuffer &&
-                    committedSegments.length === 0 &&
-                    /prompt|context/i.test(detail)
-                  )
-                    rememberRejection(key);
-                  return yield* new VoiceTranscriptionError({ code: "http_error", detail });
-                }
-              }
-            }
+                return yield* configured === "openai"
+                  ? handleOpenAi(event)
+                  : handleTranscription(event);
+              }),
+            ).pipe(Effect.raceFirst(Deferred.await(senderFailure)));
+          }, Effect.scoped);
+
+          if (
+            (yield* isWhisperLiveKit(input.baseUrl)) &&
+            (yield* Clock.currentTimeMillis) >= (listenUnsupportedUntil.get(endpoint) ?? 0)
+          ) {
+            let outcome = yield* listen(promptFor(input).prompt);
+            if (outcome === "prompt_rejected") outcome = yield* listen(undefined);
+            if (outcome === "done") return;
           }
+          if ((yield* realtime(promptFor(input).prompt)) === "prompt_rejected")
+            yield* realtime(undefined);
         }).pipe(
           Effect.scoped,
-          Effect.catch((error) => Queue.fail(events, error)),
+          Effect.catchCause((cause) => Queue.failCause(events, cause)),
           Effect.ensuring(Queue.end(events)),
         );
         yield* Effect.forkScoped(run);
