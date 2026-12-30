@@ -135,4 +135,83 @@ describe("command output streams", () => {
     handlers().onValue(frame("fresh", true));
     expect(tail()?.text).toBe("fresh");
   });
+
+  const ESC = "\u001b";
+  const show = (chunks: ReadonlyArray<string>, first: "append" | "replace" = "append") => {
+    const { handlers, outputs, tail } = setup();
+    outputs.actions.subscribeCommandOutput("thread-a", "item-1");
+    chunks.forEach((text, index) =>
+      handlers().onValue({
+        kind: index === 0 ? first : "append",
+        text,
+        running: true,
+        truncated: false,
+      }),
+    );
+    return tail()?.text;
+  };
+
+  it.each([
+    ["overwrites from the cursor, not the line end", "abcdef\rXY", "XYcdef"],
+    ["keeps a CRLF line", "one\r\ntwo\r\n", "one\ntwo\n"],
+    ["shortens a redraw that erases first", `loading 99%\r${ESC}[Kdone`, "done"],
+    ["steps back over a spinner", "work |\b/\b-", "work -"],
+    [
+      "redraws rows above the cursor",
+      `a 1\nb 1\n${ESC}[2A${ESC}[Ka 2\n${ESC}[Kb 2\n`,
+      "a 2\nb 2\n",
+    ],
+    ["clears the live window", `one\ntwo${ESC}[2Jthree`, "three"],
+    ["returns to a saved cursor", `a${ESC}7bcd${ESC}8X`, "aXcd"],
+    ["overwrites both columns of a wide character", "漢字\rab", "ab字"],
+    ["keeps combining marks with their base", "e\u0301x\rA", "Ax"],
+    ["drops titles and links", `${ESC}]0;title\u0007${ESC}]8;;http://x${ESC}\\link`, "link"],
+    [
+      "keeps the style of cells a redraw leaves alone",
+      `${ESC}[31mred${ESC}[0m\rX`,
+      `X${ESC}[0;31med${ESC}[0m`,
+    ],
+    [
+      "carries a style into later output",
+      `${ESC}[1;32mok\nyes${ESC}[0m no`,
+      `${ESC}[0;1;32mok${ESC}[0m\n${ESC}[0;1;32myes${ESC}[0m no`,
+    ],
+    ["keeps astral characters whole", "a🚀b", "a🚀b"],
+  ])("%s, wherever the frames split", (_name, output, expected) => {
+    // A styled run split across frames renders the same as one run.
+    const joined = (text = ""): string => {
+      const next = text.replace(/(\u001b\[0;([\d;]+)m[^\u001b\n]*)\u001b\[0m\u001b\[0;\2m/u, "$1");
+      return next === text ? text : joined(next);
+    };
+    expect(show([output])).toBe(expected);
+    for (let at = 1; at < output.length; at += 1) {
+      expect(joined(show([output.slice(0, at), output.slice(at)]))).toBe(expected);
+    }
+    // One UTF-16 unit per frame.
+    expect(joined(show(output.split("")))).toBe(expected);
+  });
+
+  it("restores the cursor a resume snapshot leaves behind", () => {
+    const resume = `old\n${"\n".repeat(63)}${ESC}[2Jbar 10%\nfoot${ESC}[1A${ESC}[1G`;
+    expect(show([resume, "bar 20%"], "replace")?.endsWith("bar 20%\nfoot")).toBe(true);
+  });
+
+  it("starts a replacement frame from a clean cursor and style", () => {
+    const { handlers, outputs, tail } = setup();
+    outputs.actions.subscribeCommandOutput("thread-a", "item-1");
+    handlers().onValue({
+      kind: "append",
+      text: `abc${ESC}[31m\r`,
+      running: true,
+      truncated: false,
+    });
+    handlers().onValue({ kind: "replace", text: "new", running: true, truncated: false });
+    handlers().onValue({ kind: "append", text: "er", running: true, truncated: false });
+    expect(tail()?.text).toBe("newer");
+  });
+
+  it("stays bounded when a cursor jump or an unfinished escape is huge", () => {
+    expect(show([`a${ESC}[999999999Cb`])!.length).toBeLessThan(5_000);
+    expect(show([`a${ESC}]8;;${"x".repeat(100_000)}`, "y".repeat(100_000), "\u0007b"])).toBe("ab");
+  });
 });

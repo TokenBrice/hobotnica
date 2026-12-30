@@ -1,5 +1,13 @@
-import { expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { makeNamedProject } from "../../testUtils/cockpitDataFixtures.ts";
+import {
+  failLaunch,
+  finishLaunch,
+  launchInput,
+  makeLaunchHarness,
+  syncLaunchShell,
+} from "../../testUtils/cockpitStoreHarness.ts";
 import { FakeWebSocket } from "../../testUtils/FakeWebSocket.ts";
 import { CockpitRpcClient } from "../../wire/rpcClient.ts";
 import { createCockpitStore } from "../cockpitStore.ts";
@@ -49,3 +57,128 @@ it.each([true, false])(
     }
   },
 );
+
+describe("failed launch recovery", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const launches = (ws: FakeWebSocket) => ws.findRequests("orchestration.launchThread");
+
+  /** A launch whose first failure leaves its acceptance unknown, then a reconnect that replays it. */
+  async function replayAfterReconnect() {
+    const harness = makeLaunchHarness();
+    const store = harness.createStore();
+    const first = await harness.initialize(store);
+    syncLaunchShell(first);
+    const attempt = store.getState().launchThread(launchInput);
+    const input = store.getState().pendingLaunch!.input;
+    failLaunch(first, { operation: "release-run" });
+    await expect(attempt).rejects.toMatchObject({ kind: "fail" });
+    expect(store.getState().failedLaunches).toEqual([]);
+    const reconnect = async () => {
+      harness.sockets.at(-1)!.dropConnection();
+      await vi.advanceTimersByTimeAsync(5_000);
+      const ws = harness.sockets.at(-1)!;
+      ws.open();
+      syncLaunchShell(ws);
+      return ws;
+    };
+    return { ...harness, input, reconnect, store, ws: await reconnect() };
+  }
+
+  it("stops replaying a launch the server rejected and retries it under the same IDs", async () => {
+    const { input, reconnect, store, ws } = await replayAfterReconnect();
+    expect(launches(ws)).toHaveLength(1);
+    failLaunch(ws, { operation: "release-run" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().failedLaunches).toMatchObject([
+      { input: { projectId: "proj-1" }, rejection: "Failed to launch thread" },
+    ]);
+    expect(store.getState().lastError).toBe("Pending launch failed. Failed to launch thread");
+
+    const next = await reconnect();
+    expect(launches(next)).toHaveLength(0);
+
+    const retry = store.getState().retryFailedLaunch("proj-1");
+    expect(store.getState().failedLaunches).toEqual([]);
+    expect(launches(next)[0]!.payload).toEqual(input);
+    failLaunch(next, { operation: "release-run" });
+    await expect(retry).rejects.toMatchObject({ kind: "fail" });
+    expect(store.getState().failedLaunches).toHaveLength(1);
+
+    const second = store.getState().retryFailedLaunch("proj-1");
+    finishLaunch(next, true);
+    await second;
+    expect(store.getState()).toMatchObject({ failedLaunches: [], pendingLaunch: null });
+    expect(store.getState().activeThreadId).toBe(input.threadId);
+  });
+
+  it("replays again after a lost connection, which proves nothing about the launch", async () => {
+    const { reconnect, store } = await replayAfterReconnect();
+    const next = await reconnect();
+    expect(store.getState().failedLaunches).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(launches(next).length).toBeGreaterThan(0);
+    finishLaunch(next, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().pendingLaunch).toBeNull();
+  });
+
+  it("restores a rejected launch after a reload without replaying it, until discarded", async () => {
+    const { createStore, initialize, store, ws } = await replayAfterReconnect();
+    failLaunch(ws, { operation: "release-run" });
+    await vi.advanceTimersByTimeAsync(0);
+    store.getState().reset();
+    expect(store.getState().failedLaunches).toEqual([]);
+
+    const reloaded = createStore();
+    expect(reloaded.getState().failedLaunches).toHaveLength(1);
+    const socket = await initialize(reloaded);
+    syncLaunchShell(socket);
+    expect(launches(socket)).toHaveLength(0);
+    reloaded.getState().discardFailedLaunch("proj-1");
+    expect(reloaded.getState()).toMatchObject({ failedLaunches: [], pendingLaunch: null });
+    expect(createStore().getState().pendingLaunch).toBeNull();
+  });
+
+  it.each(["settled", "in flight"] as const)(
+    "drops a %s launch when its project is removed",
+    async (timing) => {
+      const { createStore, initialize } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      const requestId = ws.findRequests("orchestration.subscribeShell")[0]!.id;
+      const receive = (...values: ReadonlyArray<unknown>) =>
+        ws.receiveJson({ _tag: "Chunk", requestId, values });
+      receive(
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 10,
+            projects: [makeNamedProject("proj-1")],
+            threads: [],
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      );
+      const attempt = store.getState().launchThread(launchInput);
+      const rejected = expect(attempt).rejects.toMatchObject({ kind: "fail" });
+      const fail = () => failLaunch(ws, { operation: "release-run" });
+      const remove = () => receive({ kind: "project.removed", projectId: "proj-1", sequence: 11 });
+      if (timing === "settled") {
+        fail();
+        await rejected;
+        expect(store.getState().pendingLaunch).not.toBeNull();
+        remove();
+      } else {
+        remove();
+        fail();
+        await rejected;
+      }
+      expect(store.getState().pendingLaunch).toBeNull();
+      expect(createStore().getState().pendingLaunch).toBeNull();
+    },
+  );
+});

@@ -101,6 +101,7 @@ export const PERSISTENCE_KEYS = {
 
 const MAX_PERSISTED_THREADS = 100;
 const BOARD_NOTE_PREFIX = "hobotnica.cockpit.v2.boardNote:";
+const BOARD_SELECTION_PREFIX = "hobotnica.cockpit.v2.boardSelection:";
 const DRAFTS_KEY_PREFIX = "hobotnica.cockpit.v2.draft:";
 
 export function resolveStorage(override?: StorageLike | null): StorageLike | null {
@@ -401,32 +402,15 @@ function isPersistedBoardItem(value: unknown): value is BoardSelectionItem {
   );
 }
 
-export function readPersistedBoardSelections(
-  storage?: StorageLike | null,
-): Readonly<Record<string, BoardSelectionEntry>> {
-  const parsed = safeReadJson(resolveStorage(storage), PERSISTENCE_KEYS.boards);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  const result: Record<string, BoardSelectionEntry> = {};
-  for (const [key, candidate] of Object.entries(parsed as Readonly<Record<string, unknown>>)) {
-    const entry = candidate as Partial<BoardSelectionEntry> | null;
-    if (
-      entry !== null &&
-      Array.isArray(entry.items) &&
-      entry.items.length <= 64 &&
-      entry.items.every(isPersistedBoardItem)
-    ) {
-      result[key] = {
-        items: entry.items,
-        updatedAtMs: typeof entry.updatedAtMs === "number" ? entry.updatedAtMs : 0,
-      };
-    }
-  }
-  return pruneBoardSelectionsLru(result);
+export interface BoardOperatorNoteEntry {
+  readonly note: string;
+  readonly updatedAtMs: number;
 }
 
-export function pruneBoardSelectionsLru(
-  boards: Readonly<Record<string, BoardSelectionEntry>>,
-): Record<string, BoardSelectionEntry> {
+/** Keeps the most recently updated entries of a per-board map. */
+export function pruneBoardEntriesLru<T extends { readonly updatedAtMs: number }>(
+  boards: Readonly<Record<string, T>>,
+): Record<string, T> {
   const entries = Object.entries(boards);
   if (entries.length <= MAX_PERSISTED_THREADS) return { ...boards };
   return Object.fromEntries(
@@ -438,57 +422,56 @@ export function pruneBoardSelectionsLru(
   );
 }
 
-export function writePersistedBoardSelections(
-  boards: Readonly<Record<string, BoardSelectionEntry>>,
-  storage?: StorageLike | null,
-): boolean {
-  return safeWriteJson(
-    resolveStorage(storage),
-    PERSISTENCE_KEYS.boards,
-    pruneBoardSelectionsLru(boards),
-  );
+/** One storage key per board, so two windows editing different boards never overwrite each other. */
+interface BoardRecord<T> {
+  readonly prefix: string;
+  /** The single v1 record these keys replace. */
+  readonly legacyKey: string;
+  readonly parse: (value: unknown) => T | null;
 }
 
-export interface BoardOperatorNoteEntry {
-  readonly note: string;
-  readonly updatedAtMs: number;
-}
+const boardUpdatedAtMs = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
 
-export function pruneBoardOperatorNotesLru(
-  notes: Readonly<Record<string, BoardOperatorNoteEntry>>,
-): Record<string, BoardOperatorNoteEntry> {
-  const entries = Object.entries(notes);
-  if (entries.length <= MAX_PERSISTED_THREADS) return { ...notes };
-  return Object.fromEntries(
-    entries
-      .map((entry, index) => ({ entry, index }))
-      .toSorted((a, b) => a.entry[1].updatedAtMs - b.entry[1].updatedAtMs || a.index - b.index)
-      .slice(-MAX_PERSISTED_THREADS)
-      .map(({ entry }) => entry),
-  );
-}
+const BOARD_NOTES: BoardRecord<BoardOperatorNoteEntry> = {
+  prefix: BOARD_NOTE_PREFIX,
+  legacyKey: PERSISTENCE_KEYS.boardNotes,
+  parse: (value) => {
+    const entry = value as Partial<BoardOperatorNoteEntry> | null;
+    return typeof entry?.note === "string" && entry.note.length > 0
+      ? { note: entry.note, updatedAtMs: boardUpdatedAtMs(entry.updatedAtMs) }
+      : null;
+  },
+};
 
-function storedBoardNotes(storage: StorageLike, cleared?: ReadonlySet<string>) {
-  const notes = new Map<string, BoardOperatorNoteEntry>();
+const BOARD_SELECTIONS: BoardRecord<BoardSelectionEntry> = {
+  prefix: BOARD_SELECTION_PREFIX,
+  legacyKey: PERSISTENCE_KEYS.boards,
+  parse: (value) => {
+    const entry = value as Partial<BoardSelectionEntry> | null;
+    return Array.isArray(entry?.items) &&
+      entry.items.length <= 64 &&
+      entry.items.every(isPersistedBoardItem)
+      ? { items: entry.items, updatedAtMs: boardUpdatedAtMs(entry.updatedAtMs) }
+      : null;
+  },
+};
+
+function storedBoards<T>(
+  storage: StorageLike,
+  { prefix, legacyKey, parse }: BoardRecord<T>,
+  cleared?: ReadonlySet<string>,
+) {
+  const boards = new Map<string, T>();
   const add = (key: string, candidate: unknown) => {
-    const entry = candidate as Partial<BoardOperatorNoteEntry> | null;
-    if (typeof entry?.note === "string" && entry.note.length > 0) {
-      notes.set(key, {
-        note: entry.note,
-        updatedAtMs:
-          typeof entry.updatedAtMs === "number" && Number.isFinite(entry.updatedAtMs)
-            ? entry.updatedAtMs
-            : 0,
-      });
-    }
+    const entry = parse(candidate);
+    if (entry !== null) boards.set(key, entry);
   };
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
-    if (key?.startsWith(BOARD_NOTE_PREFIX)) {
-      add(key.slice(BOARD_NOTE_PREFIX.length), safeReadJson(storage, key));
-    }
+    if (key?.startsWith(prefix)) add(key.slice(prefix.length), safeReadJson(storage, key));
   }
-  const legacy = safeReadJson(storage, PERSISTENCE_KEYS.boardNotes);
+  const legacy = safeReadJson(storage, legacyKey);
   let migrated = true;
   if (
     legacy &&
@@ -497,32 +480,35 @@ function storedBoardNotes(storage: StorageLike, cleared?: ReadonlySet<string>) {
     !("perKey" in legacy && legacy.perKey === true)
   ) {
     for (const [key, value] of Object.entries(legacy)) {
-      if (notes.has(key) || cleared?.has(key)) continue;
+      if (boards.has(key) || cleared?.has(key)) continue;
       add(key, value);
-      const note = notes.get(key);
-      if (note && !safeWriteJson(storage, BOARD_NOTE_PREFIX + key, note)) migrated = false;
+      const entry = boards.get(key);
+      if (entry && !safeWriteJson(storage, prefix + key, entry)) migrated = false;
     }
-    if (migrated) storage.removeItem(PERSISTENCE_KEYS.boardNotes);
+    if (migrated) storage.removeItem(legacyKey);
   }
-  return { notes: Object.fromEntries(notes), migrated };
+  return { boards: Object.fromEntries(boards), migrated };
 }
 
-export function readPersistedBoardOperatorNotes(
+function readBoards<T extends { readonly updatedAtMs: number }>(
+  record: BoardRecord<T>,
   storage?: StorageLike | null,
-): Readonly<Record<string, BoardOperatorNoteEntry>> {
+): Readonly<Record<string, T>> {
   const resolved = resolveStorage(storage);
   if (!resolved) return {};
   try {
-    return pruneBoardOperatorNotesLru(storedBoardNotes(resolved).notes);
+    return pruneBoardEntriesLru(storedBoards(resolved, record).boards);
   } catch {
     return {};
   }
 }
 
-export function writePersistedBoardOperatorNotes(
-  notes: Readonly<Record<string, BoardOperatorNoteEntry>>,
-  storage?: StorageLike | null,
-  dirtyKeys = new Set(Object.keys(notes)),
+/** Writes only `dirtyKeys`, dropping each from the set once it is stored. */
+function writeBoards<T extends { readonly updatedAtMs: number }>(
+  record: BoardRecord<T>,
+  boards: Readonly<Record<string, T>>,
+  storage: StorageLike | null | undefined,
+  dirtyKeys: Set<string>,
 ): boolean {
   if (dirtyKeys.size === 0) return true;
   const resolved = resolveStorage(storage);
@@ -530,24 +516,48 @@ export function writePersistedBoardOperatorNotes(
   try {
     const cleared = new Set<string>();
     for (const key of dirtyKeys) {
-      const entry = Object.hasOwn(notes, key) ? notes[key] : undefined;
+      const entry = Object.hasOwn(boards, key) ? boards[key] : undefined;
       if (entry === undefined) {
-        resolved.removeItem(BOARD_NOTE_PREFIX + key);
+        resolved.removeItem(record.prefix + key);
         cleared.add(key);
-      } else if (!safeWriteJson(resolved, BOARD_NOTE_PREFIX + key, entry)) continue;
+      } else if (!safeWriteJson(resolved, record.prefix + key, entry)) continue;
       dirtyKeys.delete(key);
     }
-    const { notes: saved, migrated } = storedBoardNotes(resolved, cleared);
-    const kept = pruneBoardOperatorNotesLru(saved);
+    const { boards: saved, migrated } = storedBoards(resolved, record, cleared);
+    const kept = pruneBoardEntriesLru(saved);
     for (const key of Object.keys(saved)) {
-      if (!Object.hasOwn(kept, key)) resolved.removeItem(BOARD_NOTE_PREFIX + key);
+      if (!Object.hasOwn(kept, key)) resolved.removeItem(record.prefix + key);
     }
     // Older windows still read the v1 record. Never hydrate its copy over per-board edits or clears.
-    safeWriteJson(resolved, PERSISTENCE_KEYS.boardNotes, { ...kept, perKey: migrated });
+    safeWriteJson(resolved, record.legacyKey, { ...kept, perKey: migrated });
     return dirtyKeys.size === 0;
   } catch {
     return false;
   }
+}
+
+export function readPersistedBoardSelections(storage?: StorageLike | null) {
+  return readBoards(BOARD_SELECTIONS, storage);
+}
+
+export function writePersistedBoardSelections(
+  boards: Readonly<Record<string, BoardSelectionEntry>>,
+  storage?: StorageLike | null,
+  dirtyKeys = new Set(Object.keys(boards)),
+): boolean {
+  return writeBoards(BOARD_SELECTIONS, boards, storage, dirtyKeys);
+}
+
+export function readPersistedBoardOperatorNotes(storage?: StorageLike | null) {
+  return readBoards(BOARD_NOTES, storage);
+}
+
+export function writePersistedBoardOperatorNotes(
+  notes: Readonly<Record<string, BoardOperatorNoteEntry>>,
+  storage?: StorageLike | null,
+  dirtyKeys = new Set(Object.keys(notes)),
+): boolean {
+  return writeBoards(BOARD_NOTES, notes, storage, dirtyKeys);
 }
 
 function isValidStreamWidth(value: unknown): value is CockpitStreamWidth {
@@ -635,4 +645,15 @@ export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike
 
 export function readPersistedUiPrefs(storage?: StorageLike | null): PersistedUiPrefs {
   return resolveCockpitUiPrefs(readCockpitUiPrefs(storage));
+}
+
+/** Writes `patch` over the stored record, keeping preferences another window changed. */
+export function patchPersistedUiPrefs(
+  patch: Partial<PersistedUiPrefs>,
+  fallback: PersistedUiPrefs,
+  storage?: StorageLike | null,
+): boolean {
+  const stored = readCockpitUiPrefs(storage);
+  const base = stored === DEFAULT_COCKPIT_UI_PREFS ? fallback : resolveCockpitUiPrefs(stored);
+  return writeCockpitUiPrefs({ ...base, ...patch }, storage);
 }

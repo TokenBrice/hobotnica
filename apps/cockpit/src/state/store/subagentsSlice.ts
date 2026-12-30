@@ -15,6 +15,7 @@ import {
   applyAutoOpenFleet,
   extractRunIdFromWaveId,
   mergeSubagentSummaryPages,
+  omitKey,
 } from "./storeHelpers.ts";
 import { errorMessageOf, nonEmptyString } from "../valueHelpers.ts";
 import type { CockpitStoreState, InspectedChildTarget, ThreadSubagentsCache } from "./types.ts";
@@ -271,6 +272,7 @@ export function createSubagentsSlice(
 
     resumeDelegatedTask: async (parentThreadId, taskId, expectedSourceRunId, prompt) => {
       if (get().resumingTaskIds[taskId]) return;
+      const epoch = ctx.runtime.epoch;
       set((state) => ({ resumingTaskIds: { ...state.resumingTaskIds, [taskId]: true } }));
       const trimmed = prompt?.trim();
       try {
@@ -283,10 +285,9 @@ export function createSubagentsSlice(
           ...(trimmed ? { prompt: trimmed } : {}),
         });
       } finally {
-        set((state) => {
-          const { [taskId]: _done, ...resumingTaskIds } = state.resumingTaskIds;
-          return { resumingTaskIds };
-        });
+        if (epoch === ctx.runtime.epoch) {
+          set((state) => ({ resumingTaskIds: omitKey(state.resumingTaskIds, taskId) }));
+        }
       }
     },
 
@@ -370,7 +371,8 @@ export function createSubagentsSlice(
             // The run may already be gone; fall through to the force stop.
           }
         }
-        await get().forceStopThread(childThreadId);
+        // Naming the run lets the server refuse to stop a follow-up that replaced it.
+        await get().forceStopThread(childThreadId, childActiveRunId ?? undefined);
       };
 
       const observation = selectDelegatedTaskObservation(telemetry, summary, projSub);

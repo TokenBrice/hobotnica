@@ -87,6 +87,21 @@ describe("httpClient", () => {
     ]);
   });
 
+  it("omits undefined history parameters from the query", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return jsonResponse({ ids: [], items: [] });
+    };
+    const params = { cursor: undefined, view: "work" } as unknown as Parameters<
+      typeof fetchThreadHistory
+    >[1];
+    await fetchThreadHistory("thread-1", params, { fetchImpl });
+    const { searchParams } = new URL(urls[0]!, "http://localhost");
+    expect(searchParams.has("cursor")).toBe(false);
+    expect(searchParams.get("view")).toBe("work");
+  });
+
   it("rejects invalid history references before merging rows", async () => {
     const fetchImpl = async () =>
       jsonResponse({

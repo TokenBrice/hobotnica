@@ -256,10 +256,13 @@ export async function fetchThreadHistory(
   params: Omit<WireEnvironmentOrchestrationThreadHistoryQuery, "compactIds" | "deferWork">,
   options?: CockpitHttpClientOptions,
 ): Promise<WireOrchestrationV2ThreadHistoryPage> {
-  const search = new URLSearchParams({
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries({
     ...params,
     ...(params.view === "work" ? CLIENT_WORK_OPT_INS : CLIENT_HISTORY_OPT_INS),
-  });
+  })) {
+    if (value !== undefined) search.set(key, String(value));
+  }
   const path = `/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${search.toString()}`;
   const page = await fetchJson<
     WireOrchestrationV2ThreadHistoryPage | WireOrchestrationV2CompactedThreadHistoryPage

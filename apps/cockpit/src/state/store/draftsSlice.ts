@@ -10,6 +10,7 @@ import {
   writePersistedScrollPositions,
   type ComposerDraft,
 } from "../localPersistence.ts";
+import type { ShellState } from "../shellReducer.ts";
 import type { StoreContext } from "./context.ts";
 import { DRAFT_PERSIST_DEBOUNCE_MS, EMPTY_COMPOSER_DRAFT, omitKey } from "./storeHelpers.ts";
 import { errorMessageOf } from "../valueHelpers.ts";
@@ -57,6 +58,8 @@ export function createDraftsSlice(ctx: StoreContext) {
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   const dirtyDraftKeys = new Set<string>();
   const uploadRunToken = new Map<string, { draftKey: string; projectId: string | undefined }>();
+  // Owners of drafts whose thread row has left the shell, for a project removed in a later frame.
+  const departedDraftProjects = new Map<string, string>();
 
   const flushPersistedDrafts = () => {
     if (persistTimer !== null) {
@@ -217,7 +220,7 @@ export function createDraftsSlice(ctx: StoreContext) {
       if (undo?.draftKey !== draftKey || undo.rawDraftText === undefined) return false;
       writeDraft(
         draftKey,
-        { ...draftsByThreadId[draftKey]!, text: undo.rawDraftText },
+        { ...(draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT), text: undo.rawDraftText },
         { ...undo, cleaned: false, rawDraftText: undefined },
       );
       return true;
@@ -396,14 +399,36 @@ export function createDraftsSlice(ctx: StoreContext) {
     actions,
     flushPersistedDrafts,
     cancelPersistTimer,
-    uploadKeysForProjects: (projectIds: ReadonlySet<string>) => {
+    /** Call with the shell a frame batch replaced; archived threads keep their drafts. */
+    rememberDraftProjects: (before: ShellState) => {
+      const { draftsByThreadId, pendingUploadsByDraftKey } = get();
+      const hasDraft = (key: string) =>
+        Object.hasOwn(draftsByThreadId, key) || Object.hasOwn(pendingUploadsByDraftKey, key);
+      for (const key of departedDraftProjects.keys()) {
+        if (!hasDraft(key)) departedDraftProjects.delete(key);
+      }
+      for (const key of [
+        ...Object.keys(draftsByThreadId),
+        ...Object.keys(pendingUploadsByDraftKey),
+      ]) {
+        const projectId = (before.threadsById[key] ?? before.archivedThreadsById[key])?.projectId;
+        if (projectId !== undefined) departedDraftProjects.set(key, projectId);
+      }
+    },
+    draftKeysForProjects: (projectIds: ReadonlySet<string>) => {
       const keys = new Set<string>();
+      for (const [draftKey, projectId] of departedDraftProjects) {
+        if (projectIds.has(projectId)) keys.add(draftKey);
+      }
       for (const { draftKey, projectId } of uploadRunToken.values()) {
         if (projectId !== undefined && projectIds.has(projectId)) keys.add(draftKey);
       }
       return keys;
     },
     /** Reset: in-flight uploads must not land in the next session's drafts. */
-    forgetUploads: () => uploadRunToken.clear(),
+    forgetUploads: () => {
+      uploadRunToken.clear();
+      departedDraftProjects.clear();
+    },
   };
 }

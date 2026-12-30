@@ -6,10 +6,11 @@ type EscapeLayer = () => boolean | void;
 
 const layers: EscapeLayer[] = [];
 
-/** An unclaimed, unmodified Escape that belongs to neither an IME composition nor an open HudSelect. */
+/** A fresh, unclaimed, unmodified Escape press that belongs to neither an IME composition nor an open HudSelect. */
 export function isUnclaimedEscape(event: KeyboardEvent): boolean {
   return (
     event.key === "Escape" &&
+    !event.repeat &&
     !event.defaultPrevented &&
     !event.altKey &&
     !event.ctrlKey &&

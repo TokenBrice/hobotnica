@@ -80,4 +80,36 @@ describe("ManagedRpcStream", () => {
     vi.advanceTimersByTime(5_000);
     expect(subscribe).toHaveBeenCalledTimes(2);
   });
+
+  it("retries a stream whose frame handler throws, backing off while it keeps failing", () => {
+    const { latest, stream, subscribe } = setup();
+    const failure = new CockpitRpcError({ kind: "handler", message: "bad fold" });
+    for (const [delay, calls] of [
+      [500, 2],
+      [1_000, 3],
+      [2_000, 4],
+    ] as const) {
+      // Each attempt serves a good frame first, which resets the ordinary backoff.
+      latest().onValue({ kind: "synchronized" });
+      latest().onError?.(failure);
+      vi.advanceTimersByTime(delay - 1);
+      expect(subscribe).toHaveBeenCalledTimes(calls - 1);
+      vi.advanceTimersByTime(1);
+      expect(subscribe).toHaveBeenCalledTimes(calls);
+    }
+    stream.dispose();
+  });
+
+  it("still retries when the error callback throws", () => {
+    const { latest, onError, stream, subscribe } = setup();
+    onError.mockImplementationOnce(() => {
+      throw new Error("callback");
+    });
+    expect(() =>
+      latest().onError?.(new CockpitRpcError({ kind: "fail", message: "Retry" })),
+    ).toThrow("callback");
+    vi.advanceTimersByTime(500);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    stream.dispose();
+  });
 });

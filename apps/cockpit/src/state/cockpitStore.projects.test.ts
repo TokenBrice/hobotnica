@@ -587,6 +587,83 @@ describe("cockpitStore projects, clones, favorites, and removal", () => {
     },
   );
 
+  it("drops background drafts of a project whose threads left the shell in an earlier frame", async () => {
+    const { store, ws, shellReq } = await storeWithActiveProjectThread();
+    const receive = (...values: ReadonlyArray<object>) =>
+      ws.receiveJson({ _tag: "Chunk", requestId: shellReq.id, values });
+    receive({ kind: "thread.removed", threadId: "t-a2", location: "active", sequence: 11 });
+    // The thread may only have moved to the archive, so its draft stays for now.
+    expect(store.getState().draftsByThreadId).toHaveProperty("t-a2");
+    receive({ kind: "project.removed", projectId: "proj-a", sequence: 12 });
+    expectProjectAForgotten(store);
+  });
+
+  it("keeps the draft of a thread that only leaves the shell", async () => {
+    const { store, ws, shellReq } = await storeWithActiveProjectThread();
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [
+        { kind: "thread.removed", threadId: "t-a2", location: "active", sequence: 11 },
+        { kind: "project.removed", projectId: "proj-b", sequence: 12 },
+      ],
+    });
+    expect(Object.keys(store.getState().draftsByThreadId).toSorted()).toEqual(["t-a", "t-a2"]);
+  });
+
+  it.each(["finished", "refused"] as const)(
+    "releases the clone progress stream once a clone has %s",
+    async (outcome) => {
+      const { store, ws } = await connectedStore();
+      const start = store.getState().startProjectClone({
+        projectId: "p",
+        createdAt: T0,
+        title: "A",
+        destinationPath: "/p",
+        remoteUrl: "https://example.com/a.git",
+      });
+      const settled = start.catch(() => undefined);
+      const stream = ws.findRequests("subscribeProjectClones")[0]!;
+      const request = ws.findRequests("projectClone.start")[0]!;
+      const released = () =>
+        ws.sentFrames.some((frame) => frame._tag === "Interrupt" && frame.requestId === stream.id);
+      if (outcome === "refused") {
+        ws.receiveJson({
+          _tag: "Exit",
+          requestId: request.id,
+          exit: { _tag: "Failure", cause: [{ _tag: "Fail", error: { message: "Refused" } }] },
+        });
+        await settled;
+        expect(released()).toBe(true);
+        return;
+      }
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: request.id,
+        exit: {
+          _tag: "Success",
+          value: {
+            projectId: "p",
+            cwd: "/p",
+            remoteUrl: "https://example.com/a.git",
+            repository: null,
+          },
+        },
+      });
+      await settled;
+      const push = (phase: string) =>
+        ws.receiveJson({
+          _tag: "Chunk",
+          requestId: stream.id,
+          values: [[{ projectId: "p", phase, sequence: 2 }]],
+        });
+      push("running");
+      expect(released()).toBe(false);
+      push("done");
+      expect(released()).toBe(true);
+    },
+  );
+
   it("lets Escape cancel an idle Settings project removal before closing Settings", () => {
     const store = createCockpitStore({ storage: makeMemoryStorage() });
     store.getState().openSettingsModal("general");

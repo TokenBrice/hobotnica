@@ -785,4 +785,34 @@ describe("cockpitStore auth, bootstrap, themes, and lifecycle RPCs", () => {
       vi.useRealTimers();
     }
   });
+
+  it("clears session state on reset", async () => {
+    const { store } = await connectedStore();
+    store.setState({
+      bundleBuildInfo: buildInfo,
+      resumingTaskIds: { task: true },
+      saveRosterSaving: true,
+      lastError: "Old error",
+    });
+    store.getState().reset();
+    expect(store.getState()).toMatchObject({
+      bundleBuildInfo: null,
+      chunkReloadRequired: null,
+      resumingTaskIds: {},
+      saveRosterSaving: false,
+      failedLaunches: [],
+      pendingLaunch: null,
+      lastError: null,
+    });
+  });
+
+  it("does not let a task resume from before a reset clear the next session's marker", async () => {
+    const { store } = await connectedStore();
+    const resume = store.getState().resumeDelegatedTask("parent", "task", "run-1");
+    const settled = expect(resume).rejects.toMatchObject({ kind: "disconnected" });
+    store.getState().reset();
+    store.setState({ resumingTaskIds: { task: true } });
+    await settled;
+    expect(store.getState().resumingTaskIds).toEqual({ task: true });
+  });
 });

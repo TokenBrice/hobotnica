@@ -281,6 +281,11 @@ function detachVisibilityListenerIfNeeded(): void {
   visibilityListenerAttached = false;
 }
 
+function cancelErrorRefresh(): void {
+  if (errorRefreshTimer !== null) clearTimeout(errorRefreshTimer);
+  errorRefreshTimer = null;
+}
+
 export function useClaudeVillePortraitStatus(enabled?: boolean): ClaudeVillePortraitStatus {
   const status = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
@@ -296,6 +301,7 @@ export function useClaudeVillePortraitStatus(enabled?: boolean): ClaudeVillePort
     });
     return () => {
       enabledSubscriberCount = Math.max(0, enabledSubscriberCount - 1);
+      if (enabledSubscriberCount === 0) cancelErrorRefresh();
       detachVisibilityListenerIfNeeded();
     };
   }, [enabled]);
@@ -374,10 +380,7 @@ export function resetClaudeVillePortraitCacheForTest(
   lastCheckedAtMs = 0;
   lastErrorRefreshAtMs = 0;
   enabledSubscriberCount = 0;
-  if (errorRefreshTimer !== null) {
-    clearTimeout(errorRefreshTimer);
-    errorRefreshTimer = null;
-  }
+  cancelErrorRefresh();
   if (visibilityListenerAttached) {
     if (typeof globalThis.document?.removeEventListener === "function") {
       globalThis.document.removeEventListener("visibilitychange", handleVisibilityChange);

@@ -30,6 +30,7 @@ interface QuestionDraft {
 const emptyDraft: QuestionDraft = { uploads: [] };
 const questionDrafts = create<Readonly<Record<string, QuestionDraft>>>(() => ({}));
 const reconcilingDrafts = new Map<string, boolean>();
+let sessionEpoch = useCockpitStore.getState().getVoiceRuntime().epoch;
 
 export function useQuestionDraft(key: string) {
   return questionDrafts((state) => state[key] ?? emptyDraft);
@@ -71,10 +72,9 @@ export function updateQuestionUploads(
 }
 
 export function deleteQuestionUpload(attachmentId: string) {
-  void useCockpitStore
-    .getState()
-    .deletePendingAttachment(attachmentId)
-    .catch(() => undefined);
+  const { authStatus, deletePendingAttachment } = useCockpitStore.getState();
+  if (authStatus === "unauthenticated") return;
+  void deletePendingAttachment(attachmentId).catch(() => undefined);
 }
 
 export function clearQuestionDraft(key: string) {
@@ -131,6 +131,7 @@ function reconcileDraftFromServer(key: string, threadId: string, requestId: stri
     return;
   }
   reconcilingDrafts.set(key, false);
+  const epoch = sessionEpoch;
   const draft = questionDrafts.getState()[key];
   const itemId = draft?.itemId ?? `turn-item:runtime-request:${encodeURIComponent(requestId)}`;
   void useCockpitStore
@@ -138,7 +139,7 @@ function reconcileDraftFromServer(key: string, threadId: string, requestId: stri
     .getTurnItem(threadId, itemId)
     .then(
       (result) => {
-        if (questionDrafts.getState()[key] === undefined) return;
+        if (epoch !== sessionEpoch || questionDrafts.getState()[key] === undefined) return;
         if (isTerminalTurnItem(result.item)) {
           clearQuestionDraft(key);
         }
@@ -146,6 +147,7 @@ function reconcileDraftFromServer(key: string, threadId: string, requestId: stri
       () => undefined,
     )
     .finally(() => {
+      if (epoch !== sessionEpoch) return;
       const rerun = reconcilingDrafts.get(key) === true;
       reconcilingDrafts.delete(key);
       if (!rerun || questionDrafts.getState()[key] === undefined) return;
@@ -175,6 +177,15 @@ function reconcileDraftFromServer(key: string, threadId: string, requestId: stri
 }
 
 useCockpitStore.subscribe((state, previous) => {
+  // Drafts and their files belong to the session that ended. Deleting uploads through the store
+  // here would open a new connection for the session that just closed.
+  const { epoch } = state.getVoiceRuntime();
+  if (epoch !== sessionEpoch) {
+    sessionEpoch = epoch;
+    reconcilingDrafts.clear();
+    questionDrafts.setState({}, true);
+    return;
+  }
   const shellChanged = state.shell !== previous.shell;
   const projections = [
     [state.activeThread.projection, previous.activeThread.projection],

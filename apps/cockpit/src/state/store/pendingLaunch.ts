@@ -83,6 +83,11 @@ export function persistPendingLaunches(launches: ReadonlyMap<string, PendingLaun
   }
 }
 
+/** The server answered; a lost connection or timeout leaves the outcome open instead. */
+export function isLaunchRejection(error: unknown): boolean {
+  return error instanceof CockpitRpcError && (error.kind === "fail" || error.kind === "die");
+}
+
 export function isPreAcceptanceLaunchError(error: unknown): boolean {
   if (!(error instanceof CockpitRpcError) || error.kind !== "fail") return false;
   const raw = error.rawError as

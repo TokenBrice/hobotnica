@@ -1,9 +1,10 @@
 import type { WireWsStreamRpcMap, WireWsStreamRpcTag } from "@hobotnica/contracts/cockpitWireTypes";
 
-import type {
-  CockpitRpcClient,
+import {
   CockpitRpcError,
-  RpcSubscriptionHandle,
+  type CockpitRpcClient,
+  type RpcStreamHandlers,
+  type RpcSubscriptionHandle,
 } from "../../wire/rpcClient.ts";
 import { isReportableStreamError } from "./storeHelpers.ts";
 
@@ -54,10 +55,11 @@ export class KeyedRpcStreamPool<Tag extends WireWsStreamRpcTag, Desired> {
     const live = this.handles.get(key);
     if (live !== undefined) {
       if (!options.replaceLive) return;
+      this.handles.delete(key);
       live.unsubscribe();
     }
     const handlers = options.handlers(key, desired);
-    const handle = client.subscribe(options.tag, options.payload(key, desired), {
+    const handle = this.subscribe(client, key, desired, {
       onValue: handlers.onValue,
       onEnd: () => {
         if (this.handles.get(key) !== handle) return;
@@ -74,7 +76,23 @@ export class KeyedRpcStreamPool<Tag extends WireWsStreamRpcTag, Desired> {
         options.onReportableError(error);
       },
     });
-    this.handles.set(key, handle);
+    if (handle !== null) this.handles.set(key, handle);
+  }
+
+  /** Null while the socket is closing: the key stays desired and reattaches on reconnect. */
+  private subscribe(
+    client: CockpitRpcClient,
+    key: string,
+    desired: Desired,
+    handlers: RpcStreamHandlers<WireWsStreamRpcMap[Tag]["response"]>,
+  ): RpcSubscriptionHandle | null {
+    const { tag, payload } = this.options;
+    try {
+      return client.subscribe(tag, payload(key, desired), handlers);
+    } catch (error) {
+      if (error instanceof CockpitRpcError && error.kind === "disconnected") return null;
+      throw error;
+    }
   }
 
   /** Stops wanting `key` and closes its stream. */

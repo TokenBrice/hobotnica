@@ -78,16 +78,23 @@ function clearSubtreeCacheEntry(entry: SubtreeCacheEntry): void {
   entry.layouts = new WeakMap();
 }
 
+/** Removed rows would otherwise stay reachable, with a live observer, until the cache fills. */
+function evictDetachedSubtrees(): void {
+  for (const [el, entry] of subtreeCaches) {
+    if (el.isConnected) continue;
+    entry.observer.disconnect();
+    subtreeCaches.delete(el);
+  }
+}
+
+export function observedSubtreeCountForTest(): number {
+  return subtreeCaches.size;
+}
+
 function getSubtreeCache(el: Element): SubtreeCacheEntry | null {
   if (typeof globalThis.MutationObserver !== "function") return null;
-  if (!el.isConnected) {
-    const stale = subtreeCaches.get(el);
-    if (stale !== undefined) {
-      stale.observer.disconnect();
-      subtreeCaches.delete(el);
-    }
-    return null;
-  }
+  evictDetachedSubtrees();
+  if (!el.isConnected) return null;
   const existing = subtreeCaches.get(el);
   if (existing !== undefined) {
     subtreeCaches.delete(el);

@@ -760,7 +760,11 @@ describe("cockpitStore subagents, fleet telemetry, and inspected child streams",
     await Promise.resolve();
     await Promise.resolve();
     const forceStopFallback = ws.findRequests("orchestration.forceStopThread")[0]!;
-    expect(forceStopFallback.payload).toEqual({ threadId: "child-with-run" });
+    // Naming the run keeps a rejected interrupt of this run from stopping its successor.
+    expect(forceStopFallback.payload).toEqual({
+      threadId: "child-with-run",
+      runId: "child-run-1",
+    });
     ws.receiveJson({
       _tag: "Exit",
       requestId: forceStopFallback.id,

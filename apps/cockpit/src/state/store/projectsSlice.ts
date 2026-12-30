@@ -14,6 +14,20 @@ export function createProjectsSlice(
   forgetRemovedProjects: (before: ShellState, projectIds: ReadonlySet<string>) => void,
 ) {
   const { set, get } = ctx;
+  // A started clone keeps progress flowing after the modal that watched it closes.
+  let holdsCloneStream = false;
+  let pendingCloneStarts = 0;
+  const releaseSettledCloneStream = () => {
+    if (
+      !holdsCloneStream ||
+      pendingCloneStarts > 0 ||
+      Object.values(get().projectClonesById).some((clone) => clone.phase === "running")
+    ) {
+      return;
+    }
+    holdsCloneStream = false;
+    projectClones.release(PROJECT_CLONES_KEY);
+  };
   const projectClones = new KeyedRpcStreamPool<"subscribeProjectClones", number>({
     tag: "subscribeProjectClones",
     getClient: () => ctx.runtime.rpcClient,
@@ -27,6 +41,7 @@ export function createProjectsSlice(
         const projectClonesById: Record<string, WireProjectCloneSnapshot> = {};
         for (const snapshot of snapshots) projectClonesById[snapshot.projectId] = snapshot;
         set({ projectClonesById });
+        releaseSettledCloneStream();
       },
     }),
   });
@@ -53,11 +68,17 @@ export function createProjectsSlice(
     startProjectClone: async (input) => {
       const client = ctx.client();
       const epoch = ctx.runtime.epoch;
-      if (!projectClones.desired.has(PROJECT_CLONES_KEY)) {
-        projectClones.desired.set(PROJECT_CLONES_KEY, 1);
+      if (!holdsCloneStream) {
+        holdsCloneStream = true;
+        projectClones.retain(PROJECT_CLONES_KEY);
       }
-      projectClones.attach(PROJECT_CLONES_KEY);
-      const result = await client.callUnary("projectClone.start", input);
+      pendingCloneStarts += 1;
+      const result = await client.callUnary("projectClone.start", input).catch((error: unknown) => {
+        pendingCloneStarts -= 1;
+        if (epoch === ctx.runtime.epoch) releaseSettledCloneStream();
+        throw error;
+      });
+      pendingCloneStarts -= 1;
       if (epoch === ctx.runtime.epoch) {
         set((state) => {
           if (result.projectId in state.projectClonesById) return state;
@@ -81,10 +102,18 @@ export function createProjectsSlice(
             },
           };
         });
+        releaseSettledCloneStream();
       }
       return result;
     },
   };
 
-  return { actions, projectClones };
+  return {
+    actions,
+    projectClones,
+    /** Reset clears the desired streams, so no hold survives it. */
+    forgetCloneHold: () => {
+      holdsCloneStream = false;
+    },
+  };
 }

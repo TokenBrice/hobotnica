@@ -27,6 +27,9 @@ let hooks: VoiceHooks | undefined;
 let recordingShortcut = false;
 let pressed: string | undefined;
 let loading: Promise<VoiceActions> | undefined;
+// Owner of a remote capture until the lazy voice session has loaded and can answer for it.
+let pendingRemoteOwner: { readonly captureId: string | null; readonly draftKey: string } | null =
+  null;
 const targets = new Map<string, VoicePaneTarget>();
 
 export function registerVoiceBridge(next: VoiceHooks) {
@@ -46,6 +49,7 @@ export function resetVoiceBridgeForTest(): void {
   recordingShortcut = false;
   pressed = undefined;
   loading = undefined;
+  pendingRemoteOwner = null;
   targets.clear();
 }
 
@@ -63,6 +67,7 @@ export function cancelActiveVoiceCapture(): boolean {
 export function notifyVoiceRuntimeReset(): void {
   pressed = undefined;
   loading = undefined;
+  pendingRemoteOwner = null;
   hooks?.onRuntimeReset();
 }
 
@@ -80,19 +85,39 @@ function withVoice(run: (actions: VoiceActions) => void) {
 }
 
 export function notifyRemoteVoiceState(command: WireCockpitUiVoiceStateCommand) {
-  if (command.phase === "idle" && !loading && !hooks?.actions) return;
   const key =
     command.targetThreadId ?? useCockpitStore.getState().activeThreadId ?? NEW_THREAD_DRAFT_KEY;
-  withVoice((actions) => actions.remoteState(command, key));
+  if (!hooks?.actions) trackPendingRemoteOwner(command, key);
+  if (command.phase === "idle" && !loading && !hooks?.actions) return;
+  withVoice((actions) => {
+    pendingRemoteOwner = null;
+    actions.remoteState(command, key);
+  });
+}
+
+function trackPendingRemoteOwner(
+  { phase, captureId }: WireCockpitUiVoiceStateCommand,
+  draftKey: string,
+) {
+  const same = pendingRemoteOwner?.captureId === captureId;
+  if (phase === "idle" || phase === "error") {
+    if (same || captureId === null) pendingRemoteOwner = null;
+  } else if (pendingRemoteOwner === null || (!same && phase === "recording")) {
+    pendingRemoteOwner = { captureId, draftKey };
+  }
 }
 
 export function remoteVoiceDraftKey() {
+  if (pendingRemoteOwner !== null) return pendingRemoteOwner.draftKey;
   const snapshot = hooks?.actions?.getVoiceSnapshot();
   return snapshot?.remote && snapshot.phase !== "error" ? snapshot.ownerDraftKey : null;
 }
 
 export function notifyRemoteDictation(draftKey: string) {
-  hooks?.actions?.completeRemoteDictation(draftKey);
+  pendingRemoteOwner = null;
+  // Queued behind the states that are still waiting for the session to load.
+  if (loading) withVoice((actions) => actions.completeRemoteDictation(draftKey));
+  else hooks?.actions?.completeRemoteDictation(draftKey);
 }
 
 export const queueSubmitAfterVoice: VoiceActions["queueSubmitAfterVoice"] = (...args) =>

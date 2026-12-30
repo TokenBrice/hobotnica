@@ -12,6 +12,8 @@ export class ManagedRpcStream<Tag extends WireWsStreamRpcTag> {
   private handle: RpcSubscriptionHandle | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryAttempt = 0;
+  // Served frames reset retryAttempt, so a frame that keeps throwing needs its own backoff.
+  private handlerFailures = 0;
   private generation = 0;
 
   private readonly tag: Tag;
@@ -40,18 +42,23 @@ export class ManagedRpcStream<Tag extends WireWsStreamRpcTag> {
       if (!isCurrent() || ended) return;
       ended = true;
       this.handle = null;
-      if (error === undefined) handlers.onEnd?.();
-      else handlers.onError?.(error);
-      if (!isCurrent() || client.connectionState !== "connected") return;
-      if (
-        error !== undefined &&
-        (error.kind === "protocol" ||
-          error.tag === "EnvironmentAuthorizationError" ||
-          handlers.isTerminal?.(error))
-      ) {
-        return;
+      if (error?.kind === "handler") {
+        this.handlerFailures += 1;
+        this.retryAttempt = Math.max(this.retryAttempt, this.handlerFailures - 1);
       }
-      this.retryAfterBackoff(client, retry);
+      try {
+        if (error === undefined) handlers.onEnd?.();
+        else handlers.onError?.(error);
+      } finally {
+        const terminal =
+          error !== undefined &&
+          (error.kind === "protocol" ||
+            error.tag === "EnvironmentAuthorizationError" ||
+            handlers.isTerminal?.(error) === true);
+        if (!terminal && isCurrent() && client.connectionState === "connected") {
+          this.retryAfterBackoff(client, retry);
+        }
+      }
     };
 
     try {
@@ -99,6 +106,7 @@ export class ManagedRpcStream<Tag extends WireWsStreamRpcTag> {
   dispose(): void {
     this.cancel();
     this.retryAttempt = 0;
+    this.handlerFailures = 0;
   }
 
   private cancel(): void {

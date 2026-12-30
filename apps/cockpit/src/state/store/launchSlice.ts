@@ -3,6 +3,7 @@ import type { StoreContext } from "./context.ts";
 import {
   EARLIER_LAUNCH_NOTICE,
   NEW_THREAD_DRAFT_KEY,
+  isLaunchRejection,
   isPreAcceptanceLaunchError,
   launchFingerprint,
   persistPendingLaunches,
@@ -30,11 +31,20 @@ export function createLaunchSlice(
 
   const latestPendingLaunch = () => [...pendingLaunches.values()].at(-1) ?? null;
 
+  const failedLaunches = () =>
+    [...pendingLaunches.values()].filter((pending) => pending.rejection !== undefined);
+
   const rememberPendingLaunch = (projectId: string, pending: PendingLaunch | null) => {
     pendingLaunches.delete(projectId);
     if (pending !== null) pendingLaunches.set(projectId, pending);
     persistPendingLaunches(pendingLaunches);
-    set({ pendingLaunch: pending ?? latestPendingLaunch() });
+    set({ pendingLaunch: pending ?? latestPendingLaunch(), failedLaunches: failedLaunches() });
+  };
+
+  const forgetProjects = (projectIds: ReadonlySet<string>) => {
+    for (const projectId of projectIds) {
+      if (pendingLaunches.has(projectId)) rememberPendingLaunch(projectId, null);
+    }
   };
 
   const draftSlotHasWork = () => {
@@ -92,16 +102,21 @@ export function createLaunchSlice(
     pending: PendingLaunch,
     origin: MissionLaunchOrigin | null,
   ) => {
+    const { rejection: priorRejection, ...receipt } = pending;
     const input = { ...pending.input, compactReceipt: true as const };
     const epoch = ctx.runtime.epoch;
     const replay = origin === null;
     const openResult = (threadId: string) =>
       openLaunched(threadId, input.projectId, pending.draft !== undefined, origin);
-    let current: PendingLaunch = { ...pending, input };
+    let current: PendingLaunch = { ...receipt, input };
+    const update = (next: PendingLaunch | null) => {
+      // The receipt may have been discarded, or its project removed, while this attempt ran.
+      if (epoch !== ctx.runtime.epoch || pendingLaunches.get(input.projectId) !== current) return;
+      if (next !== null) current = next;
+      rememberPendingLaunch(input.projectId, next);
+    };
     const markMayHaveCommitted = () => {
-      if (epoch !== ctx.runtime.epoch || current.mayHaveCommitted) return;
-      current = { ...current, mayHaveCommitted: true };
-      rememberPendingLaunch(input.projectId, current);
+      if (!current.mayHaveCommitted) update({ ...current, mayHaveCommitted: true });
     };
     set({ launchingThreadId: input.threadId });
     rememberPendingLaunch(input.projectId, current);
@@ -113,17 +128,21 @@ export function createLaunchSlice(
         });
       } catch (error) {
         if (epoch === ctx.runtime.epoch) {
-          if (!current.mayHaveCommitted && isPreAcceptanceLaunchError(error)) {
-            rememberPendingLaunch(input.projectId, null);
-          } else {
-            markMayHaveCommitted();
+          const preAcceptance = isPreAcceptanceLaunchError(error);
+          const message = errorMessageOf(error);
+          const rejected =
+            preAcceptance || ((replay || priorRejection !== undefined) && isLaunchRejection(error));
+          if (!current.mayHaveCommitted && preAcceptance) update(null);
+          else if (rejected) update({ ...current, mayHaveCommitted: true, rejection: message });
+          else markMayHaveCommitted();
+          if (replay) {
+            set({ lastError: rejected ? `Pending launch failed. ${message}` : message });
           }
-          if (replay) set({ lastError: errorMessageOf(error) });
         }
         throw error;
       }
       if (epoch !== ctx.runtime.epoch) return result;
-      rememberPendingLaunch(input.projectId, null);
+      update(null);
       if (pending.edited && result.resumed) {
         openResult(result.threadId);
         set({ lastError: EARLIER_LAUNCH_NOTICE });
@@ -162,13 +181,35 @@ export function createLaunchSlice(
       if (epoch !== ctx.runtime.epoch || !deps.isShellReady() || get().launchingThreadId !== null) {
         return;
       }
-      if (pendingLaunches.get(pending.input.projectId) === pending) {
+      if (
+        pending.rejection === undefined &&
+        pendingLaunches.get(pending.input.projectId) === pending
+      ) {
         await executePendingLaunch(pending, null).catch(() => undefined);
       }
     }
   };
 
-  const actions: Pick<CockpitStoreState, "launchThread" | "setNewThreadDraftProjectId"> = {
+  const actions: Pick<
+    CockpitStoreState,
+    "launchThread" | "retryFailedLaunch" | "discardFailedLaunch" | "setNewThreadDraftProjectId"
+  > = {
+    retryFailedLaunch: async (projectId) => {
+      const failed = pendingLaunches.get(projectId);
+      if (failed?.rejection === undefined) return;
+      if (get().launchingThreadId !== null) {
+        throw new Error("A thread launch is already in progress.");
+      }
+      const { activeThreadId, activeLens } = get();
+      await executePendingLaunch(failed, { activeThreadId, activeLens });
+    },
+
+    discardFailedLaunch: (projectId) => {
+      if (pendingLaunches.get(projectId)?.rejection !== undefined) {
+        rememberPendingLaunch(projectId, null);
+      }
+    },
+
     launchThread: async (input, source) => {
       const { launchingThreadId, shell, draftsByThreadId, activeThreadId, activeLens } = get();
       const mission = source !== undefined && !("draft" in source) ? source : undefined;
@@ -241,7 +282,9 @@ export function createLaunchSlice(
   return {
     actions,
     latestPendingLaunch,
+    failedLaunches,
     replayPendingLaunches,
+    forgetProjects,
     /** Retain the persisted receipts so launches can replay after a reload. */
     clear: () => {
       pendingLaunches.clear();

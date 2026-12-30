@@ -40,15 +40,19 @@ type RpcActionKeys =
 /** Actions that are one unary RPC each, with at most an argument reshape. */
 export function createRpcActions(ctx: StoreContext): Pick<CockpitStoreState, RpcActionKeys> {
   const { call, set } = ctx;
-  const applyDrainState = (drainState: WireServerDrainState) => {
-    set((state) => ({ serverConfig: withDrainState(state.serverConfig, drainState) }));
+  const applyDrainState = async (request: Promise<WireServerDrainState>) => {
+    const epoch = ctx.runtime.epoch;
+    const drainState = await request;
+    if (epoch === ctx.runtime.epoch) {
+      set((state) => ({ serverConfig: withDrainState(state.serverConfig, drainState) }));
+    }
     return drainState;
   };
 
   return {
-    requestDrainAndRestart: async (input) =>
-      applyDrainState(await call("system.requestDrainAndRestart", input)),
-    cancelDrain: async () => applyDrainState(await call("system.cancelDrain", {})),
+    requestDrainAndRestart: (input) =>
+      applyDrainState(call("system.requestDrainAndRestart", input)),
+    cancelDrain: () => applyDrainState(call("system.cancelDrain", {})),
     getQuotaSwitchOffer: (threadId) => call("orchestration.getQuotaSwitchOffer", { threadId }),
     switchQuotaAndContinue: (input) =>
       ctx.client().callUnaryWithRetry("orchestration.switchQuotaAndContinue", input),

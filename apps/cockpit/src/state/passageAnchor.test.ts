@@ -6,6 +6,7 @@ import {
   findAnchorElement,
   isScrollerHidden,
   measureContentWidth,
+  observedSubtreeCountForTest,
   resolvePassageScrollDelta,
   toScrollAnchor,
 } from "./passageAnchor.ts";
@@ -519,6 +520,37 @@ describe("passageAnchor", () => {
     const resolution = resolvePassageScrollDelta(dom.scroller, dom.content, item, anchor);
     expect(resolution.resolved).toBe(false);
     expect(resolution.foldedCodeBlock).toBe(codeBlock);
+    dom.cleanup();
+  });
+
+  it("stops observing code blocks once their rows leave the document", () => {
+    const dom = createMockTimelineDom();
+    const addRow = (id: string, top: number) => {
+      const item = document.createElement("div");
+      item.setAttribute("data-scroll-anchor", id);
+      const block = document.createElement("div");
+      block.setAttribute("data-code-block", "true");
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = "one\ntwo\nthree";
+      pre.appendChild(code);
+      block.appendChild(pre);
+      item.appendChild(block);
+      dom.content.appendChild(item);
+      for (const el of [item, block, code]) dom.boxes.set(el, { top, height: 60 });
+      return item;
+    };
+    const first = addRow("first", 0);
+    capturePassageAnchor(dom.scroller, dom.content);
+    const observed = observedSubtreeCountForTest();
+    expect(observed).toBeGreaterThan(0);
+
+    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+    first.remove();
+    addRow("second", 0);
+    capturePassageAnchor(dom.scroller, dom.content);
+    expect(disconnect).toHaveBeenCalled();
+    expect(observedSubtreeCountForTest()).toBeLessThanOrEqual(observed);
     dom.cleanup();
   });
 });

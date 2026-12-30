@@ -14,6 +14,8 @@ import type {
 
 export const COCKPIT_WS_PING_INTERVAL_MS = 5_000;
 export const COCKPIT_WS_WATCHDOG_TIMEOUT_MS = 45_000;
+/** Matches the watchdog, so waking from suspend does not start a reconnect storm. */
+export const COCKPIT_WS_OPENING_TIMEOUT_MS = 45_000;
 const COCKPIT_WS_INITIAL_RECONNECT_MS = 250;
 const COCKPIT_WS_MAX_RECONNECT_MS = 5_000;
 const COCKPIT_WS_DEFAULT_CALL_TIMEOUT_MS = 30_000;
@@ -34,7 +36,9 @@ export type CockpitRpcErrorKind =
   | "defect"
   | "disconnected"
   | "timeout"
-  | "protocol";
+  | "protocol"
+  /** This client's own frame or lifecycle handler threw; the wire is fine. */
+  | "handler";
 
 export interface CockpitRpcErrorOptions {
   readonly kind: CockpitRpcErrorKind;
@@ -63,7 +67,8 @@ export class CockpitRpcError extends Error {
     if (options.requestId !== undefined) this.requestId = options.requestId;
     if (options.rawError !== undefined) this.rawError = options.rawError;
     this.retryable =
-      options.retryable ?? (options.kind === "disconnected" || options.kind === "timeout");
+      options.retryable ??
+      (options.kind === "disconnected" || options.kind === "timeout" || options.kind === "handler");
   }
 }
 
@@ -128,6 +133,7 @@ export interface CockpitRpcClientOptions {
   readonly checkSession?: (signal: AbortSignal) => Promise<boolean>;
   readonly pingIntervalMs?: number;
   readonly watchdogTimeoutMs?: number;
+  readonly openingTimeoutMs?: number;
   readonly initialReconnectDelayMs?: number;
   readonly maxReconnectDelayMs?: number;
   readonly reconnectJitterRatio?: number;
@@ -156,6 +162,20 @@ const VOID_UNARY_RPC_TAGS = {
   "shell.openExternal": true,
   "attachments.delete": true,
 } satisfies Record<VoidUnaryRpcTag, true>;
+
+function toHandlerError(
+  error: unknown,
+  request: Pick<CockpitRpcErrorOptions, "rpcTag" | "requestId"> = {},
+): CockpitRpcError {
+  return error instanceof CockpitRpcError
+    ? error
+    : new CockpitRpcError({
+        ...request,
+        kind: "handler",
+        message: error instanceof Error ? error.message : String(error),
+        rawError: error,
+      });
+}
 
 export function resolveCockpitWsUrl(loc?: Pick<Location, "protocol" | "host">): string {
   const target = loc ?? globalThis.window?.location;
@@ -360,6 +380,7 @@ export class CockpitRpcClient {
   private readonly checkSession?: CockpitRpcClientOptions["checkSession"];
   private readonly pingIntervalMs: number;
   private readonly watchdogTimeoutMs: number;
+  private readonly openingTimeoutMs: number;
   private readonly initialReconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
   private readonly reconnectJitterRatio: number;
@@ -396,6 +417,7 @@ export class CockpitRpcClient {
     this.checkSession = options.checkSession;
     this.pingIntervalMs = options.pingIntervalMs ?? COCKPIT_WS_PING_INTERVAL_MS;
     this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? COCKPIT_WS_WATCHDOG_TIMEOUT_MS;
+    this.openingTimeoutMs = options.openingTimeoutMs ?? COCKPIT_WS_OPENING_TIMEOUT_MS;
     this.initialReconnectDelayMs =
       options.initialReconnectDelayMs ?? COCKPIT_WS_INITIAL_RECONNECT_MS;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? COCKPIT_WS_MAX_RECONNECT_MS;
@@ -736,7 +758,20 @@ export class CockpitRpcClient {
     const previous = this.state;
     if (previous === next) return;
     this.state = next;
-    this.onStateChange?.(next, previous);
+    this.notify(() => this.onStateChange?.(next, previous));
+  }
+
+  /** Runs consumer code; a throw is reported instead of aborting connection bookkeeping. */
+  private notify(run: () => void): void {
+    try {
+      run();
+    } catch (error) {
+      try {
+        this.onDefect?.(toHandlerError(error));
+      } catch {
+        // The defect reporter writes through the same consumer that just failed.
+      }
+    }
   }
 
   private sendFrame(frame: RpcClientFrame): boolean {
@@ -774,6 +809,7 @@ export class CockpitRpcClient {
       this.detachAndCloseSocket(1000, "Replacing connection");
     }
     this.setState(connectingState);
+    if (this.state !== connectingState) return;
     let socket: WebSocketLike;
     try {
       socket = this.webSocketFactory(this.urlResolver());
@@ -783,20 +819,27 @@ export class CockpitRpcClient {
     }
     this.socket = socket;
     let opened = false;
+    // A socket can hang in CONNECTING without ever firing close.
+    const openingTimer = setTimeout(() => {
+      this.disconnectSocket(socket, "WebSocket opening timed out");
+    }, this.openingTimeoutMs);
 
     const onOpen = () => {
       if (this.socket !== socket) return;
+      clearTimeout(openingTimer);
       opened = true;
       const wasReconnect = this.hasConnectedOnce;
       const completedAttempt = this.reconnectAttempt;
       this.hasConnectedOnce = true;
-      this.setState("connected");
       this.startHeartbeatTimers(socket);
+      this.setState("connected");
+      // The state listener may have closed or replaced this connection.
+      if (this.socket !== socket) return;
       for (const waiter of Array.from(this.connectionWaiters)) {
         waiter.resolve();
       }
       if (wasReconnect) {
-        this.onReconnect?.(completedAttempt);
+        this.notify(() => this.onReconnect?.(completedAttempt));
       }
     };
 
@@ -822,7 +865,7 @@ export class CockpitRpcClient {
         reason: event.reason,
         wasClean: event.wasClean,
       };
-      this.onDisconnect?.(closeInfo);
+      this.notify(() => this.onDisconnect?.(closeInfo));
 
       if (this.state === "closed" || this.state === "unauthenticated") {
         return;
@@ -886,6 +929,7 @@ export class CockpitRpcClient {
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
     this.socketCleanup = () => {
+      clearTimeout(openingTimer);
       socket.removeEventListener?.("open", onOpen);
       socket.removeEventListener?.("message", onMessage);
       socket.removeEventListener?.("error", onError);
@@ -917,7 +961,7 @@ export class CockpitRpcClient {
     this.clearHeartbeatTimers();
     this.detachAndCloseSocket(4000, reason);
     if (this.state === "connected") this.setState("reconnecting");
-    this.onDisconnect?.({ code: 4000, reason, wasClean: false });
+    this.notify(() => this.onDisconnect?.({ code: 4000, reason, wasClean: false }));
     if (this.state === "closed" || this.state === "unauthenticated") return;
     this.failAllInFlight(
       error ??
@@ -1010,7 +1054,7 @@ export class CockpitRpcClient {
           rawError: frame.defect,
           retryable: true,
         });
-        this.onDefect?.(error);
+        this.notify(() => this.onDefect?.(error));
         this.disconnectSocket(socket, "RPC defect", error);
         return true;
       }
@@ -1031,18 +1075,11 @@ export class CockpitRpcClient {
     if (sendInterrupt && this.socket === subscription.socket && this.isSocketOpen()) {
       this.sendFrame({ _tag: "Interrupt", requestId: subscription.id });
     }
-    const rpcError =
-      error instanceof CockpitRpcError
-        ? error
-        : new CockpitRpcError({
-            kind: "protocol",
-            message: error instanceof Error ? error.message : String(error),
-            rpcTag: subscription.tag,
-            requestId: subscription.id,
-            rawError: error,
-            retryable: false,
-          });
-    subscription.handlers.onError?.(rpcError);
+    const rpcError = toHandlerError(error, {
+      rpcTag: subscription.tag,
+      requestId: subscription.id,
+    });
+    this.notify(() => subscription.handlers.onError?.(rpcError));
   }
 
   private handleChunkFrame(
@@ -1076,6 +1113,8 @@ export class CockpitRpcClient {
           if (isThenable(result)) asyncTail = Promise.resolve(result);
         } else {
           for (const value of values) {
+            // An earlier item may have unsubscribed or dropped the connection.
+            if (subscription.aborted || this.socket !== socket) break;
             if (asyncTail !== null) {
               asyncTail = asyncTail.then(() => {
                 if (subscription.aborted) return;
@@ -1172,18 +1211,14 @@ export class CockpitRpcClient {
     const deliverExit = () => {
       if (stream.aborted) return;
       this.activeStreams.delete(key);
-      if (exit._tag === "Success") {
-        stream.handlers.onEnd?.();
-      } else {
-        stream.handlers.onError?.(decodeRpcExitFailure(exit, stream.tag, requestId));
-      }
+      this.notify(() => {
+        if (exit._tag === "Success") stream.handlers.onEnd?.();
+        else stream.handlers.onError?.(decodeRpcExitFailure(exit, stream.tag, requestId));
+      });
     };
 
     if (stream.asyncPending) {
-      const chained = stream.pendingChain.then(() => {
-        deliverExit();
-      });
-      stream.pendingChain = chained;
+      stream.pendingChain = stream.pendingChain.then(deliverExit);
       return true;
     }
 
@@ -1202,7 +1237,7 @@ export class CockpitRpcClient {
       stream.aborted = true;
       stream.ended = true;
       this.activeStreams.delete(stream.id);
-      stream.handlers.onError?.(error);
+      this.notify(() => stream.handlers.onError?.(error));
     }
   }
 

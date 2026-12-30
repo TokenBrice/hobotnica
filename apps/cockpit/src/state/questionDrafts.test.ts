@@ -296,4 +296,61 @@ describe("questionDrafts store lifecycle and reconciliation", () => {
     expect(getTurnItem).toHaveBeenCalledWith("thread-bg", "item-q-overflow");
     expect(deletePendingAttachment).toHaveBeenCalledExactlyOnceWith("att-bg");
   });
+
+  it("forgets drafts on reset without calling the server for the session that ended", () => {
+    const deletePendingAttachment = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({ deletePendingAttachment });
+    const key = JSON.stringify(["thread-1", "req-1"]);
+    updateQuestionUploads(key, () => [makeReadyUpload("u-1", "att-1")]);
+    useCockpitStore.getState().reset();
+    clearQuestionDraft(key);
+    expect(deletePendingAttachment).not.toHaveBeenCalled();
+  });
+
+  it("does not delete uploads while signed out", () => {
+    const deletePendingAttachment = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({ authStatus: "unauthenticated", deletePendingAttachment });
+    const key = JSON.stringify(["thread-1", "req-1"]);
+    updateQuestionUploads(key, () => [makeReadyUpload("u-1", "att-1")]);
+    clearQuestionDraft(key);
+    expect(deletePendingAttachment).not.toHaveBeenCalled();
+  });
+
+  it("ignores a question lookup that answers after a reset", async () => {
+    const deletePendingAttachment = vi.fn().mockResolvedValue(undefined);
+    const lookup = Promise.withResolvers<unknown>();
+    const getTurnItem = vi.fn(() => lookup.promise);
+    const key = JSON.stringify(["thread-bg", "req-1"]);
+    const shell = (count: number, ids: ReadonlyArray<string>) => ({
+      ...createInitialShellState(),
+      threadsById: {
+        "thread-bg": makeThreadShell("thread-bg", {
+          pendingOperatorActionCount: count,
+          pendingOperatorActions: ids.map((id) => ({
+            id,
+            kind: "question" as const,
+            summary: id,
+            createdAt: T0,
+          })),
+        }),
+      },
+    });
+    useCockpitStore.setState({
+      deletePendingAttachment,
+      getTurnItem: getTurnItem as never,
+      shell: shell(2, ["req-1"]),
+    });
+    updateQuestionUploads(key, () => [makeReadyUpload("u-1", "att-1")], "item-1");
+    useCockpitStore.setState({ shell: shell(3, ["req-2"]) });
+    expect(getTurnItem).toHaveBeenCalledOnce();
+
+    useCockpitStore.getState().reset();
+    updateQuestionUploads(key, () => [makeReadyUpload("u-2", "att-2")], "item-1");
+    lookup.resolve({ item: { type: "user_input_request", status: "completed" } });
+    await lookup.promise;
+    await Promise.resolve();
+    expect(deletePendingAttachment).not.toHaveBeenCalled();
+    clearQuestionDraft(key);
+    expect(deletePendingAttachment).toHaveBeenCalledExactlyOnceWith("att-2");
+  });
 });

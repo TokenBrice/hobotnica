@@ -88,9 +88,15 @@ function mergeProviderStatusLists(
   });
 }
 
+/**
+ * Folds a unary refresh reply. With `streamIsNewer` the config stream pushed providers after the
+ * request left: later deltas omit lists unchanged since that push, so only workspace snapshots,
+ * which the stream leaves to on-demand refreshes, may still come from the reply.
+ */
 export function applyRefreshedProviders(
   state: ServerConfigState,
   refreshed: ReadonlyArray<WireProviderStatus>,
+  streamIsNewer = false,
 ): ServerConfigState {
   if (refreshed.length === 0) return state;
   const refreshedById = new Map(refreshed.map((provider) => [provider.instanceId, provider]));
@@ -116,6 +122,14 @@ export function applyRefreshedProviders(
             ),
             ...next.workspaceSnapshots,
           ];
+    if (streamIsNewer) {
+      updated.push(
+        next.workspaceSnapshots === undefined || mergedWorkspaces === undefined
+          ? existing
+          : { ...existing, workspaceSnapshots: mergedWorkspaces },
+      );
+      continue;
+    }
     updated.push({
       ...next,
       models: isWorkspaceOnly ? existing.models : next.models,
@@ -129,7 +143,7 @@ export function applyRefreshedProviders(
   }
 
   for (const incoming of refreshed) {
-    if (!seen.has(incoming.instanceId)) {
+    if (!streamIsNewer && !seen.has(incoming.instanceId)) {
       updated.push(incoming);
     }
   }

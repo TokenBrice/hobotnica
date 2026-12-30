@@ -1443,4 +1443,29 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
 
     store.getState().reset();
   });
+
+  it.each(["ends", "fails to fold"] as const)(
+    "marks the shell unsynchronized when its stream %s",
+    async (how) => {
+      const { store, ws } = await connectedStore();
+      const { id } = ws.findRequests("orchestration.subscribeShell")[0]!;
+      syncLaunchShell(ws);
+      expect(store.getState().shell.synchronized).toBe(true);
+      if (how === "ends") {
+        ws.receiveJson({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: null } });
+      } else {
+        // A frame without its payload makes the reducer throw.
+        ws.receiveJson({
+          _tag: "Chunk",
+          requestId: id,
+          values: [{ kind: "thread.updated", sequence: 11 }],
+        });
+      }
+      expect(store.getState().shell).toMatchObject({
+        synchronized: false,
+        snapshotRequired: how === "fails to fold",
+      });
+      expect(store.getState().connectionState).toBe("connected");
+    },
+  );
 });

@@ -149,6 +149,7 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
       slot.afterFrames?.();
     };
 
+    let foldFailed = false;
     stream.start(
       client,
       {
@@ -160,7 +161,18 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         onValue: (frame) => applyFrames([frame]),
         onChunkBatch: applyFrames,
         isTerminal: isThreadNotFoundRpcError,
+        onEnd: () => {
+          set((state) => {
+            const thread = slot.read(state);
+            return !slot.owns(state, threadId) ||
+              thread.threadId !== threadId ||
+              !thread.synchronized
+              ? state
+              : slot.write(state, { ...thread, synchronized: false });
+          });
+        },
         onError: (error) => {
+          foldFailed = error.kind === "handler";
           const unavailable = isThreadNotFoundRpcError(error);
           const extra = slot.onStreamError?.(threadId, error, unavailable) ?? {};
           set((state) => {
@@ -181,7 +193,8 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         },
       },
       () => {
-        if (slot.shouldResume(get(), threadId)) subscribe(threadId, true);
+        // Resuming after a frame that failed to fold would replay it; take a snapshot instead.
+        if (slot.shouldResume(get(), threadId)) subscribe(threadId, !foldFailed);
       },
     );
   };

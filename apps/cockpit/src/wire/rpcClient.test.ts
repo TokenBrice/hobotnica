@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { FakeWebSocket as TestSocket } from "../testUtils/FakeWebSocket.ts";
 import {
+  COCKPIT_WS_OPENING_TIMEOUT_MS,
   COCKPIT_WS_PING_INTERVAL_MS,
   COCKPIT_WS_WATCHDOG_TIMEOUT_MS,
   CockpitRpcClient,
@@ -13,6 +14,7 @@ import {
   computeReconnectDelayMs,
   decodeRpcExitFailure,
   resolveCockpitWsUrl,
+  type CockpitRpcClientOptions,
   type CockpitRpcConnectionState,
 } from "./rpcClient.ts";
 
@@ -23,6 +25,22 @@ class FakeWebSocket extends TestSocket {
     }
     super.close(code, reason);
   }
+}
+
+function connect(options: CockpitRpcClientOptions = {}) {
+  const sockets: FakeWebSocket[] = [];
+  const client = new CockpitRpcClient({
+    url: "ws://127.0.0.1:13873/ws",
+    reconnectJitterRatio: 0,
+    webSocketFactory: (url) => {
+      const socket = new FakeWebSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+    ...options,
+  });
+  client.connect();
+  return { client, sockets, ws: sockets[0]! };
 }
 
 describe("rpcClient", () => {
@@ -1134,6 +1152,183 @@ describe("rpcClient", () => {
     sockets[1]!.open();
     expect(client.connectionState).toBe("connected");
 
+    client.close();
+  });
+
+  it.each(["unsubscribe", "close"] as const)(
+    "stops delivering a chunk once an item handler calls %s",
+    (how) => {
+      const { client, ws } = connect();
+      ws.open();
+      const values: string[] = [];
+      const sub = client.subscribe(
+        "orchestration.subscribeShell",
+        {},
+        {
+          onValue: (item) => {
+            values.push(item.kind);
+            if (how === "close") client.close();
+            else sub.unsubscribe();
+          },
+        },
+      );
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: sub.requestId,
+        values: [{ kind: "snapshot-required" }, { kind: "synchronized" }],
+      });
+      expect(values).toEqual(["snapshot-required"]);
+      expect(ws.sentFrames.some((frame) => frame._tag === "Ack")).toBe(false);
+      client.close();
+    },
+  );
+
+  it("does not run heartbeats or reconnect hooks for a connection its state listener closed", () => {
+    const onReconnect = vi.fn();
+    let closeOnConnect = false;
+    const { client, sockets, ws } = connect({
+      onReconnect,
+      onStateChange: (state) => {
+        if (state === "connected" && closeOnConnect) client.close();
+      },
+    });
+    ws.open();
+    ws.dropConnection();
+    vi.advanceTimersByTime(250);
+    closeOnConnect = true;
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("closed");
+    expect(onReconnect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("completes the connection and reports a defect when lifecycle handlers throw", async () => {
+    const onDefect = vi.fn();
+    const { client, sockets, ws } = connect({
+      onDefect,
+      onStateChange: () => {
+        throw new Error("state listener");
+      },
+      onDisconnect: () => {
+        throw new Error("disconnect listener");
+      },
+      onReconnect: () => {
+        throw new Error("reconnect listener");
+      },
+    });
+    ws.open();
+    expect(client.connectionState).toBe("connected");
+    vi.advanceTimersByTime(COCKPIT_WS_PING_INTERVAL_MS);
+    expect(ws.sentFrames).toEqual([{ _tag: "Ping" }]);
+
+    const inFlight = client.callUnary("projects.ensureScratch", {});
+    const rejected = expect(inFlight).rejects.toMatchObject({ kind: "disconnected" });
+    ws.dropConnection();
+    await rejected;
+    vi.advanceTimersByTime(250);
+    sockets[1]!.open();
+    expect(client.connectionState).toBe("connected");
+    const messages = onDefect.mock.calls.map(([error]) => (error as CockpitRpcError).message);
+    expect(messages).toContain("state listener");
+    expect(messages).toContain("disconnect listener");
+    expect(messages).toContain("reconnect listener");
+    client.close();
+  });
+
+  it("reports a throwing frame handler as a retryable handler error", () => {
+    const { client, ws } = connect();
+    ws.open();
+    const onError = vi.fn();
+    const sub = client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: () => {
+          throw new TypeError("bad fold");
+        },
+        onError,
+      },
+    );
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: sub.requestId,
+      values: [{ kind: "synchronized" }],
+    });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "handler", message: "bad fold", retryable: true }),
+    );
+    client.close();
+  });
+
+  it.each(["Success", "Failure"] as const)(
+    "contains a handler that throws on a %s exit queued behind an async frame",
+    async (exit) => {
+      const onDefect = vi.fn();
+      const { client, ws } = connect({ onDefect });
+      ws.open();
+      const fail = () => {
+        throw new Error("exit handler");
+      };
+      const sub = client.subscribe(
+        "orchestration.subscribeShell",
+        {},
+        { onValue: async () => undefined, onEnd: fail, onError: fail },
+      );
+      ws.receiveJson([
+        { _tag: "Chunk", requestId: sub.requestId, values: [{ kind: "synchronized" }] },
+        {
+          _tag: "Exit",
+          requestId: sub.requestId,
+          exit:
+            exit === "Success"
+              ? { _tag: "Success", value: null }
+              : { _tag: "Failure", cause: [{ _tag: "Fail", error: { message: "gone" } }] },
+        },
+      ]);
+      // An uncontained throw would surface here as an unhandled rejection and fail the run.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onDefect).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "handler", message: "exit handler" }),
+      );
+      client.close();
+    },
+  );
+
+  it("fails every in-flight stream when one error handler throws", () => {
+    const { client, ws } = connect({ onDefect: vi.fn() });
+    ws.open();
+    const onError = vi.fn();
+    client.subscribe(
+      "orchestration.subscribeShell",
+      {},
+      {
+        onValue: () => undefined,
+        onError: () => {
+          throw new Error("first stream");
+        },
+      },
+    );
+    client.subscribe("orchestration.subscribeShell", {}, { onValue: () => undefined, onError });
+    ws.dropConnection();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "disconnected" }),
+    );
+    expect(client.connectionState).toBe("reconnecting");
+    client.close();
+  });
+
+  it("abandons a socket still opening after 45 s and never times out an open one", () => {
+    const { client, sockets, ws } = connect({ watchdogTimeoutMs: 600_000 });
+    vi.advanceTimersByTime(COCKPIT_WS_OPENING_TIMEOUT_MS - 1);
+    expect(ws.closeCalls).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(ws.closeCalls).toEqual([{ code: 4000, reason: "WebSocket opening timed out" }]);
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    vi.advanceTimersByTime(COCKPIT_WS_OPENING_TIMEOUT_MS);
+    expect(client.connectionState).toBe("connected");
+    expect(sockets).toHaveLength(2);
     client.close();
   });
 });

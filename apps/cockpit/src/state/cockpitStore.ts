@@ -46,7 +46,6 @@ import {
   readPersistedNavigation,
   readPersistedScrollPositions,
   readPersistedUiPrefs,
-  writePersistedBoardSelections,
   writePersistedNavigation,
 } from "./localPersistence.ts";
 import {
@@ -182,6 +181,7 @@ function createSessionResetState() {
     settingsDiscardPrompt: null,
     settingsProjectRemoval: null,
     saveRosterTarget: null,
+    saveRosterSaving: false,
     providerAuthByInstanceId: {},
     projectClonesById: {},
     lastVisitedAtByThreadId: {},
@@ -201,6 +201,9 @@ function createSessionResetState() {
     resumingThreads: new Set<string>(),
     pendingStops: new Map(),
     stopReceipt: null,
+    resumingTaskIds: {},
+    bundleBuildInfo: null,
+    chunkReloadRequired: null,
     lastError: null,
   } satisfies Partial<CockpitStoreState>;
 }
@@ -441,13 +444,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         !state.inspectedChild.activeThread.unavailable,
     });
 
-    if (typeof globalThis.window?.addEventListener === "function") {
-      globalThis.window.addEventListener("pagehide", flushPersistedWorkOnPageHide);
+    // Adding the same listener twice is a no-op, so this also restores it after a reset.
+    function flushOnPageHide() {
+      if (typeof globalThis.window?.addEventListener === "function") {
+        globalThis.window.addEventListener("pagehide", flushPersistedWorkOnPageHide);
+      }
     }
+    flushOnPageHide();
 
     function flushPersistedWorkOnPageHide() {
       drafts.flushPersistedDrafts();
-      ui.flushPersistedBoardNotes();
+      ui.flushPersistedBoards();
     }
 
     function disposeCoreStreams() {
@@ -530,6 +537,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       runtime.epoch += 1;
       initializeInFlight = null;
       pendingThreadLink = null;
+      resolvingThreadLink = null;
+      pageChanges = null;
       shellReadyForLaunch = false;
       serverSettings.resetSession();
       notifyVoiceRuntimeReset();
@@ -543,6 +552,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         connectionState: "unauthenticated",
         serverTheme: null,
         launchingThreadId: null,
+        saveRosterSaving: false,
+        resumingTaskIds: {},
         resumingThreads: new Set<string>(),
         pendingStops: new Map(),
         pendingUploadsByDraftKey: Object.fromEntries(
@@ -637,6 +648,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           response.projectIdentities != null ? response.snapshotSequence : null;
         shellCursor = null;
         const before = get().shell;
+        drafts.rememberDraftProjects(before);
         set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
         evictDeletedWarmRoots(before);
         const { projectsById } = get().shell;
@@ -741,6 +753,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         for (const item of frames) {
           if (item.kind === "thread.removed") warmRoots.evict((id) => id === item.threadId);
         }
+        if (frames.some(({ kind }) => kind === "thread.removed" || kind === "snapshot")) {
+          drafts.rememberDraftProjects(shellBeforeFrames);
+        }
         evictDeletedWarmRoots(shellBeforeFrames);
         forgetRemovedProjects(shellBeforeFrames, removedProjectIds);
         if (frames.some((item) => item.kind === "snapshot-required")) {
@@ -768,10 +783,22 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         {
           onValue: (item) => applyFrames([item]),
           onChunkBatch: applyFrames,
+          onEnd: () => {
+            shellReadyForLaunch = false;
+            set(({ shell }) => ({ shell: { ...shell, synchronized: false } }));
+          },
           onError: (error) => {
             shellReadyForLaunch = false;
             shellStreamError = error.message;
-            set({ lastError: error.message });
+            set(({ shell }) => ({
+              shell: {
+                ...shell,
+                synchronized: false,
+                // Resuming after a frame that failed to fold would replay it.
+                snapshotRequired: shell.snapshotRequired || error.kind === "handler",
+              },
+              lastError: error.message,
+            }));
           },
         },
         startShellSubscription,
@@ -958,6 +985,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     /** A removed project takes its threads: drop the filter, selection, drafts and subagent caches naming them. */
     function forgetRemovedProjects(before: ShellState, projectIds: ReadonlySet<string>): void {
       if (projectIds.size === 0) return;
+      launches.forgetProjects(projectIds);
       const evictWarmRoots = () =>
         warmRoots.evict((_id, projection) => projectIds.has(projection.thread.projectId));
       evictWarmRoots();
@@ -965,7 +993,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (state.selectedProjectFilterId !== null && projectIds.has(state.selectedProjectFilterId)) {
         set({ selectedProjectFilterId: null });
       }
-      const threadIds = drafts.uploadKeysForProjects(projectIds);
+      const threadIds = drafts.draftKeysForProjects(projectIds);
       for (const threads of [before.threadsById, before.archivedThreadsById]) {
         for (const thread of Object.values(threads)) {
           if (projectIds.has(thread.projectId)) threadIds.add(thread.id);
@@ -1423,7 +1451,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       connectionState: "idle",
       session: null,
       ...createSessionResetState(),
-      resumingTaskIds: {},
       shell: createInitialShellState(),
       globalNeedsYouCount: 0,
       activeThreadId: initialActiveThreadId,
@@ -1448,10 +1475,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         initialActiveThreadId !== null ? { [initialActiveThreadId]: new Date().toISOString() } : {},
       draftsByThreadId: readPersistedDrafts(storage),
       pendingLaunch,
+      failedLaunches: launches.failedLaunches(),
       launchingThreadId: null,
       scrollByThreadId: readPersistedScrollPositions(storage),
-      bundleBuildInfo: null,
-      chunkReloadRequired: null,
 
       ...ui.actions,
       setActiveLens: (lens) => {
@@ -1474,9 +1500,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       flushUnsavedWork: () => {
         drafts.flushPersistedDrafts();
-        ui.flushPersistedBoardNotes();
-        const boards = get().boardSelectionsByKey;
-        if (Object.keys(boards).length > 0) writePersistedBoardSelections(boards, storage);
+        ui.flushPersistedBoards();
       },
 
       reloadUi: () => {
@@ -1504,6 +1528,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       initialize: () => {
         if (initializeInFlight !== null) return initializeInFlight;
+        flushOnPageHide();
         const epoch = runtime.epoch;
         const initialize = (async () => {
           try {
@@ -1963,6 +1988,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         drafts.forgetUploads();
         shellReadyForLaunch = false;
         pendingThreadLink = null;
+        resolvingThreadLink = null;
+        pageChanges = null;
+        projects.forgetCloneHold();
         subagents.invalidateNativeWork();
         pendingFocus = null;
         ui.clearHighlightWaveTimer();
@@ -1977,7 +2005,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         initializeInFlight = null;
         clearRootThemeTokens();
         applyHudIntensity(DEFAULT_PERSISTED_UI_PREFS.hudIntensity);
-        ui.cancelBoardNotesPersistTimer();
+        ui.cancelBoardPersistence();
         if (typeof globalThis.window?.removeEventListener === "function") {
           globalThis.window.removeEventListener("pagehide", flushPersistedWorkOnPageHide);
         }
@@ -2002,6 +2030,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           synapseNarrativeFocus: DEFAULT_PERSISTED_UI_PREFS.toolGroupingMode !== "off",
           toolGroupingMode: DEFAULT_PERSISTED_UI_PREFS.toolGroupingMode,
           pendingLaunch: null,
+          failedLaunches: [],
           launchingThreadId: null,
           scrollByThreadId: {},
         });

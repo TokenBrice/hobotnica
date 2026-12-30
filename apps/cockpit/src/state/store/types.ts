@@ -274,6 +274,11 @@ export interface PendingLaunch {
   readonly edited?: boolean;
   /** Set only for a launch submitted from the new-thread draft slot, which binds its result to that slot. */
   readonly draft?: DraftLaunchSource["draft"];
+  /**
+   * Why the server rejected a launch it may already have accepted. Automatic replay stops, and the
+   * receipt keeps its IDs until the user retries or discards it.
+   */
+  readonly rejection?: string;
 }
 
 export interface CockpitStoreDependencies {
@@ -365,6 +370,8 @@ export interface CockpitStoreState {
   /** The project whose removal Settings is confirming; Escape cancels it before closing Settings. */
   readonly settingsProjectRemoval: SettingsProjectRemoval | null;
   readonly saveRosterTarget: SaveRosterTarget | null;
+  /** A roster save is in flight; its dialog stays open so a failure can be shown. */
+  readonly saveRosterSaving: boolean;
   readonly providerAuthByInstanceId: Readonly<Record<string, WireProviderAuthState | null>>;
   readonly projectClonesById: Readonly<Record<string, WireProjectCloneSnapshot>>;
   readonly uiPrefs: CockpitUiPrefs;
@@ -382,6 +389,8 @@ export interface CockpitStoreState {
   readonly freshContextByThreadId: ReadonlyMap<string, symbol>;
   readonly draftsByThreadId: Readonly<Record<string, ComposerDraft>>;
   readonly pendingLaunch: PendingLaunch | null;
+  /** Rejected launches awaiting a retry or discard, oldest first. */
+  readonly failedLaunches: ReadonlyArray<PendingLaunch>;
   readonly launchingThreadId: string | null;
   readonly pendingUploadsByDraftKey: Readonly<Record<string, ReadonlyArray<PendingDraftUpload>>>;
   readonly readingByThreadId: Readonly<Record<string, ThreadReading>>;
@@ -536,6 +545,9 @@ export interface CockpitStoreState {
   readonly dispatchCommand: (
     command: WirePublicOrchestrationV2Command,
   ) => Promise<WireOrchestrationV2DispatchCommandResult>;
+  /** Resends a rejected launch under its original IDs. */
+  readonly retryFailedLaunch: (projectId: string) => Promise<void>;
+  readonly discardFailedLaunch: (projectId: string) => void;
   readonly launchThread: (
     input: LaunchInput,
     source?: MissionLaunchOrigin | DraftLaunchSource,

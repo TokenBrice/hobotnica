@@ -7,7 +7,7 @@ import { createStore } from "zustand/vanilla";
 
 import { makeCodexProjection } from "../../testUtils/cockpitDataFixtures.ts";
 import { CockpitHttpError } from "../../wire/httpClient.ts";
-import { CockpitRpcClient, type RpcStreamHandlers } from "../../wire/rpcClient.ts";
+import { CockpitRpcClient, CockpitRpcError, type RpcStreamHandlers } from "../../wire/rpcClient.ts";
 import { createInitialActiveThreadState, type ActiveThreadState } from "../threadSync.ts";
 import type { StoreContext } from "./context.ts";
 import { createThreadStreamController } from "./threadStreamController.ts";
@@ -35,7 +35,7 @@ function session(threadId: string): ActiveThreadState {
   };
 }
 
-function setup(activeThreadId: string) {
+function setup(activeThreadId: string, shouldResume = false) {
   const client = new CockpitRpcClient();
   vi.spyOn(client, "connectionState", "get").mockReturnValue("connected");
   const subscribe = vi
@@ -68,7 +68,7 @@ function setup(activeThreadId: string) {
     owns: (state, threadId) => read(state).threadId === threadId,
     reset: (_current, threadId) => ({ ...createInitialActiveThreadState(), threadId }),
     regenerate: (applied) => applied.snapshotGeneration,
-    shouldResume: () => false,
+    shouldResume: () => shouldResume,
     reportsGlobalErrors: (state) => state.activeThreadId === "thread-b",
   });
   const pane = () => read(store.getState());
@@ -149,5 +149,35 @@ describe("thread stream controller sessions", () => {
     resolvePage({ ...PAGE, nextCursor: "next", hasMoreHistory: true });
     await loading;
     expect(pane()).toBe(replacement);
+  });
+
+  it("marks the session unsynchronized while an ended stream waits to resume", () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, pane, subscribe } = setup("thread-b", true);
+      controller.subscribe("thread-b", true);
+      subscribe.mock.calls[0]![2].onEnd?.();
+      expect(pane().synchronized).toBe(false);
+      vi.advanceTimersByTime(500);
+      expect(subscribe.mock.calls[1]![1]).toMatchObject({ afterSequence: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes a fresh snapshot after a frame fails to fold instead of replaying it", () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, pane, subscribe } = setup("thread-b", true);
+      controller.subscribe("thread-b", true);
+      const failure = new CockpitRpcError({ kind: "handler", message: "bad fold" });
+      subscribe.mock.calls[0]![2].onError?.(failure);
+      expect(pane().synchronized).toBe(false);
+      vi.advanceTimersByTime(500);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(subscribe.mock.calls[1]![1]).not.toHaveProperty("afterSequence");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

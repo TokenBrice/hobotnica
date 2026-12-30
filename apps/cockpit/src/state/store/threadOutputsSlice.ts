@@ -1,4 +1,8 @@
-import { applyCommandOutputFrame, commandOutputKey } from "./commandOutput.ts";
+import {
+  applyCommandOutputFrame,
+  commandOutputKey,
+  type CommandOutputCursor,
+} from "./commandOutput.ts";
 import type { StoreContext } from "./context.ts";
 import { KeyedRpcStreamPool } from "./keyedRpcStreamPool.ts";
 import { isTerminalWorktreePhase, omitKey } from "./storeHelpers.ts";
@@ -13,7 +17,7 @@ interface DesiredWorktreeSetup {
 /** Live command-output tails and worktree-setup progress, each a keyed WS stream pool. */
 export function createThreadOutputsSlice(ctx: StoreContext) {
   const { set } = ctx;
-  const commandOutputTrailingCr = new Map<string, boolean>();
+  const commandOutputCursors = new Map<string, CommandOutputCursor>();
   // Surfaces that expanded each (source thread, item); the stream lives while any remain.
   const commandOutputRefs = new Map<string, number>();
   // Attach token per key: frames from a replaced, dropped or pre-disconnect handle are ignored.
@@ -35,12 +39,12 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
     handlers: (key, { threadId, itemId }) => {
       const attach = ++nextCommandOutputAttach;
       commandOutputAttach.set(key, attach);
-      commandOutputTrailingCr.delete(key);
+      commandOutputCursors.delete(key);
       const current = () => commandOutputAttach.get(key) === attach;
       const settle = () => {
         if (!current()) return;
         commandOutputAttach.delete(key);
-        commandOutputTrailingCr.delete(key);
+        commandOutputCursors.delete(key);
         set((state) => {
           // A stream that closes before its first frame leaves an empty finished tail, so the
           // surfaces waiting on it stop loading.
@@ -64,14 +68,14 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
         onValue: (frame) => {
           if (!current()) return;
           set((state) => {
-            const { tail, trailingCr } = applyCommandOutputFrame(
+            const { tail, cursor } = applyCommandOutputFrame(
               state.commandOutputsByItemId[key],
-              commandOutputTrailingCr.get(key) ?? false,
+              commandOutputCursors.get(key),
               threadId,
               itemId,
               frame,
             );
-            commandOutputTrailingCr.set(key, trailingCr);
+            commandOutputCursors.set(key, cursor);
             return { commandOutputsByItemId: { ...state.commandOutputsByItemId, [key]: tail } };
           });
           if (!frame.running) commandOutputs.desired.delete(key);
@@ -105,7 +109,7 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
     commandOutputRefs.delete(key);
     commandOutputAttach.delete(key);
     commandOutputs.drop(key);
-    commandOutputTrailingCr.delete(key);
+    commandOutputCursors.delete(key);
     if (ctx.get().commandOutputsByItemId[key] === undefined) return;
     set((state) => {
       const { [key]: _released, ...rest } = state.commandOutputsByItemId;
@@ -190,7 +194,7 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
       if (clearDesired) commandOutputRefs.clear();
       commandOutputs.clear(clearDesired);
       commandOutputAttach.clear();
-      commandOutputTrailingCr.clear();
+      commandOutputCursors.clear();
     },
   };
 }

@@ -23,7 +23,9 @@ import { createTestCockpitStore as createCockpitStore } from "../testUtils/cockp
 import {
   PERSISTENCE_KEYS,
   readPersistedBoardOperatorNotes,
+  readPersistedBoardSelections,
   readPersistedDrafts,
+  readPersistedUiPrefs,
 } from "./localPersistence.ts";
 import { commandOutputKey } from "./store/commandOutput.ts";
 import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
@@ -56,6 +58,43 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
     });
     first.reset();
     second.reset();
+  });
+
+  it("keeps board selections and preferences another window saved", () => {
+    const { createStore, storage } = makeStoreHarness();
+    const first = createStore();
+    const second = createStore();
+    first.getState().setBoardSelection("a", [{ id: "a", state: "pick" }]);
+    second.getState().setBoardSelection("b", [{ id: "b", state: "pick" }]);
+    second.getState().flushUnsavedWork();
+    first.getState().flushUnsavedWork();
+    expect(Object.keys(readPersistedBoardSelections(storage)).toSorted()).toEqual(["a", "b"]);
+
+    first.getState().setStreamWidth("full");
+    second.getState().setSidebarCollapsed(true);
+    expect(readPersistedUiPrefs(storage)).toMatchObject({
+      streamWidth: "full",
+      sidebarCollapsed: true,
+    });
+  });
+
+  it("retries board selections and preferences that storage refused", () => {
+    const { createStore, storage } = makeStoreHarness();
+    const { getState } = createStore();
+    const setItem = storage.setItem.bind(storage);
+    const writes = vi.spyOn(storage, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    getState().setBoardSelection("a", [{ id: "a", state: "pick" }]);
+    getState().setStreamWidth("full");
+    writes.mockImplementation(setItem);
+    getState().flushUnsavedWork();
+    getState().setSidebarCollapsed(true);
+    expect(readPersistedBoardSelections(storage).a?.items).toEqual([{ id: "a", state: "pick" }]);
+    expect(readPersistedUiPrefs(storage)).toMatchObject({
+      streamWidth: "full",
+      sidebarCollapsed: true,
+    });
   });
 
   it.each(["reconnect", "reload"])("replays a pending launch once after %s", async (recovery) => {
@@ -188,7 +227,11 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
       expect(ws.findRequests("orchestration.launchThread").at(-1)?.payload).toEqual(original.input);
       failLaunch(ws, { operation });
       await expect(retry).rejects.toMatchObject({ kind: "fail" });
-      expect(store.getState().pendingLaunch).toEqual({ ...original, mayHaveCommitted: true });
+      expect(store.getState().pendingLaunch).toEqual({
+        ...original,
+        mayHaveCommitted: true,
+        rejection: "Failed to launch thread",
+      });
       const third = store.getState().launchThread(launchInput);
       expect(ws.findRequests("orchestration.launchThread").at(-1)?.payload).toEqual(original.input);
       finishLaunch(ws, true);
@@ -207,7 +250,11 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
     expect(ws.findRequests("orchestration.launchThread")).toHaveLength(2);
     failLaunch(ws, { operation: "read-receipt" });
     await expect(attempt).rejects.toMatchObject({ kind: "fail" });
-    expect(store.getState().pendingLaunch).toEqual({ ...original, mayHaveCommitted: true });
+    expect(store.getState().pendingLaunch).toEqual({
+      ...original,
+      mayHaveCommitted: true,
+      rejection: "Failed to launch thread",
+    });
     const replay = store.getState().launchThread(launchInput);
     finishLaunch(ws, true);
     await replay;
@@ -1091,6 +1138,7 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
     expect("board-0" in live).toBe(true);
 
     // Hydration also caps at 100, keeping the most recently updated boards.
+    storage.data.clear();
     storage.setItem(
       PERSISTENCE_KEYS.boards,
       JSON.stringify(

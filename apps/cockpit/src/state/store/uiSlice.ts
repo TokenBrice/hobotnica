@@ -1,10 +1,9 @@
 import { pinnedSeatKeys, captureCouncilOrigin } from "./councilKeys.ts";
 import {
   isHudIntensity,
-  pruneBoardOperatorNotesLru,
-  pruneBoardSelectionsLru,
+  patchPersistedUiPrefs,
+  pruneBoardEntriesLru,
   resolveCockpitUiPrefs,
-  writeCockpitUiPrefs,
   writePersistedBoardOperatorNotes,
   writePersistedBoardSelections,
   type PersistedUiPrefs,
@@ -151,6 +150,9 @@ export function createUiSlice(ctx: StoreContext) {
   let highlightWaveTimer: ReturnType<typeof setTimeout> | null = null;
   let boardNotesPersistTimer: ReturnType<typeof setTimeout> | null = null;
   const dirtyBoardNotes = new Set<string>();
+  const dirtyBoardSelections = new Set<string>();
+  // Preference changes storage refused, retried with the next one.
+  let unsavedPrefs: Partial<PersistedUiPrefs> = {};
 
   const setEntry = <K extends EntryField>(field: K, key: string, value: EntryOf<K>) => {
     set((state) => ({ [field]: { ...state[field], [key]: value } }) as Partial<CockpitStoreState>);
@@ -158,7 +160,8 @@ export function createUiSlice(ctx: StoreContext) {
 
   const updateUiPrefs = (patch: Partial<PersistedUiPrefs>, extra?: Partial<CockpitStoreState>) => {
     const next: PersistedUiPrefs = { ...resolveCockpitUiPrefs(get().uiPrefs), ...patch };
-    writeCockpitUiPrefs(next, storage);
+    unsavedPrefs = { ...unsavedPrefs, ...patch };
+    if (patchPersistedUiPrefs(unsavedPrefs, next, storage)) unsavedPrefs = {};
     set({ uiPrefs: next, ...extra });
   };
 
@@ -174,9 +177,15 @@ export function createUiSlice(ctx: StoreContext) {
     boardNotesPersistTimer = null;
   };
 
-  const cancelBoardNotesPersistTimer = () => {
+  const cancelBoardPersistence = () => {
     clearBoardNotesTimer();
     dirtyBoardNotes.clear();
+    dirtyBoardSelections.clear();
+    unsavedPrefs = {};
+  };
+
+  const flushPersistedBoardSelections = () => {
+    writePersistedBoardSelections(get().boardSelectionsByKey, storage, dirtyBoardSelections);
   };
 
   const flushPersistedBoardNotes = () => {
@@ -339,12 +348,13 @@ export function createUiSlice(ctx: StoreContext) {
       // A cleared board keeps an explicit [] entry so reload replays the clear over page defaults.
       if (items.length === 0 && !(key in get().boardSelectionsByKey)) return;
       set((state) => ({
-        boardSelectionsByKey: pruneBoardSelectionsLru({
+        boardSelectionsByKey: pruneBoardEntriesLru({
           ...omitKey(state.boardSelectionsByKey, key),
           [key]: { items, updatedAtMs: Date.now() },
         }),
       }));
-      writePersistedBoardSelections(get().boardSelectionsByKey, storage);
+      dirtyBoardSelections.add(key);
+      flushPersistedBoardSelections();
     },
 
     setBoardOperatorNote: (key, note) => {
@@ -355,7 +365,7 @@ export function createUiSlice(ctx: StoreContext) {
           boardOperatorNotesByKey:
             note.length === 0
               ? rest
-              : pruneBoardOperatorNotesLru({ ...rest, [key]: { note, updatedAtMs: Date.now() } }),
+              : pruneBoardEntriesLru({ ...rest, [key]: { note, updatedAtMs: Date.now() } }),
         };
       });
       schedulePersistedBoardNotesWrite(key);
@@ -442,7 +452,8 @@ export function createUiSlice(ctx: StoreContext) {
       set(settingsDirty ? { settingsDirty } : { settingsDirty, settingsDiscardPrompt: null }),
     setSettingsDiscardPrompt: (settingsDiscardPrompt) => set({ settingsDiscardPrompt }),
     setSettingsProjectRemoval: (settingsProjectRemoval) => set({ settingsProjectRemoval }),
-    openSaveRosterDialog: (saveRosterTarget) => set({ saveRosterTarget }),
+    openSaveRosterDialog: (saveRosterTarget) =>
+      set((state) => (state.saveRosterSaving ? state : { saveRosterTarget })),
 
     setShowRawDelegationTools: (showRawDelegationTools) =>
       updateUiPrefs({ showRawDelegationTools }),
@@ -535,7 +546,10 @@ export function createUiSlice(ctx: StoreContext) {
   return {
     actions,
     clearHighlightWaveTimer,
-    cancelBoardNotesPersistTimer,
-    flushPersistedBoardNotes,
+    cancelBoardPersistence,
+    flushPersistedBoards: () => {
+      flushPersistedBoardNotes();
+      flushPersistedBoardSelections();
+    },
   };
 }
