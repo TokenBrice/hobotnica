@@ -191,4 +191,61 @@ describe("hobotnica/no-unbounded-retry", () => {
       );
     `,
   );
+
+  rule.invalid(
+    "reports an unbounded const schedule shared by several branches",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const base = Schedule.spaced("1 second");
+
+      export const repeated = Effect.retry(connect, Schedule.max([base, base]));
+      export const jittered = Effect.retry(
+        connect,
+        Schedule.max([Schedule.jittered(base), base]),
+      );
+      export const piped = Effect.retry(
+        connect,
+        Schedule.max([base, base.pipe(Schedule.jittered)]),
+      );
+    `,
+    undefined,
+    3,
+  );
+
+  rule.valid(
+    "allows a shared const schedule next to a bounded branch",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const base = Schedule.spaced("1 second");
+
+      export const program = Effect.retry(
+        connect,
+        Schedule.max([base, base, Schedule.recurs(3)]),
+      );
+    `,
+  );
+
+  rule.invalid(
+    "terminates on schedules that reference themselves",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const direct = Schedule.max([direct, Schedule.spaced("1 second")]);
+      const left = Schedule.jittered(right);
+      const right = Schedule.jittered(left);
+      const recursive = Schedule.min([recursive, Schedule.spaced("1 second")]);
+
+      export const unknownDirect = Effect.retry(connect, direct);
+      export const unknownMutual = Effect.retry(connect, left);
+      export const unbounded = Effect.retry(connect, recursive);
+    `,
+  );
 });

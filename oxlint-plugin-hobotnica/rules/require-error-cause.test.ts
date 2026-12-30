@@ -180,4 +180,49 @@ describe("hobotnica/require-error-cause", () => {
       );
     `,
   );
+
+  rule.invalid(
+    "reports an explicit static cause even when the handler reads the failure",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const read: Effect.Effect<string, Error>;
+      class ReadFailed extends Error {}
+
+      export const mapped = read.pipe(
+        Effect.mapError((e) => new ReadFailed(e.message, { cause: "static" })),
+      );
+      export const dataFirst = Effect.mapError(
+        read,
+        (e) => new ReadFailed(e.message, { cause: "static" }),
+      );
+      export const overridden = read.pipe(
+        Effect.mapError((e) => new ReadFailed(e.message, { ...e, cause: "static" })),
+      );
+    `,
+    undefined,
+    3,
+  );
+
+  rule.valid(
+    "allows a static cause after logging, a real cause, and an absent cause that reads the failure",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const read: Effect.Effect<string, Error>;
+      class ReadFailed extends Error {}
+
+      export const logged = read.pipe(
+        Effect.tapError((e) => Effect.logError(e)),
+        Effect.mapError((e) => new ReadFailed(e.message, { cause: "static" })),
+      );
+      export const kept = read.pipe(
+        Effect.mapError((e) => new ReadFailed(e.message, { cause: e })),
+      );
+      export const spreadLast = read.pipe(
+        Effect.mapError((e) => new ReadFailed(e.message, { cause: "static", ...e })),
+      );
+      export const absent = read.pipe(Effect.mapError((e) => new ReadFailed(e.message)));
+    `,
+  );
 });

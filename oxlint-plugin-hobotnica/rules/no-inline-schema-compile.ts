@@ -5,9 +5,11 @@ import type * as Schema from "effect/Schema";
 import {
   TEST_FILE_PATTERN,
   findAncestor,
+  findVariable,
   getStaticPropertyName,
   isFunctionNode,
   isIdentifier,
+  isUnshadowedGlobal,
   unwrapExpression,
 } from "../utils.ts";
 
@@ -59,20 +61,48 @@ const getSchemaCompilerMethod = (callee: unknown): Option.Option<string> => {
   );
 };
 
+// Capitalization is only a fast path: `(Input: Schema.Top) => ...` and function-local schemas
+// cannot be hoisted, so the binding must live outside every function.
+const isModuleLevelName = (
+  sourceCode: SourceCode,
+  identifier: ESTree.Node & { readonly name: string },
+): boolean => {
+  if (!startsUppercase(identifier.name)) return false;
+  let scope = findVariable(sourceCode, identifier)?.scope ?? null;
+  while (scope !== null) {
+    if (scope.type === "function") return false;
+    scope = scope.upper;
+  }
+  return true;
+};
+
 // `User`, `Schemas.User`, `Schema.String`: rooted at an uppercase module-level name, never a
-// parameter such as `schema`, `_schema`, `$schema`, or `options.schema`.
-const isModuleSchemaReference = (node: unknown): boolean => {
+// parameter such as `schema`, `Input`, or `options.schema`.
+const isModuleSchemaReference = (sourceCode: SourceCode, node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return false;
-  if (expression.value.type === "Identifier") return startsUppercase(expression.value.name);
+  if (expression.value.type === "Identifier") {
+    return isModuleLevelName(sourceCode, expression.value);
+  }
   return (
     expression.value.type === "MemberExpression" &&
     Option.isSome(getStaticPropertyName(expression.value)) &&
-    isModuleSchemaReference(expression.value.object)
+    isModuleSchemaReference(sourceCode, expression.value.object)
   );
 };
 
-const isStaticSchemaExpr = (node: unknown): boolean => {
+// The identifier a chain such as `Schema.String.check(...).pipe(...)` starts from.
+const chainRoot = (
+  node: unknown,
+): (ESTree.Node & { readonly type: "Identifier"; readonly name: string }) | undefined => {
+  const expression = Option.getOrUndefined(unwrapExpression(node));
+  if (expression?.type === "Identifier") return expression;
+  if (expression?.type === "MemberExpression") return chainRoot(expression.object);
+  if (expression?.type === "CallExpression") return chainRoot(expression.callee);
+  return undefined;
+};
+
+const isStaticSchemaExpr = (sourceCode: SourceCode, node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return false;
   const value = expression.value;
@@ -81,37 +111,37 @@ const isStaticSchemaExpr = (node: unknown): boolean => {
     case "Literal":
       return true;
     case "Identifier":
-      return startsUppercase(value.name);
+      return isModuleLevelName(sourceCode, value);
     case "MemberExpression":
-      return Option.isSome(getStaticPropertyName(value)) && isStaticSchemaExpr(value.object);
+      return (
+        Option.isSome(getStaticPropertyName(value)) && isStaticSchemaExpr(sourceCode, value.object)
+      );
     case "ObjectExpression":
-      return value.properties.every(
-        (property) =>
-          property.type === "Property" &&
-          Option.isSome(getStaticPropertyName(property)) &&
-          isStaticSchemaExpr(property.value),
+      return value.properties.every((property) =>
+        property.type === "SpreadElement"
+          ? isStaticSchemaExpr(sourceCode, property.argument)
+          : Option.isSome(getStaticPropertyName(property)) &&
+            isStaticSchemaExpr(sourceCode, property.value),
       );
     case "ArrayExpression":
       return value.elements.every(
         (element) =>
-          element !== null && element.type !== "SpreadElement" && isStaticSchemaExpr(element),
+          element !== null &&
+          element.type !== "SpreadElement" &&
+          isStaticSchemaExpr(sourceCode, element),
       );
     case "CallExpression": {
       const callee = unwrapExpression(value.callee);
       if (Option.isNone(callee) || callee.value.type !== "MemberExpression") return false;
-      const method = getStaticPropertyName(callee.value);
-      if (Option.isNone(method)) return false;
-      if (method.value === "pipe") {
-        return (
-          isStaticSchemaExpr(callee.value.object) &&
-          value.arguments.every(
-            (argument) => argument.type !== "SpreadElement" && isStaticSchemaExpr(argument),
-          )
-        );
-      }
-      if (!isIdentifier(unwrapExpression(callee.value.object), "Schema")) return false;
-      return value.arguments.every(
-        (argument) => argument.type !== "SpreadElement" && isStaticSchemaExpr(argument),
+      const root = chainRoot(callee.value);
+      // Calls on globals such as `Date.now()` differ on every call.
+      if (root === undefined || isUnshadowedGlobal(sourceCode, root)) return false;
+      return (
+        isStaticSchemaExpr(sourceCode, callee.value) &&
+        value.arguments.every(
+          (argument) =>
+            argument.type !== "SpreadElement" && isStaticSchemaExpr(sourceCode, argument),
+        )
       );
     }
     default:
@@ -119,19 +149,12 @@ const isStaticSchemaExpr = (node: unknown): boolean => {
   }
 };
 
-const isNestedStaticSchemaCall = (node: unknown): boolean => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression) || expression.value.type !== "CallExpression") return false;
-  const callee = unwrapExpression(expression.value.callee);
-  if (Option.isNone(callee) || callee.value.type !== "MemberExpression") return false;
-  const method = getStaticPropertyName(callee.value);
-  if (Option.isNone(method)) return false;
-  if (method.value === "pipe") {
-    return isNestedStaticSchemaCall(callee.value.object) && isStaticSchemaExpr(expression.value);
-  }
+const isInlineStaticSchema = (sourceCode: SourceCode, node: unknown): boolean => {
+  const expression = Option.getOrUndefined(unwrapExpression(node));
   return (
-    isIdentifier(unwrapExpression(callee.value.object), "Schema") &&
-    isStaticSchemaExpr(expression.value)
+    expression?.type === "CallExpression" &&
+    chainRoot(expression)?.name === "Schema" &&
+    isStaticSchemaExpr(sourceCode, expression)
   );
 };
 
@@ -221,12 +244,12 @@ export default defineRule({
         const firstArg = node.arguments[0];
         if (firstArg === undefined || firstArg.type === "SpreadElement") return;
 
-        const high = isNestedStaticSchemaCall(firstArg);
+        const high = isInlineStaticSchema(context.sourceCode, firstArg);
         if (isImmediatelyInvoked(node)) {
-          if (!high && !isModuleSchemaReference(firstArg)) return;
+          if (!high && !isModuleSchemaReference(context.sourceCode, firstArg)) return;
         } else if (
           testFile ||
-          !(high || isModuleSchemaReference(firstArg)) ||
+          !(high || isModuleSchemaReference(context.sourceCode, firstArg)) ||
           !isPerCallBinding(context.sourceCode, node)
         ) {
           return;

@@ -194,25 +194,31 @@ const isWrapperParent = (node: ESTree.Node | null): boolean =>
     node.type === "TSTypeAssertion" ||
     node.type === "ChainExpression");
 
-export const isPipeCall = (node: ESTree.Node | null): boolean => {
+/** A `value.pipe(...)` call, or a call of the `pipe` function imported from Effect under any name. */
+export const isPipeCall = (sourceCode: SourceCode, node: ESTree.Node | null): boolean => {
   if (node?.type !== "CallExpression") return false;
   const callee = Option.getOrUndefined(unwrapExpression(node.callee));
   if (callee === undefined) return false;
   return (
-    (callee.type === "Identifier" && callee.name === "pipe") ||
+    (callee.type === "Identifier" &&
+      getEffectFileImports(sourceCode).modulesByLocal.get(callee.name) === "pipe" &&
+      importedEffectModule(sourceCode, callee) === "pipe") ||
     (callee.type === "MemberExpression" &&
       Option.getOrUndefined(getStaticPropertyName(callee)) === "pipe")
   );
 };
 
 /** The step directly before `step` in the `.pipe(...)` or `pipe(...)` call it is an argument of. */
-export function previousPipeStep(step: ESTree.Node): ESTree.Node | undefined {
+export function previousPipeStep(
+  sourceCode: SourceCode,
+  step: ESTree.Node,
+): ESTree.Node | undefined {
   let current: ESTree.Node = step;
   while (isWrapperParent(current.parent)) {
     current = current.parent!;
   }
   const pipe = current.parent;
-  if (pipe?.type !== "CallExpression" || !isPipeCall(pipe)) return undefined;
+  if (pipe?.type !== "CallExpression" || !isPipeCall(sourceCode, pipe)) return undefined;
   const index = pipe.arguments.findIndex((argument) => argument === current);
   if (index > 0) return pipe.arguments[index - 1];
   if (index === 0) {
@@ -220,7 +226,7 @@ export function previousPipeStep(step: ESTree.Node): ESTree.Node | undefined {
     if (callee?.type === "MemberExpression") {
       const receiver = Option.getOrUndefined(unwrapExpression(callee.object));
       if (receiver !== undefined) {
-        if (receiver.type === "CallExpression" && isPipeCall(receiver)) {
+        if (receiver.type === "CallExpression" && isPipeCall(sourceCode, receiver)) {
           return receiver.arguments.at(-1);
         }
         return receiver;
@@ -234,7 +240,10 @@ export function previousPipeStep(step: ESTree.Node): ESTree.Node | undefined {
  * The steps that run after `node`, walking chained `.pipe(...).pipe(...)` and `pipe(...)` calls,
  * plus an enclosing data-first or curried data-last call such as `Effect.timeout(expr, ...)`.
  */
-export function laterPipeSteps(node: ESTree.Node): ReadonlyArray<ESTree.Node> {
+export function laterPipeSteps(
+  sourceCode: SourceCode,
+  node: ESTree.Node,
+): ReadonlyArray<ESTree.Node> {
   const steps: Array<ESTree.Node> = [];
   let current: ESTree.Node = node;
 
@@ -246,7 +255,7 @@ export function laterPipeSteps(node: ESTree.Node): ReadonlyArray<ESTree.Node> {
     if (parent === null) break;
 
     if (parent.type === "CallExpression") {
-      if (isPipeCall(parent)) {
+      if (isPipeCall(sourceCode, parent)) {
         const index = parent.arguments.findIndex((argument) => argument === current);
         if (index >= 0) {
           steps.push(...parent.arguments.slice(index + 1));
@@ -267,7 +276,7 @@ export function laterPipeSteps(node: ESTree.Node): ReadonlyArray<ESTree.Node> {
       parent.type === "MemberExpression" &&
       parent.object === current &&
       parent.parent?.type === "CallExpression" &&
-      isPipeCall(parent.parent)
+      isPipeCall(sourceCode, parent.parent)
     ) {
       steps.push(...parent.parent.arguments);
       current = parent.parent;

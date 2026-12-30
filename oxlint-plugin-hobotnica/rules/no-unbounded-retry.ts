@@ -69,18 +69,26 @@ export default defineRule({
         : expression;
     };
 
+    // `seen` holds only the active recursion path, so siblings may share a `const` schedule.
     const isUnboundedSchedule = (rawNode: ESTree.Node, seen = new Set<ESTree.Node>()): boolean => {
       const node = resolveConst(rawNode);
       if (seen.has(node)) return false;
       seen.add(node);
+      try {
+        return recursForever(node, seen);
+      } finally {
+        seen.delete(node);
+      }
+    };
 
+    const recursForever = (node: ESTree.Node, seen: Set<ESTree.Node>): boolean => {
       if (node.type === "MemberExpression" || node.type === "Identifier") {
         return effectMemberName(sourceCode, node, "Schedule", "forever") === "forever";
       }
 
       if (node.type !== "CallExpression") return false;
 
-      if (isPipeCall(node)) {
+      if (isPipeCall(sourceCode, node)) {
         const callee = unwrap(node.callee);
         const initial = callee.type === "MemberExpression" ? callee.object : node.arguments[0];
         if (initial === undefined || initial.type === "SpreadElement") return false;
@@ -202,7 +210,7 @@ export default defineRule({
         }
         if (!neverStops && !isUnboundedSchedule(schedule)) return;
 
-        const timedOut = laterPipeSteps(node).some(
+        const timedOut = laterPipeSteps(sourceCode, node).some(
           (step) => effectCallName(sourceCode, step, "Effect", TIMEOUTS) !== undefined,
         );
         if (timedOut) return;

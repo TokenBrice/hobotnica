@@ -14,7 +14,7 @@ export default defineRule({
   },
   create(context) {
     const text = context.sourceCode.text;
-    if (!text.includes(EM_DASH) && !text.includes("\\u2014") && !text.includes("\\u{2014}")) {
+    if (!text.includes(EM_DASH) && !/\\u(?:2014|\{0*2014\})/u.test(text)) {
       return {};
     }
     const check = (node: ESTree.Node, value: string | null | undefined) => {

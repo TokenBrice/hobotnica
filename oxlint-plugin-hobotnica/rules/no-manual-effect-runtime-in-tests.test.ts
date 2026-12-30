@@ -107,6 +107,34 @@ describe("hobotnica/no-manual-effect-runtime-in-tests", () => {
       });
     `,
   );
+
+  for (const source of ["effect/Function", "effect"]) {
+    rule.invalid(
+      `reports Effect.runPromise passed to a pipe alias imported from ${source}`,
+      `
+        import * as Effect from "effect/Effect";
+        import { pipe as chain } from "${source}";
+
+        test("runs in pipe", () => chain(Effect.succeed("ok"), Effect.runPromise));
+      `,
+    );
+  }
+
+  rule.valid(
+    "ignores local functions that shadow or share the name of pipe",
+    `
+      import * as Effect from "effect/Effect";
+      import { pipe as chain } from "effect/Function";
+
+      const pipe = (...values: ReadonlyArray<unknown>) => values;
+
+      test("collects values", () => {
+        const chain = (...values: ReadonlyArray<unknown>) => values;
+        chain(Effect.void, Effect.runPromise);
+        pipe(Effect.void, Effect.runPromise);
+      });
+    `,
+  );
 });
 
 const productionRule = createOxlintRuleHarness("hobotnica/no-manual-effect-runtime-in-tests");

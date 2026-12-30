@@ -22,4 +22,8 @@ describe("hobotnica/no-em-dash-copy", () => {
   rule.invalid("reports a template literal", "const label = `${name} — ${kind}`;");
 
   rule.invalid("reports JSX text", `const node = <p>Run a prompt — on an interval</p>;`);
+
+  for (const escape of ["\\u2014", "\\u{2014}", "\\u{02014}", "\\u{002014}"]) {
+    rule.invalid(`reports the ${escape} escape`, `const label = "Refresh failed ${escape} retry";`);
+  }
 });

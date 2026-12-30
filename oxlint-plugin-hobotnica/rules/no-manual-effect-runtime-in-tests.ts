@@ -58,7 +58,7 @@ export default defineRule({
           return;
         }
 
-        if (!isPipeCall(node)) return;
+        if (!isPipeCall(sourceCode, node)) return;
         const callee = Option.getOrUndefined(unwrapExpression(node.callee));
         const steps = callee?.type === "Identifier" ? node.arguments.slice(1) : node.arguments;
         for (const step of steps) {

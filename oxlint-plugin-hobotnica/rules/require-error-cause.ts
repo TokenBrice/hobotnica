@@ -38,16 +38,26 @@ const isStaticLiteralValue = (node: unknown): boolean => {
   return value.type === "TemplateLiteral" && value.expressions.length === 0;
 };
 
-const keepsCause = (node: ESTree.NewExpression) =>
-  node.arguments.some((rawArgument) => {
+type CauseArgument = "kept" | "static" | "absent";
+
+/** Whether `new X({ ... })` carries a cause. Later properties win, as they do at runtime. */
+const causeArgument = (node: ESTree.NewExpression): CauseArgument => {
+  let result: CauseArgument = "absent";
+  for (const rawArgument of node.arguments) {
     const argument = Option.getOrUndefined(unwrapExpression(rawArgument));
-    if (argument?.type !== "ObjectExpression") return false;
-    return argument.properties.some((property) => {
-      if (property.type === "SpreadElement") return true;
-      if (Option.getOrUndefined(getStaticPropertyName(property)) !== "cause") return false;
-      return !isStaticLiteralValue(property.value);
-    });
-  });
+    if (argument?.type !== "ObjectExpression") continue;
+    let cause: CauseArgument = "absent";
+    for (const property of argument.properties) {
+      if (property.type === "SpreadElement") cause = "kept";
+      else if (Option.getOrUndefined(getStaticPropertyName(property)) === "cause") {
+        cause = isStaticLiteralValue(property.value) ? "static" : "kept";
+      }
+    }
+    if (cause === "kept") return cause;
+    if (cause === "static") result = cause;
+  }
+  return result;
+};
 
 const enclosingReplacingCall = (
   sourceCode: Parameters<typeof effectCallName>[0],
@@ -153,7 +163,8 @@ export default defineRule({
 
     return {
       NewExpression(node) {
-        if (keepsCause(node)) return;
+        const cause = causeArgument(node);
+        if (cause === "kept") return;
         let result = resultOf(node);
         // An `Effect.gen` body runs as the effect its enclosing handler returns; only its failures count.
         while (
@@ -167,12 +178,14 @@ export default defineRule({
           result = outer && { owner: outer.owner, failed: true };
         }
         const owner = result?.owner;
-        if (owner === undefined || owner.generator || !ignoresFailure(owner)) return;
+        if (owner === undefined || owner.generator) return;
+        // Reading the failure may preserve it elsewhere, but never excuses a made-up `cause`.
+        if (cause === "absent" && !ignoresFailure(owner)) return;
 
         const call = enclosingReplacingCall(sourceCode, owner);
         if (call === undefined) return;
 
-        const previous = previousPipeStep(call);
+        const previous = previousPipeStep(sourceCode, call);
         const tap =
           previous === undefined
             ? undefined
