@@ -15,6 +15,7 @@ import {
   Suspense,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -180,12 +181,6 @@ function WaitTimer({ row }: { readonly row: AttentionInboxRow }) {
       className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
     />
   );
-}
-
-function scrollCardIntoView(list: HTMLOListElement | null, index: number): void {
-  list
-    ?.querySelector<HTMLElement>(`[data-triage-index="${index}"]`)
-    ?.scrollIntoView?.({ block: "nearest" });
 }
 
 const TOPMOST_LAYER_SELECTOR = [
@@ -456,6 +451,17 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   ) : null;
   const listRef = useRef<HTMLOListElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
+  // Counts deliberate jumps. The card scrolls after commit, once a widened filter has rendered it.
+  const [scrollRequest, setScrollRequest] = useState(0);
+  const handledScrollRequestRef = useRef(0);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls the committed selection into view once per jump, never again when the lens is revealed
+  useLayoutEffect(() => {
+    if (handledScrollRequestRef.current === scrollRequest) return;
+    handledScrollRequestRef.current = scrollRequest;
+    listRef.current
+      ?.querySelector<HTMLElement>('[data-triage-index][aria-current="true"]')
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [scrollRequest]);
 
   const nowMs = useSharedClock(true, FLATLINE_TICK_MS);
 
@@ -592,6 +598,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   if (focusTarget.nonce > seenFocusNonce) {
     setSeenFocusNonce(focusTarget.nonce);
     const row = findFocusedRow(rows, focusTarget);
+    if (row) setScrollRequest((count) => count + 1);
     if (row === null && !focusTargetMatchesKey(focusTarget, anchor?.key ?? null)) {
       setNotice({ copy: "The request you opened was already resolved." });
       setDetached({ reason: "missing", departedIndex: 0 });
@@ -697,7 +704,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     setDetached(null);
     setNotice(null);
     setAnchor(makeAnchor(item, index));
-    scrollCardIntoView(listRef.current, index);
+    setScrollRequest((count) => count + 1);
   };
 
   const toggleChecked = (key: string) => {

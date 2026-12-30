@@ -1,14 +1,12 @@
 import { formatResetDuration } from "../../state/quotaDisplay.ts";
 import { HudSelect } from "../HudSelect.tsx";
-import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
 import { requestGridSettings } from "../providerSettingsTarget.ts";
 import { Activity, Plus, RefreshCw } from "lucide-react";
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useMemo, useRef, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
-import { hasBlockingModal, isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectConstellationProjects } from "../../state/constellationSelectors.ts";
 import { formatResetCountdown, resolveProviderIdentityKey } from "../../state/providerOptions.ts";
@@ -44,6 +42,7 @@ import {
   type StartDraft,
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
+import { useLensEscapeLayer } from "./useLensEscapeLayer.ts";
 import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import {
@@ -227,12 +226,15 @@ export function NeuralGridView({
     else openSettingsModal(tab);
   };
 
-  // Every configured provider can hold the newest sample or the next reset countdown.
-  const { newestCheckedAt: clockCheckedAt, hasResetCountdown: clockCountdown } =
-    summarizeProviderClock(
-      providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
-    );
-  const now = useQuotaClock(clockCheckedAt, clockCountdown);
+  // Any configured provider can hold the next reading to age or the next reset countdown.
+  const { checkedAts, hasResetCountdown } = useMemo(
+    () =>
+      summarizeProviderClock(
+        providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
+      ),
+    [providers],
+  );
+  const now = useQuotaClock(checkedAts, hasResetCountdown);
 
   const entries = useMemo(
     () => buildMeshEntries(providers, settings, modelRefreshErrors, now),
@@ -325,8 +327,8 @@ export function NeuralGridView({
   });
 
   const { rows: destRows, aggregated } = useMemo(
-    () => buildDestRows(workload.consumers),
-    [workload.consumers],
+    () => buildDestRows(workload.consumers, t),
+    [workload.consumers, t],
   );
   const routingMatrix = useMemo(
     () => buildRoutingMatrix(workload, sources, destRows),
@@ -390,40 +392,10 @@ export function NeuralGridView({
     }
   };
 
-  // Escape closes the collapsible Inspector before falling back to App lens navigation.
-  const inspectorOpen = selection !== null;
+  // Escape closes the collapsible Inspector before falling back to App lens navigation. The roster
+  // editor and Compare outrank it even when they open in the same commit as the selection.
   const workbenchOwnsEscape = workbench.editing !== null || workbench.comparingSlotId !== null;
-  useEffect(() => {
-    if (!inspectorOpen || workbenchOwnsEscape) return;
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        hudSelectOwnsEscape(event.target) ||
-        event.defaultPrevented ||
-        isImeKeyEvent(event) ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      const state = useCockpitStore.getState();
-      if (hasBlockingModal(state) || state.navOverlayOpen) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      setPickedSelection(null);
-      const trigger = inspectorTriggerRef.current;
-      inspectorTriggerRef.current = null;
-      if (trigger !== null && trigger.isConnected) {
-        trigger.focus({ preventScroll: true });
-      }
-    };
-    globalThis.window?.addEventListener("keydown", onWindowKeyDown, true);
-    return () => {
-      globalThis.window?.removeEventListener("keydown", onWindowKeyDown, true);
-    };
-  }, [inspectorOpen, workbenchOwnsEscape]);
+  useLensEscapeLayer(selection !== null && !workbenchOwnsEscape, closeInspector);
 
   const compareSlot = (slotId: string) => {
     if (workbench.saving || !slotIndex.has(slotId)) return;

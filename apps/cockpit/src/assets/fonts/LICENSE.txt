@@ -3,7 +3,7 @@ Bundled Font Licenses
 
 All fonts in this directory are local subsets licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
 
-1. Adwaita Sans / Inter Variable (v4.001 upright & v4.1 italic, axes: opsz 14..32, wght 100..900)
+1. Adwaita Sans / Inter Variable (v4.001, axes: wght 400..700; upright also opsz 14..32)
    Files: inter-var-latin.woff2, inter-var-cyrillic.woff2, inter-var-italic-latin.woff2, inter-var-italic-cyrillic.woff2
    Source: AdwaitaSans-Regular.ttf & InterVariable-Italic.ttf (The Inter Project / GNOME Adwaita Fonts)
    Copyright 2016-2024 The Inter Project Authors (https://github.com/rsms/inter)

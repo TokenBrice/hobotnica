@@ -61,6 +61,11 @@ export default {
   // Star-chart field, legend, and floating inspector
   "shared edit": "заједничка измена",
   "NEEDS YOU": "ЧЕКА НА ВАС",
+  "+{count} urgent": {
+    one: "+{count} хитно",
+    few: "+{count} хитна",
+    other: "+{count} хитних",
+  },
   "Active (orbiting)": "Активан (у орбити)",
   "Same repo": "Исти репо",
   "Ownership unresolved · {count}": "Неразрешено власништво · {count}",

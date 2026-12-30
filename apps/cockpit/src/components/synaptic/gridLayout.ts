@@ -4,6 +4,7 @@ import type {
   WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { usageWindowsForModel, nativeModelUsage } from "@hobotnica/shared/usageWindows";
+import { getT, type Translator } from "../../i18n/index.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import {
   dedupeWarnings,
@@ -50,10 +51,11 @@ export interface DestRow {
 
 const UNLOADED_PROJECT = "\u0000unloaded";
 
-const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
-
 /** One row per thread while they fit; beyond that, one row per project in consumer order. */
-export function buildDestRows(consumers: ReadonlyArray<GridConsumer>): {
+export function buildDestRows(
+  consumers: ReadonlyArray<GridConsumer>,
+  t: Translator = getT("grid"),
+): {
   readonly rows: ReadonlyArray<DestRow>;
   readonly aggregated: boolean;
 } {
@@ -80,7 +82,9 @@ export function buildDestRows(consumers: ReadonlyArray<GridConsumer>): {
       key,
       kind: "project",
       title: members[0]!.projectTitle,
-      subtitle: plural(members.length, "thread"),
+      subtitle: t(members.length === 1 ? "{count} thread" : "{count} threads", {
+        count: members.length,
+      }),
       consumers: members,
     })),
   };

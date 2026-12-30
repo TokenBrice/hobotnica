@@ -985,8 +985,12 @@ let cachedPlacement: {
   readonly repoLinks: ReadonlyArray<RepoConstellationLink>;
 } | null = null;
 
-export function resetConstellationSceneCacheForTest(): void {
+export function clearConstellationSceneCache(): void {
   cachedPlacement = null;
+}
+
+export function resetConstellationSceneCacheForTest(): void {
+  clearConstellationSceneCache();
 }
 
 function placementKey(

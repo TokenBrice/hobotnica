@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it } from "vite-plus/test";
 
+import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitTestRoot } from "../../testUtils/cockpitFixtures.ts";
 import {
   BlastRadiusRadar,
@@ -152,5 +153,31 @@ describe("SynapticMeters", () => {
     expect(container.querySelector('[data-ring="full-access"]')?.getAttribute("stroke")).toBe(
       "var(--status-failed)",
     );
+  });
+
+  it("relabels mounted meters in Serbian without touching caller labels", async () => {
+    render(
+      <>
+        <HudLedMeter percent={null} ariaLabel="Codex" />
+        <NeuralTapeSpark samples={[]} />
+        <NeuralTapeSpark samples={[]} stalled ariaLabel="Codex" />
+        <DiffTapeBar stat={null} dirtyFileCount={2} />
+        <DiffTapeBar stat={null} />
+        <BlastRadiusRadar scope="worktree" />
+      </>,
+    );
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(
+      [...container.querySelectorAll("[aria-label]")].map((node) =>
+        node.getAttribute("aria-label"),
+      ),
+    ).toEqual([
+      "Codex: нема података",
+      "Трака активности",
+      "Codex, застој",
+      "2 измењене",
+      "Нема измена у радном простору",
+      "Радијус утицаја: изоловано радно стабло",
+    ]);
   });
 });

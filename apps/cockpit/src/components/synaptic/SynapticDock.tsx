@@ -4,6 +4,7 @@ import { Command, Minimize2, PanelLeft, Settings, SquarePen } from "lucide-react
 import {
   memo,
   Suspense,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -153,6 +154,15 @@ export const SynapticDock = memo(function SynapticDock({
     endSession();
     closeFan();
   };
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases the window blur listener when the dock unmounts mid-press
+  useEffect(
+    () => () => {
+      sessionRef.current?.release();
+      sessionRef.current = null;
+    },
+    [],
+  );
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0 || event.ctrlKey) return;

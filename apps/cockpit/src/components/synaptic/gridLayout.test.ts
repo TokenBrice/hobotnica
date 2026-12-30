@@ -3,6 +3,7 @@ import * as NodePath from "node:path";
 import type { WireServerSettings, WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { resetI18nForTest, setLanguage } from "../../i18n/index.ts";
 import {
   makeClaudeProvider,
   makeProvider,
@@ -168,7 +169,7 @@ describe("grid board data models", () => {
     expect(planSourceOrder(null)).toEqual([]);
   });
 
-  it("folds threads by project beyond the visible endpoint budget", () => {
+  it("folds threads by project beyond the visible endpoint budget", async () => {
     const few = Array.from({ length: MAX_VISIBLE_ENDPOINTS }, (_, index) =>
       consumer(`t-${index}`, `p-${index % 2}`),
     );
@@ -180,6 +181,9 @@ describe("grid board data models", () => {
       ["p-0", "5 threads"],
       ["p-1", "4 threads"],
     ]);
+    await setLanguage("sr-Cyrl");
+    expect(buildDestRows(many).rows.map((row) => row.subtitle)).toEqual(["5 нити", "4 нити"]);
+    resetI18nForTest();
   });
 
   it("builds orthogonal failover hops with active 429 spillover targets and catching badges", () => {

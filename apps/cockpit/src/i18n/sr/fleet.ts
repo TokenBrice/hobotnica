@@ -488,4 +488,19 @@ export default {
   },
   "Collapse seat summary": "Скупи сажетак места",
   "Peek seat summary": "Прикажи сажетак места",
+
+  // Synaptic meters
+  "{label}: No data": "{label}: нема података",
+  "Activity tape": "Трака активности",
+  "{label}, stalled": "{label}, застој",
+  "{count} dirty": {
+    one: "{count} измењена",
+    few: "{count} измењене",
+    other: "{count} измењених",
+  },
+  "No workspace diff": "Нема измена у радном простору",
+  "Blast radius: {scope}": "Радијус утицаја: {scope}",
+  "isolated worktree": "изоловано радно стабло",
+  "main checkout": "главна радна копија",
+  "full access": "пун приступ",
 } satisfies Messages;

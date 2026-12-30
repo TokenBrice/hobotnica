@@ -6,7 +6,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -1543,6 +1543,54 @@ describe("AttentionTriageView", () => {
     render();
     expect(selectedText()).toBe("");
     expect(stage()?.textContent).toContain("The request you opened was already resolved.");
+  });
+
+  it("scrolls a focus jump's committed card into view once, even when the filter widens", () => {
+    const scrolled: string[] = [];
+    // jsdom has no layout, so it does not define scrollIntoView.
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrolled.push(this.textContent ?? "");
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    const questions = Array.from({ length: 20 }, (_, index) =>
+      makeThreadShell(`thread-${index}`, {
+        pendingOperatorActionCount: 1,
+        pendingOperatorActions: [
+          pending(
+            index === 19 ? "secret" : "question",
+            `req-${index}`,
+            `Ask ${index}`,
+            `2026-11-27T10:${10 + index}:00.000Z`,
+          ),
+        ],
+      }),
+    );
+    seedShell(questions);
+    render();
+    act(() => findButtonByText(container, "Questions (19)")!.click());
+    scrolled.length = 0;
+
+    act(() =>
+      useCockpitStore.getState().requestFocusNeedsYou({
+        requestId: "req-19",
+        sourceAction: { threadId: "thread-19", kind: "secret" },
+      }),
+    );
+    expect(selectedText()).toContain("Ask 19");
+    expect(cards()).toHaveLength(20);
+    expect(scrolled.length).toBeGreaterThan(0);
+    expect(scrolled.every((text) => text.includes("Ask 19"))).toBe(true);
+
+    // Unrelated queue updates leave the operator's reading position alone.
+    scrolled.length = 0;
+    act(() => seedShell([...questions, makeThreadShell("quiet")]));
+    expect(selectedText()).toContain("Ask 19");
+    expect(scrolled).toEqual([]);
   });
 
   it("fails a stalled-seat steer closed when the child run already settled", async () => {

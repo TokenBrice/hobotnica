@@ -1,8 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
-import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   councilSeverityRank,
   formatCouncilCellLabel,
@@ -12,7 +11,6 @@ import {
   type CouncilMatrixTopicRow,
 } from "../../state/councilMatrix.ts";
 import type { CouncilSignalFilter } from "../../state/councilSessionCache.ts";
-import { isUnclaimedEscape } from "../../state/escapeLayers.ts";
 import { seatColorStyle } from "../../state/subagentFormat.ts";
 import {
   DeltaBadge,
@@ -28,6 +26,7 @@ import {
   type CouncilViewContext,
 } from "./CouncilEvidence.tsx";
 import { CouncilEmptyFindings, CouncilReadingDesk } from "./CouncilReadingDesk.tsx";
+import { useLensEscapeLayer } from "./useLensEscapeLayer.ts";
 
 const COMPACT_TRACK_SEAT_CAP = 8;
 const MAX_RAISER_CHIPS = 5;
@@ -322,18 +321,7 @@ export function CouncilObservatory({
   const isTailOpen = tailToggle?.filter === signalFilter ? tailToggle.open : signalFilter === "all";
 
   // Close the on-demand Reading Desk drawer on Escape before CouncilCompare closes.
-  useEffect(() => {
-    if (!deskOpen) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!isUnclaimedEscape(event) || useCockpitStore.getState().navOverlayOpen) return;
-      event.preventDefault();
-      onDeskOpenChange(false);
-    };
-    globalThis.window?.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      globalThis.window?.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [deskOpen, onDeskOpenChange]);
+  useLensEscapeLayer(deskOpen, () => onDeskOpenChange(false));
 
   const activeFilterKey = visibleSeats.some((seat) => seat.key === filterSeatKey)
     ? filterSeatKey

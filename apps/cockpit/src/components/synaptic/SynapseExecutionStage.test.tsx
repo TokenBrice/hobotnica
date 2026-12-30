@@ -33,7 +33,7 @@ import { CockpitRpcError } from "../../wire/rpcClient.ts";
 import { buildWaveReport } from "./StageWaveReport.tsx";
 import { SynapseExecutionStage } from "./SynapseExecutionStage.tsx";
 import { SynapticPlanStrip } from "./SynapticPlanStrip.tsx";
-import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
+import { SynapticWaveGraph, useBlockerCursor } from "./SynapticWaveGraph.tsx";
 import { WorkingSetMatrix } from "./WorkingSetMatrix.tsx";
 
 const THREAD_ID = "thread-synapse";
@@ -174,6 +174,14 @@ function selectWave(select: HTMLSelectElement, value: string) {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+it("forgets the last blocker jump when authentication changes", () => {
+  useBlockerCursor.setState({ seatId: "thread-synapse/seat-1" });
+  useCockpitStore.setState({ activeThreadId: THREAD_ID });
+  expect(useBlockerCursor.getState().seatId).toBe("thread-synapse/seat-1");
+  useCockpitStore.setState({ authStatus: "unauthenticated" });
+  expect(useBlockerCursor.getState().seatId).toBeNull();
+});
 
 describe("SynapticPlanStrip", () => {
   let container: HTMLDivElement;

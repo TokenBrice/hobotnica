@@ -5,6 +5,7 @@ import type {
   NeuralTapeSample,
   WorkspaceDiffStat,
 } from "../../state/neuralTape.ts";
+import { useT } from "../../i18n/index.ts";
 import { clampPercent as clampFinitePercent } from "../../state/formatHelpers.ts";
 
 export type HudMeterTone = "default" | "warn" | "critical" | "success";
@@ -66,6 +67,7 @@ export function HudLedMeter({
   ariaLabel,
   className,
 }: HudLedMeterProps) {
+  const t = useT("fleet");
   const value = clampPercent(percent);
   const lit = litSegmentCount(value, segments);
   const cached = Math.min(lit, litSegmentCount(cachedPercent, segments));
@@ -77,7 +79,7 @@ export function HudLedMeter({
     <svg
       // ARIA 1.2 requires aria-valuenow on role="meter", so unknown usage reads as a labelled image.
       {...(value === null
-        ? { role: "img", "aria-label": `${ariaLabel}: No data` }
+        ? { role: "img", "aria-label": t("{label}: No data", { label: ariaLabel }) }
         : {
             role: "meter",
             "aria-label": ariaLabel,
@@ -164,9 +166,11 @@ export function NeuralTapeSpark({
   buckets = 24,
   width = 64,
   height = 14,
-  ariaLabel = "Activity tape",
+  ariaLabel,
   className,
 }: NeuralTapeSparkProps) {
+  const t = useT("fleet");
+  const label = ariaLabel ?? t("Activity tape");
   const visible = samples.slice(-buckets);
   const step = width / buckets;
   const baseline = height - 1;
@@ -185,7 +189,7 @@ export function NeuralTapeSpark({
   return (
     <svg
       role="img"
-      aria-label={stalled ? `${ariaLabel}, stalled` : ariaLabel}
+      aria-label={stalled ? t("{label}, stalled", { label }) : label}
       data-stalled={stalled ? "true" : "false"}
       width={width}
       height={height}
@@ -230,6 +234,7 @@ export function DiffTapeBar({
   dirtyFileCount = null,
   className,
 }: DiffTapeBarProps) {
+  const t = useT("fleet");
   const additions = stat?.additions ?? 0;
   const deletions = stat?.deletions ?? 0;
   const total = additions + deletions;
@@ -237,7 +242,7 @@ export function DiffTapeBar({
   const changedCells = total === 0 ? 0 : DIFF_CELLS;
   const meta = [
     commitCount === null ? null : `${commitCount}c`,
-    dirtyFileCount ? `${dirtyFileCount} dirty` : null,
+    dirtyFileCount ? t("{count} dirty", { count: dirtyFileCount }) : null,
   ].filter((part) => part !== null);
   const label = [stat === null ? null : `+${additions} -${deletions}`, ...meta]
     .filter((part) => part !== null)
@@ -246,7 +251,7 @@ export function DiffTapeBar({
     <span
       data-slot="diff-tape"
       role="img"
-      aria-label={label || "No workspace diff"}
+      aria-label={label || t("No workspace diff")}
       className={`inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums ${className ?? ""}`}
     >
       <svg
@@ -320,11 +325,12 @@ export interface BlastRadiusRadarProps {
 
 /** Rings light from the inside out up to the seat's reach: worktree, main checkout, full access. */
 export function BlastRadiusRadar({ scope, size = 56, className }: BlastRadiusRadarProps) {
+  const t = useT("fleet");
   const reach = BLAST_RINGS.findIndex((ring) => ring.scope === scope);
   return (
     <svg
       role="img"
-      aria-label={`Blast radius: ${BLAST_LABEL[scope]}`}
+      aria-label={t("Blast radius: {scope}", { scope: t(BLAST_LABEL[scope]) })}
       data-scope={scope}
       width={size}
       height={size}

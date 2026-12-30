@@ -3,6 +3,7 @@ import type { Root } from "react-dom/client";
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../../../i18n/index.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import { resetProjectFaviconCacheForTest } from "../../../state/projectFaviconCache.ts";
 import {
@@ -1566,7 +1567,7 @@ describe("ConstellationField", () => {
     ).toContain(earlierPair!.earlierLabel);
   });
 
-  it("renders top 4 urgent SVG callouts and +2 urgent badge in a 6-urgent 39-agent failure storm, and rebases Canvas shells smoothly when adding seat 39 after 2.8s", () => {
+  it("renders top 4 urgent SVG callouts and +2 urgent badge in a 6-urgent 39-agent failure storm, and rebases Canvas shells smoothly when adding seat 39 after 2.8s", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1440);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(820);
 
@@ -1626,6 +1627,11 @@ describe("ConstellationField", () => {
     expect(urgentOverflow).not.toBeNull();
     expect(urgentOverflow?.dataset.hiddenUrgentCount).toBe("2");
     expect(urgentOverflow?.textContent).toBe("+2 urgent");
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(
+      container.querySelector('[data-slot="constellation-svg-urgent-overflow"]')?.textContent,
+    ).toBe("+2 хитна");
+    await act(() => setLanguage("en"));
 
     // 2. Canvas live orbit sharing: advance 38 moving seats by 2.8s via RAF, add seat 39, verify zero collisions.
     const queue = new Map<number, FrameRequestCallback>();
@@ -1871,5 +1877,204 @@ describe("ConstellationField", () => {
     expect(queue.size).toBe(0);
     reset();
     expect(queue.size).toBe(1);
+  });
+
+  describe("stage lifecycle", () => {
+    const stage = () => container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    const tooltip = () =>
+      container.querySelector<HTMLElement>('[data-slot="constellation-tooltip"]');
+    const markAt = (id: string) => {
+      const { style } = container.querySelector<HTMLElement>(`[data-star-id="${id}"]`)!;
+      return { x: Number.parseFloat(style.left), y: Number.parseFloat(style.top) };
+    };
+    /** Screen distance between the two stars, which scales with the camera zoom. */
+    const starGap = () => {
+      const [a, b] = [markAt("thread:t1"), markAt("thread:t2")];
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    const pointer = (type: string, clientX = 10, clientY = 10) =>
+      act(() => {
+        stage().dispatchEvent(
+          new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX, clientY }),
+        );
+      });
+    const wheel = (init: WheelEventInit) => {
+      act(() => {
+        stage().dispatchEvent(new WheelEvent("wheel", { bubbles: true, ...init }));
+      });
+      const gap = starGap();
+      act(() => {
+        stage().dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true }));
+      });
+      return gap;
+    };
+
+    /** Canvas tier with recorded arcs and a frame queue the test advances by hand. */
+    function stubCanvasStage() {
+      const queue = new Map<number, FrameRequestCallback>();
+      let nextId = 1;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        queue.set(nextId, callback);
+        return nextId++;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => queue.delete(id));
+      const arc = vi.fn();
+      const context = new Proxy<Record<string, unknown>>(
+        {
+          arc,
+          measureText: () => ({ width: 40 }),
+          createRadialGradient: () => ({ addColorStop: () => {} }),
+          createLinearGradient: () => ({ addColorStop: () => {} }),
+        },
+        { get: (target, name) => target[String(name)] ?? (() => {}) },
+      );
+      vi.stubGlobal("CanvasRenderingContext2D", function () {});
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        context as unknown as CanvasRenderingContext2D,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+      const advance = (frames: number, startMs: number) => {
+        for (let frame = 0; frame < frames; frame += 1) {
+          arc.mockClear();
+          const callbacks = [...queue.values()];
+          queue.clear();
+          act(() => {
+            for (const callback of callbacks) callback(startMs + frame * 50);
+          });
+        }
+      };
+      return { arc, advance };
+    }
+
+    it("pans a focused seat into view from the drawn SVG frame after canvas motion", () => {
+      const { advance } = stubCanvasStage();
+      renderField();
+      advance(80, 1000);
+      act(() => useCockpitStore.setState({ hudIntensity: "stealth" }));
+      expect(stage().dataset.renderTier).toBe("svg");
+
+      pointer("pointerdown");
+      pointer("pointermove", 20 - markAt("seat:t1/s1").x);
+      pointer("pointerup", 20 - markAt("seat:t1/s1").x);
+      expect(markAt("seat:t1/s1").x).toBeLessThan(64);
+      act(() => {
+        stage().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      expect(markAt("seat:t1/s1").x).toBeCloseTo(64, 1);
+    });
+
+    it.each(["pointercancel", "lostpointercapture"])("ends an aborted drag on %s", (type) => {
+      const { onDismiss } = renderField();
+      pointer("pointerdown");
+      pointer("pointermove", 60, 40);
+      expect(stage().dataset.dragging).toBe("true");
+      const dragged = markAt("thread:t1");
+
+      pointer(type, 60, 40);
+      expect(stage().dataset.dragging).toBeUndefined();
+      pointer("pointermove", 300, 300);
+      expect(markAt("thread:t1")).toEqual(dragged);
+      expect(onDismiss).not.toHaveBeenCalled();
+    });
+
+    it("scales wheel zoom with the delta, within one step, and ignores horizontal scroll", () => {
+      renderField();
+      const fit = starGap();
+      expect(wheel({ deltaX: 30, deltaY: 0 })).toBe(fit);
+
+      const nudge = wheel({ deltaY: -4 });
+      const notch = wheel({ deltaY: -100 });
+      expect(nudge).toBeGreaterThan(fit);
+      expect(nudge).toBeLessThan(notch);
+      expect(notch / fit).toBeCloseTo(1.12, 3);
+      expect(wheel({ deltaY: -5000 }) / fit).toBeCloseTo(1.12, 3);
+      expect(wheel({ deltaY: 5000 }) / fit).toBeCloseTo(0.89, 3);
+      // Three lines are more than one 100 px notch; a pinch reports small Ctrl+wheel deltas.
+      expect(wheel({ deltaY: -3, deltaMode: 1 }) / fit).toBeCloseTo(1.12, 3);
+      expect(wheel({ deltaY: -4, ctrlKey: true })).toBeGreaterThan(nudge);
+    });
+
+    it("drops a removed system's brake so it orbits at full speed when it returns", () => {
+      const { arc, advance } = stubCanvasStage();
+      const systems = makeSystems(true);
+      renderField({ systems });
+      advance(4, 1000);
+      const freshFrame = structuredClone(arc.mock.calls);
+      expect(freshFrame.length).toBeGreaterThan(0);
+      act(() => root.render(null));
+
+      const seat = { kind: "seat", threadId: "t1", taskId: "t1/s1" } as const;
+      renderField({ systems, selection: seat });
+      advance(12, 2000);
+      renderField({ systems: systems.filter((system) => system.thread.thread.id !== "t1") });
+      renderField({ systems });
+      advance(4, 4000);
+      expect(arc.mock.calls).toEqual(freshFrame);
+    });
+
+    it("keeps a hover tooltip on a still mark and clears it when the mark moves or leaves", () => {
+      const flushHover = captureHoverFrame();
+      const hoverSeat = () => {
+        const { x, y } = markAt("seat:t1/s1");
+        pointer("pointermove", x, y);
+        flushHover();
+        expect(tooltip()?.textContent).toContain("auth-impl");
+      };
+      renderField();
+      hoverSeat();
+      expect(stage().dataset.hoveredKind).toBe("seat");
+
+      // A telemetry tick rebuilds the scene without moving anything.
+      renderField({ systems: makeSystems(true) });
+      expect(tooltip()?.textContent).toContain("auth-impl");
+
+      act(() => {
+        stage().dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 }));
+      });
+      expect(tooltip()).toBeNull();
+      expect(stage().dataset.hoveredKind).toBe("seat");
+
+      hoverSeat();
+      renderField({ systems: makeSystems(false) });
+      expect(tooltip()).toBeNull();
+      expect(stage().dataset.hoveredKind).toBeUndefined();
+    });
+
+    it("releases decoded logos once their project leaves the map", async () => {
+      const images: Array<{ src: string; onload: (() => void) | null }> = [];
+      vi.stubGlobal(
+        "Image",
+        class {
+          src = "";
+          complete = false;
+          naturalWidth = 64;
+          naturalHeight = 64;
+          onload: (() => void) | null = null;
+          constructor() {
+            images.push(this);
+          }
+        },
+      );
+      useCockpitStore.setState({
+        connectionState: "connected",
+        mintAssetUrl: vi.fn(async () => ({
+          relativeUrl: "/api/assets/tok/logo.svg",
+          expiresAt: Date.now() + 60 * 60_000,
+        })),
+      });
+      const logos = () => container.querySelectorAll('[data-slot="constellation-svg-logo"]');
+      const systems = makeSystems(false);
+      renderField({ systems });
+      await act(async () => {});
+      act(() => images[0]!.onload?.());
+      expect(logos().length).toBeGreaterThan(0);
+
+      renderField({ systems: [] });
+      renderField({ systems });
+      expect(logos()).toHaveLength(0);
+      act(() => images.at(-1)!.onload?.());
+      expect(logos().length).toBeGreaterThan(0);
+    });
   });
 });

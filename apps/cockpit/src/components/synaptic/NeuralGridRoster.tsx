@@ -1,5 +1,4 @@
 import { requestGridSettings } from "../providerSettingsTarget.ts";
-import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
 import { ChevronDown, ChevronUp, Copy, FileCode2, Pencil, Plus, Rocket, Users } from "lucide-react";
@@ -15,7 +14,6 @@ import {
 } from "react";
 
 import { getT, useT } from "../../i18n/index.ts";
-import { hasBlockingModal, isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { openMissionDraft } from "../../state/constellationSelectors.ts";
 import { formatDashboardMoney } from "../../state/quotaDisplay.ts";
@@ -32,12 +30,14 @@ import { RosterAlternatives } from "./RosterAlternatives.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import { classifyRosterFit } from "./gridLayout.ts";
 import { planRoster, readQuota, type RosterPlan, sourceFromKey } from "./gridWorkload.ts";
+import { useLensEscapeLayer } from "./useLensEscapeLayer.ts";
 import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
 export type StartDraft = (projectId?: string) => void;
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+const NO_READINGS: ReadonlyArray<string> = [];
 const MAX_ROSTER_PIPS = 12;
 const NEW_ROSTER_DRAFT: RosterDraft = {
   id: "",
@@ -211,11 +211,6 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     setEditing({ originalId, sourceKey, initialDraft: draft, draft });
   };
 
-  const closeEditor = () => {
-    if (savingRef.current) return;
-    resetEditorState();
-  };
-
   const discardEdits = () => {
     if (savingRef.current) return;
     const queued = pendingEditTarget;
@@ -382,13 +377,6 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     discardEdits,
     keepEditing,
     requestCancel,
-    closeEditor,
-    promptDiscard: () => {
-      if (savingRef.current) return;
-      setPendingEditTarget(null);
-      setPendingCompare(null);
-      setDiscardPromptOpen(true);
-    },
     updateDraft: (draft: RosterDraft) => {
       if (savingRef.current) return;
       setEditing((current) => (current === null ? current : { ...current, draft }));
@@ -666,7 +654,7 @@ export function RosterArchitectPanel({
   const prevCompareOpenRef = useRef(false);
   const idBase = useId();
   const tabId = (index: number) => `${idBase}-tab-${index}`;
-  const fallbackNow = useQuotaClock(null, false);
+  const fallbackNow = useQuotaClock(NO_READINGS, false);
   const now = providedNow ?? fallbackNow;
 
   const handleCompareSlot = onCompareSlot ?? compareSeat;
@@ -744,73 +732,13 @@ export function RosterArchitectPanel({
     if (discardPromptOpen) keepEditingRef.current?.focus();
   }, [discardPromptOpen]);
 
-  const editingOpen = editing !== null;
-  const { keepEditing, promptDiscard, closeEditor } = workbench;
-  // Capture Escape anywhere in Grid while Compare Alternatives or the inline roster editor is open (unless a top-level modal owns Escape).
-  useEffect(() => {
-    if (!editingOpen && !compareOpen) return;
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        hudSelectOwnsEscape(event.target) ||
-        event.defaultPrevented ||
-        isImeKeyEvent(event) ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      const state = useCockpitStore.getState();
-      if (hasBlockingModal(state) || state.navOverlayOpen) {
-        return;
-      }
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (saving) return;
-      if (compareOpen) closeCompare();
-      else if (discardPromptOpen) keepEditing();
-      else if (dirty) promptDiscard();
-      else closeEditor();
-    };
-    globalThis.window?.addEventListener("keydown", onWindowKeyDown, true);
-    return () => {
-      globalThis.window?.removeEventListener("keydown", onWindowKeyDown, true);
-    };
-  }, [
-    closeCompare,
-    closeEditor,
-    compareOpen,
-    discardPromptOpen,
-    dirty,
-    editingOpen,
-    keepEditing,
-    promptDiscard,
-    saving,
-  ]);
-
-  // Layer-local Escape: consumed here so the App arbiter does not also leave the Grid lens.
-  const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.key !== "Escape" ||
-      hudSelectOwnsEscape(event.target) ||
-      event.defaultPrevented ||
-      isImeKeyEvent(event) ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey
-    ) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
+  // Escape anywhere in Grid closes Compare Alternatives, then the inline roster editor.
+  useLensEscapeLayer(editing !== null || compareOpen, () => {
     if (saving) return;
     if (compareOpen) closeCompare();
-    else if (discardPromptOpen) keepEditing();
+    else if (discardPromptOpen) workbench.keepEditing();
     else workbench.requestCancel();
-  };
+  });
 
   const editorTitle =
     editing === null
@@ -1134,7 +1062,6 @@ export function RosterArchitectPanel({
           data-roster-inline-editor=""
           data-dirty={dirty ? "" : undefined}
           aria-busy={saving || undefined}
-          onKeyDown={handleEditorKeyDown}
         >
           <div className="syn-roster-editor-head">
             <button
@@ -1192,7 +1119,7 @@ export function RosterArchitectPanel({
                   type="button"
                   className="syn-grid-btn"
                   disabled={saving}
-                  onClick={keepEditing}
+                  onClick={workbench.keepEditing}
                 >
                   {t("Keep editing")}
                 </button>

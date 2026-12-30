@@ -13,7 +13,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { getT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialServerConfigState } from "../../state/serverConfigReducer.ts";
+import { dismissTopEscapeLayer } from "../../state/escapeLayers.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
+import { registerVoiceBridge } from "../../state/voiceBridge.ts";
 import {
   findButtonByText,
   flushMicrotasks,
@@ -1062,6 +1064,69 @@ describe("NeuralGridView", () => {
     expect(freshness()).toBe("Checked 2h ago · provider report");
     expect(vi.getTimerCount()).toBe(1);
     vi.useRealTimers();
+  });
+
+  it("wakes for the provider whose reading ages first, not the newest one", () => {
+    vi.useFakeTimers();
+    const now = Date.parse(T0);
+    vi.setSystemTime(new Date(now));
+    seedStore(makeSettings());
+    const checkedMinutesAgo = (minutes: number) => ({
+      checkedAt: new Date(now - minutes * 60_000).toISOString(),
+      windows: [{ id: "5h", kind: "session" as const, label: "5h session", usedPercent: 10 }],
+    });
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers: [
+        makeProvider({ usageLimits: checkedMinutesAgo(65) }),
+        makeClaudeProvider({ usageLimits: checkedMinutesAgo(359) }),
+      ],
+    });
+    render();
+    click(port("claudeAgent"));
+    const freshness = () =>
+      inspector().querySelector<HTMLElement>("[data-quota-freshness]")!.dataset.quotaFreshness;
+    expect(freshness()).toBe("live");
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(freshness()).toBe("stale");
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => root.render(null));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it("closes the roster editor before the Inspector and yields Escape to voice capture", () => {
+    seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
+    useCockpitStore.setState({ connectionState: "connected", providers: [makeProvider()] });
+    render();
+    const editor = () => container.querySelector("[data-roster-inline-editor]");
+    // The path App takes for an Escape forwarded from a focused render frame.
+    const forwardEscape = () => {
+      let claimed = false;
+      act(() => {
+        claimed = dismissTopEscapeLayer();
+      });
+      return claimed;
+    };
+    click(findButtonByText(container, "Edit Roster"));
+    click(port("codex"));
+    expect(inspector()).not.toBeNull();
+
+    const releaseVoice = registerVoiceBridge({
+      cancelActive: () => true,
+      onRuntimeReset: vi.fn(),
+    });
+    expect(forwardEscape()).toBe(true);
+    expect(editor()).not.toBeNull();
+    releaseVoice();
+
+    expect(forwardEscape()).toBe(true);
+    expect(editor()).toBeNull();
+    expect(inspector()).not.toBeNull();
+    expect(forwardEscape()).toBe(true);
+    expect(inspector()).toBeNull();
+    expect(forwardEscape()).toBe(false);
   });
 
   it("aggregates beyond eight consumers by project, collapses other routes and offers a sortable index", () => {

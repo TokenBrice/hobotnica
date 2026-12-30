@@ -238,12 +238,18 @@ export function CouncilLensPicker({
   const t = useT("council");
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
+  const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
   const threadsById = shell.threadsById;
 
   const candidates = useMemo(() => {
-    const fleetState = { activeThread, subagentTelemetryByKey, threadSubagentsByThreadId };
+    const fleetState = {
+      activeThread,
+      rootThreadsById,
+      subagentTelemetryByKey,
+      threadSubagentsByThreadId,
+    };
     const result: CouncilCandidate[] = [];
     for (const thread of Object.values(threadsById)) {
       if (!isLiveShellThread(thread) || thread.lineage.relationshipToParent === "subagent") {
@@ -263,7 +269,13 @@ export function CouncilLensPicker({
       });
     }
     return result.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  }, [activeThread, subagentTelemetryByKey, threadSubagentsByThreadId, threadsById]);
+  }, [
+    activeThread,
+    rootThreadsById,
+    subagentTelemetryByKey,
+    threadSubagentsByThreadId,
+    threadsById,
+  ]);
   const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
 
   return (

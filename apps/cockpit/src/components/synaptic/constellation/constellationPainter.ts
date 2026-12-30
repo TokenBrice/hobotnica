@@ -67,6 +67,7 @@ export interface StarPaintLabels {
   readonly needsYou: string;
   readonly paused: string;
   readonly failed: string;
+  readonly moreUrgent: (count: number) => string;
 }
 
 export interface BackdropPaintOptions {
@@ -166,7 +167,7 @@ export interface SatelliteCalloutLayoutOptions {
   readonly focusedId: string | null;
   readonly hoveredId: string | null;
   readonly hoveredThreadId: string | null;
-  readonly labels: Pick<StarPaintLabels, "needsYou" | "paused" | "failed">;
+  readonly labels: Omit<StarPaintLabels, "sharedEdit">;
   readonly measureTextWidth?: (text: string, font: string) => number;
 }
 
@@ -1214,7 +1215,7 @@ export function computeSatelliteCalloutLayout(
           break;
         }
       }
-      const text = `+${remaining} urgent`;
+      const text = labels.moreUrgent(remaining);
       const font = `600 9.5px ${MONO_FONT}`;
       const textW =
         measureTextWidth !== undefined ? measureTextWidth(text, font) : text.length * 5.9;

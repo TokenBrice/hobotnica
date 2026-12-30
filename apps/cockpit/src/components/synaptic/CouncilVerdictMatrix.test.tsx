@@ -18,10 +18,14 @@ import {
 } from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
+import { createInitialActiveThreadState } from "../../state/threadSync.ts";
+import { registerVoiceBridge } from "../../state/voiceBridge.ts";
 import {
   findButtonByText,
   makeNavThread,
   makeProject,
+  makeProjection,
+  makeSubagentRecord,
   setNativeValue,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
@@ -332,11 +336,29 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       "auth token handling",
     );
 
-    // Pressing Escape dismisses the Reading Desk drawer cleanly.
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-    });
-    expect(container.querySelector('[data-council-reading-desk="true"]')).toBeNull();
+    // Escape reaches the Reading Desk only once the drawer and voice capture above it are gone.
+    const pressEscape = () => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      act(() => {
+        window.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    const readingDesk = () => container.querySelector('[data-council-reading-desk="true"]');
+    act(() => useCockpitStore.setState({ navOverlayOpen: true }));
+    expect(pressEscape()).toBe(false);
+    expect(readingDesk()).not.toBeNull();
+    act(() => useCockpitStore.setState({ navOverlayOpen: false }));
+
+    const cancelActive = vi.fn(() => true);
+    const releaseVoice = registerVoiceBridge({ cancelActive, onRuntimeReset: vi.fn() });
+    expect(pressEscape()).toBe(true);
+    expect(cancelActive).toHaveBeenCalledTimes(1);
+    expect(readingDesk()).not.toBeNull();
+    releaseVoice();
+
+    expect(pressEscape()).toBe(true);
+    expect(readingDesk()).toBeNull();
   });
 
   it("flushes scroll offsets only on completion or detach and restores each scope on mount", () => {
@@ -983,6 +1005,57 @@ describe("CouncilLensPicker review wave builder", () => {
   let root: Root;
   useCockpitTestRoot((view) => {
     ({ container, root } = view);
+  });
+
+  it("lists completed missions loaded only in a background pane", () => {
+    const onOpenThread = vi.fn();
+    const loadRoots = (roots: ReadonlyArray<string>) =>
+      act(() =>
+        useCockpitStore.setState({
+          rootThreadsById: Object.fromEntries(
+            roots.map((id) => [
+              id,
+              {
+                ...createInitialActiveThreadState(),
+                threadId: id,
+                synchronized: true,
+                projection: makeProjection(id, {
+                  subagents: ["seat-1", "seat-2"].map((seat) =>
+                    makeSubagentRecord({ id: seat, threadId: id, status: "completed" }),
+                  ),
+                }),
+              },
+            ]),
+          ),
+        }),
+      );
+    const candidates = () =>
+      [...container.querySelectorAll<HTMLButtonElement>("[data-council-candidate]")].map((card) => [
+        card.dataset.councilCandidate,
+        card.textContent,
+      ]);
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          done: makeNavThread("done", "alpha", { title: "Finished review" }),
+          live: makeNavThread("live", "alpha", { title: "Live review", activeSubagentCount: 3 }),
+        },
+      },
+    }));
+    act(() => root.render(<CouncilLensPicker onOpenThread={onOpenThread} onOpenLens={vi.fn()} />));
+    expect(candidates()).toEqual([["live", "Live review3 seats"]]);
+
+    loadRoots(["done"]);
+    expect(candidates()).toContainEqual(["done", "Finished review2 seats"]);
+    expect(candidates()).toHaveLength(2);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-council-candidate="done"]')!.click(),
+    );
+    expect(onOpenThread).toHaveBeenCalledWith("done");
+
+    loadRoots([]);
+    expect(candidates()).toEqual([["live", "Live review3 seats"]]);
   });
 
   it("only opens a repo roster draft with a keyword that uniquely selects it", () => {

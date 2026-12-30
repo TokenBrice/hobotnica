@@ -369,14 +369,14 @@ export function RosterAlternatives({
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const titleId = useId();
 
-  const { newestCheckedAt, hasResetCountdown } = useMemo(
+  const { checkedAts, hasResetCountdown } = useMemo(
     () =>
       summarizeProviderClock(
         providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
       ),
     [providers],
   );
-  const now = useQuotaClock(newestCheckedAt, hasResetCountdown);
+  const now = useQuotaClock(checkedAts, hasResetCountdown);
   const currentRoster = useMemo(() => rosterFromDraft(draft), [draft]);
   const currentPlan = useMemo(
     () => planRoster(currentRoster, providers, t, modelRefreshErrors, now),

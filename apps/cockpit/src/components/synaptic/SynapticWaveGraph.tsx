@@ -71,6 +71,12 @@ export const useBlockerCursor = create<{ readonly seatId: string | null }>(() =>
   seatId: null,
 }));
 
+useCockpitStore.subscribe((state, previous) => {
+  if (state.session !== previous.session || state.authStatus !== previous.authStatus) {
+    useBlockerCursor.setState({ seatId: null });
+  }
+});
+
 export interface SynapticWaveGraphProps {
   readonly threadId: string;
   /** Every wave of the thread, grouped with the `"all"` filter, newest first. */

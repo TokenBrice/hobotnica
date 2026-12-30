@@ -63,6 +63,7 @@ import {
 import {
   buildConstellationScene,
   classifySeat,
+  clearConstellationSceneCache,
   directOwnerThreadId,
   seatLabel,
   seatSelection,
@@ -751,6 +752,7 @@ useCockpitStore.subscribe((state, previous) => {
     rememberedUnownedTaskId = null;
     rememberedScope = "live";
     rememberedCardsScrollTop = 0;
+    clearConstellationSceneCache();
   }
 });
 

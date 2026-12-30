@@ -520,24 +520,19 @@ export function secondaryQuotaPoolOf(
   return { family, windows: otherWindows, tightest };
 }
 
-/** Finds the newest allowance sample timestamp and whether any window carries a reset countdown. */
+/** Lists every distinct allowance sample timestamp and whether any window carries a reset countdown. */
 export function summarizeProviderClock(
   readouts: ReadonlyArray<{
     readonly provider: WireProviderStatus;
     readonly quota: QuotaReadout;
   }>,
-): { readonly newestCheckedAt: string | null; readonly hasResetCountdown: boolean } {
-  let newestCheckedAt: string | null = null;
-  let newestCheckedMs = -Infinity;
+): { readonly checkedAts: ReadonlyArray<string>; readonly hasResetCountdown: boolean } {
+  const checkedAts = new Set<string>();
   let hasResetCountdown = false;
   for (const { provider, quota } of readouts) {
     const isPrepaid = provider.driver === "deepseek";
     const checkedAt = isPrepaid ? (provider.dashboardBalance?.checkedAt ?? null) : quota.checkedAt;
-    const checkedMs = parseIsoMs(checkedAt);
-    if (checkedAt !== null && checkedMs !== null && checkedMs > newestCheckedMs) {
-      newestCheckedMs = checkedMs;
-      newestCheckedAt = checkedAt;
-    }
+    if (checkedAt !== null) checkedAts.add(checkedAt);
     if (
       !isPrepaid &&
       (provider.usageLimits?.windows.some((window) => window.resetsAt !== undefined) ||
@@ -546,5 +541,5 @@ export function summarizeProviderClock(
       hasResetCountdown = true;
     }
   }
-  return { newestCheckedAt, hasResetCountdown };
+  return { checkedAts: [...checkedAts], hasResetCountdown };
 }

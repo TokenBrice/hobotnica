@@ -35,6 +35,7 @@ import {
 } from "./constellationPainter.ts";
 
 const IDENTITY_CAMERA: StarCamera = { panX: 0, panY: 0, zoom: 1 };
+const moreUrgent = (count: number) => `+${count} urgent`;
 import {
   buildConstellationScene,
   computeFitCamera,
@@ -184,6 +185,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
     });
 
@@ -266,6 +268,7 @@ describe("constellationPainter", () => {
           needsYou: "ЧЕКА НА ВАС",
           paused: "ПАУЗИРАНО",
           failed: "НЕУСПЕХ",
+          moreUrgent,
         },
       });
 
@@ -354,6 +357,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
       projectLogos: new Map([["proj-logo", { source: mockImage, width: 120, height: 60 }]]),
     });
@@ -384,6 +388,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
     });
     expect(liveNoLogo.calls.filter((call) => call === "drawImage")).toHaveLength(0);
@@ -412,6 +417,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
       projectLogos: new Map([
         ["proj-logo", { source: mockImage, width: 64, height: 64 }],
@@ -580,6 +586,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
     });
 
@@ -815,6 +822,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
       plateRects: blockingPlate,
       collisionPillLayout: layout,
@@ -866,6 +874,7 @@ describe("constellationPainter", () => {
       needsYou: "NEEDS YOU",
       paused: "PAUSED",
       failed: "FAILED",
+      moreUrgent,
     };
     const palette = createStarPalette();
 
@@ -1000,6 +1009,7 @@ describe("constellationPainter", () => {
       needsYou: "NEEDS YOU",
       paused: "PAUSED",
       failed: "FAILED",
+      moreUrgent,
     };
 
     const tacticalMock = makeMockCanvasContext();
@@ -1236,6 +1246,7 @@ describe("constellationPainter", () => {
       needsYou: "NEEDS YOU",
       paused: "PAUSED",
       failed: "FAILED",
+      moreUrgent,
     };
 
     // 1. Ambient failure storm: top 4 urgent (2 failed + 2 needs_you) ALWAYS paint plus "+2 urgent" badge.
@@ -1422,7 +1433,12 @@ describe("constellationPainter", () => {
       focusedId: null,
       hoveredId: null,
       hoveredThreadId: null,
-      labels: { needsYou: "NEEDS YOU", paused: "PAUSED", failed: "FAILED" },
+      labels: {
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+        moreUrgent,
+      },
     });
 
     // Every satellite callout stays strictly disjoint from every orchestrator plate rect.
@@ -1518,6 +1534,7 @@ describe("constellationPainter", () => {
         needsYou: "NEEDS YOU",
         paused: "PAUSED",
         failed: "FAILED",
+        moreUrgent,
       },
     };
     paintConstellationLive(tacLive.ctx, 1280, 720, scene, frame, { ...common, rich: false });

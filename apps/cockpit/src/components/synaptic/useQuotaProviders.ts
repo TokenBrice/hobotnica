@@ -50,10 +50,11 @@ export function useQuotaProviders(reported: ReadonlyArray<WireProviderStatus>) {
 }
 
 /**
- * Recheck the age boundary and active countdowns while visible. React Activity runs the
+ * Recheck the earliest age boundary and active countdowns while visible. React Activity runs the
  * cleanup while the lens is hidden, and a hidden document schedules nothing until it shows again.
+ * Callers memoize `checkedAts`: a new array re-arms the clock.
  */
-export function useQuotaClock(fromIso: string | null, countdown: boolean): number {
+export function useQuotaClock(checkedAts: ReadonlyArray<string>, countdown: boolean): number {
   const store = useMemo(() => createTimestampStore(), []);
 
   const subscribe = useCallback(
@@ -65,9 +66,11 @@ export function useQuotaClock(fromIso: string | null, countdown: boolean): numbe
         if (globalThis.document?.visibilityState === "hidden") return;
         const current = Date.now();
         if (store.publish(current)) onStoreChange();
-        const age = msUntilAgeChanges(fromIso, current);
-        const wait = countdown ? Math.min(age ?? Infinity, 60_000) : age;
-        if (wait !== null) timer = setTimeout(arm, wait);
+        const wait = Math.min(
+          countdown ? 60_000 : Infinity,
+          ...checkedAts.map((checkedAt) => msUntilAgeChanges(checkedAt, current) ?? Infinity),
+        );
+        if (Number.isFinite(wait)) timer = setTimeout(arm, wait);
       };
       arm();
       globalThis.document?.addEventListener("visibilitychange", arm);
@@ -76,7 +79,7 @@ export function useQuotaClock(fromIso: string | null, countdown: boolean): numbe
         globalThis.document?.removeEventListener("visibilitychange", arm);
       };
     },
-    [countdown, fromIso, store],
+    [checkedAts, countdown, store],
   );
 
   return useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot);

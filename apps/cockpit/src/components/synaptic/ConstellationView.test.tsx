@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { selectConstellationSystems } from "../../state/constellationSelectors.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import { checkpoint } from "../../state/threadReading.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";
@@ -26,6 +27,7 @@ import {
   makeTelemetryEntry,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
+import { buildConstellationScene } from "./constellation/constellationScene.ts";
 import { ConstellationView, type ConstellationViewProps } from "./ConstellationView.tsx";
 
 const LATER = "2026-11-28T08:00:00.000Z";
@@ -1066,5 +1068,18 @@ describe("ConstellationView", () => {
     )!;
     expect(plate.querySelector("[data-thread-changes]")).toBeNull();
     expect(plate.textContent).not.toMatch(/new repl|update|failure/i);
+  });
+
+  it("forgets the previous session's star placement when authentication changes", () => {
+    seedFleet();
+    const systems = selectConstellationSystems(useCockpitStore.getState());
+    const placement = () =>
+      buildConstellationScene(systems, { width: 1200, height: 720 }).repoLinks;
+    const first = placement();
+    expect(first.length).toBeGreaterThan(0);
+    expect(placement()).toBe(first);
+
+    act(() => useCockpitStore.setState({ authStatus: "unauthenticated" }));
+    expect(placement()).not.toBe(first);
   });
 });

@@ -365,4 +365,19 @@ describe("SynapticDock command strip and fan", () => {
     expect(container.querySelector('[aria-label^="Threads"]')).not.toBeNull();
     expect(container.textContent).toContain("Pane controls");
   });
+
+  it("drops its window blur listener when it unmounts during a press", () => {
+    const onFanOpenChange = vi.fn();
+    render(<SynapticDock {...baseProps({ fanOpen: false, onFanOpenChange })} />);
+    act(() => {
+      trigger().dispatchEvent(pointer("pointerdown", 40, 860));
+    });
+    expect(onFanOpenChange.mock.calls).toEqual([[true]]);
+
+    render(null);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(onFanOpenChange.mock.calls).toEqual([[true]]);
+  });
 });

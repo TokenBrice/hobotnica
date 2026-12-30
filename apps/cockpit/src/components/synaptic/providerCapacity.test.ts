@@ -277,7 +277,7 @@ describe("providerCapacity", () => {
         ).quota,
       },
     ]);
-    expect(clock).toEqual({ newestCheckedAt: T0, hasResetCountdown: true });
+    expect(clock).toEqual({ checkedAts: [T0], hasResetCountdown: true });
   });
 
   it("computes live pace ticks against window reset timing and extracts Antigravity dual pools", () => {

@@ -82,9 +82,11 @@ import {
   type CollisionPillHitTarget,
   type ConstellationFocusItem,
   type ConstellationHit,
+  type ConstellationScene,
   type ConstellationSelection,
   type OrbitalFrame,
   type StarPoint,
+  type StarSystemMark,
 } from "./constellationScene.ts";
 
 const EMPTY_OFFSETS: ReadonlyMap<string, number> = new Map();
@@ -92,6 +94,22 @@ const EMPTY_OFFSETS: ReadonlyMap<string, number> = new Map();
 const MIN_ZOOM = 0.42;
 const MAX_ZOOM = 2.2;
 const DRAG_THRESHOLD_PX = 5;
+const ZOOM_STEP_IN = 1.12;
+const ZOOM_STEP_OUT = 0.89;
+/** One mouse-wheel notch (about 100 px) zooms a full step; finer deltas zoom proportionally. */
+const WHEEL_ZOOM_PER_PX = Math.log(ZOOM_STEP_IN) / 100;
+/** Browsers report a trackpad pinch as Ctrl+wheel with deltas that are hundredths of a log scale. */
+const PINCH_ZOOM_PER_PX = 0.01;
+const WHEEL_LINE_PX = 40;
+
+function wheelZoomFactor(
+  { deltaY, deltaMode, ctrlKey }: ReactWheelEvent<HTMLDivElement>,
+  pagePx: number,
+): number {
+  const px = deltaY * (deltaMode === 1 ? WHEEL_LINE_PX : deltaMode === 2 ? pagePx : 1);
+  const factor = Math.exp(-px * (ctrlKey ? PINCH_ZOOM_PER_PX : WHEEL_ZOOM_PER_PX));
+  return Math.max(ZOOM_STEP_OUT, Math.min(ZOOM_STEP_IN, factor));
+}
 
 function subscribeMedia(query: string) {
   return (onChange: () => void) => {
@@ -309,14 +327,41 @@ function sameScreenRects(
   return true;
 }
 
-interface HoverTooltipData {
+interface HoverTooltipAnchor {
   readonly id: string;
   readonly x: number;
   readonly y: number;
+}
+
+interface HoverTooltipCopy {
   readonly kicker: string;
   readonly title: string;
   readonly meta: string;
   readonly tone: "active" | "attention" | "failed" | "quiet";
+}
+
+interface HoverBasis {
+  readonly scene: ConstellationScene;
+  readonly staticFrame: OrbitalFrame;
+  readonly camera: StarCamera;
+}
+
+function isMarkStationary(markId: string, before: HoverBasis, after: HoverBasis): boolean {
+  const [from, to] = [before, after].map(({ scene, staticFrame, camera }) => {
+    const anchor = resolveMarkAnchor(scene, staticFrame, markId, camera.zoom);
+    return anchor === null ? null : worldToScreen(anchor.point, camera);
+  });
+  return !!from && !!to && Math.hypot(to.x - from.x, to.y - from.y) <= 0.5;
+}
+
+function markBelongsTo(sys: StarSystemMark, markId: string): boolean {
+  return (
+    sys.id === markId ||
+    sys.overflow?.id === markId ||
+    sys.overflowCollision?.id === markId ||
+    sys.satellites.some((entry) => entry.id === markId) ||
+    sys.collisions.some((entry) => entry.id === markId)
+  );
 }
 
 interface DragState {
@@ -411,13 +456,18 @@ export function ConstellationField({
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [focusedMarkId, setFocusedMarkId] = useState<string | null>(null);
-  const [tooltip, setTooltip] = useState<HoverTooltipData | null>(null);
+  const [tooltip, setTooltip] = useState<HoverTooltipAnchor | null>(null);
   const [readyLogosByKey, setReadyLogosByKey] = useState<ReadonlyMap<string, ReadyStarLogo>>(
     () => new Map(),
   );
 
   const systemProjects = useMemo(() => systems.map((sys) => sys.project), [systems]);
   const faviconUrlsByKey = useProjectFaviconUrls(systemProjects);
+  // Drops decoded images for projects that left the map or changed their logo.
+  const liveLogos = [...readyLogosByKey].filter(
+    ([key, ready]) => faviconUrlsByKey.get(key) === ready.url,
+  );
+  if (liveLogos.length !== readyLogosByKey.size) setReadyLogosByKey(new Map(liveLogos));
   const pendingLogosRef = useRef<Map<string, PendingStarLogo>>(new Map());
   const activeFaviconUrlsRef = useRef<ReadonlyMap<string, string>>(faviconUrlsByKey);
   const retriedLogoKeysRef = useRef<Set<string>>(new Set());
@@ -463,12 +513,7 @@ export function ConstellationField({
         ) {
           return prev;
         }
-        const next = new Map<string, ReadyStarLogo>();
-        for (const [existingKey, existingValue] of prev) {
-          if (activeFaviconUrlsRef.current.get(existingKey) === existingValue.url) {
-            next.set(existingKey, existingValue);
-          }
-        }
+        const next = new Map(prev);
         next.set(key, { url, logo: { source: img, width, height } });
         return next;
       });
@@ -553,6 +598,7 @@ export function ConstellationField({
       needsYou: t("NEEDS YOU"),
       paused: t("PAUSED"),
       failed: t("FAILED"),
+      moreUrgent: (count) => t("+{count} urgent", { count }),
     }),
     [t],
   );
@@ -565,6 +611,25 @@ export function ConstellationField({
   const focusedThreadRef = useRef<string | null>(null);
   const staticFrame = useMemo(() => evaluateOrbitalFrame(scene, EMPTY_OFFSETS), [scene]);
   const liveFrameRef = useRef(staticFrame);
+
+  // A rebuilt scene or camera can move or drop the hovered mark with no pointer event to report it.
+  const [hoverBasis, setHoverBasis] = useState({ scene, staticFrame, camera });
+  if (hoverBasis.scene !== scene || hoverBasis.camera !== camera) {
+    setHoverBasis({ scene, staticFrame, camera });
+    if (
+      tooltip !== null &&
+      !isMarkStationary(tooltip.id, hoverBasis, { scene, staticFrame, camera })
+    )
+      setTooltip(null);
+    if (
+      hoveredId !== null &&
+      resolveMarkAnchor(scene, staticFrame, hoveredId, camera.zoom) === null
+    ) {
+      setHoveredId(null);
+    }
+    if (hoveredThreadId !== null && !scene.systems.some((sys) => sys.threadId === hoveredThreadId))
+      setHoveredThreadId(null);
+  }
   const visibleEffectsRef = useRef(false);
   const visibleOrbits = useMemo(
     () =>
@@ -928,6 +993,16 @@ export function ConstellationField({
       selectionKind: selection?.kind ?? null,
     };
 
+    // Offscreen systems keep their brake while the camera pans; removed or settled ones drop it.
+    const orbiting = new Set(
+      scene.systems.filter((sys) => sys.activeOrbitCount > 0).map((sys) => sys.threadId),
+    );
+    for (const threadId of brakeByThreadRef.current.keys()) {
+      if (!orbiting.has(threadId)) brakeByThreadRef.current.delete(threadId);
+    }
+    if (!scene.systems.some((sys) => sys.threadId === hoveredEnvelopeRef.current)) {
+      hoveredEnvelopeRef.current = null;
+    }
     angleOffsetsRef.current = rebaseOrbitalOffsets(scene, angleOffsetsRef.current);
     const frameNow = evaluateOrbitalFrame(scene, angleOffsetsRef.current);
     liveFrameRef.current = frameNow;
@@ -1014,68 +1089,57 @@ export function ConstellationField({
     return { x: clientX - rect.left, y: clientY - rect.top };
   };
 
-  const buildTooltip = (hit: ConstellationHit, screenPt: StarPoint): HoverTooltipData => {
-    if (hit.kind === "thread") {
-      const sys = hit.mark;
+  const tooltipCopyFor = (markId: string): HoverTooltipCopy | null => {
+    const sys = scene.systems.find((entry) => markBelongsTo(entry, markId));
+    if (sys === undefined) return null;
+    if (sys.id === markId) {
       const countLabel =
         sys.system.agents.length === 1
           ? t("{count} subagent", { count: 1 })
           : t("{count} subagents", { count: sys.system.agents.length });
       return {
-        id: sys.id,
-        x: screenPt.x,
-        y: screenPt.y,
         kicker: sys.projectTitle,
         title: sys.title,
         meta: `${threadStatusLabel(sys.system.thread, t)} · ${countLabel}`,
         tone: sys.severity,
       };
     }
-    if (hit.kind === "seat") {
-      const sat = hit.mark;
+    const sat = sys.satellites.find((entry) => entry.id === markId);
+    if (sat !== undefined) {
       const tokens =
         sat.node.totalTokens !== null
           ? ` · ${t("{tokens} tok", { tokens: formatCompactTokens(sat.node.totalTokens) })}`
           : "";
       return {
-        id: sat.id,
-        x: screenPt.x,
-        y: screenPt.y,
         kicker: `${sat.providerLabel} · ${seatStateLabel(sat.state, t)}`,
         title: sat.label,
         meta: `${sat.activityLabel ?? seatStateLabel(sat.state, t)}${tokens}`,
         tone: sat.severity,
       };
     }
-    if (hit.kind === "path") {
+    const collision = sys.collisions.find((entry) => entry.id === markId);
+    if (collision !== undefined) {
       return {
-        id: hit.mark.id,
-        x: screenPt.x,
-        y: screenPt.y,
         kicker: t("Shared edit path"),
-        title: hit.mark.path,
-        meta: hit.mark.collision.seatTitles.join(" · "),
+        title: collision.path,
+        meta: collision.collision.seatTitles.join(" · "),
         tone: "attention",
       };
     }
-    if (hit.kind === "overflow-collision") {
-      const extra = hit.mark.collisionCount > 1 ? ` (+${hit.mark.collisionCount - 1})` : "";
+    if (sys.overflowCollision?.id === markId) {
+      const { collisionCount, primaryCollision, primaryPath } = sys.overflowCollision;
+      const extra = collisionCount > 1 ? ` (+${collisionCount - 1})` : "";
       return {
-        id: hit.mark.id,
-        x: screenPt.x,
-        y: screenPt.y,
         kicker: t("Shared edit in overflow"),
-        title: `${hit.mark.primaryPath}${extra}`,
-        meta: hit.mark.primaryCollision.seatTitles.join(" · "),
+        title: `${primaryPath}${extra}`,
+        meta: primaryCollision.seatTitles.join(" · "),
         tone: "attention",
       };
     }
+    if (sys.overflow?.id !== markId) return null;
     return {
-      id: hit.mark.id,
-      x: screenPt.x,
-      y: screenPt.y,
       kicker: t("Additional subagents"),
-      title: t("+{count} more subagents", { count: hit.mark.count }),
+      title: t("+{count} more subagents", { count: sys.overflow.count }),
       meta: t("Click to inspect all seats"),
       tone: "active",
     };
@@ -1260,18 +1324,9 @@ export function ConstellationField({
     if (nextHoverThread !== hoveredThreadId) setHoveredThreadId(nextHoverThread);
     if (hit !== null && hit.mark.id !== selectedId) {
       const screenPos = worldToScreen(hit.point, camera);
-      const next = buildTooltip(hit, screenPos);
-      if (
-        !tooltip ||
-        tooltip.id !== next.id ||
-        tooltip.x !== next.x ||
-        tooltip.y !== next.y ||
-        tooltip.kicker !== next.kicker ||
-        tooltip.title !== next.title ||
-        tooltip.meta !== next.meta ||
-        tooltip.tone !== next.tone
-      )
-        setTooltip(next);
+      if (tooltip?.id !== hit.mark.id || tooltip.x !== screenPos.x || tooltip.y !== screenPos.y) {
+        setTooltip({ id: hit.mark.id, x: screenPos.x, y: screenPos.y });
+      }
     } else if (tooltip !== null) {
       setTooltip(null);
     }
@@ -1315,6 +1370,13 @@ export function ConstellationField({
     }
   };
 
+  const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
+    cancelHover();
+    dragRef.current = null;
+    setDragging(false);
+  };
+
   const handlePointerLeave = () => {
     cancelHover();
     dragRef.current = null;
@@ -1328,13 +1390,16 @@ export function ConstellationField({
   };
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    if (event.deltaY === 0) return;
     if ((event.target as HTMLElement).closest("[data-constellation-chrome]")) return;
     const pt = toStagePoint(event.clientX, event.clientY);
     if (pt === null) return;
-    const factor = event.deltaY < 0 ? 1.12 : 0.89;
     const current = manualCamera ?? fitCamera;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, current.zoom * factor));
-    if (Math.abs(nextZoom - current.zoom) < 0.001) return;
+    const nextZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(MAX_ZOOM, current.zoom * wheelZoomFactor(event, stageHeight)),
+    );
+    if (nextZoom === current.zoom) return;
     const world = screenToWorld(pt, current);
     setManualCamera({
       zoom: nextZoom,
@@ -1349,7 +1414,8 @@ export function ConstellationField({
   /** Ensures a keyboard-focused mark is visible inside the viewport without scrolling the clipped stage. */
   const bringMarkIntoView = useCallback(
     (markId: string) => {
-      const anchor = resolveMarkAnchor(scene, liveFrameRef.current, markId, camera.zoom);
+      const activeFrame = material ? liveFrameRef.current : staticFrame;
+      const anchor = resolveMarkAnchor(scene, activeFrame, markId, camera.zoom);
       if (anchor === null) return;
       const screenPt = worldToScreen(anchor.point, camera);
       const pad = 64;
@@ -1367,7 +1433,7 @@ export function ConstellationField({
         });
       }
     },
-    [camera, scene, stageHeight, stageWidth],
+    [camera, material, scene, stageHeight, stageWidth, staticFrame],
   );
 
   const order = scene.focusOrder;
@@ -1491,6 +1557,7 @@ export function ConstellationField({
     () => new Map(scene.systems.map((sys) => [sys.threadId, sys])),
     [scene.systems],
   );
+  const tooltipCopy = tooltip === null ? null : tooltipCopyFor(tooltip.id);
   const blueprintGridId = `${svgClipPrefix}-blueprint-grid`;
   const collisionHatchId = `${svgClipPrefix}-collision-hatch`;
 
@@ -1506,6 +1573,8 @@ export function ConstellationField({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       onPointerLeave={handlePointerLeave}
       onWheel={handleWheel}
       onKeyDown={handleStageKeyDown}
@@ -2082,20 +2151,20 @@ export function ConstellationField({
       </div>
 
       {/* Hover telemetry tooltip (lightweight, opaque HUD card). */}
-      {tooltip !== null ? (
+      {tooltip !== null && tooltipCopy !== null ? (
         <div
           className="syn-star-tooltip"
           data-slot="constellation-tooltip"
-          data-tone={tooltip.tone}
+          data-tone={tooltipCopy.tone}
           role="tooltip"
           style={{
             left: `${Math.min(stageWidth - 236, Math.max(12, tooltip.x + 18))}px`,
             top: `${Math.min(stageHeight - 86, Math.max(12, tooltip.y - 26))}px`,
           }}
         >
-          <div className="syn-star-tooltip-kicker">{tooltip.kicker}</div>
-          <div className="syn-star-tooltip-title">{tooltip.title}</div>
-          <div className="syn-star-tooltip-meta">{tooltip.meta}</div>
+          <div className="syn-star-tooltip-kicker">{tooltipCopy.kicker}</div>
+          <div className="syn-star-tooltip-title">{tooltipCopy.title}</div>
+          <div className="syn-star-tooltip-meta">{tooltipCopy.meta}</div>
         </div>
       ) : null}
 

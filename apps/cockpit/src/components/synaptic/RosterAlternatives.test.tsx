@@ -1161,7 +1161,6 @@ describe("RosterAlternatives", () => {
         name: "Alpha v5 compare",
       });
       workbench().requestCancel();
-      workbench().closeEditor();
       workbench().selectKey("local:beta");
       workbench().compareSeat("seat-2");
       workbench().closeCompare();
