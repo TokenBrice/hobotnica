@@ -71,7 +71,7 @@ import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import { randomUuidV4 } from "@hobotnica/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
-import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { isWithinRoot } from "../workspace/pathContainment.ts";
 import { selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
 import {

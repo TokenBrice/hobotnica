@@ -19,7 +19,7 @@ import {
   makeManagedWorktreeFileExclusion,
   managedWorktreesDirectories,
 } from "../../../worktreesDirectory.ts";
-import { isWithinRoot } from "../../../workspace/KnownWorkspaces.ts";
+import { isWithinRoot } from "../../../workspace/pathContainment.ts";
 import { browserArtifactThreadDirectoryName } from "../../../assets/browserArtifactPaths.ts";
 import {
   mediaFileRevision,

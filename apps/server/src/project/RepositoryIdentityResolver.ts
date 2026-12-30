@@ -249,9 +249,13 @@ class RepositoryIdentityCacheKey extends Data.Class<{
   readonly isBare: boolean;
 }> {}
 
-const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => ({
-  ...unsetInheritedRepositoryEnv(process.env, platform),
-  ...explicitBareRepositoryEnv(process.env, platform),
+const gitEnv = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const hostEnvironment = yield* HostProcess.Environment;
+  return {
+    ...unsetInheritedRepositoryEnv(hostEnvironment, platform),
+    ...explicitBareRepositoryEnv(hostEnvironment, platform),
+  };
 });
 
 const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.resolveCacheKey")(
@@ -259,7 +263,7 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
     const processRunner = yield* ProcessRunner.ProcessRunner;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const env = gitEnv(yield* HostProcess.Platform);
+    const env = yield* gitEnv;
 
     // `git -C` cannot enter a missing folder or a file, so every probe below would fail.
     const isFolder = yield* fileSystem.stat(cwd).pipe(
@@ -344,7 +348,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   cacheKey: RepositoryIdentityCacheKey,
 ): Effect.fn.Return<RepositoryIdentity | null, never, ProcessRunner.ProcessRunner> {
   const processRunner = yield* ProcessRunner.ProcessRunner;
-  const env = gitEnv(yield* HostProcess.Platform);
+  const env = yield* gitEnv;
   const runGit = (args: ReadonlyArray<string>) =>
     processRunner
       .run({

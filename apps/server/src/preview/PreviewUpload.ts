@@ -16,7 +16,7 @@ import {
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { makeIsServerInternalPath } from "../security/serverInternalPaths.ts";
-import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { isWithinRoot } from "../workspace/pathContainment.ts";
 import { makeManagedWorktreeFileExclusion } from "../worktreesDirectory.ts";
 import { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
 

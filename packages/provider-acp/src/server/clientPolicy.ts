@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- synchronous realpath and lstat keep client file access inside the workspace
 import type { RuntimeMode } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { KNOWN_HOBOTNICA_TOOLS, MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
@@ -221,7 +222,8 @@ function acpMutationStaysInWorkspace(
   if (changedPaths === "unknown" || changedPaths.length === 0) return false;
   const cwd =
     typeof runtimePolicy.cwd === "string" && runtimePolicy.cwd.trim().length > 0
-      ? (resolveAcpPermissionPath(runtimePolicy.cwd, process.cwd()) ?? null)
+      ? (resolveAcpPermissionPath(runtimePolicy.cwd, HostProcess.WorkingDirectory.defaultValue()) ??
+        null)
       : null;
   const roots: Array<string> = [];
   if (cwd !== null) {

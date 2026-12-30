@@ -48,7 +48,7 @@ import {
   managedWorktreesDirectories,
   resolveWorktreesDirectory,
 } from "../worktreesDirectory.ts";
-import { isWithinRoot } from "./KnownWorkspaces.ts";
+import { isWithinRoot } from "./pathContainment.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
   canonicalWorkspacePath,

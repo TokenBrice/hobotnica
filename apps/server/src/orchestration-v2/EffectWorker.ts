@@ -1,6 +1,7 @@
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import { waveSeatCommandId } from "./WaveCoordinator.ts";
 import { CommandId, type RunId } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { latestExecutedRun } from "@hobotnica/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -1089,7 +1090,7 @@ export const layerWithOptions = (
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const executor = yield* OrchestrationEffectExecutorV2;
-      const workerId = options.workerId ?? `orchestration-v2:${process.pid}`;
+      const workerId = options.workerId ?? `orchestration-v2:${yield* HostProcess.ProcessId}`;
       const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
       const hasPendingRunFinalize = (runId: RunId) =>
         outbox.get(`effect:run.finalize:${runId}`).pipe(

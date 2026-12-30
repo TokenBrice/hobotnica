@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -10,6 +11,27 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+
+/** Answers as a bare repository with one linked worktree, recording each command's environment. */
+const makeFakeGit = (linkedWorktree: string, envs: Array<NodeJS.ProcessEnv | undefined> = []) =>
+  ProcessRunner.ProcessRunner.of({
+    run: (input) =>
+      Effect.sync(() => {
+        envs.push(input.env);
+        return {
+          stdout: input.args.includes("--is-bare-repository")
+            ? "true\n"
+            : `worktree /metadata\0bare\0\0worktree ${linkedWorktree}\0\0`,
+          stderr: "",
+          code: ChildProcessSpawner.ExitCode(0),
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+        };
+      }),
+  });
 
 const git = Effect.fn("worktreeContainerTest.git")(function* (
   cwd: string,
@@ -148,6 +170,77 @@ it.layer(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer)))(
         yield* git(root, "worktree", "add", "develop", "develop");
 
         assert.isTrue(yield* isWorktreeContainer(root));
+      }),
+    );
+
+    it.effect.each([
+      { gitDir: ".bare", worktree: "feature", expected: true },
+      { gitDir: "..bare", worktree: "..feature", expected: true },
+      { gitDir: ".", worktree: "feature", expected: false },
+      { gitDir: "..", worktree: "feature", expected: false },
+      { gitDir: "../root-sibling", worktree: "feature", expected: false },
+      { gitDir: "escape", worktree: "feature", expected: false },
+      { gitDir: ".bare", worktree: ".", expected: false },
+      { gitDir: ".bare", worktree: "..", expected: false },
+      { gitDir: ".bare", worktree: "../root-sibling", expected: false },
+      { gitDir: ".bare", worktree: "escape", expected: false },
+    ])(
+      "is $expected for metadata at $gitDir and a worktree at $worktree",
+      ({ gitDir, worktree, expected }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const fixture = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-container-test-",
+          });
+          const root = path.join(fixture, "root");
+          const sibling = path.join(fixture, "root-sibling");
+          for (const directory of [
+            sibling,
+            ...[".bare", "..bare", "feature", "..feature"].map((name) => path.join(root, name)),
+          ]) {
+            yield* fileSystem.makeDirectory(directory, { recursive: true });
+          }
+          yield* fileSystem.symlink(sibling, path.join(root, "escape"));
+          yield* fileSystem.writeFileString(path.join(root, ".git"), `gitdir: ${gitDir}\n`);
+
+          const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
+            Effect.provideService(
+              ProcessRunner.ProcessRunner,
+              makeFakeGit(path.join(root, worktree)),
+            ),
+          );
+          assert.strictEqual(yield* isWorktreeContainer(root), expected);
+        }),
+    );
+
+    it.effect("derives Git's environment from the injected host environment", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-container-test-" });
+        const worktree = path.join(root, "feature");
+        yield* fileSystem.makeDirectory(path.join(root, ".bare"));
+        yield* fileSystem.makeDirectory(worktree);
+        yield* fileSystem.writeFileString(path.join(root, ".git"), "gitdir: .bare\n");
+
+        const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+        const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, makeFakeGit(worktree, envs)),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, {
+            GIT_DIR: "/injected/.git",
+            GIT_CONFIG_COUNT: "7",
+          }),
+        );
+        assert.isTrue(yield* isWorktreeContainer(root));
+        const expected = {
+          GIT_DIR: undefined,
+          GIT_CONFIG_COUNT: "8",
+          GIT_CONFIG_KEY_7: "safe.bareRepository",
+          GIT_CONFIG_VALUE_7: "explicit",
+        };
+        assert.deepStrictEqual(envs, [expected, expected]);
       }),
     );
   },

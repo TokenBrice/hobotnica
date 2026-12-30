@@ -67,6 +67,66 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(layerRepositoryIdentityResolver)),
   );
 
+  it.effect("derives Git's environment from the injected host environment", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-environment-test-",
+      });
+      const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+      const layerFakeGit = Layer.succeed(
+        ProcessRunner.ProcessRunner,
+        ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              envs.push(input.env);
+              return {
+                stdout: input.args.includes("--show-toplevel")
+                  ? `${cwd}\n`
+                  : input.args.includes("remote")
+                    ? "origin\tgit@github.com:T3Tools/t3code.git (fetch)\n"
+                    : "",
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(0),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        }),
+      );
+      const identity = yield* Effect.gen(function* () {
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        return yield* resolver.resolve(cwd);
+      }).pipe(
+        Effect.provide(
+          Layer.effect(
+            RepositoryIdentityResolver.RepositoryIdentityResolver,
+            RepositoryIdentityResolver.make(),
+          ).pipe(Layer.provide(layerFakeGit)),
+        ),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, {
+          GIT_DIR: "/injected/.git",
+          GIT_CONFIG_COUNT: "7",
+        }),
+      );
+
+      expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
+      // One probe finds the root; resolving its identity reads the remotes and their config.
+      expect(envs).toEqual(
+        Array.from({ length: 3 }, () => ({
+          GIT_DIR: undefined,
+          GIT_CONFIG_COUNT: "8",
+          GIT_CONFIG_KEY_7: "safe.bareRepository",
+          GIT_CONFIG_VALUE_7: "explicit",
+        })),
+      );
+    }),
+  );
+
   it.effect("identifies the host of an SSH remote that leaves its user to ssh config", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

@@ -561,6 +561,10 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ["apps/server/src/cli/update.test.ts"],
   ],
   [
+    /^packages\/shared\/src\/cliBundlerExternals\.ts$/,
+    ["packages/shared/src/cliExternalPackages.test.ts", "scripts/smoke-installed-artifact.test.ts"],
+  ],
+  [
     /^apps\/server\/integration\/[^/]+\.integration\.ts$/,
     ["apps/server/integration/transferBudgetV2.integration.test.ts"],
   ],

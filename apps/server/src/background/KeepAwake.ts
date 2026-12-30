@@ -281,7 +281,12 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
     const isWsl = yield* isWslEnvironment();
-    const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
+    const command = inhibitorCommand(
+      platform,
+      yield* HostProcess.ProcessId,
+      isWsl,
+      yield* HostProcess.Environment,
+    );
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;
     const active = yield* activeWork;

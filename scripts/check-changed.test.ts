@@ -1110,6 +1110,13 @@ describe("planChecks test selection", () => {
       tests: ["apps/server/src/cli/update.test.ts"],
     })),
     {
+      file: "packages/shared/src/cliBundlerExternals.ts",
+      tests: [
+        "packages/shared/src/cliExternalPackages.test.ts",
+        "scripts/smoke-installed-artifact.test.ts",
+      ],
+    },
+    {
       file: "apps/server/integration/SqlStatementCounter.integration.ts",
       tests: ["apps/server/integration/transferBudgetV2.integration.test.ts"],
     },

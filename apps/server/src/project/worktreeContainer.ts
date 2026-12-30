@@ -5,6 +5,7 @@ import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import { isStrictChildOfRoot } from "../workspace/pathContainment.ts";
 
 const parseGitfileTarget = (contents: string): string | undefined => {
   const firstLine = contents.split(/\r?\n/u, 1)[0] ?? "";
@@ -26,21 +27,13 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
   const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const platform = yield* HostProcess.Platform;
+  const hostEnvironment = yield* HostProcess.Environment;
   const env = {
-    ...unsetInheritedRepositoryEnv(process.env, platform),
-    ...explicitBareRepositoryEnv(process.env, platform),
+    ...unsetInheritedRepositoryEnv(hostEnvironment, platform),
+    ...explicitBareRepositoryEnv(hostEnvironment, platform),
   };
 
   const realPath = (target: string) => fileSystem.realPath(target).pipe(Effect.option);
-  const isInside = (parent: string, child: string) => {
-    const relative = path.relative(parent, child);
-    return (
-      relative !== "" &&
-      relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative)
-    );
-  };
 
   return Effect.fn("ProjectService.isWorktreeContainer")(function* (workspaceRoot: string) {
     // A `.git` directory is an ordinary checkout, so only a gitfile costs any Git process.
@@ -52,7 +45,7 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
     const root = yield* realPath(workspaceRoot);
     const gitDir = yield* realPath(path.resolve(workspaceRoot, gitfileTarget));
     if (root._tag === "None" || gitDir._tag === "None") return false;
-    if (!isInside(root.value, gitDir.value)) return false;
+    if (!isStrictChildOfRoot(path, gitDir.value, root.value)) return false;
 
     const git = (args: ReadonlyArray<string>) =>
       processRunner
@@ -92,7 +85,8 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
       .map((field) => field.slice("worktree ".length));
     for (const worktreePath of linkedWorktreePaths) {
       const worktree = yield* realPath(worktreePath);
-      if (worktree._tag === "Some" && isInside(root.value, worktree.value)) return true;
+      if (worktree._tag === "Some" && isStrictChildOfRoot(path, worktree.value, root.value))
+        return true;
     }
     return false;
   });

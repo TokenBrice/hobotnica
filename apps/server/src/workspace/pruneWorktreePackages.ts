@@ -6,7 +6,7 @@ import * as Path from "effect/Path";
 
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { removeEmptyDirectory } from "../vcs/removeEmptyDirectory.ts";
-import { isWithinRoot } from "./KnownWorkspaces.ts";
+import { isWithinRoot } from "./pathContainment.ts";
 import { makeCheckWorkspaceProcesses } from "./TaskFolders.ts";
 import { tryWorkspaceCleanupReservation, tryWorkspaceLeases } from "./workspaceLease.ts";
 

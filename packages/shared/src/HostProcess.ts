@@ -60,6 +60,10 @@ export const Arguments = Context.Reference<ReadonlyArray<string>>(
   },
 );
 
+export const ProcessId = Context.Reference<number>("@hobotnica/shared/HostProcess/ProcessId", {
+  defaultValue: () => process.pid,
+});
+
 export const UserId = Context.Reference<number | undefined>(
   "@hobotnica/shared/HostProcess/UserId",
   {
