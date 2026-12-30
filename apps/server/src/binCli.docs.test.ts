@@ -34,10 +34,13 @@ const INTERNAL_UNLISTED = new Set([
   "update recover-handoff",
 ]);
 
+const childCommands = (command: Command.Command.Any) =>
+  command.subcommands.flatMap(({ commands }) => commands);
+
 const commandPaths = (command: Command.Command.Any, prefix: ReadonlyArray<string> = []) => {
   const listed: Array<string> = [];
   const unlisted: Array<string> = [];
-  for (const child of command.subcommands.flatMap(({ commands }) => commands)) {
+  for (const child of childCommands(command)) {
     const path = [...prefix, child.name];
     const nested = commandPaths(child, path);
     listed.push(...nested.listed);
@@ -46,6 +49,28 @@ const commandPaths = (command: Command.Command.Any, prefix: ReadonlyArray<string
     (child.unlisted ? unlisted : listed).push(path.join(" "));
   }
   return { listed, unlisted };
+};
+
+/**
+ * The first words of a usage that name no command, or undefined. Below a leaf command words are
+ * arguments, but every word below a group (`update`, `browser`) must name one of its subcommands.
+ */
+const unknownCommandIn = (usage: string): string | undefined => {
+  let command: Command.Command.Any = cli;
+  const path: Array<string> = [];
+  for (const word of usage.trim().split(/\s+/)) {
+    const children = childCommands(command);
+    if (children.length === 0 || /^[[<./-]/.test(word)) return undefined;
+    const alternatives = word
+      .split("|")
+      .map((name) => ({ name, child: children.find((candidate) => candidate.name === name) }));
+    const unknown = alternatives.find(({ child }) => child === undefined);
+    if (unknown !== undefined) return [...path, unknown.name].join(" ");
+    if (alternatives.length > 1) return undefined;
+    command = alternatives[0]!.child!;
+    path.push(word);
+  }
+  return undefined;
 };
 
 // First-column `hobotnica <command> [args]` code spans of the reference tables.
@@ -83,13 +108,6 @@ describe("CLI reference parity", () => {
   });
 
   it("references only valid CLI subcommands across SECURITY.md, README.md, and docs/**/*.md", () => {
-    const validFullPaths = new Set([...listed, ...unlisted]);
-    const validPrefixes = new Set(
-      [...validFullPaths].flatMap((path) => {
-        const parts = path.split(" ");
-        return parts.map((_, index) => parts.slice(0, index + 1).join(" "));
-      }),
-    );
     const files = [
       NodePath.join(REPO_ROOT, "SECURITY.md"),
       NodePath.join(REPO_ROOT, "README.md"),
@@ -100,28 +118,32 @@ describe("CLI reference parity", () => {
       const content = stripFencedCode(NodeFS.readFileSync(file, "utf8"));
       const rel = NodePath.relative(REPO_ROOT, file).replaceAll("\\", "/");
       for (const [, usage] of content.matchAll(/`hobotnica ([^`\n]+)`/g)) {
-        const tokens = usage!.trim().split(/\s+/);
-        const first = tokens[0];
-        if (first === undefined || /^[[<./-]/.test(first)) continue;
-        const second = tokens[1];
-        if (second !== undefined && !/^[[<./-]/.test(second)) {
-          const candidates = second.includes("|") ? second.split("|") : [second];
-          for (const candidate of candidates) {
-            const pair = `${first} ${candidate}`;
-            if (!validFullPaths.has(pair) && !validPrefixes.has(first)) {
-              invalid.push(`${rel}: hobotnica ${pair}`);
-            } else if (second.includes("|") && !validFullPaths.has(pair)) {
-              invalid.push(`${rel}: hobotnica ${pair}`);
-            }
-          }
-          if (!validPrefixes.has(first)) {
-            invalid.push(`${rel}: hobotnica ${first}`);
-          }
-        } else if (!validPrefixes.has(first)) {
-          invalid.push(`${rel}: hobotnica ${first}`);
-        }
+        const unknown = unknownCommandIn(usage!);
+        if (unknown !== undefined) invalid.push(`${rel}: hobotnica ${unknown}`);
       }
     }
     expect([...new Set(invalid)]).toEqual([]);
+  });
+
+  it("rejects unknown subcommands of a command group but not arguments of a leaf command", () => {
+    expect(
+      [
+        "bogus",
+        "update bogus",
+        "browser bogus",
+        "update stage|bogus",
+        "update stage|activate|rollback",
+        "update activate abc123",
+        "focus thread-1",
+        "voice start --thread-id <id>",
+        "./my-project",
+      ].map(unknownCommandIn),
+    ).toEqual([
+      "bogus",
+      "update bogus",
+      "browser bogus",
+      "update bogus",
+      ...Array.from({ length: 5 }, () => undefined),
+    ]);
   });
 });

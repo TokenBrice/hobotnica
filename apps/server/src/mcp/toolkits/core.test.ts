@@ -727,7 +727,7 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
 );
 
 it.layer(layerThreadToolkitTest)("thread toolkit queue", (it) => {
-  it.effect("t3_queue list and read load only the queued runs and their messages", () => {
+  it.effect("hobotnica_queue list and read load only the queued runs and their messages", () => {
     threadToolkitReads.length = 0;
     threadToolkitDispatched.length = 0;
     return Effect.gen(function* () {
@@ -745,7 +745,7 @@ it.layer(layerThreadToolkitTest)("thread toolkit queue", (it) => {
     });
   });
 
-  it.effect("t3_queue edit reads only the queued run and preserves attachments", () => {
+  it.effect("hobotnica_queue edit reads only the queued run and preserves attachments", () => {
     threadToolkitReads.length = 0;
     threadToolkitDispatched.length = 0;
     const attachments = queuedHistoryAttachments;
@@ -1521,7 +1521,7 @@ it.effect.each([
       message: "The operation could not be completed.",
     },
   },
-])("t3_thread_send_attachments $outcome", ({ refusal, reply }) => {
+])("hobotnica_thread_send_attachments $outcome", ({ refusal, reply }) => {
   const stored = ChatImageAttachment.make({
     type: "image",
     id: createAttachmentId(sendTargetId)!,
@@ -1578,7 +1578,7 @@ it.effect.each([
 
 it.layer(layerOrchestratorToolkitTest)("orchestrator toolkit list", (it) => {
   it.effect(
-    "t3_thread_list settled:false with an empty statuses list lists the unsettled threads",
+    "hobotnica_thread_list settled:false with an empty statuses list lists the unsettled threads",
     () => {
       return Effect.gen(function* () {
         const server = yield* McpServer.McpServer;

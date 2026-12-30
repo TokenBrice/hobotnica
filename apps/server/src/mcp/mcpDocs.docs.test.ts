@@ -43,8 +43,14 @@ describe("MCP docs parity", () => {
     expect(documented.toSorted()).toEqual([...DIRECT_TOOLS].toSorted());
   });
 
-  it("references only registered SERVER_MCP_TOOLKITS tool names across docs/**/*.md", () => {
-    const files = markdownFilesUnder(DOCS_DIR).sort();
+  it("references only registered SERVER_MCP_TOOLKITS tool names across docs, root guides and skills", () => {
+    const files = [
+      ...["SECURITY.md", "README.md", "AGENTS.md"].map((name) => NodePath.join(REPO_ROOT, name)),
+      ...markdownFilesUnder(NodePath.join(REPO_ROOT, ".agents/skills")).filter(
+        (file) => NodePath.basename(file) === "SKILL.md",
+      ),
+      ...markdownFilesUnder(DOCS_DIR),
+    ].sort();
     const unknown: Array<string> = [];
     for (const file of files) {
       const content = stripFencedCode(NodeFS.readFileSync(file, "utf8"));

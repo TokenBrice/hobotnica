@@ -67,7 +67,7 @@ import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
-import { layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
+import { SERVER_MCP_TOOLKITS, layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as PreviewSnapshotBounds from "./previewSnapshotBounds.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
@@ -3283,6 +3283,97 @@ it.effect(
         expect(launched).toHaveLength(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const subagentMatrixScope = (subagent: boolean): McpInvocationContext.McpInvocationScope => ({
+  ...invocation,
+  thread: { ...invocation.thread, subagent },
+  capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
+});
+const toolsVisibleTo = (subagent: boolean) =>
+  Effect.sync(() =>
+    SERVER_MCP_TOOLKITS.flatMap((toolkit): ReadonlyArray<Tool.Any> =>
+      Object.values(toolkit.tools),
+    ).filter((tool) => {
+      const enabledWhen = Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen);
+      return enabledWhen === undefined || enabledWhen(client.initializePayload);
+    }),
+  ).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, subagentMatrixScope(subagent)),
+  );
+
+it.effect("answers not found when a subagent calls any tool hidden from subagents", () =>
+  Effect.gen(function* () {
+    const childTools = new Set((yield* toolsVisibleTo(true)).map((tool) => tool.name));
+    const hidden = (yield* toolsVisibleTo(false)).filter((tool) => !childTools.has(tool.name));
+    // Discovered from the registered toolkits, so exposing or hiding a tool must be deliberate.
+    expect(hidden.map((tool) => tool.name).sort()).toEqual([
+      "hobotnica_project_clone",
+      "hobotnica_project_create",
+      "hobotnica_project_delete",
+      "hobotnica_project_update",
+      "hobotnica_queue",
+      "hobotnica_thread_configure",
+      "hobotnica_thread_organize",
+      "hobotnica_thread_transfer",
+      "hobotnica_worktree_cleanup",
+      "hobotnica_worktree_handoff",
+      "watch_pull_request",
+    ]);
+
+    const ran: Array<string> = [];
+    const HiddenToolkit = Toolkit.make(
+      ...hidden.map((tool) =>
+        Tool.make(tool.name, {
+          success: Schema.Struct({}),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }).annotate(
+          McpSchema.EnabledWhen,
+          Context.getUnsafe(tool.annotations, McpSchema.EnabledWhen),
+        ),
+      ),
+    );
+    const layerHiddenTools = Layer.merge(
+      McpHttpServer.toolkitRegistration(
+        HiddenToolkit,
+        McpToolAccess.toLayer(
+          HiddenToolkit,
+          Object.fromEntries(
+            hidden.map(({ name }) => [
+              name,
+              McpToolAccess.reads(() => Effect.sync(() => ran.push(name)).pipe(Effect.as({}))),
+            ]),
+          ),
+        ),
+      ),
+      McpHttpServer.layerToolSearch,
+    ).pipe(
+      Layer.provide(
+        Layer.sync(McpToolAccess.Discovery, (): McpToolAccess.Discovery["Service"] => new Map()),
+      ),
+      Layer.provideMerge(layerInProcessMcpServer),
+      Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+    );
+
+    yield* Effect.gen(function* () {
+      for (const { name } of hidden) {
+        const notFound = `Tool '${name}' not found`;
+        const child = subagentMatrixScope(true);
+        const direct = yield* Effect.flip(callTool(name, {}, child));
+        expect(direct.message).toBe(notFound);
+        const proxied = yield* callTool("tool_call", { name }, child);
+        expect(proxied.isError, name).toBe(true);
+        expect(proxied.content).toMatchObject([{ type: "text", text: notFound }]);
+        expect(ran).toEqual([]);
+
+        const parent = subagentMatrixScope(false);
+        yield* callTool(name, {}, parent);
+        yield* callTool("tool_call", { name }, parent);
+        expect(ran.splice(0)).toEqual([name, name]);
+      }
+    }).pipe(Effect.provide(layerHiddenTools));
+  }),
 );
 
 const serveEmptyMcp = (options?: Parameters<typeof McpHttpServer.layerMcpTransport>[1]) =>

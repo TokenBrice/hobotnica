@@ -31,7 +31,7 @@ unused files, dependencies, binaries, and production exports against
 exports are excluded. The check fails on new findings and stale baseline entries. Run
 `vp run knip:check:production --prune` to drop stale entries when you delete or use the orphans they
 name.
-Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
+Changes under `apps/desktop/` or to `rust-toolchain.toml` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 Generated files are checked, not trusted. Each generator takes `--check`, which exits non-zero
 instead of writing when the committed output is stale, and CI plus `check:changed` run it when its

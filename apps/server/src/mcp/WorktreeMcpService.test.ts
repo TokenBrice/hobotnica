@@ -607,7 +607,7 @@ const runCleanupBatch = (
 
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
 
-describe("t3_worktree_handoff", () => {
+describe("hobotnica_worktree_handoff", () => {
   it.effect("requires explicit permission to leave uncommitted root changes behind", () =>
     Effect.gen(function* () {
       const dirty = makeHarness({ dirty: true });
@@ -1185,7 +1185,7 @@ describe("t3_worktree_handoff", () => {
   });
 });
 
-describe("t3_worktree_status", () => {
+describe("hobotnica_worktree_status", () => {
   it.effect(
     "keeps the script outcome and bounded output for the attached worktree after release",
     () => {
@@ -1265,7 +1265,7 @@ describe("t3_worktree_status", () => {
   });
 });
 
-describe("t3_worktree_list", () => {
+describe("hobotnica_worktree_list", () => {
   const listRefs = (harness: ReturnType<typeof makeHarness>, worktreePath: string | null) =>
     Effect.gen(function* () {
       const service = yield* WorktreeMcpService.WorktreeMcpService;
@@ -1426,7 +1426,7 @@ it.effect("rechecks authority after waiting on a receipt lock, before reading th
   }),
 );
 
-describe("t3_worktree_cleanup_batch", () => {
+describe("hobotnica_worktree_cleanup_batch", () => {
   it.effect("cleans taskIds in input order and skips a shared child", () => {
     const worktreeA = "/managed/worktree-a";
     const worktreeB = "/managed/worktree-b";

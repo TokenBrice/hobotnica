@@ -135,7 +135,7 @@ the agent to call `hobotnica_submit_output` with `json` text matching that schem
   intervened; a stopped run always refuses late submissions.
   Proven by [`runOutput.test.ts`](../../apps/server/src/orchestration-v2/runOutput.test.ts),
   [`ThreadManagementService.test.ts`](../../apps/server/src/orchestration-v2/ThreadManagementService.test.ts),
-  and [`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts).
+  and [`WaveCoordinator.settlement-recovery.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.settlement-recovery.test.ts).
 
 ## Context budget workflow
 

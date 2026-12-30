@@ -18,7 +18,7 @@ high-level flow (commands, events, projections, outbox) is in
   not full thread histories, so large parents stay cheap to command
   (`Orchestrator.control-reads.test.ts`).
 - **Stored payloads outlive releases.** Replays must decode events written by earlier builds,
-  including legacy `historyOrigin: "v1_import"` metadata (`ProjectionStore.test.ts`).
+  including legacy `historyOrigin: "v1_import"` metadata (`ProjectionStore.records-reads.test.ts`).
 
 - **Projection readers split by purpose.** Under
   [`projection/`](../../apps/server/src/orchestration-v2/projection), `canonicalRecords` loads
@@ -48,7 +48,7 @@ high-level flow (commands, events, projections, outbox) is in
   [`settings.ts`](../../packages/contracts/src/settings.ts)) seats. Seat command IDs derive from
   wave ID and seat index (`waveSeatCommandId` in
   [`WaveCoordinator.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.ts)) so replayed
-  launches deduplicate (`WaveCoordinator.test.ts`).
+  launches deduplicate (`WaveCoordinator.settlement-recovery.test.ts`).
 - **Wake groups share the seat cap.** The delegation decision
   ([`orchestrator/delegatedTasks.ts`](../../apps/server/src/orchestration-v2/orchestrator/delegatedTasks.ts))
   runs under the parent lock and refuses a closed group or one already at `MAX_WAVE_SEATS` members;
@@ -58,7 +58,7 @@ high-level flow (commands, events, projections, outbox) is in
 - **`fork_latest_stable` pins history once.** `contextMode`
   ([`orchestratorMcp.ts`](../../packages/contracts/src/orchestratorMcp.ts)) pins completed history
   before the requesting run at dispatch; a wave pins once and reuses that pin for delayed seats
-  (`WaveCoordinator.test.ts`). Revalidation rules: [Delegated history](../../SECURITY.md#delegated-history).
+  (`WaveCoordinator.rosters-status.test.ts`). Revalidation rules: [Delegated history](../../SECURITY.md#delegated-history).
 
 ## Delegated task lifecycle
 
@@ -94,7 +94,7 @@ and wave seats keep their budget).
   A failed auto-resume clears its pending flag only after confirming non-commit (never retried on
   mode change or restart) and is refused once Stop reached the paused run. No pause wake is kept
   while auto-resume is pending; one cancelled for that reason re-offers once under a new ID
-  (`WaveCoordinator.test.ts`, `ProjectionStore.test.ts`).
+  (`WaveCoordinator.pause-resume.test.ts`, `ProjectionStore.records-reads.test.ts`).
 - **Owed wake planning and claim cleanup.** Settlement with an owed wake plans delivery even when
   the same event reserves it. Entering a timeout pause or explicit cancellation clears both the
   timeout marker and SQL claim (`delegatedTaskReducer.test.ts`).
@@ -108,7 +108,7 @@ and wave seats keep their budget).
   interrupted in the same commit, skipping acknowledged results, Stop-reached runs, and closed
   cohorts, and running before child settlement. A wake accepted only after host end stays open and
   re-sends; until unread results are read, the thread's own result does not settle for its parent
-  (`DelegatedCompletionDelivery.restart.test.ts`, `SteeringCompletion.integration.test.ts`).
+  (`DelegatedCompletionDelivery.restart.test.ts`, `SteeringCompletion.wakes-delivery.integration.test.ts`).
 - **Unreadable threads keep their effects.** Startup recovery skips threads whose rows this build
   cannot decode; their process-bound effects keep status and claims so a later build has the
   unclaimed steer evidence needed to settle the run (`ProjectionRecovery.test.ts`).
@@ -126,7 +126,7 @@ with no chain) legacy `fallbackModelSelection`. Older `settings.json` fields (`q
 - `quotaFailoverMode: "manual"` disables configured-chain auto-routing (legacy fallback still
   applies); switches observe the 30 s `QUOTA_SWITCH_COOLDOWN_MS`.
 - `orchestrator_capabilities` also blocks models from failed runs' root usage-limit errors whose
-  reset is still ahead, derived at read time and never stored (`ProjectionStore.test.ts`).
+  reset is still ahead, derived at read time and never stored (`ProjectionStore.recovery-forks.test.ts`).
 
 ## Retired turn checkpoints
 
@@ -148,7 +148,7 @@ with no chain) legacy `fallbackModelSelection`. Older `settings.json` fields (`q
 
 - **A legacy synthesis seat never holds the parent.** Waves with a synthesis seat keep it last
   (migrations `004`/`007` unchanged) and never launch it; once primary seats settle or the wave
-  stops, it settles as `cancelled` so the wave wakes the parent (`WaveCoordinator.test.ts`).
+  stops, it settles as `cancelled` so the wave wakes the parent (`WaveCoordinator.settlement-recovery.test.ts`).
   `wave.synthesis.updated` events still decode and replay.
 - **A pending merge-back is superseded, never applied.** Legacy `merge_back` transfers no longer
   block idle compaction, queued messages, or `/clear`; the target's next message marks them
