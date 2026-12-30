@@ -252,9 +252,13 @@ export function AgentRow({
   const t = useT("fleet");
   const styles = VARIANT_STYLES[variant];
   const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
-  const tape = useCockpitStore((state) => selectSeatTape(state.neuralTapeBySeatKey, agent));
+  const tape = useCockpitStore((state) =>
+    hideTelemetry ? EMPTY_TAPE : selectSeatTape(state.neuralTapeBySeatKey, agent),
+  );
   const diffStat =
-    agent.workspace?.status === "ready" ? parseWorkspaceDiffStat(agent.workspace.diffStat) : null;
+    !hideTelemetry && agent.workspace?.status === "ready"
+      ? parseWorkspaceDiffStat(agent.workspace.diffStat)
+      : null;
   const plan = agent.planProgress;
   const active = (status?.isActive ?? agent.isActive) && status?.kind !== "queued";
   const stalled = flatlined || waitState?.kind === "flatline";

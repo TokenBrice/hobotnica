@@ -58,8 +58,28 @@ interface ParsedPaletteQuery {
 export interface StopWaveBinding {
   readonly threadId: string;
   readonly waveId: string;
+  readonly durable: boolean;
+  readonly targetSubagentIds: ReadonlyArray<string>;
   readonly seatCount: number;
   readonly label: string;
+}
+
+export function createStopWaveBinding(input: {
+  readonly threadId: string;
+  readonly waveId: string;
+  readonly durable: boolean;
+  readonly subagentIds: ReadonlyArray<string>;
+  readonly label: string;
+}): StopWaveBinding {
+  const targetSubagentIds = [...new Set(input.subagentIds)].toSorted();
+  return {
+    threadId: input.threadId,
+    waveId: input.waveId,
+    durable: input.durable,
+    targetSubagentIds,
+    seatCount: targetSubagentIds.length,
+    label: input.label,
+  };
 }
 
 export type PaletteActionIcon =
@@ -181,6 +201,7 @@ export interface RosterResultEntry {
   readonly kind: "roster";
   readonly id: string;
   readonly roster: WireTeamRoster;
+  readonly keyword: string;
   readonly source: "saved" | "repo";
   readonly recent: boolean;
   readonly prompt: string | null;
@@ -358,13 +379,16 @@ export function sameStopBinding(
   left: StopWaveBinding | null | undefined,
   right: StopWaveBinding | null | undefined,
 ): boolean {
-  return (
-    left != null &&
-    right != null &&
-    left.threadId === right.threadId &&
-    left.waveId === right.waveId &&
-    left.seatCount === right.seatCount
-  );
+  if (left == null || right == null) return false;
+  if (
+    left.threadId !== right.threadId ||
+    left.waveId !== right.waveId ||
+    left.durable !== right.durable ||
+    left.targetSubagentIds.length !== right.targetSubagentIds.length
+  ) {
+    return false;
+  }
+  return left.targetSubagentIds.every((id, index) => id === right.targetSubagentIds[index]);
 }
 
 function describeSeatStamp(
@@ -470,23 +494,30 @@ export function resolveApprovalAnchor(
 }
 
 export function buildThreadResults({
+  mode = "default",
   trimmedQuery,
   threadsById,
+  archivedThreadsById,
   projectsById,
   activeRemoteData,
   t,
 }: {
+  readonly mode?: PaletteMode | undefined;
   readonly trimmedQuery: string;
   readonly threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
+  readonly archivedThreadsById?: Readonly<Record<string, unknown>> | undefined;
   readonly projectsById: Readonly<Record<string, WireOrchestrationProjectShell>>;
   readonly activeRemoteData: WireOrchestrationV2SearchThreadsResult | null;
   readonly t: Translator;
 }): ReadonlyArray<ThreadResultEntry> {
+  if (mode !== "default") return [];
   const trimmed = trimmedQuery.toLowerCase();
+  const isArchived = (threadId: string) =>
+    archivedThreadsById !== undefined && Object.hasOwn(archivedThreadsById, threadId);
   const byThreadId = new Map<string, ThreadResultEntry>();
 
   const addLocalThread = (thread: WireOrchestrationV2ThreadShell, snippet: string | null) => {
-    if (!isListedOrchestratorThread(thread)) return;
+    if (isArchived(thread.id) || !isListedOrchestratorThread(thread)) return;
     const project = projectsById[thread.projectId] ?? null;
     byThreadId.set(thread.id, {
       kind: "thread",
@@ -501,21 +532,25 @@ export function buildThreadResults({
     });
   };
 
-  const localThreads = Object.values(threadsById)
-    .filter(isListedOrchestratorThread)
-    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-
-  for (const thread of localThreads) {
-    const projectTitle = projectsById[thread.projectId]?.title ?? "";
-    const matches =
-      trimmed.length === 0 ||
-      thread.title.toLowerCase().includes(trimmed) ||
-      (thread.branch ?? "").toLowerCase().includes(trimmed) ||
-      projectTitle.toLowerCase().includes(trimmed);
-    if (matches) {
-      addLocalThread(thread, null);
+  // Filter before sorting so non-matching threads do not enter the comparator.
+  const matchingLocalThreads: Array<WireOrchestrationV2ThreadShell> = [];
+  for (const thread of Object.values(threadsById)) {
+    if (isArchived(thread.id) || !isListedOrchestratorThread(thread)) continue;
+    if (trimmed.length > 0) {
+      const projectTitle = projectsById[thread.projectId]?.title ?? "";
+      const matches =
+        thread.title.toLowerCase().includes(trimmed) ||
+        (thread.branch ?? "").toLowerCase().includes(trimmed) ||
+        projectTitle.toLowerCase().includes(trimmed);
+      if (!matches) continue;
     }
-    if (trimmed.length === 0 && byThreadId.size >= 8) break;
+    matchingLocalThreads.push(thread);
+  }
+  matchingLocalThreads.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const cappedLocalThreads =
+    trimmed.length === 0 ? matchingLocalThreads.slice(0, 8) : matchingLocalThreads;
+  for (const thread of cappedLocalThreads) {
+    addLocalThread(thread, null);
   }
 
   if (activeRemoteData !== null) {
@@ -525,8 +560,10 @@ export function buildThreadResults({
     }
 
     for (const match of activeRemoteData.matches) {
+      if (isArchived(match.threadId)) continue;
+      // Match NavRail precedence: explicit archive > live shell row > remote-only row.
       const knownThread =
-        remoteThreadsById.get(match.threadId) ?? threadsById[match.threadId] ?? null;
+        threadsById[match.threadId] ?? remoteThreadsById.get(match.threadId) ?? null;
       if (knownThread && !isListedOrchestratorThread(knownThread)) continue;
       const existing = byThreadId.get(match.threadId);
       const project = projectsById[knownThread?.projectId ?? match.projectId] ?? null;
@@ -544,9 +581,9 @@ export function buildThreadResults({
     }
 
     for (const remoteThread of activeRemoteData.threads ?? []) {
-      if (!byThreadId.has(remoteThread.id)) {
-        addLocalThread(remoteThread, null);
-      }
+      if (isArchived(remoteThread.id) || byThreadId.has(remoteThread.id)) continue;
+      const liveThread = threadsById[remoteThread.id] ?? remoteThread;
+      addLocalThread(liveThread, null);
     }
   }
 
@@ -645,10 +682,17 @@ export function buildSeatEntries({
   return entries;
 }
 
+export interface PaletteApprovalSnapshot {
+  readonly rows: ReadonlyArray<AttentionInboxRow>;
+  readonly destinationTitlesById: Readonly<Record<string, string>>;
+  readonly projectsById: Readonly<Record<string, WireOrchestrationProjectShell>>;
+}
+
 export function buildApprovalEntries({
   mode,
   parsedTerm,
   shell,
+  snapshot,
   activeProjection,
   inspectedProjection,
   onRunApproval,
@@ -656,18 +700,24 @@ export function buildApprovalEntries({
 }: {
   readonly mode: PaletteMode;
   readonly parsedTerm: string;
-  readonly shell: Parameters<typeof deriveAttentionInbox>[0];
+  readonly shell?: Parameters<typeof deriveAttentionInbox>[0] | undefined;
+  readonly snapshot?: PaletteApprovalSnapshot | undefined;
   readonly activeProjection: WireOrchestrationV2ThreadProjection | null;
   readonly inspectedProjection: WireOrchestrationV2ThreadProjection | null;
   readonly onRunApproval: (row: AttentionInboxRow, toTriage: boolean) => void;
   readonly t: Translator;
 }): ReadonlyArray<ApprovalResultEntry> {
   if (mode !== "approvals") return [];
+  const rows = snapshot ? snapshot.rows : shell ? deriveAttentionInbox(shell) : [];
+  const projectsById = snapshot?.projectsById ?? shell?.projectsById ?? {};
   const projections = [activeProjection, inspectedProjection];
   const entries: Array<ApprovalResultEntry> = [];
-  for (const row of deriveAttentionInbox(shell)) {
-    const destination = shell.threadsById[row.destination] ?? row.thread;
-    const project = shell.projectsById[row.thread.projectId] ?? null;
+  for (const row of rows) {
+    const destinationTitle =
+      snapshot?.destinationTitlesById[row.destination] ??
+      shell?.threadsById[row.destination]?.title ??
+      row.thread.title;
+    const project = projectsById[row.thread.projectId] ?? null;
     const isBackgroundTask = row.backgroundTask !== undefined;
     const sourceKindLabel = isBackgroundTask
       ? "ACTION NEEDED"
@@ -677,7 +727,7 @@ export function buildApprovalEntries({
     const kindLabel = isBackgroundTask
       ? t("ACTION NEEDED")
       : formatAttentionActionKindLabel(row.action?.kind ?? null, t);
-    const threadTitle = destination.title || t("Untitled thread");
+    const threadTitle = destinationTitle || t("Untitled thread");
     const fields = [
       row.label,
       kindLabel,
@@ -784,8 +834,8 @@ export function buildRosterEntries({
   readonly subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
   readonly localRosters: ReadonlyArray<WireTeamRoster>;
   readonly repoRosters: ReadonlyArray<WireTeamRoster>;
-  readonly onDispatchRoster: (roster: WireTeamRoster, keyword: string, prompt: string) => void;
-  readonly onPrefillRosterDraft: (keyword: string) => void;
+  readonly onDispatchRoster?: (roster: WireTeamRoster, keyword: string, prompt: string) => void;
+  readonly onPrefillRosterDraft?: (keyword: string) => void;
 }): ReadonlyArray<RosterResultEntry> {
   if (mode !== "verbs") return [];
   const colon = parsedTerm.indexOf(":");
@@ -810,15 +860,16 @@ export function buildRosterEntries({
         kind: "roster" as const,
         id: `roster:${roster.id}`,
         roster,
+        keyword,
         source: localIds.has(roster.id) ? ("saved" as const) : ("repo" as const),
         recent: lastUsed(roster) > 0,
         prompt: prompt.length > 0 ? prompt : null,
         run: () => {
           if (prompt.length > 0) {
-            onDispatchRoster(roster, keyword, prompt);
+            onDispatchRoster?.(roster, keyword, prompt);
             return;
           }
-          onPrefillRosterDraft(keyword);
+          onPrefillRosterDraft?.(keyword);
         },
       };
     });
@@ -889,20 +940,28 @@ export function buildWaveVerbEntries({
     const original = deriveWaveDisplayLabel(wave, undefined, sourceText);
     const stoppable = wave.agents.filter((agent) => agent.isActive || agent.isPaused);
     if (stoppable.length === 0) continue;
+    const durable = wave.agents.some((agent) => agent.seatIndex !== undefined);
+    const confirm = createStopWaveBinding({
+      threadId,
+      waveId: wave.waveId,
+      durable,
+      subagentIds: stoppable.map((agent) => agent.subagentId),
+      label,
+    });
     stops.push({
       kind: "action",
       id: `wave-stop:${wave.waveId}`,
       label: t("Stop wave · {wave}", { wave: label }),
       sourceLabel: `Stop wave · ${original}`,
-      keywords: `stop wave halt cancel kill ${stoppable.length} active`,
+      keywords: `stop wave halt cancel kill ${confirm.seatCount} active`,
       icon: "stop-wave",
-      confirm: { threadId, waveId: wave.waveId, seatCount: stoppable.length, label },
+      confirm,
       run: () =>
         onStopWave({
           threadId,
           waveId: wave.waveId,
-          subagentIds: stoppable.map((agent) => agent.subagentId),
-          durable: wave.agents.some((agent) => agent.seatIndex !== undefined),
+          subagentIds: confirm.targetSubagentIds,
+          durable,
           label,
         }),
     });

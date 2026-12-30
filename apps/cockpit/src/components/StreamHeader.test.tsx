@@ -2019,4 +2019,94 @@ describe("ContextBreakdownPopover diagnostics", () => {
     expect(cache()).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("surfaces failed StreamHeader and contextMenuBuilders thread commands via lastError", async () => {
+    const dispatchCommand = vi.fn().mockRejectedValue(new Error("Write failed"));
+    const threadId = "thread-fail-hdr";
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-1": {
+            id: "proj-1",
+            title: "Hobotnica",
+            workspaceRoot: "/work/hobotnica",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+        threadsById: {
+          [threadId]: makeThreadShell(threadId, {
+            projectId: "proj-1",
+            title: "Original Title",
+          }),
+        },
+      },
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        synchronized: true,
+        threadId,
+        projection: makeProjection(threadId, {}, { title: "Original Title" }),
+      },
+      lastError: null,
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(
+        <>
+          <StreamHeader />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+
+    // Header settle button failure surfaces in lastError.
+    const settleBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Settle thread"]',
+    )!;
+    await act(async () => {
+      settleBtn.click();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().lastError).toBe("Could not settle thread. Write failed");
+
+    // Header inline rename failure surfaces in lastError.
+    useCockpitStore.setState({ lastError: null });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Rename thread"]')!.click();
+    });
+    const titleInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Thread title"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(titleInput, "Updated Title");
+      titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+      titleInput
+        .closest("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().lastError).toBe("Could not rename thread. Write failed");
+
+    // Context menu fork failure surfaces in lastError.
+    useCockpitStore.setState({ lastError: null });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Thread actions"]')!.click();
+    });
+    const forkItem = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'),
+    ).find((item) => item.textContent === "Fork thread")!;
+    await act(async () => {
+      forkItem.click();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().lastError).toBe("Could not fork thread. Write failed");
+    closeContextMenu();
+  });
 });

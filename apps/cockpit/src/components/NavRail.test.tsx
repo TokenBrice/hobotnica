@@ -3664,4 +3664,155 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(card.querySelector("[data-thread-changes]")).toBeNull();
     expect(card.textContent).not.toMatch(/new repl|update|failure/i);
   });
+
+  it("surfaces failed settle, rename, and delete commands via lastError without closing the thread on failed delete", async () => {
+    const dispatchCommand = vi.fn().mockRejectedValue(new Error("RPC rejected"));
+    const closePane = vi.fn();
+    const selectThread = vi.fn();
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-err": makeNavThread("t-err", "proj-1", { title: "Error Thread", updatedAt: T2 }),
+        },
+      },
+      activeThreadId: "t-err",
+      lastError: null,
+      dispatchCommand,
+      closePane,
+      selectThread,
+    });
+
+    act(() => {
+      root.render(<NavRailWithContextMenu searchInputRef={createRef()} onStartDraft={vi.fn()} />);
+    });
+
+    const settleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-thread-card="t-err"] button[aria-label="Settle thread"]',
+    )!;
+    await act(async () => {
+      settleBtn.click();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().lastError).toBe("Could not settle thread. RPC rejected");
+
+    useCockpitStore.setState({ lastError: null });
+    const card = container.querySelector<HTMLElement>('[data-thread-card="t-err"]')!;
+    act(() => {
+      card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    const renameMenuItem = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === "Rename thread")!;
+    act(() => renameMenuItem.click());
+    const renameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Rename thread title"]',
+    )!;
+    await act(async () => {
+      renameInput.value = "Renamed Title";
+      renameInput
+        .closest("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().lastError).toBe("Could not rename thread. RPC rejected");
+
+    useCockpitStore.setState({ lastError: null });
+    const deleteBtn = container.querySelector<HTMLButtonElement>(
+      '[data-thread-card="t-err"] button[aria-label="Delete thread"]',
+    )!;
+    act(() => deleteBtn.click());
+    const confirmDelete = container.querySelector<HTMLButtonElement>(
+      '[data-thread-delete-confirm="true"] button',
+    )!;
+    await act(async () => {
+      confirmDelete.click();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().lastError).toBe("Could not delete thread. RPC rejected");
+    expect(closePane).not.toHaveBeenCalled();
+    expect(selectThread).not.toHaveBeenCalled();
+  });
+
+  it("permanently clears settled reorder overrides after shell echo so restoring the previous key does not resurrect them", async () => {
+    const pendingResolvers: Array<() => void> = [];
+    const dispatchCommand = vi.fn(
+      (_cmd: unknown) =>
+        new Promise<{ readonly sequence: number }>((resolve) => {
+          pendingResolvers.push(() => resolve({ sequence: 1 }));
+        }),
+    );
+    const makeOrderedShell = (orderA: string, orderB: string) => ({
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
+      threadsById: {
+        "t-a": makeNavThread("t-a", "proj-1", {
+          title: "Alpha",
+          activeOrderKey: orderA,
+          updatedAt: T2,
+        }),
+        "t-b": makeNavThread("t-b", "proj-1", {
+          title: "Beta",
+          activeOrderKey: orderB,
+          updatedAt: T1,
+        }),
+      },
+    });
+    useCockpitStore.setState({
+      shell: makeOrderedShell("a0", "b0"),
+      activeThreadId: "t-a",
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(<NavRailWithContextMenu searchInputRef={createRef()} onStartDraft={vi.fn()} />);
+    });
+
+    const renderedOrder = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-thread-card]")).map(
+        (el) => el.dataset.threadCard,
+      );
+    expect(renderedOrder()).toEqual(["t-a", "t-b"]);
+
+    // Reorder t-b above t-a via context menu; dispatch acks BEFORE the shell echo arrives.
+    const betaCard = container.querySelector<HTMLElement>('[data-thread-card="t-b"]')!;
+    act(() => {
+      betaCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    const moveUp = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === "Move up")!;
+    act(() => {
+      moveUp.click();
+    });
+    expect(renderedOrder()).toEqual(["t-b", "t-a"]);
+
+    // Ack all reorder RPCs while shell still holds the old keys ("a0", "b0") -> settled: true.
+    await act(async () => {
+      for (const resolve of pendingResolvers) resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(renderedOrder()).toEqual(["t-b", "t-a"]);
+
+    // Shell echoes the new order keys for every updated thread, permanently pruning settled overrides.
+    const nextOrder = { "t-a": "a0", "t-b": "b0" };
+    for (const [cmd] of dispatchCommand.mock.calls) {
+      const reorder = cmd as { readonly threadId: "t-a" | "t-b"; readonly orderKey: string };
+      nextOrder[reorder.threadId] = reorder.orderKey;
+    }
+    act(() => {
+      useCockpitStore.setState({ shell: makeOrderedShell(nextOrder["t-a"], nextOrder["t-b"]) });
+    });
+    expect(renderedOrder()).toEqual(["t-b", "t-a"]);
+
+    // Later external reorder restores ("a0", "b0"); stale overrides must NOT resurrect.
+    act(() => {
+      useCockpitStore.setState({ shell: makeOrderedShell("a0", "b0") });
+    });
+    expect(renderedOrder()).toEqual(["t-a", "t-b"]);
+  });
 });

@@ -3,11 +3,13 @@ import type {
   WireServerBuildInfo,
   WireServerDrainState,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { Hourglass, RotateCw, WifiOff } from "lucide-react";
+import { AlertTriangle, Hourglass, RotateCw, WifiOff } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import type { CockpitRpcConnectionState } from "../wire/rpcClient.ts";
 import { useCockpitStore, type ChunkReloadState } from "../state/cockpitStore.ts";
+import type { PendingLaunch } from "../state/store/types.ts";
 import { useSharedClock } from "../state/sharedClock.ts";
 
 type DrainBlockerKind = WireServerDrainState["blockers"][number]["kind"];
@@ -216,6 +218,176 @@ function HazardRailBanner({
   );
 }
 
+function DrainingBlockersList({
+  blockers,
+}: {
+  readonly blockers: WireServerDrainState["blockers"];
+}) {
+  const t = useT("shell");
+  const titlesByThreadId = useCockpitStore(
+    useShallow((state) => {
+      const titles: Record<string, string> = {};
+      for (const blocker of blockers) {
+        const title = state.shell.threadsById[blocker.threadId]?.title;
+        if (title) titles[blocker.threadId] = title;
+      }
+      return titles;
+    }),
+  );
+
+  return (
+    <ul aria-label={t("Drain blockers")} className="flex flex-wrap gap-1.5">
+      {blockers.map((blocker) => (
+        <li key={`${blocker.threadId}:${blocker.kind}`}>
+          <button
+            type="button"
+            onClick={() => useCockpitStore.getState().selectThread(blocker.threadId)}
+            className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 text-2xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+          >
+            <span className="font-medium">
+              {titlesByThreadId[blocker.threadId] || blocker.threadId}
+            </span>
+            <span className="text-[var(--ink-muted)]">
+              {" "}
+              · {t(BLOCKER_KIND_LABELS[blocker.kind] ?? blocker.kind)}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FailedLaunchesBanner({
+  failedLaunches,
+  connectionState,
+}: {
+  readonly failedLaunches: ReadonlyArray<PendingLaunch>;
+  readonly connectionState: CockpitRpcConnectionState;
+}) {
+  const t = useT("shell");
+  const launchingThreadId = useCockpitStore((state) => state.launchingThreadId);
+  const projectTitlesById = useCockpitStore(
+    useShallow((state) => {
+      const titles: Record<string, string> = {};
+      for (const pending of failedLaunches) {
+        const title = state.shell.projectsById[pending.input.projectId]?.title;
+        if (title) titles[pending.input.projectId] = title;
+      }
+      return titles;
+    }),
+  );
+  const [retryingProjectId, setRetryingProjectId] = useState<string | null>(null);
+  const [actionErrorByProjectId, setActionErrorByProjectId] = useState<
+    Readonly<Record<string, string>>
+  >({});
+
+  const retryDisabled = launchingThreadId !== null || DISCONNECTED_STATES.has(connectionState);
+
+  const handleRetry = (projectId: string) => {
+    setRetryingProjectId(projectId);
+    setActionErrorByProjectId((prev) => {
+      if (!(projectId in prev)) return prev;
+      const { [projectId]: _removed, ...rest } = prev;
+      return rest;
+    });
+    void useCockpitStore
+      .getState()
+      .retryFailedLaunch(projectId)
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        const stillSameRejection = useCockpitStore
+          .getState()
+          .failedLaunches.some(
+            (item) => item.input.projectId === projectId && item.rejection === message,
+          );
+        if (!stillSameRejection) {
+          setActionErrorByProjectId((prev) => ({ ...prev, [projectId]: message }));
+        }
+      })
+      .finally(() => {
+        setRetryingProjectId((current) => (current === projectId ? null : current));
+      });
+  };
+
+  const handleDiscard = (projectId: string) => {
+    setActionErrorByProjectId((prev) => {
+      if (!(projectId in prev)) return prev;
+      const { [projectId]: _removed, ...rest } = prev;
+      return rest;
+    });
+    useCockpitStore.getState().discardFailedLaunch(projectId);
+  };
+
+  return (
+    <>
+      {failedLaunches.map((pending) => {
+        const projectId = pending.input.projectId;
+        const projectTitle = projectTitlesById[projectId];
+        const isRetrying = retryingProjectId === projectId;
+        const actionError = actionErrorByProjectId[projectId] ?? null;
+        return (
+          <div
+            key={projectId}
+            role="region"
+            aria-label={t("Pending launch status")}
+            data-failed-launch={projectId}
+            data-hazard-rail="rose"
+            style={hazardRailStyle("rose")}
+            className="shrink-0 space-y-1 px-4 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span
+                data-status-stamp="launch-failed"
+                style={hazardStampStyle("rose")}
+                className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] px-1.5 font-semibold uppercase"
+              >
+                {t("LAUNCH FAILED")}
+              </span>
+              <span
+                role="status"
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--ink-primary)]"
+              >
+                <span className="font-medium">{t("Pending launch failed")}</span>
+                {projectTitle ? (
+                  <span className="text-[var(--ink-secondary)]">· {projectTitle}</span>
+                ) : null}
+                {pending.rejection ? (
+                  <span className="truncate text-[var(--ink-muted)]">· {pending.rejection}</span>
+                ) : null}
+              </span>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={retryDisabled || isRetrying}
+                  onClick={() => handleRetry(projectId)}
+                  className={ACTION_BUTTON_CLASS}
+                >
+                  {t("Retry")}
+                </button>
+                <button
+                  type="button"
+                  disabled={isRetrying}
+                  onClick={() => handleDiscard(projectId)}
+                  className={ACTION_BUTTON_CLASS}
+                >
+                  {t("Discard")}
+                </button>
+              </div>
+            </div>
+            {actionError ? (
+              <p role="alert" className="text-2xs text-[var(--status-failed)]">
+                {actionError}
+              </p>
+            ) : null}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 export function AppStatusBanner() {
   const t = useT("shell");
   const connectionState = useCockpitStore((state) => state.connectionState);
@@ -223,7 +395,7 @@ export function AppStatusBanner() {
   const drainState = useCockpitStore((state) => state.serverConfig.config?.drainState);
   const bundleBuildInfo = useCockpitStore((state) => state.bundleBuildInfo);
   const chunkReload = useCockpitStore((state) => state.chunkReloadRequired);
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const failedLaunches = useCockpitStore((state) => state.failedLaunches);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -234,7 +406,8 @@ export function AppStatusBanner() {
     bundleBuildInfo,
     chunkReload,
   });
-  if (status === null) return null;
+  const hasFailedLaunches = failedLaunches.length > 0;
+  if (status === null && !hasFailedLaunches) return null;
 
   const runAction = (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -246,8 +419,9 @@ export function AppStatusBanner() {
       .finally(() => setBusy(false));
   };
 
-  if (status.kind === "disconnected") {
-    return (
+  let statusBanner: ReactNode = null;
+  if (status?.kind === "disconnected") {
+    statusBanner = (
       <HazardRailBanner
         tone="rose"
         statusAttr="disconnected"
@@ -278,11 +452,9 @@ export function AppStatusBanner() {
         actionError={actionError}
       />
     );
-  }
-
-  if (status.kind === "draining") {
+  } else if (status?.kind === "draining") {
     const { drain } = status;
-    return (
+    statusBanner = (
       <HazardRailBanner
         tone="amber"
         statusAttr="draining"
@@ -315,91 +487,80 @@ export function AppStatusBanner() {
         }
         actionError={actionError}
       >
-        {drain.blockers.length > 0 ? (
-          <ul aria-label={t("Drain blockers")} className="flex flex-wrap gap-1.5">
-            {drain.blockers.map((blocker) => (
-              <li key={`${blocker.threadId}:${blocker.kind}`}>
+        {drain.blockers.length > 0 ? <DrainingBlockersList blockers={drain.blockers} /> : null}
+      </HazardRailBanner>
+    );
+  } else if (status?.kind === "build_ready") {
+    const { staged, bundleStale, chunkReload: chunk } = status;
+    const message = chunk
+      ? chunk.reloadedRecently
+        ? t("This panel is still missing after reloading. The server build may be incomplete.")
+        : t("App updated on server. Reload to open this panel.")
+      : bundleStale
+        ? t("A new Hobotnica build is running. Reload to use it.")
+        : t("New build ready: {build}", {
+            build: shortSha(staged?.stagedCommitSha ?? staged?.stagedArtifactId ?? ""),
+          });
+    statusBanner = (
+      <HazardRailBanner
+        tone="cyan"
+        statusAttr="build-ready"
+        ariaLabel={t("Build update status")}
+        stamp={t("UPDATE READY")}
+        stampKey="update-ready"
+        icon={<RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+        statusContent={<span className="truncate">{message}</span>}
+        actions={
+          <>
+            {staged !== null ? (
+              staged.serviceManaged ? (
                 <button
                   type="button"
-                  onClick={() => useCockpitStore.getState().selectThread(blocker.threadId)}
-                  className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 text-2xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(() =>
+                      useCockpitStore
+                        .getState()
+                        .requestDrainAndRestart(
+                          staged.stagedCommitSha === undefined
+                            ? {}
+                            : { stagedRelease: staged.stagedCommitSha },
+                        ),
+                    )
+                  }
+                  className={ACTION_BUTTON_CLASS}
                 >
-                  <span className="font-medium">
-                    {threadsById[blocker.threadId]?.title || blocker.threadId}
-                  </span>
-                  <span className="text-[var(--ink-muted)]">
-                    {" "}
-                    · {t(BLOCKER_KIND_LABELS[blocker.kind] ?? blocker.kind)}
-                  </span>
+                  {t("Drain & Restart when idle")}
                 </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </HazardRailBanner>
+              ) : (
+                <span className="text-2xs text-[var(--ink-muted)]">
+                  {t("Not service-managed: run")} <code>hobotnica update activate</code>{" "}
+                  {t("and restart the server.")}
+                </span>
+              )
+            ) : null}
+            {chunk !== null || bundleStale ? (
+              <button
+                type="button"
+                onClick={() => useCockpitStore.getState().reloadUi()}
+                className={ACTION_BUTTON_CLASS}
+              >
+                {t("Reload UI")}
+              </button>
+            ) : null}
+          </>
+        }
+        actionError={actionError}
+      />
     );
   }
 
-  const { staged, bundleStale, chunkReload: chunk } = status;
-  const message = chunk
-    ? chunk.reloadedRecently
-      ? t("This panel is still missing after reloading. The server build may be incomplete.")
-      : t("App updated on server. Reload to open this panel.")
-    : bundleStale
-      ? t("A new Hobotnica build is running. Reload to use it.")
-      : t("New build ready: {build}", {
-          build: shortSha(staged?.stagedCommitSha ?? staged?.stagedArtifactId ?? ""),
-        });
   return (
-    <HazardRailBanner
-      tone="cyan"
-      statusAttr="build-ready"
-      ariaLabel={t("Build update status")}
-      stamp={t("UPDATE READY")}
-      stampKey="update-ready"
-      icon={<RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-      statusContent={<span className="truncate">{message}</span>}
-      actions={
-        <>
-          {staged !== null ? (
-            staged.serviceManaged ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runAction(() =>
-                    useCockpitStore
-                      .getState()
-                      .requestDrainAndRestart(
-                        staged.stagedCommitSha === undefined
-                          ? {}
-                          : { stagedRelease: staged.stagedCommitSha },
-                      ),
-                  )
-                }
-                className={ACTION_BUTTON_CLASS}
-              >
-                {t("Drain & Restart when idle")}
-              </button>
-            ) : (
-              <span className="text-2xs text-[var(--ink-muted)]">
-                {t("Not service-managed: run")} <code>hobotnica update activate</code>{" "}
-                {t("and restart the server.")}
-              </span>
-            )
-          ) : null}
-          {chunk !== null || bundleStale ? (
-            <button
-              type="button"
-              onClick={() => useCockpitStore.getState().reloadUi()}
-              className={ACTION_BUTTON_CLASS}
-            >
-              {t("Reload UI")}
-            </button>
-          ) : null}
-        </>
-      }
-      actionError={actionError}
-    />
+    <>
+      {statusBanner}
+      {hasFailedLaunches ? (
+        <FailedLaunchesBanner failedLaunches={failedLaunches} connectionState={connectionState} />
+      ) : null}
+    </>
   );
 }

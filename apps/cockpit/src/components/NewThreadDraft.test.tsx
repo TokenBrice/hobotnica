@@ -361,6 +361,7 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
         },
       },
       providers: [],
+      globalNeedsYouCount: 1,
       settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
       openSettingsModal,
     });
@@ -1401,5 +1402,160 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     });
 
     expect(container.textContent).not.toContain("(loading...)");
+  });
+
+  it("honors checked-in hobotnica.json fileDefaultThreadEnvMode while letting server default, project override, or explicit draft pick win", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const launchThread = vi.fn().mockResolvedValue({
+      threadId: "thread-launched",
+      resumed: false,
+      preparing: false,
+    });
+    const listVcsRefs = vi.fn().mockResolvedValue({
+      refs: [
+        {
+          name: "origin/main",
+          isDefault: true,
+          isRemote: true,
+          current: false,
+          worktreePath: null,
+        },
+        { name: "main", isDefault: true, isRemote: false, current: true, worktreePath: null },
+      ],
+      isRepo: true,
+      hasPrimaryRemote: true,
+      nextCursor: null,
+      totalCount: 2,
+    });
+    const readyProvider = {
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "2.1.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: T0,
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Claude Opus 4.6",
+          shortName: "Opus 4.6",
+          isDefault: true,
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const fileWorktreeProject = {
+      ...makeProject("proj-wt", "Worktree Repo", "/workspace/wt-repo"),
+      fileDefaultThreadEnvMode: "worktree" as const,
+    };
+
+    const mountDraft = async (
+      settingsOverrides: Partial<WireServerSettings> = {},
+      draftText = "Launch task",
+    ) => {
+      launchThread.mockClear();
+      const textareaRef = createRef<HTMLTextAreaElement>();
+      await act(async () => {
+        useCockpitStore.setState({
+          shell: {
+            ...createInitialShellState(),
+            synchronized: true,
+            projectsById: { "proj-wt": fileWorktreeProject },
+            threadsById: {},
+          },
+          providers: [readyProvider as never],
+          settings: {
+            defaultRuntimeMode: "auto",
+            defaultThreadEnvMode: null,
+            newWorktreesStartFromOrigin: true,
+            projectSettingsOverrides: {},
+            ...settingsOverrides,
+          } as unknown as WireServerSettings,
+          draftsByThreadId: {},
+          launchThread,
+          listVcsRefs,
+        });
+        root.render(
+          <NewThreadDraft preferredProjectId="proj-wt" composerTextareaRef={textareaRef} />,
+        );
+        await Promise.resolve();
+      });
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      act(() => {
+        setNativeValue(textarea, draftText);
+      });
+    };
+
+    const submit = async () => {
+      const sendBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Send message (Enter)"]',
+      )!;
+      await act(async () => {
+        sendBtn.click();
+        await Promise.resolve();
+      });
+    };
+
+    // 1. Checked-in fileDefaultThreadEnvMode: "worktree" launches a worktree when server/project overrides are unset.
+    await mountDraft({ defaultThreadEnvMode: null });
+    expect(container.querySelector('[data-launchpad-mode="worktree"]')).not.toBeNull();
+    await submit();
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-wt",
+        workspaceStrategy: expect.objectContaining({ type: "worktree", baseRef: "origin/main" }),
+      }),
+      expect.anything(),
+    );
+
+    // 2. Explicit server default "local" overrides fileDefaultThreadEnvMode: "worktree".
+    await mountDraft({ defaultThreadEnvMode: "local" });
+    expect(container.querySelector('[data-launchpad-mode="root"]')).not.toBeNull();
+    await submit();
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceStrategy: { type: "root" },
+      }),
+      expect.anything(),
+    );
+
+    // 3. Explicit project override "local" overrides fileDefaultThreadEnvMode: "worktree".
+    await mountDraft({
+      defaultThreadEnvMode: null,
+      projectSettingsOverrides: { "proj-wt": { defaultThreadEnvMode: "local" } },
+    });
+    expect(container.querySelector('[data-launchpad-mode="root"]')).not.toBeNull();
+    await submit();
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceStrategy: { type: "root" },
+      }),
+      expect.anything(),
+    );
+
+    // 4. Explicit user choice in the draft menu overrides fileDefaultThreadEnvMode: "worktree".
+    await mountDraft({ defaultThreadEnvMode: null });
+    const workspaceBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Worktree ·"),
+    )!;
+    act(() => workspaceBtn.click());
+    const rootChoiceBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Project root"),
+    )!;
+    act(() => rootChoiceBtn.click());
+    expect(container.querySelector('[data-launchpad-mode="root"]')).not.toBeNull();
+    await submit();
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceStrategy: { type: "root" },
+      }),
+      expect.anything(),
+    );
   });
 });

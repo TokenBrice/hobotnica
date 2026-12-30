@@ -8,16 +8,18 @@ import type {
   WireServerConfig,
   WireServerDrainState,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act, createRef } from "react";
+import { act, createRef, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import type { PendingLaunch } from "../state/store/types.ts";
 import { createInitialServerConfigState } from "../state/serverConfigReducer.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
-import { resolveAppStatus } from "./AppStatusBanner.tsx";
+import { AppStatusBanner, resolveAppStatus } from "./AppStatusBanner.tsx";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { QueueTray } from "./QueueTray.tsx";
@@ -515,6 +517,123 @@ describe("App-level status banner", () => {
     });
     expect(status.textContent).toContain("Restart failed: systemctl exited with status 1.");
     expect(status.textContent).not.toContain("Drain deadline reached");
+  });
+
+  it("renders Pending launch failed banner with Retry and Discard wired to store actions and sr-Cyrl copy", async () => {
+    const retryFailedLaunch = vi.fn().mockResolvedValue(undefined);
+    const discardFailedLaunch = vi.fn();
+    const failedLaunch: PendingLaunch = {
+      input: {
+        commandId: "cmd-fail-1",
+        threadId: "thread-fail-1",
+        creationSource: "web",
+        projectId: "proj-1",
+        title: "Investigate timeout",
+        modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        runtimeMode: "auto",
+        workspaceStrategy: { type: "root" },
+      },
+      fingerprint: "fp-1",
+      mayHaveCommitted: true,
+      rejection: "Worktree base ref missing",
+    };
+
+    useCockpitStore.setState({
+      serverConfig: withConfig({ buildInfo }),
+      failedLaunches: [failedLaunch],
+      retryFailedLaunch,
+      discardFailedLaunch,
+    });
+
+    act(() => {
+      root.render(<AppStatusBanner />);
+    });
+
+    const launchBanner = container.querySelector<HTMLElement>('[data-failed-launch="proj-1"]');
+    expect(launchBanner).not.toBeNull();
+    expect(launchBanner?.textContent).toContain("Pending launch failed");
+    expect(launchBanner?.textContent).toContain("Hobotnica");
+    expect(launchBanner?.textContent).toContain("Worktree base ref missing");
+
+    const retryBtn = findButton(launchBanner!, "Retry")!;
+    const discardBtn = findButton(launchBanner!, "Discard")!;
+    expect(retryBtn.disabled).toBe(false);
+    expect(discardBtn.disabled).toBe(false);
+
+    await act(async () => {
+      retryBtn.click();
+      await Promise.resolve();
+    });
+    expect(retryFailedLaunch).toHaveBeenCalledWith("proj-1");
+
+    act(() => {
+      discardBtn.click();
+    });
+    expect(discardFailedLaunch).toHaveBeenCalledWith("proj-1");
+
+    // Retry is disabled while disconnected so users cannot fire guaranteed-failing retries offline.
+    act(() => {
+      useCockpitStore.setState({ connectionState: "reconnecting" });
+    });
+    expect(
+      findButton(container.querySelector('[data-failed-launch="proj-1"]')!, "Retry")?.disabled,
+    ).toBe(true);
+
+    // Serbian localization covers stamp, copy, and both action buttons.
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    try {
+      const srBanner = container.querySelector('[data-failed-launch="proj-1"]')!;
+      expect(srBanner.textContent).toContain("Покретање на чекању није успело");
+      expect(findButton(srBanner, "Покушај поново")).toBeDefined();
+      expect(findButton(srBanner, "Одбаци")).toBeDefined();
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+
+  it("commits 0 times across 200 streaming shell updates when connected with no active status", () => {
+    useCockpitStore.setState({
+      connectionState: "connected",
+      serverConfig: withConfig({ buildInfo }),
+      bundleBuildInfo: buildInfo,
+      chunkReloadRequired: null,
+      failedLaunches: [],
+    });
+
+    const onRender = vi.fn();
+    act(() => {
+      root.render(
+        <Profiler id="AppStatusBanner" onRender={onRender}>
+          <AppStatusBanner />
+        </Profiler>,
+      );
+    });
+    expect(onRender).toHaveBeenCalledTimes(1);
+    onRender.mockClear();
+
+    act(() => {
+      for (let idx = 0; idx < 200; idx += 1) {
+        const current = useCockpitStore.getState().shell;
+        useCockpitStore.setState({
+          shell: {
+            ...current,
+            threadsById: {
+              ...current.threadsById,
+              "thread-1": {
+                ...threadShell,
+                itemCount: idx + 1,
+                updatedAt: `2026-11-29T10:00:${String(idx % 60).padStart(2, "0")}.000Z`,
+              },
+            },
+          },
+        });
+      }
+    });
+    expect(onRender).toHaveBeenCalledTimes(0);
   });
 });
 

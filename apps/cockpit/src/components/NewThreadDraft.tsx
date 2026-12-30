@@ -18,6 +18,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useT } from "../i18n/index.ts";
 import { pushEscapeLayer } from "../state/escapeLayers.ts";
@@ -35,7 +36,6 @@ import {
   isLiveShellThread,
   isThreadSettled,
   resolveThreadCardStatus,
-  selectGlobalNeedsYouCount,
   type ThreadCardStatusKind,
 } from "../state/shellReducer.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
@@ -105,6 +105,9 @@ const EMPTY_WORKSPACE_OVERRIDES: WorkspaceDraftOverrides = {
 };
 
 const MAX_RECENT_THREADS = 3;
+const EMPTY_RECENT_THREADS: ReadonlyArray<
+  ReturnType<typeof useCockpitStore.getState>["shell"]["threadsById"][string]
+> = [];
 
 function normalizePathForMatch(value: string): string {
   return value.trim().replace(/[\\/]+$/u, "");
@@ -135,9 +138,7 @@ export function NewThreadDraft({
   modelPickerOpenNonce,
 }: NewThreadDraftProps) {
   const t = useT("composer");
-  const shell = useCockpitStore((state) => state.shell);
-  const projectsById = shell.projectsById;
-  const threadsById = shell.threadsById;
+  const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const scratchWorkspaceRoot = useCockpitStore(
@@ -155,7 +156,9 @@ export function NewThreadDraft({
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const handleOpenBeside = onOpenBeside ?? openThreadBeside;
 
-  const globalNeedsYouCount = useMemo(() => selectGlobalNeedsYouCount(shell), [shell]);
+  const globalNeedsYouCount = useCockpitStore((state) =>
+    showNavToggle ? state.globalNeedsYouCount : 0,
+  );
 
   const projects = useMemo(
     () =>
@@ -244,7 +247,8 @@ export function NewThreadDraft({
   const defaultWorkspaceKind: WorkspaceChoiceKind =
     (projectOverrides?.defaultThreadEnvMode ??
       effectiveProject?.defaultThreadEnvMode ??
-      settings?.defaultThreadEnvMode) === "worktree"
+      settings?.defaultThreadEnvMode ??
+      effectiveProject?.fileDefaultThreadEnvMode) === "worktree"
       ? "worktree"
       : "root";
   const defaultStartFromOrigin =
@@ -382,15 +386,20 @@ export function NewThreadDraft({
     [projectOverrides?.defaultRuntimeMode, runtimeModeOverride, settings?.defaultRuntimeMode],
   );
 
-  const recentProjectThreads = useMemo(() => {
-    if (!effectiveProject) return [];
-    return Object.values(threadsById)
-      .filter(
-        (thread) => thread.projectId === effectiveProject.id && isListedOrchestratorThread(thread),
-      )
-      .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-      .slice(0, MAX_RECENT_THREADS);
-  }, [effectiveProject, threadsById]);
+  const effectiveProjectIdForSelectors = effectiveProject?.id ?? null;
+  const recentProjectThreads = useCockpitStore(
+    useShallow((state) => {
+      if (effectiveProjectIdForSelectors === null) return EMPTY_RECENT_THREADS;
+      return Object.values(state.shell.threadsById)
+        .filter(
+          (thread) =>
+            thread.projectId === effectiveProjectIdForSelectors &&
+            isListedOrchestratorThread(thread),
+        )
+        .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+        .slice(0, MAX_RECENT_THREADS);
+    }),
+  );
 
   const activeRefsFetchKey =
     (workspaceMenuOpen || workspaceConfig.kind === "worktree") && effectiveProject?.workspaceRoot
@@ -449,13 +458,12 @@ export function NewThreadDraft({
     return refs.find((ref) => ref.current)?.name ?? null;
   }, [effectiveProject, refs]);
 
-  const activeWorktreeCount = useMemo(() => {
-    if (!effectiveProject) return 0;
-    if (existingWorktrees.length > 0) return existingWorktrees.length;
+  const fallbackActiveWorktreeCount = useCockpitStore((state) => {
+    if (effectiveProjectIdForSelectors === null || existingWorktrees.length > 0) return 0;
     const paths = new Set<string>();
-    for (const thread of Object.values(threadsById)) {
+    for (const thread of Object.values(state.shell.threadsById)) {
       if (
-        thread.projectId === effectiveProject.id &&
+        thread.projectId === effectiveProjectIdForSelectors &&
         isLiveShellThread(thread) &&
         !isThreadSettled(thread) &&
         thread.worktreePath
@@ -464,7 +472,14 @@ export function NewThreadDraft({
       }
     }
     return paths.size;
-  }, [effectiveProject, existingWorktrees.length, threadsById]);
+  });
+
+  const activeWorktreeCount =
+    effectiveProject === null
+      ? 0
+      : existingWorktrees.length > 0
+        ? existingWorktrees.length
+        : fallbackActiveWorktreeCount;
 
   const missingExistingWorktree =
     workspaceConfig.kind === "existing_worktree" &&

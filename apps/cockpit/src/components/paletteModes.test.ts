@@ -10,6 +10,8 @@ import {
   buildFileEntries,
   buildIndexedSeats,
   buildPaletteSections,
+  buildThreadResults,
+  createStopWaveBinding,
   findFirstEnabledIndex,
   parsePaletteQuery,
   resolveApprovalAnchor,
@@ -258,6 +260,7 @@ describe("paletteModes", () => {
             keywords: ["council"],
             seats: [],
           } as never,
+          keyword: "council",
           source: "saved",
           recent: false,
           prompt: null,
@@ -285,14 +288,74 @@ describe("paletteModes", () => {
     expect(findFirstEnabledIndex([makeAction("a", true)])).toBe(0);
     expect(
       sameStopBinding(
-        { threadId: "t1", waveId: "w1", seatCount: 2, label: "W" },
-        { threadId: "t1", waveId: "w1", seatCount: 2, label: "W" },
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["a", "b"],
+          label: "W",
+        }),
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["b", "a"],
+          label: "W",
+        }),
       ),
     ).toBe(true);
     expect(
       sameStopBinding(
-        { threadId: "t1", waveId: "w1", seatCount: 2, label: "W" },
-        { threadId: "t1", waveId: "w1", seatCount: 3, label: "W" },
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["a", "b"],
+          label: "W",
+        }),
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["a", "c"],
+          label: "W",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      sameStopBinding(
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["a", "b"],
+          label: "W",
+        }),
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: true,
+          subagentIds: ["a", "b"],
+          label: "W",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      sameStopBinding(
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["a", "b"],
+          label: "W",
+        }),
+        createStopWaveBinding({
+          threadId: "t1",
+          waveId: "w1",
+          durable: false,
+          subagentIds: ["a", "b", "c"],
+          label: "W",
+        }),
       ),
     ).toBe(false);
     expect(appendDraftText("  ", "hello")).toBe("hello");
@@ -344,5 +407,60 @@ describe("paletteModes", () => {
     expect(runQuery("more")).toHaveLength(0);
     entries[0]!.run();
     expect(onRunApproval).toHaveBeenCalledWith(entries[0]!.row, false);
+  });
+
+  it("skips thread reads in non-default modes and excludes archived remote hits while prioritizing live shell rows", () => {
+    const readSpy = vi.fn();
+    const proxiedThreads = new Proxy<Record<string, ReturnType<typeof makeThreadShell>>>(
+      {
+        "t-live": makeThreadShell("t-live", { title: "Live Renamed", updatedAt: T0 }),
+      },
+      {
+        ownKeys(target) {
+          readSpy();
+          return Reflect.ownKeys(target);
+        },
+        get(target, prop, receiver) {
+          readSpy();
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+
+    for (const mode of ["seats", "approvals", "context", "verbs", "waves", "files"] as const) {
+      expect(
+        buildThreadResults({
+          mode,
+          trimmedQuery: "live",
+          threadsById: proxiedThreads,
+          projectsById: {},
+          activeRemoteData: null,
+          t: sourceText,
+        }),
+      ).toEqual([]);
+    }
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const archivedThread = makeThreadShell("t-archived", { title: "Stale Archived" });
+    const liveThread = makeThreadShell("t-live", { title: "Live Updated Title" });
+    const staleRemoteCopy = makeThreadShell("t-live", { title: "Stale Remote Title" });
+    const results = buildThreadResults({
+      mode: "default",
+      trimmedQuery: "title",
+      threadsById: { "t-live": liveThread },
+      archivedThreadsById: { "t-archived": archivedThread },
+      projectsById: { "proj-1": makeProject({ id: "proj-1", title: "Hobotnica" }) },
+      activeRemoteData: {
+        matches: [
+          { threadId: "t-archived", projectId: "proj-1", snippet: "archived hit", updatedAt: T0 },
+          { threadId: "t-live", projectId: "proj-1", snippet: "live hit", updatedAt: T0 },
+        ],
+        threads: [archivedThread, staleRemoteCopy],
+      } as never,
+      t: sourceText,
+    });
+    expect(results.map((entry) => [entry.threadId, entry.title, entry.snippet])).toEqual([
+      ["t-live", "Live Updated Title", "live hit"],
+    ]);
   });
 });

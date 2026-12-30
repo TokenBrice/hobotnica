@@ -2367,6 +2367,242 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
       "seats",
     );
   });
+
+  it("disarms wave-stop confirmation on equal-count seat replacement, growth, and removal+return, while staying armed on order permutation", () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [
+        seat("a", { subagentId: "sub-a", title: "Seat A" }),
+        seat("b", { subagentId: "sub-b", title: "Seat B" }),
+      ],
+    });
+    mount();
+
+    type(">stop wave");
+    press("Enter");
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+
+    // Equal-count replacement {sub-a, sub-b} -> {sub-a, sub-c} disarms confirmation.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          a: seat("a", { subagentId: "sub-a", title: "Seat A" }),
+          c: seat("c", { subagentId: "sub-c", title: "Seat C" }),
+        },
+      });
+    });
+    press("Enter");
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+
+    // Order permutation {sub-c, sub-a} stays armed.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          c: seat("c", { subagentId: "sub-c", title: "Seat C" }),
+          a: seat("a", { subagentId: "sub-a", title: "Seat A" }),
+        },
+      });
+    });
+    // Removal + return must NOT stay armed.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          a: seat("a", { subagentId: "sub-a", phase: "completed", completedAtMs: NOW_MS }),
+          c: seat("c", { subagentId: "sub-c", phase: "completed", completedAtMs: NOW_MS }),
+        },
+      });
+    });
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          a: seat("a", { subagentId: "sub-a", title: "Seat A" }),
+          c: seat("c", { subagentId: "sub-c", title: "Seat C" }),
+        },
+      });
+    });
+    press("Enter");
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+    press("Enter");
+    expect(spies.stopSubagentWave).toHaveBeenCalledTimes(1);
+    expect(spies.stopSubagentWave).toHaveBeenCalledWith(THREAD_ID, ["sub-a", "sub-c"]);
+  });
+
+  it("honors hobotnica.json fileDefaultThreadEnvMode in roster launches and does not let a stale launch close a reopened palette", async () => {
+    let resolveLaunch: (() => void) | null = null;
+    const launchThread = vi.fn(
+      () =>
+        new Promise<never>((resolve) => {
+          resolveLaunch = () => resolve({} as never);
+        }),
+    );
+    const listVcsRefs = vi.fn().mockResolvedValue({
+      refs: [
+        {
+          name: "origin/main",
+          isDefault: true,
+          isRemote: true,
+          current: false,
+          worktreePath: null,
+        },
+      ],
+      isRepo: true,
+      hasPrimaryRemote: true,
+      nextCursor: null,
+      totalCount: 1,
+    });
+    const setCommandPaletteOpen = vi.fn();
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-wt": {
+            ...fixtureMakeProject({ id: "proj-wt", title: "Worktree Project" }),
+            fileDefaultThreadEnvMode: "worktree",
+          },
+        },
+        threadsById: {
+          [THREAD_ID]: makeThreadShell(THREAD_ID, { projectId: "proj-wt", title: "Root" }),
+        },
+      },
+      activeThreadId: THREAD_ID,
+      commandPaletteOpen: true,
+      providers: [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: FIXTURE_T0,
+          models: [
+            {
+              slug: "gpt-5.4",
+              name: "GPT 5.4",
+              shortName: "GPT 5.4",
+              isDefault: true,
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      settings: {
+        defaultRuntimeMode: "auto",
+        defaultThreadEnvMode: null,
+        newWorktreesStartFromOrigin: true,
+        projectSettingsOverrides: {},
+        teamRosters: [
+          {
+            id: "roster-alpha",
+            name: "Alpha",
+            keywords: ["alpha"],
+            seats: [],
+          } as never,
+        ],
+      } as never,
+      launchThread,
+      listVcsRefs,
+      setCommandPaletteOpen,
+      searchThreads: vi.fn().mockResolvedValue({ matches: [] }),
+    });
+
+    mount();
+    type(">roster alpha: ship it");
+    await act(async () => {
+      press("Enter");
+      await Promise.resolve();
+    });
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-wt",
+        workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
+      }),
+      expect.anything(),
+    );
+
+    // Close and reopen a fresh palette before the first launch resolves.
+    act(() => root.render(<></>));
+    setCommandPaletteOpen.mockClear();
+    mount();
+    type("fresh query");
+
+    await act(async () => {
+      resolveLaunch!();
+      await Promise.resolve();
+    });
+    expect(setCommandPaletteOpen).not.toHaveBeenCalled();
+    expect(input().value).toBe("fresh query");
+  });
+
+  it("excludes archived remote search results and surfaces rejected settle/fork errors via lastError", async () => {
+    vi.useFakeTimers();
+    try {
+      const dispatchCommand = vi.fn().mockRejectedValue(new Error("Server unavailable"));
+      const archivedThread = makeThreadShell("thread-arch", { title: "Archived Alpha" });
+      const searchThreads = vi.fn().mockResolvedValue({
+        matches: [
+          {
+            threadId: "thread-arch",
+            projectId: "proj-1",
+            snippet: "archived snippet",
+            updatedAt: T1,
+          },
+        ],
+        threads: [archivedThread],
+      });
+      useCockpitStore.setState({
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: { "proj-1": fixtureMakeProject() },
+          threadsById: {
+            [THREAD_ID]: makeThreadShell(THREAD_ID, { title: "Live Thread", updatedAt: T1 }),
+          },
+          archivedThreadsById: { "thread-arch": archivedThread },
+        },
+        activeThreadId: THREAD_ID,
+        commandPaletteOpen: true,
+        lastError: null,
+        dispatchCommand,
+        searchThreads,
+        setCommandPaletteOpen: vi.fn(),
+      });
+      mount();
+
+      type("Archived Alpha");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(options().some((opt) => opt.textContent?.includes("Archived Alpha"))).toBe(false);
+
+      type("Settle thread");
+      await act(async () => {
+        press("Enter");
+        await Promise.resolve();
+      });
+      expect(useCockpitStore.getState().lastError).toBe(
+        "Could not settle thread. Server unavailable",
+      );
+
+      useCockpitStore.setState({ lastError: null });
+      type("Fork thread");
+      await act(async () => {
+        press("Enter");
+        await Promise.resolve();
+      });
+      expect(useCockpitStore.getState().lastError).toBe(
+        "Could not fork thread. Server unavailable",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("CommandPalette workspace actions", () => {

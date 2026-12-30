@@ -1,8 +1,10 @@
 import { GitBranch, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useT } from "../i18n/index.ts";
 import { renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import type { PendingGitHobotnicaDraft } from "../state/gitHobotnicaDraft.ts";
 
 export interface GitHobotnicaDraftStripProps {
   readonly threadId: string;
@@ -69,15 +71,8 @@ export function GitHobotnicaDraftStrip({ threadId, onInserted }: GitHobotnicaDra
 }
 
 export function GitHobotnicaDraftBanner() {
-  const t = useT("projects");
   const pendingDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const selectThread = useCockpitStore((state) => state.selectThread);
-  const assignGitHobotnicaDraftThread = useCockpitStore(
-    (state) => state.assignGitHobotnicaDraftThread,
-  );
-  const dismissGitHobotnicaDraft = useCockpitStore((state) => state.dismissGitHobotnicaDraft);
 
   if (pendingDrafts.length === 0) return null;
 
@@ -89,6 +84,49 @@ export function GitHobotnicaDraftBanner() {
   );
 
   if (ambiguousDrafts.length === 0 && offThreadDrafts.length === 0) return null;
+
+  return (
+    <GitHobotnicaDraftBannerBody
+      activeThreadId={activeThreadId}
+      ambiguousDrafts={ambiguousDrafts}
+      offThreadDrafts={offThreadDrafts}
+    />
+  );
+}
+
+function GitHobotnicaDraftBannerBody({
+  activeThreadId,
+  ambiguousDrafts,
+  offThreadDrafts,
+}: {
+  readonly activeThreadId: string | null;
+  readonly ambiguousDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
+  readonly offThreadDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
+}) {
+  const t = useT("projects");
+  const selectThread = useCockpitStore((state) => state.selectThread);
+  const assignGitHobotnicaDraftThread = useCockpitStore(
+    (state) => state.assignGitHobotnicaDraftThread,
+  );
+  const dismissGitHobotnicaDraft = useCockpitStore((state) => state.dismissGitHobotnicaDraft);
+  const threadTitlesById = useCockpitStore(
+    useShallow((state) => {
+      const titles: Record<string, string> = {};
+      for (const draft of ambiguousDrafts) {
+        for (const candidateId of draft.candidateThreadIds) {
+          const title = state.shell.threadsById[candidateId]?.title;
+          if (title) titles[candidateId] = title;
+        }
+      }
+      for (const draft of offThreadDrafts) {
+        if (draft.targetThreadId !== null) {
+          const title = state.shell.threadsById[draft.targetThreadId]?.title;
+          if (title) titles[draft.targetThreadId] = title;
+        }
+      }
+      return titles;
+    }),
+  );
 
   return (
     <div className="shrink-0 space-y-1 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-1.5 text-xs">
@@ -113,7 +151,7 @@ export function GitHobotnicaDraftBanner() {
             </span>
             <div className="flex flex-wrap items-center gap-1">
               {draft.candidateThreadIds.map((candidateId) => {
-                const candidateTitle = threadsById[candidateId]?.title || candidateId;
+                const candidateTitle = threadTitlesById[candidateId] || candidateId;
                 return (
                   <button
                     key={candidateId}
@@ -146,7 +184,7 @@ export function GitHobotnicaDraftBanner() {
 
       {offThreadDrafts.map((draft) => {
         const targetId = draft.targetThreadId!;
-        const targetTitle = threadsById[targetId]?.title || targetId;
+        const targetTitle = threadTitlesById[targetId] || targetId;
         return (
           <div
             key={draft.id}

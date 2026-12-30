@@ -60,6 +60,7 @@ import {
   type ThreadMenuMove,
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { projectRemovalBlock } from "../state/projectRemoval.ts";
 import {
   createSettledNavSummaryFromAppThread,
@@ -190,6 +191,8 @@ function resolveSectionDropTarget(
   }
   return { targetId: rawTargetId, placement: rawPlacement };
 }
+
+const EMPTY_ORDER_OVERRIDE_STATES: Readonly<Record<string, string | null>> = {};
 
 export interface NavRailProps {
   readonly collapsed?: boolean | undefined;
@@ -1053,30 +1056,6 @@ export const NavRail = memo(function NavRail({
     [],
   );
 
-  useEffect(() => {
-    if (!isOverlay || !onCloseOverlay) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        isImeKeyEvent(event) ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      onCloseOverlay();
-    };
-    globalThis.window?.addEventListener("keydown", handleKeyDown);
-    return () => {
-      globalThis.window?.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOverlay, onCloseOverlay]);
-
   const projects = useMemo<ReadonlyArray<WireOrchestrationProjectShell>>(
     () =>
       Object.values(projectsById)
@@ -1099,25 +1078,53 @@ export const NavRail = memo(function NavRail({
   );
   const effectiveSelectedProjectId = scopedProject?.id ?? null;
 
-  const activeOrderKeyOverrides = useCockpitStore(
+  const orderOverrideStates = useCockpitStore(
     useShallow((state) => {
       const entries = Object.entries(pendingOrderOverrides);
-      if (entries.length === 0) return undefined;
-      const next: Record<string, string> = {};
-      let hasAny = false;
+      if (entries.length === 0) return EMPTY_ORDER_OVERRIDE_STATES;
+      const next: Record<string, string | null> = {};
       for (const [threadId, entry] of entries) {
         const thread = state.shell.threadsById[threadId];
-        if (!thread) continue;
+        if (!thread) {
+          if (entry.settled) next[threadId] = null;
+          continue;
+        }
         const currentKey = thread.activeOrderKey || null;
         if (entry.settled && (currentKey === entry.orderKey || currentKey !== entry.previousKey)) {
+          next[threadId] = null;
           continue;
         }
         next[threadId] = entry.orderKey;
-        hasAny = true;
       }
-      return hasAny ? next : undefined;
+      return next;
     }),
   );
+  // Permanently drop echoed/superseded settled overrides so a later move back to previousKey cannot resurrect them.
+  const obsoleteOrderOverrideIds = Object.entries(orderOverrideStates)
+    .filter(([, value]) => value === null)
+    .map(([threadId]) => threadId);
+  if (obsoleteOrderOverrideIds.length > 0) {
+    setPendingOrderOverrides((prev) => {
+      let changed = false;
+      const next: Record<string, PendingThreadOrderOverride> = { ...prev };
+      for (const threadId of obsoleteOrderOverrideIds) {
+        if (next[threadId]?.settled) {
+          delete next[threadId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
+  const activeOrderKeyOverrides = useMemo(() => {
+    let next: Record<string, string> | undefined;
+    for (const [threadId, orderKey] of Object.entries(orderOverrideStates)) {
+      if (orderKey === null) continue;
+      next ??= {};
+      next[threadId] = orderKey;
+    }
+    return next;
+  }, [orderOverrideStates]);
 
   const selectThreads = useMemo(
     () =>
@@ -1375,7 +1382,12 @@ export const NavRail = memo(function NavRail({
           changed = true;
           const latestThread = latestThreads[threadId];
           const latestKey = latestThread?.activeOrderKey || null;
-          if (results[idx]?.status === "rejected" || latestKey === existing.orderKey) {
+          if (
+            results[idx]?.status === "rejected" ||
+            !latestThread ||
+            latestKey === existing.orderKey ||
+            latestKey !== existing.previousKey
+          ) {
             delete next[threadId];
           } else {
             next[threadId] = { ...existing, settled: true };
@@ -1627,7 +1639,9 @@ export const NavRail = memo(function NavRail({
               commandId: newClientId("cmd"),
               threadId,
             },
-      ).catch(() => undefined);
+      ).catch((error: unknown) =>
+        reportCommandFailure(settled ? "move thread to active" : "settle thread", error),
+      );
     },
     [dispatchCommand],
   );
@@ -1644,7 +1658,7 @@ export const NavRail = memo(function NavRail({
           if (state.workspace.order.includes(threadId)) state.closePane(threadId);
           else if (state.activeThreadId === threadId) state.selectThread(null);
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => reportCommandFailure("delete thread", error));
     },
     [dispatchCommand],
   );
@@ -1658,7 +1672,7 @@ export const NavRail = memo(function NavRail({
         commandId: newClientId("cmd"),
         threadId,
         title: nextTitle,
-      }).catch(() => undefined);
+      }).catch((error: unknown) => reportCommandFailure("rename thread", error));
     },
     [dispatchCommand],
   );

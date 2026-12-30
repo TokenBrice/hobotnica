@@ -4,7 +4,7 @@ import type {
   WireSubagentTelemetryEntry,
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { act, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -1578,5 +1578,154 @@ describe("FleetRail laser bars and seat signals", () => {
     expect(bareLaser?.getAttribute("data-agent-laser")).toBe("elapsed");
     expect(bareLaser?.getAttribute("data-laser-wait")).toBe("flatline");
     expect(bareLaser?.getAttribute("data-tone")).toBe("fail");
+  });
+
+  it("disarms wave-stop confirmation on seat replacement, growth, removal+return, or durability drift while staying armed on order permutation", async () => {
+    const stopSubagentWave = vi.fn().mockResolvedValue({ stopped: ["a", "c"], failed: [] });
+    const makeWaveTelemetry = (
+      entries: ReadonlyArray<readonly [string, Partial<WireSubagentTelemetryEntry>]>,
+    ): Record<string, WireSubagentTelemetryEntry> =>
+      Object.fromEntries(
+        entries.map(([id, extra]) => [
+          id,
+          seat(id, {
+            subagentId: id,
+            waveId: "run-1:wave-0",
+            phase: "thinking",
+            completedAtMs: null,
+            ...extra,
+          }),
+        ]),
+      );
+
+    useCockpitStore.setState({
+      activeThreadId: OWNER,
+      fleetOpenByThreadId: { [OWNER]: true },
+      stopSubagentWave,
+      subagentTelemetryByKey: makeWaveTelemetry([
+        ["a", {}],
+        ["b", {}],
+      ]),
+    });
+    act(() => root.render(<FleetRail threadId={OWNER} />));
+
+    const section = () => container.querySelector('[data-wave-id="run-1:wave-0"]')!;
+    const armStop = () =>
+      act(() => section().querySelector<HTMLButtonElement>("[data-stop-wave]")!.click());
+    const confirmBtn = () =>
+      findButtonByText(section(), "Stop 2 agents") ?? findButtonByText(section(), "Stop 3 agents");
+
+    // 1. Arm against {a, b}; equal-count replacement {a, c} automatically disarms confirmation.
+    armStop();
+    expect(confirmBtn()?.textContent).toBe("Stop 2 agents");
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: makeWaveTelemetry([
+          ["a", {}],
+          ["c", {}],
+        ]),
+      });
+    });
+    expect(confirmBtn()).toBeUndefined();
+
+    // 2. Re-arm against {a, c}; growth to {a, c, d} disarms confirmation.
+    armStop();
+    expect(confirmBtn()?.textContent).toBe("Stop 2 agents");
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: makeWaveTelemetry([
+          ["a", {}],
+          ["c", {}],
+          ["d", {}],
+        ]),
+      });
+    });
+    expect(confirmBtn()).toBeUndefined();
+
+    // 3. Arm against {a, c}; order permutation {c, a} stays armed; removal+return disarms.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: makeWaveTelemetry([
+          ["a", {}],
+          ["c", {}],
+        ]),
+      });
+    });
+    armStop();
+    expect(confirmBtn()?.textContent).toBe("Stop 2 agents");
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: makeWaveTelemetry([
+          ["c", {}],
+          ["a", {}],
+        ]),
+      });
+    });
+    expect(confirmBtn()?.textContent).toBe("Stop 2 agents");
+
+    // Removal (all completed) then return of {a, c} must NOT stay armed.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: makeWaveTelemetry([
+          ["a", { phase: "completed", completedAtMs: NOW }],
+          ["c", { phase: "completed", completedAtMs: NOW }],
+        ]),
+      });
+    });
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: makeWaveTelemetry([
+          ["a", {}],
+          ["c", {}],
+        ]),
+      });
+    });
+    expect(confirmBtn()).toBeUndefined();
+
+    // Re-arm and confirm stops exact sorted target set ["a", "c"].
+    armStop();
+    await act(async () => {
+      confirmBtn()!.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagentWave).toHaveBeenCalledTimes(1);
+    expect(stopSubagentWave).toHaveBeenCalledWith(OWNER, ["a", "c"]);
+  });
+
+  it("does not re-render FleetRail when an unrelated thread updates in shell.threadsById", () => {
+    useCockpitStore.setState({
+      activeThreadId: OWNER,
+      fleetOpenByThreadId: { [OWNER]: true },
+      subagentTelemetryByKey: {
+        "seat-fresh": seat("seat-fresh", { lastTurnActivityAtMs: NOW - 10_000 }),
+      },
+    });
+    const onRender = vi.fn();
+    act(() => {
+      root.render(
+        <Profiler id="FleetRail" onRender={onRender}>
+          <FleetRail threadId={OWNER} />
+        </Profiler>,
+      );
+    });
+    expect(onRender).toHaveBeenCalledTimes(1);
+    onRender.mockClear();
+
+    act(() => {
+      const current = useCockpitStore.getState().shell;
+      useCockpitStore.setState({
+        shell: {
+          ...current,
+          threadsById: {
+            ...current.threadsById,
+            "unrelated-thread": makeThreadShell("unrelated-thread", {
+              title: "Streaming elsewhere",
+              itemCount: 42,
+            }),
+          },
+        },
+      });
+    });
+    expect(onRender).toHaveBeenCalledTimes(0);
   });
 });

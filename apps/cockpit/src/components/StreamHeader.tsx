@@ -44,6 +44,7 @@ import { selectThreadFleet } from "../state/fleetReducer.ts";
 import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
+import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
@@ -339,7 +340,7 @@ export const StreamHeader = memo(function StreamHeader({
       commandId: newClientId("cmd"),
       threadId: thread.id,
       title: trimmed,
-    }).catch(() => undefined);
+    }).catch((error: unknown) => reportCommandFailure("rename thread", error));
   };
 
   const handleToggleSettle = () => {
@@ -356,7 +357,9 @@ export const StreamHeader = memo(function StreamHeader({
             commandId: newClientId("cmd"),
             threadId: thread.id,
           },
-    ).catch(() => undefined);
+    ).catch((error: unknown) =>
+      reportCommandFailure(settled ? "move thread to active" : "settle thread", error),
+    );
   };
 
   const openThreadMenu = (x: number, y: number, options?: OpenContextMenuOptions) => {

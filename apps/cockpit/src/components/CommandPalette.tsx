@@ -2,6 +2,7 @@ import { workspaceCommand, shortcutLens, SHORTCUT } from "../state/workspaceShor
 import type {
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
+  WireOrchestrationV2ThreadShell,
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -53,6 +54,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
@@ -70,7 +72,10 @@ import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore, type CockpitStoreState } from "../state/cockpitStore.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
-import { selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import { groupFleetAgentsByWave, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
+import { isListedOrchestratorThread, type ShellState } from "../state/shellReducer.ts";
+import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import type { NeuralTape } from "../state/neuralTape.ts";
@@ -99,6 +104,7 @@ import {
   buildWaveEntries,
   buildWaveVerbEntries,
   type ContextResultEntry,
+  createStopWaveBinding,
   emptyModeCopy,
   type FileResultEntry,
   findFirstEnabledIndex,
@@ -108,6 +114,7 @@ import {
   MODE_STAMPS,
   type OperatorEntry,
   type PaletteActionIcon,
+  type PaletteApprovalSnapshot,
   type PaletteEntry,
   parsePaletteQuery,
   type QuickActionEntry,
@@ -136,6 +143,41 @@ const SEAT_CLOCK_TICK_MS = 15_000;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_TAPE: NeuralTape = [];
+const EMPTY_THREAD_SHELLS: ReadonlyArray<WireOrchestrationV2ThreadShell> = [];
+const EMPTY_STRING_ARRAY: ReadonlyArray<string> = [];
+const EMPTY_APPROVAL_SNAPSHOT: PaletteApprovalSnapshot = {
+  rows: [],
+  destinationTitlesById: {},
+  projectsById: {},
+};
+
+// Tracks mounted palette instances and query revisions so stale roster launches never close a new palette.
+let nextPaletteInstanceId = 0;
+const activePaletteRosterSessions = new Map<number, number>();
+
+function createApprovalSnapshotSelector(
+  active: boolean,
+): (state: CockpitStoreState) => PaletteApprovalSnapshot {
+  let lastShell: ShellState | null = null;
+  let lastSnapshot: PaletteApprovalSnapshot = EMPTY_APPROVAL_SNAPSHOT;
+  return (state) => {
+    if (!active) return EMPTY_APPROVAL_SNAPSHOT;
+    if (state.shell === lastShell) return lastSnapshot;
+    lastShell = state.shell;
+    const rows = deriveAttentionInbox(state.shell);
+    const destinationTitlesById: Record<string, string> = Object.create(null);
+    for (const row of rows) {
+      const title = state.shell.threadsById[row.destination]?.title ?? row.thread.title;
+      if (title) destinationTitlesById[row.destination] = title;
+    }
+    lastSnapshot = {
+      rows,
+      destinationTitlesById,
+      projectsById: state.shell.projectsById,
+    };
+    return lastSnapshot;
+  };
+}
 const ICON_CLASS = "h-3.5 w-3.5 text-[var(--ink-secondary)]";
 const ROW_BASE_CLASS =
   "flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors";
@@ -273,7 +315,8 @@ async function dispatchRosterMission(
   const useWorktree =
     (overrides?.defaultThreadEnvMode ??
       project.defaultThreadEnvMode ??
-      settings.defaultThreadEnvMode) === "worktree";
+      settings.defaultThreadEnvMode ??
+      project.fileDefaultThreadEnvMode) === "worktree";
   const startFromOrigin =
     overrides?.newWorktreesStartFromOrigin ?? settings.newWorktreesStartFromOrigin ?? true;
   const workspaceStrategy = await resolveLaunchWorkspaceStrategy(
@@ -557,7 +600,7 @@ export function CommandPalette({
   disarmRef,
 }: CommandPaletteProps) {
   const t = useT("palette");
-  const shell = useCockpitStore((state) => state.shell);
+  const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjection = useCockpitStore((state) => state.activeThread.projection);
   const activeShellThread = useCockpitStore((state) =>
@@ -634,6 +677,15 @@ export function CommandPalette({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const pressedApprovalRef = useRef<PressedApprovalTarget | null>(null);
+  const [paletteInstanceId] = useState(() => ++nextPaletteInstanceId);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifetime so in-flight roster launches from a closed palette never close a reopened instance
+  useEffect(() => {
+    activePaletteRosterSessions.set(paletteInstanceId, 0);
+    return () => {
+      activePaletteRosterSessions.delete(paletteInstanceId);
+    };
+  }, [paletteInstanceId]);
 
   useRestoreFocus(true, inputRef);
 
@@ -762,9 +814,7 @@ export function CommandPalette({
 
   const activeThread = activeProjection?.thread ?? activeShellThread;
   const activeThreadCwd = activeThread
-    ? (activeThread.worktreePath ??
-      shell.projectsById[activeThread.projectId]?.workspaceRoot ??
-      null)
+    ? (activeThread.worktreePath ?? projectsById[activeThread.projectId]?.workspaceRoot ?? null)
     : null;
 
   const threadActions = useMemo(() => {
@@ -785,7 +835,9 @@ export function CommandPalette({
           settled
             ? { type: "thread.unsettle", commandId: newClientId("cmd"), threadId, reason: "user" }
             : { type: "thread.settle", commandId: newClientId("cmd"), threadId },
-        ).catch(() => undefined);
+        ).catch((error: unknown) =>
+          reportCommandFailure(settled ? "move thread to active" : "settle thread", error),
+        );
       },
       onForkThread: (threadId) => {
         close();
@@ -805,7 +857,7 @@ export function CommandPalette({
               selectThread(targetThreadId);
             }
           })
-          .catch(() => undefined);
+          .catch((error: unknown) => reportCommandFailure("fork thread", error));
       },
       onOpenInEditor: (cwd) => {
         close();
@@ -839,8 +891,16 @@ export function CommandPalette({
   const canOpenBeside = (entry: PaletteEntry | undefined): entry is ThreadResultEntry =>
     workspaceActions !== undefined && entry?.kind === "thread" && entry.threadId !== activeThreadId;
 
+  const isThreadSelectable = (threadId: string): boolean => {
+    const currentShell = useCockpitStore.getState().shell;
+    if (Object.hasOwn(currentShell.archivedThreadsById, threadId)) return false;
+    const live = currentShell.threadsById[threadId];
+    return live === undefined || isListedOrchestratorThread(live);
+  };
+
   const openEntryBeside = (entry: ThreadResultEntry) => {
     if (workspaceActions === undefined) return;
+    if (!isThreadSelectable(entry.threadId)) return;
     setCommandPaletteOpen(false);
     workspaceActions.openBeside(entry.threadId);
   };
@@ -854,22 +914,123 @@ export function CommandPalette({
     [quickActions, threadActions, trimmedQuery, workspaceEntries],
   );
 
-  const threadResults = useMemo(
-    () =>
-      buildThreadResults({
-        trimmedQuery,
-        threadsById: shell.threadsById,
-        projectsById: shell.projectsById,
-        activeRemoteData,
-        t,
-      }),
-    [activeRemoteData, shell.projectsById, shell.threadsById, t, trimmedQuery],
+  const matchedThreadShells = useCockpitStore(
+    useShallow((state) => {
+      if (mode !== "default") return EMPTY_THREAD_SHELLS;
+      const trimmed = trimmedQuery.toLowerCase();
+      const { threadsById, archivedThreadsById, projectsById: shellProjects } = state.shell;
+      const matched: Array<WireOrchestrationV2ThreadShell> = [];
+      for (const thread of Object.values(threadsById)) {
+        if (Object.hasOwn(archivedThreadsById, thread.id) || !isListedOrchestratorThread(thread)) {
+          continue;
+        }
+        if (trimmed.length > 0) {
+          const projectTitle = shellProjects[thread.projectId]?.title ?? "";
+          if (
+            !thread.title.toLowerCase().includes(trimmed) &&
+            !(thread.branch ?? "").toLowerCase().includes(trimmed) &&
+            !projectTitle.toLowerCase().includes(trimmed)
+          ) {
+            continue;
+          }
+        }
+        matched.push(thread);
+      }
+      matched.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      const limited = trimmed.length === 0 ? matched.slice(0, 8) : matched;
+      if (activeRemoteData === null) return limited;
+      const seen = new Set(limited.map((thread) => thread.id));
+      const combined = [...limited];
+      for (const match of activeRemoteData.matches) {
+        if (seen.has(match.threadId) || Object.hasOwn(archivedThreadsById, match.threadId)) {
+          continue;
+        }
+        const live = threadsById[match.threadId];
+        if (live) {
+          seen.add(match.threadId);
+          combined.push(live);
+        }
+      }
+      for (const remoteThread of activeRemoteData.threads ?? []) {
+        if (seen.has(remoteThread.id) || Object.hasOwn(archivedThreadsById, remoteThread.id)) {
+          continue;
+        }
+        const live = threadsById[remoteThread.id];
+        if (live) {
+          seen.add(remoteThread.id);
+          combined.push(live);
+        }
+      }
+      return combined;
+    }),
   );
+
+  const archivedRemoteThreadIds = useCockpitStore(
+    useShallow((state) => {
+      if (mode !== "default" || activeRemoteData === null) return EMPTY_STRING_ARRAY;
+      const { archivedThreadsById } = state.shell;
+      const ids: Array<string> = [];
+      const seen = new Set<string>();
+      for (const match of activeRemoteData.matches) {
+        if (Object.hasOwn(archivedThreadsById, match.threadId) && !seen.has(match.threadId)) {
+          seen.add(match.threadId);
+          ids.push(match.threadId);
+        }
+      }
+      for (const remoteThread of activeRemoteData.threads ?? []) {
+        if (Object.hasOwn(archivedThreadsById, remoteThread.id) && !seen.has(remoteThread.id)) {
+          seen.add(remoteThread.id);
+          ids.push(remoteThread.id);
+        }
+      }
+      return ids.length > 0 ? ids : EMPTY_STRING_ARRAY;
+    }),
+  );
+
+  const threadResults = useMemo(() => {
+    if (mode !== "default") return [];
+    const threadsById: Record<string, WireOrchestrationV2ThreadShell> = Object.create(null);
+    for (const thread of matchedThreadShells) {
+      threadsById[thread.id] = thread;
+    }
+    const archivedThreadsById: Record<string, true> = Object.create(null);
+    for (const id of archivedRemoteThreadIds) {
+      archivedThreadsById[id] = true;
+    }
+    return buildThreadResults({
+      mode,
+      trimmedQuery,
+      threadsById,
+      archivedThreadsById,
+      projectsById,
+      activeRemoteData,
+      t,
+    });
+  }, [
+    activeRemoteData,
+    archivedRemoteThreadIds,
+    matchedThreadShells,
+    mode,
+    projectsById,
+    t,
+    trimmedQuery,
+  ]);
 
   const indexedSeats = useMemo(
     () => buildIndexedSeats({ mode, nowMs, subagentTelemetryByKey }),
     [mode, nowMs, subagentTelemetryByKey],
   );
+
+  const seatShellIds = useMemo(() => {
+    if (mode !== "default" && mode !== "seats") return EMPTY_STRING_ARRAY;
+    const ids: Array<string> = [];
+    for (const seat of indexedSeats) {
+      ids.push(seat.owningThreadId);
+      if (seat.childThreadId !== null) ids.push(seat.childThreadId);
+    }
+    return ids;
+  }, [indexedSeats, mode]);
+  const seatThreadsById = useFleetChildShells(seatShellIds);
 
   const seatEntries = useMemo(() => {
     const close = () => setCommandPaletteOpen(false);
@@ -878,7 +1039,7 @@ export function CommandPalette({
       parsedTerm: parsed.term,
       trimmedQuery,
       indexedSeats,
-      threadsById: shell.threadsById,
+      threadsById: seatThreadsById,
       nowMs,
       onInspectSeat: (seat) => inspectSeatAndClose(seat, close),
       onOpenSeatWorkspace: (workspacePath) => {
@@ -895,18 +1056,24 @@ export function CommandPalette({
     nowMs,
     openInEditor,
     parsed.term,
+    seatThreadsById,
     setCommandPaletteOpen,
-    shell.threadsById,
     t,
     trimmedQuery,
   ]);
+
+  const selectApprovalSnapshot = useMemo(
+    () => createApprovalSnapshotSelector(mode === "approvals"),
+    [mode],
+  );
+  const approvalSnapshot = useCockpitStore(selectApprovalSnapshot);
 
   const approvalEntries = useMemo(
     () =>
       buildApprovalEntries({
         mode,
         parsedTerm: parsed.term,
-        shell,
+        snapshot: approvalSnapshot,
         activeProjection: approvableRoot,
         inspectedProjection: approvableChild,
         onRunApproval: (row, toTriage) => {
@@ -925,7 +1092,15 @@ export function CommandPalette({
         },
         t,
       }),
-    [approvableChild, approvableRoot, mode, parsed.term, setCommandPaletteOpen, shell, t],
+    [
+      approvableChild,
+      approvableRoot,
+      approvalSnapshot,
+      mode,
+      parsed.term,
+      setCommandPaletteOpen,
+      t,
+    ],
   );
 
   const contextEntries = useMemo(
@@ -962,6 +1137,45 @@ export function CommandPalette({
   );
 
   const rosterLaunching = rosterLaunch?.status === "launching";
+  const handleDispatchRoster = useCallback(
+    (roster: WireTeamRoster, keyword: string, prompt: string) => {
+      if (rosterLaunching) return;
+      const launchToken = (activePaletteRosterSessions.get(paletteInstanceId) ?? 0) + 1;
+      activePaletteRosterSessions.set(paletteInstanceId, launchToken);
+      const isCurrentSession = () =>
+        activePaletteRosterSessions.get(paletteInstanceId) === launchToken;
+      setRosterLaunch({ status: "launching", rosterName: roster.name });
+      void dispatchRosterMission(rosterProjectId, `${keyword}: ${prompt}`, onStartDraft, () => {
+        if (isCurrentSession()) setCommandPaletteOpen(false);
+      })
+        .then(() => {
+          if (isCurrentSession()) setRosterLaunch(null);
+        })
+        .catch((error: unknown) => {
+          const message = t("Could not dispatch {roster}: {error}", {
+            roster: roster.name,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          if (isCurrentSession()) {
+            setRosterLaunch({ status: "failed", message });
+          } else {
+            useCockpitStore.getState().setLastError(message);
+          }
+        });
+    },
+    [onStartDraft, paletteInstanceId, rosterLaunching, rosterProjectId, setCommandPaletteOpen, t],
+  );
+  const handlePrefillRosterDraft = useCallback(
+    (keyword: string) => {
+      setCommandPaletteOpen(false);
+      useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
+        ...current,
+        text: appendDraftText(current.text, `${keyword}: `),
+      }));
+      onStartDraft(rosterProjectId);
+    },
+    [onStartDraft, rosterProjectId, setCommandPaletteOpen],
+  );
   const rosterEntries = useMemo(
     () =>
       buildRosterEntries({
@@ -970,45 +1184,32 @@ export function CommandPalette({
         subagentTelemetryByKey,
         localRosters,
         repoRosters,
-        onDispatchRoster: (roster, keyword, prompt) => {
-          if (rosterLaunching) return;
-          setRosterLaunch({ status: "launching", rosterName: roster.name });
-          void dispatchRosterMission(rosterProjectId, `${keyword}: ${prompt}`, onStartDraft, () =>
-            setCommandPaletteOpen(false),
-          )
-            .then(() => setRosterLaunch(null))
-            .catch((error: unknown) => {
-              const message = t("Could not dispatch {roster}: {error}", {
-                roster: roster.name,
-                error: error instanceof Error ? error.message : String(error),
-              });
-              setRosterLaunch({ status: "failed", message });
-              const store = useCockpitStore.getState();
-              if (!store.commandPaletteOpen) store.setLastError(message);
-            });
-        },
-        onPrefillRosterDraft: (keyword) => {
-          setCommandPaletteOpen(false);
-          useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
-            ...current,
-            text: appendDraftText(current.text, `${keyword}: `),
-          }));
-          onStartDraft(rosterProjectId);
-        },
       }),
-    [
-      localRosters,
-      mode,
-      onStartDraft,
-      parsed.term,
-      repoRosters,
-      rosterLaunching,
-      rosterProjectId,
-      setCommandPaletteOpen,
-      subagentTelemetryByKey,
-      t,
-    ],
+    [localRosters, mode, parsed.term, repoRosters, subagentTelemetryByKey],
   );
+
+  const activeWaveChildIds = useMemo(() => {
+    if (mode !== "verbs" || parsed.rosterOnly || activeThreadId === null) return EMPTY_STRING_ARRAY;
+    const agents = selectFleetAgentsForThread({
+      threadId: activeThreadId,
+      telemetryByKey: subagentTelemetryByKey,
+      summaries: threadSubagents,
+      projection: activeProjection,
+    });
+    const ids: Array<string> = [];
+    for (const agent of agents) {
+      if (agent.childThreadId !== null) ids.push(agent.childThreadId);
+    }
+    return ids;
+  }, [
+    activeProjection,
+    activeThreadId,
+    mode,
+    parsed.rosterOnly,
+    subagentTelemetryByKey,
+    threadSubagents,
+  ]);
+  const activeWaveThreadsById = useFleetChildShells(activeWaveChildIds);
 
   const activeWaves = useMemo(
     () =>
@@ -1019,14 +1220,14 @@ export function CommandPalette({
         subagentTelemetryByKey,
         threadSubagents,
         activeProjection,
-        threadsById: shell.threadsById,
+        threadsById: activeWaveThreadsById,
       }),
     [
       activeProjection,
       activeThreadId,
+      activeWaveThreadsById,
       mode,
       parsed.rosterOnly,
-      shell.threadsById,
       subagentTelemetryByKey,
       threadSubagents,
     ],
@@ -1082,13 +1283,23 @@ export function CommandPalette({
     [activeThreadId, activeWaves, parsed.term, setCommandPaletteOpen, t],
   );
 
+  const waveOwningThreadIds = useMemo(() => {
+    if (mode !== "waves") return EMPTY_STRING_ARRAY;
+    const ids: Array<string> = [];
+    for (const seat of Object.values(subagentTelemetryByKey)) {
+      if (seat.origin !== "root" && seat.waveId !== null) ids.push(seat.owningThreadId);
+    }
+    return ids;
+  }, [mode, subagentTelemetryByKey]);
+  const waveOwningThreadsById = useFleetChildShells(waveOwningThreadIds);
+
   const waveEntries = useMemo(
     () =>
       buildWaveEntries({
         mode,
         parsedTerm: parsed.term,
         subagentTelemetryByKey,
-        threadsById: shell.threadsById,
+        threadsById: waveOwningThreadsById,
         onSelectWave: (threadId, waveId) => {
           setCommandPaletteOpen(false);
           const store = useCockpitStore.getState();
@@ -1098,7 +1309,7 @@ export function CommandPalette({
         },
         t,
       }),
-    [mode, parsed.term, setCommandPaletteOpen, shell.threadsById, subagentTelemetryByKey, t],
+    [mode, parsed.term, setCommandPaletteOpen, subagentTelemetryByKey, t, waveOwningThreadsById],
   );
 
   const fileEntries = useMemo(
@@ -1215,6 +1426,10 @@ export function CommandPalette({
           (entry): entry is QuickActionEntry & { readonly confirm: StopWaveBinding } =>
             entry.kind === "action" && sameStopBinding(entry.confirm, armedStop),
         );
+  // Disarm immediately when the target seat set drifts or disappears so a later return must re-arm.
+  if (armedStop !== null && armedEntry === undefined) {
+    setArmedStop(null);
+  }
 
   const executeEntry = (entry: PaletteEntry | undefined) => {
     if (!entry || isEntryDisabled(entry)) return;
@@ -1223,11 +1438,50 @@ export function CommandPalette({
         setArmedStop(entry.confirm);
         return;
       }
+      const store = useCockpitStore.getState();
+      const liveAgents = selectFleetAgentsForThread({
+        threadId: entry.confirm.threadId,
+        telemetryByKey: store.subagentTelemetryByKey,
+        summaries:
+          store.threadSubagentsByThreadId[entry.confirm.threadId]?.entries ?? EMPTY_SUBAGENTS,
+        projection:
+          store.activeThread.threadId === entry.confirm.threadId
+            ? store.activeThread.projection
+            : null,
+      });
+      const liveWave = groupFleetAgentsByWave(liveAgents, "all", store.shell.threadsById).find(
+        (wave) => wave.waveId === entry.confirm!.waveId,
+      );
+      const liveStoppable =
+        liveWave?.agents.filter((agent) => agent.isActive || agent.isPaused) ?? [];
+      const liveBinding =
+        liveWave === undefined || liveStoppable.length === 0
+          ? null
+          : createStopWaveBinding({
+              threadId: entry.confirm.threadId,
+              waveId: liveWave.waveId,
+              durable: liveWave.agents.some((agent) => agent.seatIndex !== undefined),
+              subagentIds: liveStoppable.map((agent) => agent.subagentId),
+              label: entry.confirm.label,
+            });
+      if (!sameStopBinding(liveBinding, entry.confirm)) {
+        setArmedStop(liveBinding);
+        return;
+      }
       setArmedStop(null);
     }
     if (entry.kind === "thread") {
+      if (!isThreadSelectable(entry.threadId)) return;
       selectThread(entry.threadId);
       setCommandPaletteOpen(false);
+      return;
+    }
+    if (entry.kind === "roster") {
+      if (entry.prompt !== null) {
+        handleDispatchRoster(entry.roster, entry.keyword, entry.prompt);
+      } else {
+        handlePrefillRosterDraft(entry.keyword);
+      }
       return;
     }
     entry.run();
@@ -1333,12 +1587,14 @@ export function CommandPalette({
   };
 
   const changeQuery = (nextValue: string) => {
+    const current = activePaletteRosterSessions.get(paletteInstanceId);
+    if (current !== undefined) activePaletteRosterSessions.set(paletteInstanceId, current + 1);
     pressedApprovalRef.current = null;
     setQuery(nextValue);
     setSelectedIndex(0);
     setFilterIntentId((n) => n + 1);
     setArmedStop(null);
-    setRosterLaunch((current) => (current?.status === "failed" ? null : current));
+    setRosterLaunch(null);
   };
 
   const applyVerbHint = (insert: string) => {

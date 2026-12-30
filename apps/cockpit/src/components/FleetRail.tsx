@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -53,6 +54,7 @@ import {
   type FleetAgentEntry,
   type FleetFilterMode,
 } from "../state/fleetReducer.ts";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import { deriveWaveDisplayLabel, formatWaveLabel } from "../state/fleetWaveLabel.ts";
 import {
   detectWorkingSetCollisions,
@@ -72,6 +74,7 @@ import { selectActiveRun } from "../state/threadSync.ts";
 import { formatSeatWaitState, resolveSeatWaitState } from "../state/seatWaitState.ts";
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { createStopWaveBinding, sameStopBinding, type StopWaveBinding } from "./paletteModes.ts";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
 import { SeatExceptionGlyph } from "./synaptic/SeatExceptionGlyph.tsx";
 import { DiffTapeBar, NeuralTapeSpark } from "./synaptic/SynapticMeters.tsx";
@@ -699,10 +702,16 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       state.activeThread.threadId === threadId ? state.activeThread.projection : null;
     return selectActiveRun(projection)?.id ?? projection?.runs.at(-1)?.id ?? null;
   });
-  const shellThreadsById = useCockpitStore((state) => state.shell.threadsById);
-  const projectsById = useCockpitStore((state) => state.shell.projectsById);
+  const childShellsById = useFleetChildShells(allAgents);
+  const rootShell = useCockpitStore((state) => state.shell.threadsById[threadId] ?? null);
+  const rootProjectId = projectedThread?.projectId ?? rootShell?.projectId ?? null;
+  const projectWorkspaceRoot = useCockpitStore((state) =>
+    rootProjectId !== null
+      ? (state.shell.projectsById[rootProjectId]?.workspaceRoot ?? null)
+      : null,
+  );
   const focusMode = useCockpitStore((state) => state.workspace.focus);
-  const shellThread = shellThreadsById[threadId] ?? null;
+  const shellThread = rootShell;
   const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
   const highlightedWaveId = useCockpitStore((state) => state.highlightedWaveId);
   const pinnedKeys = usePinnedSeatKeys(threadId);
@@ -729,7 +738,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   >({});
   const [focusedSeatId, setFocusedSeatId] = useState<string | null>(null);
   const [stoppingWaveIds, setStoppingWaveIds] = useState<Readonly<Record<string, boolean>>>({});
-  const [confirmWaveId, setConfirmWaveId] = useState<string | null>(null);
+  const [confirmStopBinding, setConfirmStopBinding] = useState<StopWaveBinding | null>(null);
   const [waveFailuresById, setWaveFailuresById] = useState<
     Readonly<Record<string, WaveStopFailureBanner>>
   >({});
@@ -754,23 +763,48 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   );
 
   const summary = useMemo(
-    () => summarizeFleet(allAgents, shellThreadsById),
-    [allAgents, shellThreadsById],
+    () => summarizeFleet(allAgents, childShellsById),
+    [allAgents, childShellsById],
   );
   const attentionFilterCount = useMemo(
-    () => countFleetAttentionAgents(allAgents, shellThreadsById),
-    [allAgents, shellThreadsById],
+    () => countFleetAttentionAgents(allAgents, childShellsById),
+    [allAgents, childShellsById],
   );
 
   const allWaves = useMemo(
-    () => groupFleetAgentsByWave(allAgents, "all", shellThreadsById),
-    [allAgents, shellThreadsById],
+    () => groupFleetAgentsByWave(allAgents, "all", childShellsById),
+    [allAgents, childShellsById],
   );
   const wavesById = useMemo(() => new Map(allWaves.map((wave) => [wave.waveId, wave])), [allWaves]);
+  const stopBindingByWaveId = useMemo(() => {
+    const map = new Map<string, StopWaveBinding>();
+    for (const wave of allWaves) {
+      const stoppable = wave.agents.filter((agent) => agent.isActive || agent.isPaused);
+      if (stoppable.length === 0) continue;
+      map.set(
+        wave.waveId,
+        createStopWaveBinding({
+          threadId,
+          waveId: wave.waveId,
+          durable: wave.agents.some((agent) => agent.seatIndex !== undefined),
+          subagentIds: stoppable.map((agent) => agent.subagentId),
+          label: formatWaveLabel(wave),
+        }),
+      );
+    }
+    return map;
+  }, [allWaves, threadId]);
+  // Automatically disarm if target seat IDs, wave presence, or durability drift after arming.
+  if (
+    confirmStopBinding !== null &&
+    !sameStopBinding(confirmStopBinding, stopBindingByWaveId.get(confirmStopBinding.waveId))
+  ) {
+    setConfirmStopBinding(null);
+  }
   const waves = useMemo(
     () =>
-      filter === "all" ? allWaves : groupFleetAgentsByWave(allAgents, filter, shellThreadsById),
-    [allAgents, allWaves, filter, shellThreadsById],
+      filter === "all" ? allWaves : groupFleetAgentsByWave(allAgents, filter, childShellsById),
+    [allAgents, allWaves, childShellsById, filter],
   );
   const highlighted =
     highlightedWaveId && wavesById.has(highlightedWaveId) ? highlightedWaveId : null;
@@ -838,8 +872,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   );
 
   const thread = projectedThread ?? shellThread;
-  const project = thread ? (projectsById[thread.projectId] ?? null) : null;
-  const cwd = thread?.worktreePath ?? project?.workspaceRoot ?? null;
+  const cwd = thread?.worktreePath ?? projectWorkspaceRoot;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls highlighted wave header into view when targeted from the timeline
   useEffect(() => {
@@ -850,27 +883,36 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     }
   }, [highlighted]);
 
-  const handleInspect = (agent: FleetAgentEntry) => {
-    inspectSubagent({
-      key: agent.key,
-      owningThreadId: agent.owningThreadId,
-      subagentId: agent.subagentId,
-      childThreadId: agent.childThreadId,
-      origin: agent.origin,
-    });
-  };
+  const handleInspect = useCallback(
+    (agent: FleetAgentEntry) => {
+      inspectSubagent({
+        key: agent.key,
+        owningThreadId: agent.owningThreadId,
+        subagentId: agent.subagentId,
+        childThreadId: agent.childThreadId,
+        origin: agent.origin,
+      });
+    },
+    [inspectSubagent],
+  );
 
-  const handleOpenFullThread = (childThreadId: string) => {
-    selectThread(childThreadId);
-  };
+  const handleOpenFullThread = useCallback(
+    (childThreadId: string) => {
+      selectThread(childThreadId);
+    },
+    [selectThread],
+  );
 
-  const handleReview = (agent: FleetAgentEntry) => {
+  const handleReview = useCallback((agent: FleetAgentEntry) => {
     reviewFleetAgent(useCockpitStore.getState(), agent);
-  };
+  }, []);
 
-  const handleTogglePin = (key: string) => {
-    togglePinForCompare(threadId, key);
-  };
+  const handleTogglePin = useCallback(
+    (key: string) => {
+      togglePinForCompare(threadId, key);
+    },
+    [threadId, togglePinForCompare],
+  );
 
   // Pass the exact candidate set: a bare open would substitute the Stage's selected wave for the pins.
   const handleOpenCompare = () => {
@@ -878,18 +920,34 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     openCompareWithKeys(threadId, compareCandidateKeys);
   };
 
-  const handleStopWave = async (waveId: string, agents: readonly FleetAgentEntry[]) => {
-    setConfirmWaveId(null);
+  const handleStopWave = async (binding: StopWaveBinding) => {
+    const waveId = binding.waveId;
+    setConfirmStopBinding(null);
     if (stoppingWaveIds[waveId]) return;
-    const activeIds = agents
-      .filter((agent) => agent.isActive || agent.isPaused)
-      .map((agent) => agent.subagentId);
-    const durable = agents.some((agent) => agent.seatIndex !== undefined);
+    const store = useCockpitStore.getState();
+    const liveAgents = selectThreadFleet(store, threadId);
+    const liveWave = groupFleetAgentsByWave(liveAgents, "all", store.shell.threadsById).find(
+      (candidate) => candidate.waveId === waveId,
+    );
+    const liveStoppable =
+      liveWave?.agents.filter((agent) => agent.isActive || agent.isPaused) ?? [];
+    const liveBinding =
+      liveWave === undefined || liveStoppable.length === 0
+        ? null
+        : createStopWaveBinding({
+            threadId,
+            waveId,
+            durable: liveWave.agents.some((agent) => agent.seatIndex !== undefined),
+            subagentIds: liveStoppable.map((agent) => agent.subagentId),
+            label: binding.label,
+          });
+    if (!sameStopBinding(binding, liveBinding)) return;
+    const activeIds = binding.targetSubagentIds;
     if (activeIds.length === 0) return;
 
     setStoppingWaveIds((prev) => ({ ...prev, [waveId]: true }));
     try {
-      const result = durable
+      const result = binding.durable
         ? await stopSubagentWave(threadId, activeIds, waveId)
         : await stopSubagentWave(threadId, activeIds);
       if (result.failed.length > 0) {
@@ -938,19 +996,19 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   };
 
   const cancelWaveStop = () => {
-    if (confirmWaveId === null) return;
+    if (confirmStopBinding === null) return;
     waveHeaderRefs.current
-      .get(confirmWaveId)
+      .get(confirmStopBinding.waveId)
       ?.querySelector<HTMLButtonElement>("[data-stop-wave]")
       ?.focus();
-    setConfirmWaveId(null);
+    setConfirmStopBinding(null);
   };
 
   const handleRailKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isImeOrEditableKeyEvent(event)) return;
 
-    if (event.key === "Escape" && confirmWaveId !== null) {
+    if (event.key === "Escape" && confirmStopBinding !== null) {
       event.preventDefault();
       event.stopPropagation();
       cancelWaveStop();
@@ -988,7 +1046,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       const agent = agentsByKey.get(agentKey);
       if (!agent) return;
       const childShell =
-        agent.childThreadId !== null ? (shellThreadsById[agent.childThreadId] ?? null) : null;
+        agent.childThreadId !== null ? (childShellsById[agent.childThreadId] ?? null) : null;
       if (describeAgentStatus(agent, childShell).needsOperatorAttention) {
         event.preventDefault();
         handleReview(agent);
@@ -1056,7 +1114,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     const nextTab = filterTabs[nextIndex];
     if (!nextTab) return;
     setFilter(nextTab.id);
-    setConfirmWaveId(null);
+    setConfirmStopBinding(null);
     filterTabRefs.current[nextIndex]?.focus();
   };
 
@@ -1166,7 +1224,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                 aria-selected={selected}
                 onClick={() => {
                   setFilter(tab.id);
-                  setConfirmWaveId(null);
+                  setConfirmStopBinding(null);
                 }}
                 onKeyDown={(event) => handleFilterTabKeyDown(event, index)}
                 className="fleet-filter-tab flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-1 rounded-[2px] px-1.5 py-1"
@@ -1195,9 +1253,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
         ) : (
           waves.map((wave, index) => {
             const wholeWave = wavesById.get(wave.waveId) ?? wave;
-            const counts = summarizeFleet(wholeWave.agents, shellThreadsById);
+            const counts = summarizeFleet(wholeWave.agents, childShellsById);
             const needsYou = counts.needsYou - wholeWave.pausedCount;
-            const waveBlockers = collectWaveBlockers(wholeWave.agents, shellThreadsById);
+            const waveBlockers = collectWaveBlockers(wholeWave.agents, childShellsById);
             const waveBlockingVerdicts = wholeWave.agents.filter((agent) =>
               isBlockingVerdict(agent.structuredVerdict),
             ).length;
@@ -1215,7 +1273,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                     nextBlocker.target,
                     describeAgentStatus(
                       nextBlocker.target,
-                      resolveAgentChildShell(nextBlocker.target, shellThreadsById),
+                      resolveAgentChildShell(nextBlocker.target, childShellsById),
                     ),
                   );
             const isHighlighted = highlighted === wave.waveId;
@@ -1241,7 +1299,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               : windowWaveSeats({
                   agents: wave.agents,
                   limit: FLEET_WAVE_ROW_WINDOW,
-                  threadsById: shellThreadsById,
+                  threadsById: childShellsById,
                   pinnedSeatIds: pinnedIds,
                   isPinned: (agent) => matchesInspectedTarget(agent, inspectedTarget),
                 });
@@ -1265,8 +1323,10 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               (max, agent) => Math.max(max, resolveTotalTokens(agent.tokenUsage) ?? 0),
               0,
             );
-            const confirming = confirmWaveId === wave.waveId;
-            const stopCount = wholeWave.activeCount + wholeWave.pausedCount;
+            const waveStopBinding = stopBindingByWaveId.get(wave.waveId) ?? null;
+            const confirming =
+              waveStopBinding !== null && sameStopBinding(confirmStopBinding, waveStopBinding);
+            const stopCount = waveStopBinding?.seatCount ?? 0;
             const hiddenStopCount =
               stopCount - wave.agents.filter((agent) => agent.isActive || agent.isPaused).length;
             const showCompare = wholeWave.agents.length >= 2;
@@ -1407,7 +1467,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           title={t("Stop Wave")}
                           aria-label={t("Stop Wave ({wave})", { wave: waveLabel })}
                           aria-expanded={confirming}
-                          onClick={() => setConfirmWaveId(confirming ? null : wave.waveId)}
+                          onClick={() => setConfirmStopBinding(confirming ? null : waveStopBinding)}
                           className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
                         >
                           <Square className="h-3 w-3" />
@@ -1420,7 +1480,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                   ) : null}
                 </div>
 
-                {confirming && stopCount > 0 ? (
+                {confirming && waveStopBinding !== null && stopCount > 0 ? (
                   <div className="mx-1 my-1 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-2 text-xs text-[var(--ink-primary)]">
                     <p className="text-xs font-medium">{t("Stop the whole wave?")}</p>
                     {wholeWave.pausedCount > 0 || hiddenStopCount > 0 ? (
@@ -1445,7 +1505,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleStopWave(wave.waveId, wholeWave.agents)}
+                        onClick={() => void handleStopWave(waveStopBinding)}
                         className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--surface-hover)]"
                       >
                         {stopCount === 1
@@ -1528,7 +1588,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       const seatId = stableSeatId(agent);
                       const childShell =
                         agent.childThreadId !== null
-                          ? (shellThreadsById[agent.childThreadId] ?? null)
+                          ? (childShellsById[agent.childThreadId] ?? null)
                           : null;
                       const agentCwd = agentCwds[agent.key];
                       const hasSeparateWorktree = Boolean(agentCwd && cwd && agentCwd !== cwd);

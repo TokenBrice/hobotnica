@@ -517,17 +517,42 @@ function LiveChildInspectorBody({
   const siblingEntries = useCockpitStore((state) =>
     selectThreadFleet(state, state.inspectedChild.target?.owningThreadId ?? null),
   );
-  const owningThread = useCockpitStore((state) => {
-    const thread = state.activeThread.projection?.thread;
-    return thread?.id === state.inspectedChild.target?.owningThreadId ? (thread ?? null) : null;
+  const childShell = useCockpitStore((state) => {
+    const childThreadId = state.inspectedChild.target?.childThreadId ?? null;
+    return childThreadId !== null ? (state.shell.threadsById[childThreadId] ?? null) : null;
   });
-  const shell = useCockpitStore((state) => state.shell);
+  const projectRoot = useCockpitStore((state) => {
+    const childThread = state.inspectedChild.activeThread.projection?.thread;
+    if (childThread) {
+      return (
+        childThread.worktreePath ??
+        state.shell.projectsById[childThread.projectId]?.workspaceRoot ??
+        null
+      );
+    }
+    const activeThread = state.activeThread.projection?.thread;
+    const owning =
+      activeThread?.id === state.inspectedChild.target?.owningThreadId ? activeThread : null;
+    return (
+      owning?.worktreePath ??
+      (owning ? (state.shell.projectsById[owning.projectId]?.workspaceRoot ?? null) : null)
+    );
+  });
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
   const pinnedKeys = usePinnedSeatKeys(inspectedChild.target?.owningThreadId ?? null);
-  const inspectorSteerDraftsByChildKey = useCockpitStore(
-    (state) => state.inspectorSteerDraftsByChildKey,
-  );
+  // Fallback to subagentId preserves unsent drafts across late childThreadId key binding.
+  const steerText = useCockpitStore((state) => {
+    const currentTarget = state.inspectedChild.target;
+    if (currentTarget === null) return "";
+    return (
+      state.inspectorSteerDraftsByChildKey[currentTarget.key] ??
+      (currentTarget.subagentId !== currentTarget.key
+        ? state.inspectorSteerDraftsByChildKey[currentTarget.subagentId]
+        : undefined) ??
+      ""
+    );
+  });
 
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const selectThread = useCockpitStore((state) => state.selectThread);
@@ -712,25 +737,18 @@ function LiveChildInspectorBody({
     return null;
   }
 
-  // Fallback to subagentId preserves unsent drafts across late childThreadId key binding.
-  const steerText =
-    inspectorSteerDraftsByChildKey[target.key] ??
-    (target.subagentId !== target.key
-      ? inspectorSteerDraftsByChildKey[target.subagentId]
-      : undefined) ??
-    "";
-
   const updateSteerDraft = (nextValue: string) => {
     setInspectorSteerDraft(target.key, nextValue);
-    if (target.subagentId !== target.key && target.subagentId in inspectorSteerDraftsByChildKey) {
+    if (
+      target.subagentId !== target.key &&
+      target.subagentId in useCockpitStore.getState().inspectorSteerDraftsByChildKey
+    ) {
       setInspectorSteerDraft(target.subagentId, "");
     }
   };
 
   const handleOpenImage = onOpenImage ?? NOOP_OPEN_IMAGE;
   const childPendingActions = selectPendingOperatorActions(childProjection);
-  const childShell =
-    target.childThreadId !== null ? (shell.threadsById[target.childThreadId] ?? null) : null;
   const childShellPendingRequest = childShell?.pendingRuntimeRequest ?? null;
   const status = matchedEntry ? describeAgentStatus(matchedEntry, childShell) : null;
 
@@ -752,7 +770,10 @@ function LiveChildInspectorBody({
       }
     }
     if (matchedEntry !== null) {
-      const resolved = resolveFirstOperatorPendingRequestId(matchedEntry, shell.threadsById);
+      const resolved = resolveFirstOperatorPendingRequestId(
+        matchedEntry,
+        childShell ? { [childShell.id]: childShell } : undefined,
+      );
       if (resolved !== null) return resolved;
     }
     if (childShellPendingRequest?.id) {
@@ -765,14 +786,6 @@ function LiveChildInspectorBody({
     }
     return null;
   })();
-
-  const projectRoot =
-    childProjection?.thread.worktreePath ??
-    (childProjection
-      ? (shell.projectsById[childProjection.thread.projectId]?.workspaceRoot ?? null)
-      : null) ??
-    owningThread?.worktreePath ??
-    (owningThread ? (shell.projectsById[owningThread.projectId]?.workspaceRoot ?? null) : null);
 
   const provider = resolveProviderIdentityKey(
     matchedEntry?.providerDriver,
@@ -1031,7 +1044,7 @@ function LiveChildInspectorBody({
     if (owningProjection?.thread.id === target.owningThreadId) {
       return selectActiveRun(owningProjection)?.id ?? owningProjection.runs.at(-1)?.id ?? null;
     }
-    const owningShell = shell.threadsById[target.owningThreadId];
+    const owningShell = useCockpitStore.getState().shell.threadsById[target.owningThreadId];
     return owningShell?.activeRunId ?? owningShell?.latestRunId ?? null;
   };
 

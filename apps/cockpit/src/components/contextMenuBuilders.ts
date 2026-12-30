@@ -15,6 +15,7 @@ import type {
 } from "../state/contextMenu.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
+import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { toggleThreadLibrary } from "../state/workspaceCommands.ts";
 import { canPinLibrary, readViewportWidth } from "../state/workspaceLayout.ts";
 import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
@@ -138,11 +139,15 @@ function buildThreadMenu(
   const activeRun = selectActiveRun(projection);
   const selectAfterFork = options.onSelect ?? state.selectThread;
 
-  const dispatch = (cmd: Parameters<CockpitState["dispatchCommand"]>[0], after?: () => void) => {
+  const dispatch = (
+    cmd: Parameters<CockpitState["dispatchCommand"]>[0],
+    actionLabel: string,
+    after?: () => void,
+  ) => {
     void state
       .dispatchCommand(cmd)
       .then(() => after?.())
-      .catch(() => undefined);
+      .catch((error: unknown) => reportCommandFailure(actionLabel, error));
   };
 
   const items: ContextMenuItem[] = [];
@@ -193,6 +198,7 @@ function buildThreadMenu(
         settled
           ? { type: "thread.unsettle", commandId: newClientId("cmd"), threadId, reason: "user" }
           : { type: "thread.settle", commandId: newClientId("cmd"), threadId },
+        settled ? "move thread to active" : "settle thread",
       ),
   });
   items.push({ kind: "separator", id: "sep-edit" });
@@ -211,12 +217,15 @@ function buildThreadMenu(
       id: "regenerate-title",
       label: t("Regenerate title"),
       onSelect: () =>
-        dispatch({
-          type: "thread.metadata.update",
-          commandId: newClientId("cmd"),
-          threadId,
-          regenerateTitle: true,
-        }),
+        dispatch(
+          {
+            type: "thread.metadata.update",
+            commandId: newClientId("cmd"),
+            threadId,
+            regenerateTitle: true,
+          },
+          "regenerate thread title",
+        ),
     },
     {
       kind: "action",
@@ -234,6 +243,7 @@ function buildThreadMenu(
             targetThreadId,
             sourcePoint: { type: "latest_stable" },
           },
+          "fork thread",
           () => {
             const current = useCockpitStore.getState();
             if (current.activeThreadId === state.activeThreadId) selectAfterFork(targetThreadId);
@@ -265,12 +275,15 @@ function buildThreadMenu(
           label: t("Auto-settle enabled"),
           checked: autoSettleEnabled,
           onSelect: () =>
-            dispatch({
-              type: "thread.auto-settle.set",
-              commandId: newClientId("cmd"),
-              threadId,
-              enabled: true,
-            }),
+            dispatch(
+              {
+                type: "thread.auto-settle.set",
+                commandId: newClientId("cmd"),
+                threadId,
+                enabled: true,
+              },
+              "update auto-settle setting",
+            ),
         },
         {
           kind: "action",
@@ -278,12 +291,15 @@ function buildThreadMenu(
           label: t("Keep active"),
           checked: !autoSettleEnabled,
           onSelect: () =>
-            dispatch({
-              type: "thread.auto-settle.set",
-              commandId: newClientId("cmd"),
-              threadId,
-              enabled: false,
-            }),
+            dispatch(
+              {
+                type: "thread.auto-settle.set",
+                commandId: newClientId("cmd"),
+                threadId,
+                enabled: false,
+              },
+              "update auto-settle setting",
+            ),
         },
       ],
     },
