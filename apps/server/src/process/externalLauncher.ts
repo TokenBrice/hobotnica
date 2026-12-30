@@ -51,7 +51,8 @@ interface ProcessLaunch {
   readonly args: ReadonlyArray<string>;
   readonly options: ChildProcess.CommandOptions;
   readonly stdinScript?: string;
-  readonly waitForExit?: boolean;
+  /** `"briefly"` reports a quick failure but lets a launcher that stays open keep running. */
+  readonly waitForExit?: boolean | "briefly";
 }
 
 interface TargetPathAndPosition {
@@ -62,6 +63,8 @@ interface TargetPathAndPosition {
 
 // cmd shims reparse %* after escaping is gone; newlines and quotes can expose shell operators.
 const WINDOWS_SHIM_UNSAFE_ARG_PATTERN = /[\u0000-\u001f\u007f"]/;
+// No Windows path holds these, and `resolveSpawnCommand` throws on them for a shim.
+const WINDOWS_LINE_BREAK_ARG_PATTERN = /[\0\r\n]/;
 const TARGET_WITH_POSITION_PATTERN = /^(.*?):(\d+)(?::(\d+))?$/;
 const POWERSHELL_ARGUMENTS_PREFIX = [
   "-NoProfile",
@@ -72,6 +75,9 @@ const POWERSHELL_ARGUMENTS_PREFIX = [
 
 // Detached Windows PowerShell exits 0 without executing; only WSL interop keeps detached launches.
 const WINDOWS_POWERSHELL_DETACHED = false;
+
+// xdg-open can stay open for as long as the browser it starts.
+const BRIEF_EXIT_WAIT = "5 seconds";
 
 const DETACHED_IGNORE_STDIO_OPTIONS = {
   detached: true,
@@ -931,7 +937,7 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
     extendEnv: false,
   });
 
-  if (launch.waitForExit) {
+  if (launch.waitForExit === true) {
     const exitCode = yield* spawner.exitCode(command).pipe(Effect.mapError(onError));
     if (exitCode !== 0) {
       return yield* onError(new Error(`${launch.command} exited with status ${exitCode}`));
@@ -946,10 +952,20 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
         ? Effect.void
         : Stream.run(Stream.make(new TextEncoder().encode(launch.stdinScript)), handle.stdin),
     ),
-    Effect.flatMap((handle) => handle.unref),
-    Effect.asVoid,
+    // Unref before any wait, so that a caller that goes away does not end the browser.
+    Effect.tap((handle) => handle.unref),
+    Effect.flatMap((handle) =>
+      launch.waitForExit === "briefly"
+        ? handle.exitCode.pipe(Effect.timeoutOption(BRIEF_EXIT_WAIT))
+        : Effect.succeedNone,
+    ),
     Effect.scoped,
     Effect.mapError(onError),
+    Effect.flatMap((exitCode) =>
+      Option.isSome(exitCode) && exitCode.value !== 0
+        ? Effect.fail(onError(new Error(`${launch.command} exited with status ${exitCode.value}`)))
+        : Effect.void,
+    ),
   );
 });
 
@@ -991,6 +1007,13 @@ function browserSpawnError(
   );
 }
 
+const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (target: string) {
+  const launch = yield* resolveBrowserLaunch(target);
+  return yield* launchProcess(launch, (cause) =>
+    browserSpawnError(target, launch.command, launch.args, cause),
+  );
+});
+
 const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (rawUrl: string) {
   const url = parseExternalHttpUrl(rawUrl);
   if (url === null) {
@@ -999,29 +1022,12 @@ const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (ra
       reason: "Only http:// and https:// URLs without embedded credentials are allowed.",
     });
   }
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = yield* HostProcess.Environment;
-  const graphicalEnv = yield* readGraphicalSessionEnv();
-  const command = ChildProcess.make("xdg-open", [url], {
-    detached: true,
-    shell: false,
-    env: { ...env, ...graphicalEnv },
-    extendEnv: false,
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  const toBrowserSpawnError = (cause: unknown) => browserSpawnError(url, "xdg-open", [url], cause);
-  const exitCode = yield* spawner.exitCode(command).pipe(Effect.mapError(toBrowserSpawnError));
-  if (exitCode !== 0) {
-    return yield* toBrowserSpawnError(new Error(`xdg-open exited with status ${exitCode}`));
-  }
-});
-
-const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (target: string) {
-  const launch = yield* resolveBrowserLaunch(target);
-  return yield* launchProcess(launch, (cause) =>
-    browserSpawnError(target, launch.command, launch.args, cause),
+  const launch = yield* resolveBrowserLaunch(url);
+  // Only a user's click may open on the desktop session's screen; `launchBrowser` runs unasked.
+  const env = launch.command === "xdg-open" ? yield* readGraphicalSessionEnv() : {};
+  yield* launchProcess(
+    { ...launch, options: { ...launch.options, shell: false, env }, waitForExit: "briefly" },
+    (cause) => browserSpawnError(url, launch.command, launch.args, cause),
   );
 });
 
@@ -1040,6 +1046,12 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
     });
   }
 
+  if (
+    (yield* HostProcess.Platform) === "win32" &&
+    launch.args.some((arg) => WINDOWS_LINE_BREAK_ARG_PATTERN.test(arg))
+  ) {
+    return yield* new ExternalLauncherUnsupportedTargetError({ editor: launch.editor });
+  }
   const spawnCommand = yield* resolveSpawnCommand(launch.command, launch.args, { env });
   if (spawnCommand.shell && launch.args.some((arg) => WINDOWS_SHIM_UNSAFE_ARG_PATTERN.test(arg))) {
     return yield* new ExternalLauncherUnsupportedTargetError({ editor: launch.editor });

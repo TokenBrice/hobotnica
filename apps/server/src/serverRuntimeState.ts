@@ -1,18 +1,24 @@
 import { ServerBuildInfo } from "@hobotnica/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
-import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassification";
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
 
 import { isProcessAlive, legacyOwnerIsLive, readProcessStartedAt } from "./legacyServerOwner.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { withoutParentSpan } from "./serverActivation.ts";
 import { isServerOwnershipHeld } from "./serverOwnershipLock.ts";
+import { resolveLocalOrigin } from "./startupAccess.ts";
 
 export const PersistedServerRuntimeState = Schema.Struct({
   version: Schema.Literal(1),
@@ -49,15 +55,6 @@ const decodePersistedServerRuntimeState = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PersistedServerRuntimeState),
 );
 
-const runtimeOriginForConfig = (
-  config: Pick<ServerConfig.ServerConfig["Service"], "host">,
-  port: number,
-): PersistedServerRuntimeState["origin"] => {
-  const hostname =
-    config.host && !isWildcardHost(config.host) ? formatHostForUrl(config.host) : "127.0.0.1";
-  return `http://${hostname}:${port}`;
-};
-
 export const makePersistedServerRuntimeState = Effect.fn(
   "serverRuntimeState.makePersistedServerRuntimeState",
 )(function* (input: {
@@ -74,7 +71,7 @@ export const makePersistedServerRuntimeState = Effect.fn(
     ...(processStartedAt === undefined ? {} : { processStartedAt }),
     ...(input.config.host ? { host: input.config.host } : {}),
     port: input.port,
-    origin: runtimeOriginForConfig(input.config, input.port),
+    origin: resolveLocalOrigin(input.config.host, input.port),
     ...(input.config.devUrl ? { devUrl: input.config.devUrl.toString() } : {}),
     startedAt: DateTime.formatIso(now),
     ...(input.serviceManaged ? { serviceManaged: true } : {}),
@@ -100,6 +97,64 @@ export const persistServerRuntimeState = (input: {
         }),
     ),
   );
+
+const PUBLISH_RETRY_MAX = Duration.seconds(30);
+const PUBLISH_WARNING_INTERVAL_MS = Duration.toMillis(Duration.minutes(5));
+
+/**
+ * Publishes `initial`, then every differing build from `changes`, retrying a failed write until it
+ * lands or a newer build replaces it. Returns once the first write was attempted; the rest runs in
+ * the caller's scope. Without the retry, one failed write hides a running server from the CLI.
+ * @public
+ */
+export const publishRuntimeStateLoop = Effect.fn("serverRuntimeState.publishRuntimeStateLoop")(
+  function* <A, E, R, E2, R2>(options: {
+    readonly initial: A;
+    readonly changes: Stream.Stream<A, E2, R2>;
+    readonly isSame: (left: A, right: A) => boolean;
+    readonly publish: (value: A) => Effect.Effect<void, E, R>;
+  }) {
+    const attempted = yield* Deferred.make<void>();
+    let published: Option.Option<A> = Option.none();
+    let warnedAt: number | undefined;
+
+    // A newer build may interrupt the wait between attempts, but never a write.
+    const attempt = Effect.fnUntraced(function* (value: A) {
+      const exit = yield* Effect.exit(options.publish(value));
+      yield* Deferred.succeed(attempted, undefined);
+      if (Exit.isSuccess(exit)) {
+        published = Option.some(value);
+        return true;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      if (warnedAt === undefined || now - warnedAt >= PUBLISH_WARNING_INTERVAL_MS) {
+        warnedAt = now;
+        yield* Effect.logWarning("Failed to persist server runtime state. Retrying.", {
+          cause: exit.cause,
+        });
+      }
+      return false;
+    }, Effect.uninterruptible);
+
+    const publishUntilWritten = Effect.fnUntraced(function* (value: A) {
+      if (Option.isSome(published) && options.isSame(published.value, value)) return;
+      let delay = Duration.seconds(1);
+      while (!(yield* attempt(value))) {
+        yield* Effect.sleep(delay);
+        delay = Duration.min(Duration.times(delay, 2), PUBLISH_RETRY_MAX);
+      }
+    });
+
+    yield* Stream.concat(Stream.succeed(options.initial), options.changes).pipe(
+      Stream.changesWith(options.isSame),
+      Stream.switchMap((value) => Stream.fromEffect(publishUntilWritten(value))),
+      Stream.runDrain,
+      withoutParentSpan,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* Deferred.await(attempted);
+  },
+);
 
 export const clearPersistedServerRuntimeState = Effect.fn(
   "serverRuntimeState.clearPersistedServerRuntimeState",

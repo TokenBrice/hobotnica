@@ -313,6 +313,11 @@ it.layer(layerNodePlatform)("ServerSecretStore.layer", (it) => {
           Effect.provideService(HostProcess.HomeDirectory, home),
         );
         const refusal = Effect.map(Effect.flip(read), (error) => error.message);
+        const escaping = yield* ServerSecretStore.makeReadOnlyAt(secretsDir).pipe(
+          Effect.flatMap((store) => store.getOrCreateRandom("../owner-token", 32)),
+          Effect.flip,
+        );
+        assert.equal(escaping._tag, "SecretStoreNameError");
 
         assert.include(yield* refusal, "(missing)");
         assert.isFalse(yield* fs.exists(secretsDir));

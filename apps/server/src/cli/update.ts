@@ -8,6 +8,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeWorkerThreads from "node:worker_threads";
 import { lock } from "proper-lockfile";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { isLocalLoopbackHost } from "@hobotnica/shared/hostClassification";
 import {
   assertNoStockSqliteHardlinkSync,
   assertNotStockT3Home,
@@ -25,7 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Console from "effect/Console";
 import * as FileSystem from "effect/FileSystem";
 import * as EffectPath from "effect/Path";
-import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
@@ -33,7 +34,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { managedWorktreesDirectories } from "../worktreesDirectory.ts";
-import { baseDirFlag, resolveCliAuthConfig } from "./config.ts";
+import { baseDirFlag, resolveUpdateConfig } from "./config.ts";
 
 const CommitSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
 const ReleaseId = Schema.String.check(
@@ -1050,7 +1051,7 @@ const awaitReadiness = Effect.fn("ReleaseUpdate.awaitReadiness")(function* (
     const url = yield* io(
       () => new NodeURL.URL("/.well-known/hobotnica/environment", state.origin),
     );
-    if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)) {
+    if (url.protocol !== "http:" || !isLocalLoopbackHost(url.hostname)) {
       return yield* failure("Release readiness requires a loopback HTTP origin.");
     }
     const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
@@ -1386,7 +1387,7 @@ const inUpdateHome = Effect.fn("ReleaseUpdate.inUpdateHome")(function* <A, E, R>
   program: Effect.Effect<A, E, R>,
   baseDir: Option.Option<string>,
 ) {
-  const config = yield* resolveCliAuthConfig({ baseDir }, yield* GlobalFlag.LogLevel);
+  const config = yield* resolveUpdateConfig({ baseDir });
   if (config.devUrl !== undefined)
     return yield* failure("Staged releases require a production-mode Hobotnica home.");
   return yield* program.pipe(Effect.provideService(ServerConfig.ServerConfig, config));

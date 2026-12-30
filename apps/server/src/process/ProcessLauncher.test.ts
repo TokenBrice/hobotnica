@@ -236,3 +236,38 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "kills a managed child outside its own group when the launcher is lost",
+  () =>
+    Effect.gen(function* () {
+      const { spawner, worker } = yield* startLauncher();
+      const kill = vi.spyOn(process, "kill");
+      yield* Effect.addFinalizer(() => Effect.sync(() => kill.mockRestore()));
+      const child = yield* spawner.spawn(
+        ChildProcess.make("/bin/sleep", ["60"], { detached: false, stdin: "ignore" }),
+      );
+      const exited = NodeEvents.once(worker, "exit");
+      worker.kill("SIGKILL");
+      yield* Effect.promise(() => exited);
+      expect(kill.mock.calls).toContainEqual([Number(child.pid), "SIGKILL"]);
+      // Its output only ends once the process is gone.
+      expect(yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString)).toBe("");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "holds no reply deadline for a command that has started or failed",
+  () =>
+    Effect.gen(function* () {
+      const { spawner } = yield* startLauncher();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const child = yield* spawner.spawn(ChildProcess.make("/bin/cat", [], { detached: true }));
+      expect(vi.getTimerCount()).toBe(0);
+      yield* Stream.run(Stream.empty, child.stdin);
+      expect(yield* child.exitCode).toBe(0);
+      yield* Effect.flip(spawner.spawn(ChildProcess.make("hobotnica-missing-command-25245")));
+      expect(vi.getTimerCount()).toBe(0);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

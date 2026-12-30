@@ -18,9 +18,10 @@ const FORWARDED_RESPONSE_HEADERS = [
   "last-modified",
 ] as const;
 const MEDIA_CONTENT_TYPE_PATTERN = /^(?:image|video|audio)\/[\w!#$&^.+-]+$/i;
-const SVG_CONTENT_TYPE = "image/svg+xml";
-// An SVG is a document: same policy the asset route gives a workspace SVG, so one embedded in a
-// body cannot run script against this origin.
+/** XML types render as documents, whatever the vendor prefix. */
+export const XML_DOCUMENT_MIME_TYPE_PATTERN = /(?:\/xml(?:$|-)|\+xml$)/i;
+// Same policy the asset route gives a workspace SVG, so one embedded in a body cannot run script
+// against this origin.
 export const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 export const sourceControlMediaResponse = Effect.fn(
@@ -88,7 +89,7 @@ export const sourceControlMediaResponse = Effect.fn(
     if (value !== undefined) headers[name] = value;
   }
   headers["content-type"] = contentType;
-  if (contentType === SVG_CONTENT_TYPE) {
+  if (XML_DOCUMENT_MIME_TYPE_PATTERN.test(contentType)) {
     headers["content-security-policy"] = SVG_CONTENT_SECURITY_POLICY;
   }
   return HttpServerResponse.stream(response.stream, {

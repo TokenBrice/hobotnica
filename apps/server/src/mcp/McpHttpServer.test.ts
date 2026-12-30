@@ -15,6 +15,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -563,6 +565,51 @@ const layerHtmlPreviewTest = McpHttpServer.layerHtmlToolkitRegistration.pipe(
   ),
   Layer.provideMerge(configTest("t3-mcp-http-server-html-test-")),
   Layer.provideMerge(layerNodePlatform),
+);
+
+it.effect("reports a crashed preview_snapshot as a tool error without its details", () =>
+  Effect.gen(function* () {
+    const crashed = yield* callSnapshot({});
+    expect(crashed.isError).toBe(true);
+    expect(JSON.stringify(crashed)).not.toContain("private broker detail");
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerPreviewToolkit.pipe(
+        Layer.provideMerge(layerInProcessMcpServer),
+        Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provideMerge(Layer.mock(PreviewManager.PreviewManager)({})),
+        Layer.provideMerge(
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({
+            invoke: () => Effect.die(new Error("private broker detail")),
+          }),
+        ),
+        Layer.provideMerge(configTest("t3-mcp-http-server-snapshot-crash-test-")),
+        Layer.provideMerge(layerNodePlatform),
+      ),
+    ),
+  ),
+);
+
+it.effect("reports a crashed html_preview as a tool error without its details", () =>
+  Effect.gen(function* () {
+    const crashed = yield* callTool("html_preview", { html: "<p>hi</p>" });
+    expect(crashed.isError).toBe(true);
+    expect(JSON.stringify(crashed)).not.toContain("private renderer detail");
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerHtmlToolkitRegistration.pipe(
+        Layer.provideMerge(layerInProcessMcpServer),
+        Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provideMerge(
+          Layer.mock(HtmlRender.HtmlRender)({
+            preview: () => Effect.die(new Error("private renderer detail")),
+          }),
+        ),
+        Layer.provideMerge(configTest("t3-mcp-http-server-html-crash-test-")),
+        Layer.provideMerge(layerNodePlatform),
+      ),
+    ),
+  ),
 );
 
 it.effect("html_preview looks for read-only callers and saves only for writable ones", () =>
@@ -2116,6 +2163,55 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
     ),
   );
 });
+
+it.effect.each([
+  { peer: "127.0.0.1", path: "/mcp", status: 401 },
+  { peer: "192.168.1.50", path: "/mcp", status: 403 },
+  { peer: "192.168.1.50", path: "/MCP", status: 403 },
+  { peer: "192.168.1.50", path: "//mcp", status: 403 },
+  { peer: "192.168.1.50", path: "/%6dcp", status: 403 },
+  { peer: "192.168.1.50", path: "/mcp;x", status: 403 },
+])("answers $path from $peer with $status on its own, even with the LAN opt-in", (request) =>
+  Effect.gen(function* () {
+    // The global guard is not mounted: only the matched route can refuse the peer.
+    yield* HttpRouter.serve(
+      McpHttpServer.layerMcpTransport(Layer.empty).pipe(Layer.provide(ServerSettings.layerTest())),
+      {
+        disableListenLog: true,
+        disableLogger: true,
+        middleware: (app) =>
+          Effect.updateService(app, HttpServerRequest.HttpServerRequest, (incoming) =>
+            incoming.modify({ peerAddress: Option.some(request.peer) }),
+          ),
+      },
+    ).pipe(Layer.build);
+    const http = yield* HttpClient.HttpClient;
+    const response = yield* http.post(request.path, { body: HttpBody.text("{}") });
+    expect(response.status).toBe(request.status);
+    if (request.status === 403) {
+      expect(yield* response.json).toMatchObject({ error: "non_loopback_peer" });
+    }
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      McpSessionRegistry.layer.pipe(
+        Layer.provideMerge(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provideMerge(configTest("t3-mcp-peer-test-")),
+        Layer.provideMerge(layerNodePlatform),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provideMerge(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { HOBOTNICA_ALLOW_NON_LOOPBACK: "1" } }),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
 
 it.effect("gives external callers an upload URL on the origin their request reached", () =>
   Effect.scoped(

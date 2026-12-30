@@ -369,6 +369,8 @@ describe("AssetAccess", () => {
         expect(yield* resolveAsset(token, "sibling.png")).toBeNull();
         expect(yield* resolveAsset(token, `../${name}`)).toBeNull();
         expect(yield* resolveAsset(`${token}tampered`, name)).toBeNull();
+        expect(yield* resolveAsset(`${token}.`, name)).toBeNull();
+        expect(yield* resolveAsset(`${token}.extra`, name)).toBeNull();
       }
     }).pipe(Effect.provide(layerTest)),
   );
@@ -428,6 +430,8 @@ describe("AssetAccess", () => {
           expect(yield* resolveAsset(token, "sibling.docx")).toBeNull();
           expect(yield* resolveAsset(token, `../${name}`)).toBeNull();
           expect(yield* resolveAsset(`${token}tampered`, name)).toBeNull();
+          expect(yield* resolveAsset(`${token}.`, name)).toBeNull();
+          expect(yield* resolveAsset(`${token}.extra`, name)).toBeNull();
           yield* fs.rename(filePath, `${filePath}.original`);
           yield* fs.writeFileString(filePath, "replacement bytes");
           expect(yield* resolveAsset(token, name)).toBeNull();
@@ -903,6 +907,8 @@ describe("AssetAccess", () => {
           expect(yield* resolveAsset(token, requestedPath)).toBeNull();
         }
         expect(yield* resolveAsset(`${token}tampered`, name)).toBeNull();
+        expect(yield* resolveAsset(`${token}.`, name)).toBeNull();
+        expect(yield* resolveAsset(`${token}.extra`, name)).toBeNull();
       }
     }).pipe(Effect.provide(layerTest)),
   );

@@ -1,7 +1,13 @@
 import { assertNoStockSqliteHardlink } from "@hobotnica/shared/devHome";
 import * as NetService from "@hobotnica/shared/Net";
-import { isWildcardHost, normalizeHostname } from "@hobotnica/shared/hostClassification";
 import {
+  isLocalLoopbackHost,
+  isWildcardHost,
+  normalizeHostname,
+} from "@hobotnica/shared/hostClassification";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import {
+  DEFAULT_SIGNAL_EXPORT,
   OtlpHeadersFromString,
   OtlpProtocol,
   type SignalExport,
@@ -21,10 +27,7 @@ import * as CliError from "effect/cli/CliError";
 
 import * as ServerConfig from "../config.ts";
 import { assertNotStockT3Home, expandHomePath, resolveBaseDir } from "../os-jank.ts";
-import { isProcessAlive } from "../legacyServerOwner.ts";
-import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { isServerOwnershipHeld } from "../serverOwnershipLock.ts";
-import { isLoopbackHost } from "../startupAccess.ts";
+import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 
 const modeFlag = Flag.Literals("mode", ServerConfig.RuntimeMode.literals).pipe(
@@ -221,15 +224,12 @@ const resolveServerLocation = Effect.fn("config.resolveServerLocation")(function
   return { baseDir, devUrl, derivedPaths };
 });
 
-/** Locates a data directory without creating, chmodding or probing anything, unlike `resolveServerConfig`. */
-export const resolveCliPaths = Effect.fn("config.resolveCliPaths")(function* (
+const resolveCheckedLocation = Effect.fn("config.resolveCheckedLocation")(function* (
   flags: CliAuthLocationFlags,
 ) {
   const env = yield* Config.all(serverLocationConfig);
-  const {
-    baseDir,
-    derivedPaths: { dbPath, secretsDir, serverRuntimeStatePath },
-  } = yield* resolveServerLocation(flags, env);
+  const location = yield* resolveServerLocation(flags, env);
+  const { dbPath, secretsDir, serverRuntimeStatePath } = location.derivedPaths;
   for (const path of [
     dbPath,
     `${dbPath}-wal`,
@@ -240,7 +240,57 @@ export const resolveCliPaths = Effect.fn("config.resolveCliPaths")(function* (
     yield* assertNotStockT3Home(path);
   }
   yield* assertNoStockSqliteHardlink(dbPath);
+  return location;
+});
+
+/** Locates a data directory without creating, chmodding or probing anything, unlike `resolveServerConfig`. */
+export const resolveCliPaths = Effect.fn("config.resolveCliPaths")(function* (
+  flags: CliAuthLocationFlags,
+) {
+  const {
+    baseDir,
+    derivedPaths: { dbPath, secretsDir, serverRuntimeStatePath },
+  } = yield* resolveCheckedLocation(flags);
   return { baseDir, dbPath, secretsDir, serverRuntimeStatePath };
+});
+
+/**
+ * The config of a home for `update`, which never serves it: only the location is real. Like
+ * `resolveCliPaths` it touches nothing, so a rollback cannot create a home or probe a port.
+ */
+export const resolveUpdateConfig = Effect.fn("config.resolveUpdateConfig")(function* (
+  flags: CliAuthLocationFlags,
+) {
+  const { baseDir, devUrl, derivedPaths } = yield* resolveCheckedLocation(flags);
+  yield* assertNotStockT3Home(derivedPaths.settingsPath);
+  return ServerConfig.ServerConfig.of({
+    ...derivedPaths,
+    baseDir,
+    devUrl,
+    cwd: yield* HostProcess.WorkingDirectory,
+    mode: "web",
+    host: "127.0.0.1",
+    port: ServerConfig.DEFAULT_PORT,
+    staticDir: undefined,
+    devAllowedOrigins: [],
+    noBrowser: true,
+    startupPresentation: "headless",
+    autoBootstrapProjectFromCwd: false,
+    logWebSocketEvents: false,
+    logLevel: "Info",
+    traceMinLevel: "Info",
+    traceTimingEnabled: false,
+    traceBatchWindowMs: 1_000,
+    traceMaxBytes: 0,
+    traceMaxFiles: 0,
+    otlpTracesUrl: undefined,
+    otlpMetricsUrl: undefined,
+    otlpLogsUrl: undefined,
+    otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
+    otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
+    otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
+    otelEnvironment: OtelEnvironment.none,
+  });
 });
 
 const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: string) {
@@ -297,17 +347,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   if (options?.rejectRunningServer && mode === "web") {
     yield* assertNotStockT3Home(derivedPaths.serverRuntimeStatePath);
     yield* assertNotStockT3Home(path.join(derivedPaths.stateDir, "server-owner.sqlite"));
-    const runtime = yield* readPersistedServerRuntimeState(derivedPaths.serverRuntimeStatePath);
-    // A killed container can leave a record whose PID is now ours or an unrelated process's.
-    // Lock-aware records are live only while their owner still holds the lock.
-    if (
-      Option.isSome(runtime) &&
-      runtime.value.pid > 0 &&
-      runtime.value.pid !== process.pid &&
-      isProcessAlive(runtime.value.pid) &&
-      (runtime.value.ownerId === undefined ||
-        isServerOwnershipHeld(derivedPaths.serverRuntimeStatePath))
-    ) {
+    const runtime = yield* readLiveServerRuntimeState(derivedPaths.serverRuntimeStatePath);
+    // A killed container can leave a record whose PID is now ours.
+    if (Option.isSome(runtime) && runtime.value.pid !== process.pid) {
       const { command: openCommand } = yield* resolveHostCliCommand("open", [
         "--base-dir",
         baseDir,
@@ -357,9 +399,13 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const explicitHost = resolveOptionPrecedence(
     normalizedFlags.host,
     Option.fromUndefinedOr(env.host),
-  ).pipe(Option.map((host) => (isWildcardHost(host) ? normalizeHostname(host) : host)));
+  ).pipe(
+    Option.map((host) =>
+      isWildcardHost(host) || isLocalLoopbackHost(host) ? normalizeHostname(host) : host,
+    ),
+  );
   const host = Option.getOrElse(explicitHost, () => "127.0.0.1");
-  if (!isLoopbackHost(host) && !env.allowNonLoopback) {
+  if (!isLocalLoopbackHost(host) && !env.allowNonLoopback) {
     return yield* new CliError.UserError({
       cause: `Refusing to bind non-loopback host "${host}". Hobotnica binds strictly to loopback (127.0.0.1) by default. Set HOBOTNICA_ALLOW_NON_LOOPBACK=1 to explicitly opt in to non-loopback binding.`,
     });
@@ -443,22 +489,3 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
 
   return config;
 });
-
-export const resolveCliAuthConfig = (
-  flags: CliAuthLocationFlags,
-  cliLogLevel: Option.Option<LogLevel.LogLevel>,
-) =>
-  resolveServerConfig(
-    {
-      mode: Option.none(),
-      port: Option.none(),
-      host: Option.none(),
-      baseDir: flags.baseDir,
-      cwd: Option.none(),
-      devUrl: flags.devUrl ?? Option.none(),
-      noBrowser: Option.none(),
-      autoBootstrapProjectFromCwd: Option.none(),
-      logWebSocketEvents: Option.none(),
-    },
-    cliLogLevel,
-  );

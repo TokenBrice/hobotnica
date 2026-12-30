@@ -13,6 +13,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -456,7 +457,7 @@ it.effect.skipIf(windowsHost)(
               }),
             ),
           );
-          // Only editors borrow the session display; a browser must not open on that screen.
+          // Only a user's click borrows the session display; an automatic browser launch must not.
           assert.deepEqual(spawned.find((command) => command.command === "xdg-open")?.options.env, {
             PATH: binDir,
           });
@@ -1815,4 +1816,70 @@ it.effect.skipIf(windowsHost)(
       assert.equal(call?.options.env?.HOBOTNICA_HOME, baseDir);
       assert.equal(call?.options.env?.HOBOTNICA_STATE_DIR, path.join(baseDir, "userdata"));
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  ["darwin", /^open$/],
+  ["linux", /^xdg-open$/],
+  ["win32", /powershell\.exe$/],
+] as const)("openExternal uses the %s browser command", ([platform, command]) =>
+  Effect.gen(function* () {
+    const spawned: Array<ChildProcess.StandardCommand> = [];
+    yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      yield* launcher.openExternal("https://example.com/ok");
+    }).pipe(Effect.provide(layerTest({ platform, onSpawn: (cmd) => spawned.push(cmd) })));
+    assert.lengthOf(spawned, 1);
+    assert.match(spawned[0]!.command, command);
+  }),
+);
+
+it.effect("openExternal borrows the desktop session's display", () =>
+  Effect.gen(function* () {
+    const spawned: Array<ChildProcess.StandardCommand> = [];
+    yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      yield* launcher.openExternal("https://example.com/ok");
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          platform: "linux",
+          env: { PATH: "/bin" },
+          onSpawn: (command) => spawned.push(command),
+          spawnResult: (command) =>
+            command.command === "busctl"
+              ? { stdout: JSON.stringify({ type: "as", data: ["DISPLAY=:0"] }) }
+              : undefined,
+        }),
+      ),
+    );
+    assert.deepEqual(spawned.find(({ command }) => command === "xdg-open")?.options.env, {
+      PATH: "/bin",
+      DISPLAY: ":0",
+    });
+  }),
+);
+
+it.effect("openExternal settles while the launcher stays open, and leaves it running", () =>
+  Effect.gen(function* () {
+    const unreferenced = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      const opening = yield* launcher
+        .openExternal("https://example.com/slow")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(unreferenced);
+      assert.isUndefined(opening.pollUnsafe());
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(opening);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          platform: "linux",
+          spawnResult: () => ({ stall: true }),
+          onUnref: () => Deferred.doneUnsafe(unreferenced, Exit.void),
+        }),
+      ),
+    );
+  }),
 );

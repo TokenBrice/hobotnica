@@ -11,7 +11,7 @@ import {
   injectMcpAppThemeBootstrap,
 } from "@hobotnica/shared/mcpApp";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@hobotnica/shared/htmlRender";
-import { isLoopbackHostname } from "@hobotnica/shared/hostClassification";
+import { isLoopbackHostname, isLoopbackIpAddress } from "@hobotnica/shared/hostClassification";
 import { hostPreviewMimeTypeFromExtension } from "@hobotnica/shared/filePreview";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
@@ -41,6 +41,7 @@ import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/Asset
 import {
   sourceControlMediaResponse,
   SVG_CONTENT_SECURITY_POLICY,
+  XML_DOCUMENT_MIME_TYPE_PATTERN,
 } from "./assets/sourceControlMediaResponse.ts";
 import {
   mediaFileRevision,
@@ -58,11 +59,7 @@ import * as LoopbackGuard from "./security/LoopbackGuard.ts";
 import { parseBearerToken } from "./security/utils.ts";
 import { annotateEnvironmentRequest } from "./security/localAuthHttp.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
-import {
-  browserApiCorsAllowedHeaders,
-  browserApiCorsAllowedMethods,
-  MCP_HTTP_PATH,
-} from "./httpCors.ts";
+import { browserApiCorsAllowedHeaders, browserApiCorsAllowedMethods } from "./httpCors.ts";
 import { hasControlChars } from "./lib/text.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -81,10 +78,10 @@ export const CLAUDEVILLE_PORTRAIT_PATH = "/api/claudeville/portrait";
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
 // Agent HTML can open without a click, so disallow blocking modals and media loads
 // (WebKitGTK aborts on HTMLMediaElement when optional GStreamer plugins are absent).
+// Pages keep script-handled forms, but a native submit would post what the user typed to any host.
 const HTML_CONTENT_SECURITY_POLICY =
-  "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'";
+  "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'; form-action 'none'";
 
-const XML_DOCUMENT_MIME_TYPE_PATTERN = /(?:\/xml(?:$|-)|\+xml$)/i;
 // Proxies may strip disposition; force document-capable downloads to octet-stream.
 const DOWNLOAD_MIME_TYPE_PATTERN = /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/;
 const isSafeDownloadMimeType = (mimeType: string): boolean =>
@@ -310,23 +307,8 @@ export const layerHttpCompression = HttpRouter.middleware(HttpMiddleware.compres
 export const layerBrowserApiCors = Layer.unwrap(
   Effect.gen(function* () {
     const policy = yield* LoopbackGuard.resolveActivePolicy;
-    const allowedOriginsSet = new Set<string>();
-    const ports = [policy.port, ...(policy.allowedDevPorts ?? [])];
-    for (const port of ports) {
-      if (Number.isInteger(port) && port >= 1 && port <= 65535) {
-        allowedOriginsSet.add(`http://127.0.0.1:${port}`);
-        allowedOriginsSet.add(`http://localhost:${port}`);
-        allowedOriginsSet.add(`http://[::1]:${port}`);
-      }
-    }
-    for (const origin of policy.allowedDevOrigins ?? []) {
-      const trimmed = origin.trim();
-      if (trimmed.length > 0 && trimmed.toLowerCase() !== "null") {
-        allowedOriginsSet.add(trimmed);
-      }
-    }
     const loopbackCors = HttpMiddleware.cors({
-      allowedOrigins: [...allowedOriginsSet],
+      allowedOrigins: (origin) => LoopbackGuard.isAllowedOrigin(origin, policy),
       credentials: true,
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
@@ -336,7 +318,8 @@ export const layerBrowserApiCors = Layer.unwrap(
       (httpEffect) => {
         const withLoopbackCors = loopbackCors(httpEffect);
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
-          if (request.url.split("?", 1)[0] === MCP_HTTP_PATH) return httpEffect;
+          // MCP refuses every browser Origin with 403, so CORS must not answer for it.
+          if (LoopbackGuard.isMcpRequestTarget(request.url)) return httpEffect;
           if (request.headers.origin === undefined) return httpEffect;
           return withLoopbackCors;
         });
@@ -686,6 +669,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     };
     const headers: Record<string, string> = {
       "Cache-Control": cacheControl,
+      "X-Content-Type-Options": "nosniff",
       ...(isHtml ? SPA_FRAME_HEADERS : {}),
       ...validators(fileInfo),
     };
@@ -852,7 +836,7 @@ const draftRoute = Effect.fnUntraced(function* (
       const peer = Option.getOrUndefined(
         Option.orElse(request.peerAddress, () => request.remoteAddress),
       );
-      if (peer === undefined || !LoopbackGuard.isLoopbackPeerAddress(peer)) {
+      if (peer === undefined || !isLoopbackIpAddress(peer)) {
         return json({ error: "non_loopback_peer" }, 403);
       }
       const guard = LoopbackGuard.checkHttpServerRequest(request, {
@@ -947,16 +931,18 @@ export const layerClaudeVillePortraitRoutes = Layer.unwrap(
     const bridge = yield* ClaudeVilleBridge.ClaudeVilleBridge;
     const localAuth = yield* LocalAuth.LocalAuth;
     const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const policy = Option.isSome(maybeConfig)
+      ? yield* LoopbackGuard.resolveActivePolicy.pipe(
+          Effect.provideService(ServerConfig.ServerConfig, maybeConfig.value),
+        )
+      : undefined;
 
     // Enforces LoopbackGuard and LocalAuth (browser session cookie or owner bearer token only)
     // directly inside the route handlers so these routes fail closed even if mounted standalone.
     const guardAuthenticatedLoopbackRequest = Effect.fnUntraced(function* (
       request: HttpServerRequest.HttpServerRequest,
     ): Effect.fn.Return<HttpServerResponse.HttpServerResponse | null> {
-      if (Option.isSome(maybeConfig)) {
-        const policy = yield* LoopbackGuard.resolveActivePolicy.pipe(
-          Effect.provideService(ServerConfig.ServerConfig, maybeConfig.value),
-        );
+      if (policy !== undefined) {
         const check = LoopbackGuard.checkHttpServerRequest(request, policy);
         if (!check.ok) {
           return LoopbackGuard.rejectionResponse(check);

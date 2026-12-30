@@ -30,6 +30,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { forkParked } from "../serverActivation.ts";
 
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
@@ -758,11 +759,7 @@ const make = Effect.gen(function* () {
   );
   const sweep = Effect.andThen(sweepExpired, sweepExpiredFiles).pipe(secretLock.withPermit);
   yield* sweep;
-  yield* sweep.pipe(
-    Effect.delay("1 hour"),
-    Effect.repeat(Schedule.spaced("1 hour")),
-    Effect.forkScoped,
-  );
+  yield* sweep.pipe(Effect.delay("1 hour"), Effect.repeat(Schedule.spaced("1 hour")), forkParked);
 
   return SecretRequests.of({
     revokeThreadSecrets,

@@ -8,6 +8,7 @@ import {
   type ServerAuthSessionMethod,
 } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -51,6 +52,7 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_EXPIRY_SLEEP_CHUNK_MS = 24 * 60 * 60 * 1_000;
 const MAX_LAUNCH_NONCES = 64;
 const MAX_SESSIONS = 256;
+const MAX_SESSION_FILE_BYTES = 64n * 1024n;
 
 export class LocalAuthCredentialError extends Schema.TaggedError<LocalAuthCredentialError>()(
   "LocalAuthCredentialError",
@@ -104,11 +106,25 @@ const PersistedSessions = Schema.fromJsonString(
 const decodePersistedSessions = Schema.decodeUnknownEffect(PersistedSessions);
 const encodePersistedSessions = Schema.encodeEffect(PersistedSessions);
 
-class SessionFileError extends Schema.TaggedError<SessionFileError>()("SessionFileError", {}) {
+class SessionFileError extends Schema.TaggedError<SessionFileError>()("SessionFileError", {
+  path: Schema.String,
+  reason: Schema.String,
+}) {
   override get message(): string {
-    return "Refused an unsafe browser session file.";
+    return `Refused the unsafe browser session file ${this.path}: ${this.reason}.`;
   }
 }
+
+/** Why the server must not trust this session file, or `undefined` when it may. */
+const sessionFileDefect = (info: FileSystem.File.Info): string | undefined => {
+  if (info.type !== "File") return `it is a ${info.type}, not a regular file`;
+  const links = Option.getOrElse(info.nlink, () => 1n);
+  if (links !== 1n) return `it has ${links} hard links`;
+  const mode = info.mode & 0o777;
+  if (mode !== 0o600) return `its mode is ${mode.toString(8).padStart(3, "0")}, not 600`;
+  if (info.size > MAX_SESSION_FILE_BYTES) return `it holds ${info.size} bytes`;
+  return undefined;
+};
 
 class LocalAuthSessionRevocationError extends Schema.TaggedError<LocalAuthSessionRevocationError>()(
   "LocalAuthSessionRevocationError",
@@ -175,23 +191,7 @@ const make = Effect.gen(function* () {
   const noncesRef = yield* SynchronizedRef.make<ReadonlyMap<string, number>>(new Map());
   const sessionsPath = path.join(config.secretsDir, "sessions.json");
   const pendingRevocations = new Set<string>();
-  const inspectSessionsFile = Effect.gen(function* () {
-    yield* assertNotStockT3Home(sessionsPath);
-    const info = yield* fs.lstat(sessionsPath).pipe(
-      Effect.asSome,
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound",
-        () => Effect.succeedNone,
-      ),
-    );
-    if (
-      Option.isSome(info) &&
-      (info.value.type !== "File" || Option.getOrElse(info.value.nlink, () => 1n) !== 1n)
-    ) {
-      return yield* new SessionFileError();
-    }
-    return info;
-  });
+  const processUid = yield* HostProcess.UserId;
 
   const syncSessionsDirectory = Effect.scoped(
     Effect.gen(function* () {
@@ -206,6 +206,40 @@ const make = Effect.gen(function* () {
       () => Effect.void,
     ),
   );
+
+  /**
+   * Finds the session file, if any. One of ours that is unsafe is moved aside, because refusing it
+   * would block browser login on every start. Its sessions are never trusted. Links, special files
+   * and files of other users are refused.
+   */
+  const inspectSessionsFile = Effect.gen(function* () {
+    yield* assertNotStockT3Home(sessionsPath);
+    const info = yield* fs.lstat(sessionsPath).pipe(
+      Effect.asSome,
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeedNone,
+      ),
+    );
+    if (Option.isNone(info)) return info;
+    const reason = sessionFileDefect(info.value);
+    if (reason === undefined) return info;
+    const owned = processUid === undefined || Option.contains(info.value.uid, processUid);
+    if (info.value.type !== "File" || !owned) {
+      return yield* new SessionFileError({
+        path: sessionsPath,
+        reason: owned ? reason : `${reason}, and another user owns it`,
+      });
+    }
+    const rejectedPath = `${sessionsPath}.rejected-${yield* Clock.currentTimeMillis}`;
+    yield* fs.rename(sessionsPath, rejectedPath);
+    yield* syncSessionsDirectory;
+    yield* Effect.logWarning(
+      "Moved an unsafe browser session file aside. Its browser sessions must sign in again.",
+      { path: sessionsPath, rejectedPath, reason },
+    );
+    return Option.none();
+  });
 
   const persistSessions = (sessions: ReadonlyMap<string, StoredSession>) =>
     Effect.scoped(
@@ -257,9 +291,6 @@ const make = Effect.gen(function* () {
     const sessions = new Map<string, StoredSession>();
     const info = yield* inspectSessionsFile;
     if (Option.isNone(info)) return { sessions, needsPrune: false };
-    if ((info.value.mode & 0o777) !== 0o600 || info.value.size > 64n * 1024n) {
-      return yield* new SessionFileError();
-    }
     const body = yield* fs.readFileString(sessionsPath);
     const decoded = yield* decodePersistedSessions(body).pipe(Effect.option);
     if (Option.isNone(decoded)) {
@@ -281,7 +312,12 @@ const make = Effect.gen(function* () {
     return { sessions, needsPrune: sessions.size !== records.length };
   });
   const loaded = yield* loadSessions.pipe(
-    Effect.tapError(() => Effect.logWarning("Could not load the browser session file.")),
+    Effect.tapError((error) =>
+      Effect.logWarning("Could not load the browser session file.", {
+        path: sessionsPath,
+        reason: error.message,
+      }),
+    ),
     Effect.option,
   );
   let sessionStoreLoadFailed = Option.isNone(loaded);

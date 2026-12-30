@@ -692,6 +692,15 @@ function foldLegacyProjectSettings(
 
 export const SETTINGS_CHANGE_CAPACITY = 32;
 
+class SettingsFileConflictError extends Schema.TaggedError<SettingsFileConflictError>()(
+  "SettingsFileConflictError",
+  {},
+) {
+  override get message(): string {
+    return "settings.json changed on disk while this update was being saved. Try again.";
+  }
+}
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -728,6 +737,20 @@ const make = Effect.gen(function* () {
           operation: "read-file",
           cause,
         }),
+    ),
+  );
+
+  // What the last load read, or `undefined` without a file. A save starts from it, so other
+  // contents on disk mean someone edited the file in between.
+  let loadedContents: string | undefined;
+  const changedSinceLoad = fs.readFileString(settingsPath).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.undefined,
+    ),
+    Effect.map((contents) => contents !== loadedContents),
+    Effect.mapError(
+      (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
     ),
   );
 
@@ -809,8 +832,10 @@ const make = Effect.gen(function* () {
     let parseFailure = Option.none<unknown>();
     let legacyGitHubMigrationError: ServerSettingsError | undefined;
 
+    loadedContents = undefined;
     if (yield* readConfigExists) {
-      const file = decodeSettingsFile(yield* readRawConfig);
+      loadedContents = yield* readRawConfig;
+      const file = decodeSettingsFile(loadedContents);
       if (file.failure !== undefined && lastValid !== undefined) {
         yield* Effect.logWarning("failed to parse settings.json, keeping the last valid settings", {
           path: settingsPath,
@@ -916,9 +941,18 @@ const make = Effect.gen(function* () {
       canRewrite &&
       (migrated !== loaded || legacyProviders !== undefined || hasLegacySourceControl)
     ) {
-      yield* writeSettingsAtomically(migrated);
-      for (const move of sourceControlMigration.secretMoves) {
-        yield* secretStore.remove(move.from).pipe(Effect.ignore);
+      // The legacy file and secrets stay usable, so the next load migrates the newer edit.
+      if (yield* changedSinceLoad) {
+        yield* Effect.logWarning("settings.json changed on disk, postponing its migration", {
+          path: settingsPath,
+        });
+      } else {
+        yield* writeSettingsAtomically(migrated, (contents) => {
+          loadedContents = contents;
+        });
+        for (const move of sourceControlMigration.secretMoves) {
+          yield* secretStore.remove(move.from).pipe(Effect.ignore);
+        }
       }
     }
     if (settingsFileTrusted) lastValid = { settings: migrated, legacyGitHubMigrationError };
@@ -1253,6 +1287,18 @@ const make = Effect.gen(function* () {
             if (Exit.isFailure(materializedExit)) {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
+            }
+            const conflict = yield* Effect.exit(changedSinceLoad);
+            if (Exit.isFailure(conflict) || conflict.value) {
+              yield* rollbackSecretChanges;
+              savedRevision = undefined;
+              cached = undefined;
+              if (Exit.isFailure(conflict)) return yield* Effect.failCause(conflict.cause);
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "write-file",
+                cause: new SettingsFileConflictError(),
+              });
             }
             let renamedContents: string | undefined;
             const writeExit = yield* Effect.exit(

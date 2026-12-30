@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Ref from "effect/Ref";
 
-const REFRESH_TIMEOUT = Duration.seconds(30);
+const SCAN_TIMEOUT = Duration.seconds(30);
 
 type Entry<A> =
   | { readonly _tag: "Empty" }
@@ -47,10 +47,13 @@ export const makeStaleWhileRevalidate = Effect.fn("StaleWhileRevalidate.make")(f
   const firstScan = (scan: Deferred.Deferred<A>) =>
     fork(
       discover.pipe(
+        // Every waiter shares this scan, so a hung one must fail and let the next call start over.
+        Effect.timeout(SCAN_TIMEOUT),
+        Effect.orDie,
         Effect.onExit((exit) => settle(exit).pipe(Effect.andThen(Deferred.done(scan, exit)))),
       ),
     );
-  const refresh = fork(discover.pipe(Effect.onExit(settle), Effect.timeoutOption(REFRESH_TIMEOUT)));
+  const refresh = fork(discover.pipe(Effect.onExit(settle), Effect.timeoutOption(SCAN_TIMEOUT)));
 
   return Effect.gen(function* () {
     const now = yield* Clock.monotonicTimeNanos;

@@ -1322,3 +1322,27 @@ it.effect("a pasted secret is refused without a secrets directory", () =>
     }),
   ),
 );
+
+it.effect("traces each hourly sweep on its own instead of under server startup", () => {
+  const sweeps: Array<Tracer.Span> = [];
+  const swept = Deferred.makeUnsafe<void>();
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      if (options.name === "SecretRequests.sweepExpiredFiles") {
+        sweeps.push(span);
+        if (sweeps.length === 2) Deferred.doneUnsafe(swept, Exit.void);
+      }
+      return span;
+    },
+  });
+  return withService(() =>
+    TestClock.adjust("1 hour").pipe(Effect.andThen(Deferred.await(swept))),
+  ).pipe(
+    Effect.withSpan("server.startup"),
+    Effect.provideService(Tracer.Tracer, tracer),
+    Effect.map(() => {
+      assert.isTrue(Option.isNone(sweeps[1]!.parent));
+    }),
+  );
+});

@@ -13,7 +13,6 @@ import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerConfig from "./config.ts";
 import {
   headlessServeOutput,
-  isLoopbackHost,
   resolveHeadlessConnectionString,
   resolveLocalOrigin,
 } from "./startupAccess.ts";
@@ -33,32 +32,6 @@ const ipv4 = (address: string, internal = false): NodeOS.NetworkInterfaceInfo =>
   cidr: `${address}/24`,
 });
 
-describe("isLoopbackHost", () => {
-  it("returns false for undefined, empty, wildcard, and non-loopback hosts", () => {
-    for (const host of [
-      undefined,
-      "",
-      "   ",
-      "0.0.0.0",
-      "::",
-      "[::]",
-      "192.168.1.42",
-      "10.0.0.1",
-      "127.evil.com",
-      "127.999.0.1",
-      "example.com",
-    ]) {
-      expect(isLoopbackHost(host), String(host)).toBe(false);
-    }
-  });
-
-  it("returns true only for explicit loopback hosts", () => {
-    for (const host of ["127.0.0.1", "127.0.0.2", "localhost", "LOCALHOST", "::1", "[::1]"]) {
-      expect(isLoopbackHost(host), host).toBe(true);
-    }
-  });
-});
-
 it("resolves wildcard hosts to a concrete external interface when one is available", () => {
   const connectionString = resolveHeadlessConnectionString("0.0.0.0", 3773, {
     en0: [ipv4("192.168.1.42")],
@@ -74,6 +47,8 @@ it("names the bound loopback address instead of localhost", () => {
   expect(resolveLocalOrigin(undefined, 3773)).toBe("http://127.0.0.1:3773");
   expect(resolveLocalOrigin("0.0.0.0", 3773)).toBe("http://127.0.0.1:3773");
   expect(resolveLocalOrigin("[::]", 3773)).toBe("http://[::1]:3773");
+  expect(resolveLocalOrigin("::", 3773)).toBe("http://[::1]:3773");
+  expect(resolveLocalOrigin("127.0.0.2", 3773)).toBe("http://127.0.0.2:3773");
   expect(resolveLocalOrigin("192.168.1.42", 3773)).toBe("http://192.168.1.42:3773");
 });
 

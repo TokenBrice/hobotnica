@@ -89,10 +89,11 @@ describe("AttachmentUpload", () => {
           mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           sizeBytes: bytes.length,
         });
-        const claims = yield* validateAttachmentUploadToken(
-          issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
-        );
+        const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+        const claims = yield* validateAttachmentUploadToken(token);
         if (!claims) throw new Error("Expected upload claims");
+        expect(yield* validateAttachmentUploadToken(`${token}.`)).toBeNull();
+        expect(yield* validateAttachmentUploadToken(`${token}.extra`)).toBeNull();
         expect(yield* store(claims, bytes)).toEqual({ ok: true });
         expect(yield* store(claims, bytes)).toEqual({ ok: true });
         const path = NodePath.join(config.attachmentsDir, `${issued.attachmentId}.docx`);

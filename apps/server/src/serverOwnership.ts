@@ -71,10 +71,10 @@ const openOwnershipLock = Effect.fn("openOwnershipLock")(function* (
     try: () => {
       const guardedLockPath = assertNotStockT3HomeSync(rawLockPath, { homeDir, cwd });
       assertNoStockSqliteHardlinkSync(guardedLockPath, { homeDir, cwd });
-      NodeFS.mkdirSync(resolvedStateDir, { recursive: true });
+      NodeFS.mkdirSync(resolvedStateDir, { recursive: true, mode: 0o700 });
       let before = NodeFS.statSync(guardedLockPath, { bigint: true, throwIfNoEntry: false });
       if (before === undefined) {
-        NodeFS.closeSync(NodeFS.openSync(guardedLockPath, "a", 0o644));
+        NodeFS.closeSync(NodeFS.openSync(guardedLockPath, "a", 0o600));
         before = NodeFS.statSync(guardedLockPath, { bigint: true });
       }
       const db = new NodeSqlite.DatabaseSync(guardedLockPath);

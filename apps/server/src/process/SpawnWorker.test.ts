@@ -166,6 +166,36 @@ describe("SpawnWorker", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("settles pipes and pending writes of a command that never starts", () =>
+    Effect.promise(async () => {
+      const child = SpawnWorker.spawnPiped("hobotnica-missing-command-25245", [], {});
+      const events: string[] = [];
+      child.on("error", () => events.push("error"));
+      const closed = new Promise<void>((resolve) => {
+        child.on("close", () => {
+          events.push("close");
+          resolve();
+        });
+      });
+      const ended = [child.stdout, child.stderr].map((stream) => NodeEvents.once(stream, "end"));
+      const written = new Promise<Error | null | undefined>((resolve) => {
+        child.stdin.write("hi", resolve);
+      });
+      const finished = new Promise<Error | null | undefined>((resolve) => {
+        child.stdin.end((error?: Error | null) => resolve(error));
+      });
+      child.stdout.resume();
+      child.stderr.resume();
+
+      expect(await written).toBeInstanceOf(Error);
+      expect(await finished).toBeInstanceOf(Error);
+      await Promise.all([...ended, closed]);
+      expect(events).toEqual(["error", "close"]);
+      expect(child.stdin.destroyed).toBe(true);
+      expect(child.kill()).toBe(false);
+    }),
+  );
+
   it.live("escalates to SIGKILL at the force-kill deadline and clears the timer", () =>
     Effect.gen(function* () {
       if (HostProcess.Platform.defaultValue() === "win32") return;

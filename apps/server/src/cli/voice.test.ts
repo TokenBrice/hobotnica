@@ -72,6 +72,13 @@ it.effect("voice sends the validated private bearer only to loopback and fails c
     yield* invoke;
     expect(yield* TestConsole.logLines).toEqual(["recording"]);
 
+    const wildcardState = yield* makePersistedServerRuntimeState({
+      config: { host: "::", devUrl: undefined },
+      port: 15223,
+    });
+    yield* owner.publish(wildcardState);
+    expect((yield* Effect.flip(invoke))._tag).toBe("VoiceControlError");
+
     const ipv4State = yield* makePersistedServerRuntimeState({
       config: { host: "127.0.0.1", devUrl: undefined },
       port: 15222,
@@ -94,6 +101,7 @@ it.effect("voice sends the validated private bearer only to loopback and fails c
     expect((yield* Effect.flip(invoke))._tag).toBe("VoiceControlError");
     expect(calls).toEqual([
       "http://[::1]:15222/api/integrations/dictation/control",
+      "http://[::1]:15223/api/integrations/dictation/control",
       "http://127.0.0.1:15222/api/integrations/dictation/control",
     ]);
   }).pipe(

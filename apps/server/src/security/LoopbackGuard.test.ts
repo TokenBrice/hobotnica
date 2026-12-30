@@ -3,6 +3,7 @@ import type * as NodeOS from "node:os";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { describe, expect, it } from "@effect/vitest";
+import { isLoopbackIpAddress } from "@hobotnica/shared/hostClassification";
 import * as NetService from "@hobotnica/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
@@ -15,6 +16,8 @@ import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "e
 import * as NetAddress from "effect/net/NetAddress";
 
 import { resolveServerConfig } from "../cli/config.ts";
+import * as ServerConfig from "../config.ts";
+import { resolveLocalOrigin } from "../startupAccess.ts";
 import * as LoopbackGuard from "./LoopbackGuard.ts";
 import { SESSION_COOKIE_NAME, sessionCookieName } from "./utils.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
@@ -384,7 +387,7 @@ describe("LoopbackGuard", () => {
 
   it("rejects non-loopback socket remote peers with 403 even when Host: 127.0.0.1:<port> is forged", () => {
     for (const loopbackPeer of ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]) {
-      expect(LoopbackGuard.isLoopbackPeerAddress(loopbackPeer), loopbackPeer).toBe(true);
+      expect(isLoopbackIpAddress(loopbackPeer), loopbackPeer).toBe(true);
       expect(
         LoopbackGuard.checkLoopbackRequest(
           {
@@ -403,7 +406,7 @@ describe("LoopbackGuard", () => {
     }
 
     for (const remotePeer of ["192.168.1.50", "::ffff:192.168.1.50", "10.0.0.9", "203.0.113.7"]) {
-      expect(LoopbackGuard.isLoopbackPeerAddress(remotePeer), remotePeer).toBe(false);
+      expect(isLoopbackIpAddress(remotePeer), remotePeer).toBe(false);
       for (const pathname of ["/api/projects", "/ws", "/mcp"]) {
         expect(
           LoopbackGuard.checkLoopbackRequest(
@@ -580,6 +583,113 @@ describe("non-loopback binding", () => {
     });
     expect(check(lan, { ...local, host: "192.168.1.42:3873" })).toMatchObject({ status: 421 });
   });
+
+  it.each([
+    "/mcp",
+    "/mcp/",
+    "/MCP",
+    "//mcp",
+    "/%6dcp",
+    "/mcp;x",
+    "/mcp?session=1",
+    "/mcp/stream",
+    "http://127.0.0.1:3873/mcp",
+  ])("keeps the router spelling %s of /mcp loopback-only with the opt-in", (pathname) => {
+    const local = { host: "127.0.0.1:3873", pathname };
+    expect(check(lan, { ...local, remoteAddress: "127.0.0.1" })).toEqual({ ok: true });
+    expect(check(lan, local)).toMatchObject({ status: 403, code: "non_loopback_peer" });
+    expect(
+      check(lan, { ...local, remoteAddress: "127.0.0.1", origin: "http://127.0.0.1:3873" }),
+    ).toMatchObject({ status: 403, code: "mcp_origin_forbidden" });
+  });
+
+  it.each(["/ws", "/ws/", "/WS", "//ws", "/%77s", "/ws;x", "/ws?token=1"])(
+    "requires an Origin for a cookie upgrade at the router spelling %s of /ws",
+    (pathname) => {
+      const upgrade = {
+        method: "GET",
+        pathname,
+        host: "127.0.0.1:3873",
+        remoteAddress: "127.0.0.1",
+        hasSessionCookie: true,
+        hasAuthorizationBearer: false,
+      };
+      const policy = { port: 3873 };
+      expect(
+        LoopbackGuard.checkLoopbackRequest({ ...upgrade, origin: undefined }, policy),
+      ).toMatchObject({ status: 403, code: "missing_origin" });
+      expect(
+        LoopbackGuard.checkLoopbackRequest({ ...upgrade, origin: "http://127.0.0.1:3873" }, policy),
+      ).toEqual({ ok: true });
+    },
+  );
+
+  it("does not treat neighbouring paths as /mcp or /ws", () => {
+    for (const pathname of ["/mcpx", "/api/mcp", "/wss", "/api/ws", "/"]) {
+      expect(LoopbackGuard.isMcpRequestTarget(pathname), pathname).toBe(false);
+      expect(check(lan, { host: "192.168.1.42:3873", pathname }), pathname).toEqual({ ok: true });
+    }
+  });
+
+  it.effect.each(["127.0.0.1", "127.0.0.2", "localhost", "LOCALHOST", "::1", "[::1]"])(
+    "accepts the launch origin of a server the CLI binds to %s without the opt-in",
+    (requested) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-guard-bind-" });
+        const config = yield* resolveServerConfig(
+          {
+            mode: Option.none(),
+            port: Option.some(3773),
+            host: Option.some(requested),
+            baseDir: Option.some(baseDir),
+            cwd: Option.none(),
+            devUrl: Option.none(),
+            noBrowser: Option.some(true),
+            autoBootstrapProjectFromCwd: Option.some(false),
+            logWebSocketEvents: Option.none(),
+          },
+          Option.none(),
+        );
+        const bound = config.host === "localhost" ? "127.0.0.1" : config.host!;
+        const policy = yield* LoopbackGuard.resolveActivePolicy.pipe(
+          Effect.provideService(ServerConfig.ServerConfig, config),
+          Effect.provide(
+            Layer.mock(HttpServer.HttpServer)({
+              address: NetAddress.inetAddressFromIpStringUnsafe(bound, 3773),
+            }),
+          ),
+        );
+        const origin = resolveLocalOrigin(config.host, 3773);
+        for (const pathname of ["/api/projects", "/ws"]) {
+          expect(
+            LoopbackGuard.checkLoopbackRequest(
+              {
+                method: "POST",
+                pathname,
+                host: new URL(origin).host,
+                origin,
+                remoteAddress: bound,
+                hasSessionCookie: true,
+                hasAuthorizationBearer: false,
+              },
+              policy,
+            ),
+            `${origin} ${pathname}`,
+          ).toEqual({ ok: true });
+        }
+        expect(LoopbackGuard.isAllowedOrigin(origin, policy)).toBe(true);
+        expect(LoopbackGuard.isAllowedOrigin("http://127.0.0.3:3773", policy)).toBe(false);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            NetService.layer,
+          ).pipe(Layer.provideMerge(layerNodePlatform)),
+        ),
+      ),
+  );
 
   it("serves each local interface address for a wildcard, and no hostname", () => {
     const entry = (address: string, family: "IPv4" | "IPv6") =>

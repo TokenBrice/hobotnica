@@ -1,10 +1,5 @@
 import { DictationControlAction } from "@hobotnica/contracts";
-import {
-  formatHostForUrl,
-  isLocalLoopbackHost,
-  isWildcardHost,
-  normalizeHostname,
-} from "@hobotnica/shared/hostClassification";
+import { listensOnLoopback } from "@hobotnica/shared/hostClassification";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -15,6 +10,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { readValidatedPrivateTokenFile } from "../security/privateTokenFile.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
+import { resolveLocalOrigin } from "../startupAccess.ts";
 import { baseDirFlag, resolveCliPaths } from "./config.ts";
 import { OpenServerNotRunningError } from "./open.ts";
 
@@ -45,14 +41,7 @@ export const voiceCommand = Command.make("voice", {
       if (port < 1 || port > 65535)
         return yield* new VoiceControlError({ message: "Invalid local server port." });
       const rawHost = host?.trim();
-      let targetHost: string;
-      if (!rawHost) {
-        targetHost = "127.0.0.1";
-      } else if (isWildcardHost(rawHost)) {
-        targetHost = rawHost.includes(":") ? "[::1]" : "127.0.0.1";
-      } else if (isLocalLoopbackHost(rawHost)) {
-        targetHost = formatHostForUrl(normalizeHostname(rawHost));
-      } else {
+      if (!listensOnLoopback(rawHost)) {
         return yield* new VoiceControlError({
           message: "Voice control requires a loopback server host.",
         });
@@ -74,7 +63,7 @@ export const voiceCommand = Command.make("voice", {
       const send = Effect.gen(function* () {
         const http = HttpClient.withScope(yield* HttpClient.HttpClient);
         const request = HttpClientRequest.post(
-          `http://${targetHost}:${port}/api/integrations/dictation/control`,
+          `${resolveLocalOrigin(rawHost, port)}/api/integrations/dictation/control`,
         ).pipe(
           HttpClientRequest.bearerToken(token),
           HttpClientRequest.bodyJsonUnsafe({ action, threadId: Option.getOrUndefined(threadId) }),

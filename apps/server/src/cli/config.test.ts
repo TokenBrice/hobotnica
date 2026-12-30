@@ -198,7 +198,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           pid: child.pid,
           port: 3773,
           origin: "http://127.0.0.1:3773",
-          startedAt: "2026-10-01T00:00:00.000Z",
+          // Any record time after the process started proves the PID was not reused.
+          startedAt: "2100-01-01T00:00:00.000Z",
         }),
       );
       const cwd = path.join(baseDir, "project");
@@ -237,6 +238,55 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       }),
   );
 
+  it.effect("allows a manual web launch when a pre-lock record's PID was reused", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-preflight-prelock-" });
+      const child = yield* liveProcess;
+      assert(child.pid !== undefined);
+      yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(baseDir, "userdata", "server-runtime.json"),
+        yield* encodeUnknownJson({
+          version: 1,
+          pid: child.pid,
+          port: 3773,
+          origin: "http://127.0.0.1:3773",
+          startedAt: "2020-01-01T00:00:00.000Z",
+        }),
+      );
+      const cwd = path.join(baseDir, "project");
+      const result = yield* resolveManualWebLaunch(baseDir, cwd);
+      expect(result).toEqual(Result.succeed(expect.objectContaining({ cwd })));
+    }),
+  );
+
+  it.effect("runs an update rollback without creating the server state of its home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-update-empty-" });
+      const failed = yield* Command.runWith(makeCli(), { version: "0.0.0" })([
+        "update",
+        "rollback",
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.exit);
+      expect(failed._tag).toBe("Failure");
+      // Only the release lock directory of the updater itself.
+      expect(yield* fs.readDirectory(baseDir)).toEqual(["releases"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          TestConsole.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+        ),
+      ),
+    ),
+  );
+
   it.effect("names the open command for the refused server's home", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -256,7 +306,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             pid: child.pid,
             port: 3873,
             origin: "http://127.0.0.1:3873",
-            startedAt: "2026-10-01T00:00:00.000Z",
+            // Any record time after the process started proves the PID was not reused.
+            startedAt: "2100-01-01T00:00:00.000Z",
           }),
         );
         const error = yield* resolveServerConfig(

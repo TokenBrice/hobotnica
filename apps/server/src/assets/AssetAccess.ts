@@ -1363,8 +1363,8 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   token: string,
   relativePath: string,
 ) {
-  const [encodedPayload, signature] = token.split(".");
-  if (!encodedPayload || !signature) return null;
+  const [encodedPayload, signature, ...extra] = token.split(".");
+  if (!encodedPayload || !signature || extra.length > 0) return null;
 
   const signer = yield* AssetSigner.AssetSigner;
   const verified = yield* signer.verify(encodedPayload, signature).pipe(

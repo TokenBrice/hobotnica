@@ -19,9 +19,12 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpBody, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/http";
@@ -159,6 +162,108 @@ describe("LocalAuth", () => {
         ).toBe(true);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
+  it.effect.each(["mode 644", "mode 400", "hard link", "oversized"] as const)(
+    "moves an unsafe session file aside so login keeps working across restarts: %s",
+    (defect) => {
+      const warnings: Array<unknown> = [];
+      const logger = Logger.make(({ message }) => void warnings.push(message));
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-unsafe-" });
+        const secretsDir = NodePath.join(baseDir, "userdata", "secrets");
+        const sessionsPath = NodePath.join(secretsDir, "sessions.json");
+        const restart = () => LocalAuth.LocalAuth.pipe(Effect.provide(makeAuthTestLayer(baseDir)));
+        const initial = yield* restart();
+        const { sessionCookieName: name } = yield* initial.getDescriptor();
+        const authenticated = (auth: LocalAuth.LocalAuth["Service"], token: string) =>
+          auth
+            .getSessionState(
+              HttpServerRequest.fromWeb(
+                new Request("http://127.0.0.1/api/auth/session", {
+                  headers: { cookie: `${name}=${token}` },
+                }),
+              ),
+            )
+            .pipe(Effect.map((state) => state.authenticated));
+        const untrusted = yield* initial.createSession();
+        if (defect === "mode 644") NodeFS.chmodSync(sessionsPath, 0o644);
+        else if (defect === "mode 400") NodeFS.chmodSync(sessionsPath, 0o400);
+        else if (defect === "hard link") {
+          NodeFS.linkSync(sessionsPath, NodePath.join(baseDir, "other-name"));
+        } else NodeFS.appendFileSync(sessionsPath, " ".repeat(64 * 1024));
+        const rejected = yield* fs.readFileString(sessionsPath);
+
+        const booted = yield* restart();
+        expect(yield* authenticated(booted, untrusted.sessionToken)).toBe(false);
+        const login = yield* booted.createSession();
+        const rebooted = yield* restart();
+        expect(yield* authenticated(rebooted, login.sessionToken)).toBe(true);
+        expect(yield* authenticated(rebooted, untrusted.sessionToken)).toBe(false);
+
+        const aside = (yield* fs.readDirectory(secretsDir)).filter((file) =>
+          file.startsWith("sessions.json.rejected-"),
+        );
+        expect(aside).toHaveLength(1);
+        expect(yield* fs.readFileString(NodePath.join(secretsDir, aside[0]!))).toBe(rejected);
+        expect(JSON.stringify(warnings)).toContain(sessionsPath);
+        expect(JSON.stringify(warnings)).toMatch(/its mode is|hard links|it holds/);
+        expect(JSON.stringify(warnings)).not.toContain(untrusted.sessionToken);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            nodeCryptoLayer,
+            Logger.layer([logger], { mergeWithExisting: false }),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect.each(["symlink", "directory", "another owner"] as const)(
+    "leaves a session file it does not own in place and refuses to write over it: %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-foreign-" });
+        const secretsDir = NodePath.join(baseDir, "userdata", "secrets");
+        const sessionsPath = NodePath.join(secretsDir, "sessions.json");
+        const target = NodePath.join(baseDir, "target.json");
+        yield* LocalAuth.LocalAuth.pipe(Effect.provide(makeAuthTestLayer(baseDir)));
+        NodeFS.writeFileSync(target, "[]", { mode: 0o600 });
+        if (kind === "symlink") NodeFS.symlinkSync(target, sessionsPath);
+        else if (kind === "directory") NodeFS.mkdirSync(sessionsPath);
+        else {
+          NodeFS.writeFileSync(sessionsPath, "[]");
+          NodeFS.chmodSync(sessionsPath, 0o644);
+        }
+        const booted = yield* LocalAuth.LocalAuth.pipe(
+          Effect.provide(
+            makeAuthTestLayer(baseDir, {
+              ...fs,
+              lstat: (path) =>
+                fs
+                  .lstat(path)
+                  .pipe(
+                    Effect.map((info) =>
+                      kind === "another owner" && path === sessionsPath
+                        ? { ...info, uid: Option.some(4_294_967_294) }
+                        : info,
+                    ),
+                  ),
+            }),
+          ),
+        );
+        expect(Exit.isFailure(yield* Effect.exit(booted.createSession()))).toBe(true);
+        expect(NodeFS.readdirSync(secretsDir).filter((file) => file.includes("rejected"))).toEqual(
+          [],
+        );
+        expect(NodeFS.lstatSync(sessionsPath).isSymbolicLink()).toBe(kind === "symlink");
+        expect(NodeFS.readFileSync(target, "utf8")).toBe("[]");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
   it.effect(

@@ -25,6 +25,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import { HttpServer } from "effect/http";
 
 import * as ServerConfig from "./config.ts";
 import { flushCompileCache } from "./compileCache.ts";
@@ -44,7 +45,7 @@ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
-import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
+import { headlessServeOutput, resolveListeningPort, resolveLocalOrigin } from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
   "ServerRuntimeStartupError",
@@ -287,11 +288,15 @@ const bootstrapProjectFromCwd = Effect.gen(function* () {
     );
 });
 
-const resolveStartupBrowserTarget = Effect.gen(function* () {
+/** @public */
+export const resolveStartupBrowserTarget = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const localAuth = yield* LocalAuth.LocalAuth;
+  const { address } = yield* HttpServer.HttpServer;
   const baseTarget =
-    serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);
+    serverConfig.devUrl?.toString() ??
+    // The bound port, because a configured 0 names no address.
+    resolveLocalOrigin(serverConfig.host, resolveListeningPort(address, serverConfig.port));
   return serverConfig.mode === "desktop" ? baseTarget : yield* localAuth.buildLaunchUrl(baseTarget);
 });
 

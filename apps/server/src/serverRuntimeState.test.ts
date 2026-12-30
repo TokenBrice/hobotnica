@@ -3,12 +3,17 @@ import * as NodeSqlite from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
@@ -294,5 +299,113 @@ describe("server ownership", () => {
       const remaining = yield* ServerRuntimeState.readPersistedServerRuntimeState(statePath);
       assert.equal(Option.getOrThrow(remaining).ownerId, "other-owner");
     }).pipe(Effect.provide(layerOwnership)),
+  );
+});
+
+it.effect.each([
+  [undefined, "http://127.0.0.1:3873"],
+  ["0.0.0.0", "http://127.0.0.1:3873"],
+  ["::", "http://[::1]:3873"],
+  ["[::]", "http://[::1]:3873"],
+  ["127.0.0.2", "http://127.0.0.2:3873"],
+  ["192.168.1.42", "http://192.168.1.42:3873"],
+] as const)("records a reachable origin for a server bound to %s", ([host, origin]) =>
+  Effect.gen(function* () {
+    const state = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+      config: { host, devUrl: undefined },
+      port: 3873,
+    });
+    assert.equal(state.origin, origin);
+  }).pipe(Effect.provide(layerNodePlatform)),
+);
+
+describe("publishRuntimeStateLoop", () => {
+  const publisher = Effect.gen(function* () {
+    const changes = yield* Queue.unbounded<string>();
+    const attempts = yield* Queue.unbounded<string>();
+    const failing = new Set<string>();
+    const scope = yield* Scope.fork(yield* Effect.scope);
+    const start = (initial: string) =>
+      ServerRuntimeState.publishRuntimeStateLoop({
+        initial,
+        changes: Stream.fromQueue(changes),
+        isSame: (left, right) => left === right,
+        publish: (value) =>
+          Queue.offer(attempts, value).pipe(
+            Effect.andThen(failing.has(value) ? Effect.fail("disk full") : Effect.void),
+          ),
+      }).pipe(Scope.provide(scope));
+    return { changes, attempts, failing, scope, start };
+  });
+
+  it.effect("retries a failed write with a growing delay until it lands", () =>
+    Effect.gen(function* () {
+      const { attempts, failing, start } = yield* publisher;
+      failing.add("ready");
+      // A failed first write must not hold up startup.
+      yield* start("ready");
+      assert.equal(yield* Queue.take(attempts), "ready");
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Queue.take(attempts), "ready");
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Queue.size(attempts), 0);
+      failing.clear();
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Queue.take(attempts), "ready");
+      yield* TestClock.adjust("1 hour");
+      assert.equal(yield* Queue.size(attempts), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("drops the pending retry of a state that a newer one replaced", () =>
+    Effect.gen(function* () {
+      const { attempts, changes, failing, start } = yield* publisher;
+      failing.add("draining");
+      yield* start("ready");
+      assert.equal(yield* Queue.take(attempts), "ready");
+      yield* Queue.offer(changes, "ready");
+      yield* Queue.offer(changes, "draining");
+      assert.equal(yield* Queue.take(attempts), "draining");
+      yield* Queue.offer(changes, "stopped");
+      assert.equal(yield* Queue.take(attempts), "stopped");
+      yield* TestClock.adjust("1 hour");
+      assert.equal(yield* Queue.size(attempts), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("stops retrying when its scope closes", () =>
+    Effect.gen(function* () {
+      const { attempts, failing, scope, start } = yield* publisher;
+      failing.add("ready");
+      yield* start("ready");
+      yield* Queue.take(attempts);
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("1 hour");
+      assert.equal(yield* Queue.size(attempts), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("finishes a write that a newer state arrives during", () =>
+    Effect.gen(function* () {
+      const changes = yield* Queue.unbounded<string>();
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const written = yield* Queue.unbounded<string>();
+      yield* ServerRuntimeState.publishRuntimeStateLoop({
+        initial: "ready",
+        changes: Stream.fromQueue(changes),
+        isSame: (left, right) => left === right,
+        publish: (value) =>
+          (value === "draining"
+            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)))
+            : Effect.void
+          ).pipe(Effect.andThen(Queue.offer(written, value)), Effect.asVoid),
+      });
+      yield* Queue.offer(changes, "draining");
+      yield* Deferred.await(started);
+      yield* Queue.offer(changes, "stopped");
+      yield* Deferred.succeed(release, undefined);
+      assert.deepEqual(yield* Queue.takeN(written, 3), ["ready", "draining", "stopped"]);
+    }).pipe(Effect.scoped),
   );
 });

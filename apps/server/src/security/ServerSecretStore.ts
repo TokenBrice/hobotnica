@@ -212,6 +212,12 @@ export const recoverRequestTemps = Effect.fn("ServerSecretStore.recoverRequestTe
   }
 });
 
+// Some names carry text from outside the server; one with a separator would leave the directory.
+const checkSecretName = (name: string): Effect.Effect<string, SecretStoreNameError> =>
+  /[/\\\0]/.test(name)
+    ? Effect.fail(new SecretStoreNameError({ resource: `secret ${JSON.stringify(name)}` }))
+    : Effect.succeed(name);
+
 /** @public */
 export const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: string) {
   const crypto = yield* SecureRandom.SecureRandom;
@@ -231,11 +237,8 @@ export const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDi
     ),
   );
 
-  // Some names carry text from outside the server; one with a separator would leave the directory.
-  const resolveSecretPath = (name: string): Effect.Effect<string, SecretStoreNameError> =>
-    /[/\\\0]/.test(name)
-      ? Effect.fail(new SecretStoreNameError({ resource: `secret ${JSON.stringify(name)}` }))
-      : Effect.succeed(path.join(secretsDir, `${name}.bin`));
+  const resolveSecretPath = (name: string) =>
+    Effect.map(checkSecretName(name), (checked) => path.join(secretsDir, `${checked}.bin`));
   const emptySecretRepair = yield* Semaphore.make(1);
   const isMissingOrNonEmpty = (secret: Option.Option<Uint8Array>) =>
     Option.isNone(secret) || secret.value.byteLength > 0;
@@ -477,7 +480,7 @@ export const makeReadOnlyAt = Effect.fn("ServerSecretStore.makeReadOnlyAt")(func
     create: readOnly,
     remove: readOnly,
     getOrCreateRandom: Effect.fn("ServerSecretStore.readExisting")(function* (name, bytes) {
-      const secretPath = path.join(secretsDir, `${name}.bin`);
+      const secretPath = path.join(secretsDir, `${yield* checkSecretName(name)}.bin`);
       const readError = (reason: string, cause: unknown) =>
         new SecretStoreReadError({ resource: `${secretPath} (${reason})`, cause });
       yield* assertNotStockT3Home(secretsDir).pipe(

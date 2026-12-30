@@ -1,8 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Reads OS interface addresses for the startup URL.
-import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 
-import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassification";
+import {
+  formatHostForUrl,
+  isWildcardHost,
+  normalizeHostname,
+} from "@hobotnica/shared/hostClassification";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 
@@ -17,22 +20,6 @@ export interface HeadlessServeAccessInfo {
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
-export const isLoopbackHost = (host: string | undefined): boolean => {
-  if (!host || host.trim().length === 0) {
-    return false;
-  }
-
-  const normalized = normalizeHost(host.trim().toLowerCase());
-  return (
-    normalized === "localhost" ||
-    normalized === "::1" ||
-    (NodeNet.isIPv4(normalized) && normalized.startsWith("127."))
-  );
-};
-
-const normalizeHost = (host: string): string =>
-  host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-
 const isIpv4Family = (family: string | number): boolean => family === "IPv4" || family === 4;
 
 const isIpv6Family = (family: string | number): boolean => family === "IPv6" || family === 6;
@@ -40,11 +27,11 @@ const isIpv6Family = (family: string | number): boolean => family === "IPv6" || 
 // A startup URL names the address the server bound; `localhost` can resolve to the other
 // address family, where this server is not listening.
 const loopbackAddressFor = (host: string | undefined): string =>
-  host !== undefined && normalizeHost(host) === "::" ? "::1" : "127.0.0.1";
+  host !== undefined && normalizeHostname(host) === "::" ? "::1" : "127.0.0.1";
 
 /** The origin a browser on this machine uses to reach a server bound to `host`. */
 export const resolveLocalOrigin = (host: string | undefined, port: number): string =>
-  `http://${formatHostForUrl(host && !isWildcardHost(host) ? normalizeHost(host) : loopbackAddressFor(host))}:${port}`;
+  `http://${formatHostForUrl(host && !isWildcardHost(host) ? normalizeHostname(host) : loopbackAddressFor(host))}:${port}`;
 
 const resolveHeadlessConnectionHost = (
   host: string | undefined,
@@ -55,7 +42,7 @@ const resolveHeadlessConnectionHost = (
   }
 
   if (!isWildcardHost(host)) {
-    return normalizeHost(host);
+    return normalizeHostname(host);
   }
 
   const interfaceEntries = Object.values(interfaces).flatMap((entries) => entries ?? []);
@@ -69,7 +56,7 @@ const resolveHeadlessConnectionHost = (
   const externalIpv6 = interfaceEntries.find(
     (entry) => !entry.internal && isIpv6Family(entry.family),
   );
-  return externalIpv6 ? normalizeHost(externalIpv6.address) : loopbackAddressFor(host);
+  return externalIpv6 ? normalizeHostname(externalIpv6.address) : loopbackAddressFor(host);
 };
 
 export const resolveHeadlessConnectionString = (
@@ -81,7 +68,7 @@ export const resolveHeadlessConnectionString = (
   return `http://${formatHostForUrl(connectionHost)}:${port}`;
 };
 
-const resolveListeningPort = (address: unknown, fallbackPort: number): number => {
+export const resolveListeningPort = (address: unknown, fallbackPort: number): number => {
   if (
     typeof address === "object" &&
     address !== null &&

@@ -165,6 +165,8 @@ parentPort.on("message", (request) => {
 const toError = (serialized: SerializedError) =>
   Object.assign(new Error(serialized.message), serialized);
 
+const brokenPipe = () => Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+
 const toBuffer = (data: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 
 class WorkerChild
@@ -204,6 +206,11 @@ class WorkerChild
     });
   }
 
+  /** The worker answers no more messages for this child, so nothing may wait for a reply. */
+  get #unreachable(): boolean {
+    return this.worker.closed || !this.worker.children.has(this.id);
+  }
+
   #relay(fd: number): NodeStream.Readable | NodeStream.Writable {
     const read = () => {
       if (this.#paused.delete(fd))
@@ -214,8 +221,8 @@ class WorkerChild
       _encoding: BufferEncoding,
       callback: (error?: Error | null) => void,
     ) => {
-      if (this.worker.closed) {
-        callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+      if (this.#unreachable) {
+        callback(brokenPipe());
         return;
       }
       const pending = this.#writes.get(fd) ?? [];
@@ -225,6 +232,10 @@ class WorkerChild
       this.worker.post({ type: "write", id: this.id, fd, data }, [data.buffer]);
     };
     const final = (callback: (error?: Error | null) => void) => {
+      if (this.#unreachable) {
+        callback();
+        return;
+      }
       this.#finals.set(fd, callback);
       this.worker.post({ type: "end", id: this.id, fd });
     };
@@ -294,6 +305,31 @@ class WorkerChild
     this.stdin?.on("error", () => {});
     this.stdin?.destroy();
     this.emit("exit", code, signal);
+  }
+
+  /** The command never ran. As in Node: pipes end, pending writes fail, then `error` and `close`. */
+  failBeforeSpawn(error: Error): void {
+    if (this.exited) return;
+    this.exited = true;
+    if ("errno" in error && typeof error.errno === "number") this.exitCode = error.errno;
+    for (const stream of this.stdio) {
+      if (!stream) continue;
+      // Destroyed before its writes fail, so a stream nobody listens to raises no `error` event.
+      if (stream instanceof NodeStream.Writable || stream instanceof NodeStream.Duplex) {
+        stream.destroy();
+        continue;
+      }
+      stream.push(null);
+      if (stream.listenerCount("data") === 0 && stream.listenerCount("readable") === 0) {
+        stream.resume();
+      }
+    }
+    const callbacks = [...[...this.#writes.values()].flat(), ...this.#finals.values()];
+    this.#writes.clear();
+    this.#finals.clear();
+    for (const callback of callbacks) callback(brokenPipe());
+    process.nextTick(() => this.emit("close", this.exitCode, this.signalCode));
+    this.emit("error", error);
   }
 
   /** The worker is gone: end output so readers finish, and let the exit report the kill. */
@@ -397,12 +433,13 @@ class SpawnWorker {
         child.emit("spawn");
         break;
       case "error":
-        if (!child.spawned) {
-          this.launching--;
-          child.exited = true;
-          this.release(child);
+        if (child.spawned) {
+          child.emit("error", toError(message.error));
+          break;
         }
-        child.emit("error", toError(message.error));
+        this.launching--;
+        this.release(child);
+        child.failBeforeSpawn(toError(message.error));
         break;
       case "data":
         child.onData(message.fd, message.data);
@@ -444,8 +481,7 @@ class SpawnWorker {
         continue;
       }
       if (!child.spawned) {
-        child.exited = true;
-        child.emit("error", error);
+        child.failBeforeSpawn(error);
         continue;
       }
       // The worker owned the only handle, so try to end the whole tree before reporting the exit.

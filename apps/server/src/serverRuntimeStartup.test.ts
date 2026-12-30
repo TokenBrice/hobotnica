@@ -535,3 +535,27 @@ it.effect.each(["before", "after"] as const)(
       assert.isFalse(held);
     }).pipe(Effect.provideService(ServerActivation, Effect.never)),
 );
+
+it.effect("opens the bound port when the configured port is 0", () =>
+  Effect.gen(function* () {
+    const target = yield* ServerRuntimeStartup.resolveStartupBrowserTarget.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ServerConfig.ServerConfig)({
+            mode: "web",
+            host: "::",
+            port: 0,
+            devUrl: undefined,
+          } as never),
+          Layer.mock(LocalAuth.LocalAuth)({
+            buildLaunchUrl: (baseUrl) => Effect.succeed(`${baseUrl}/#nonce=test`),
+          }),
+          Layer.mock(HttpServer.HttpServer)({
+            address: NetAddress.inetAddressFromIpStringUnsafe("::", 49152),
+          }),
+        ),
+      ),
+    );
+    assert.equal(target, "http://[::1]:49152/#nonce=test");
+  }),
+);

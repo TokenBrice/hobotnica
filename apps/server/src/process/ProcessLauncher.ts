@@ -49,6 +49,8 @@ class HostedChild
   started = false;
   /** No longer awaited: its spawn failed, timed out or it exited. */
   settled = false;
+  /** Fires if the launcher never answers this spawn. */
+  watchdog: NodeJS.Timeout | undefined;
   readonly launcher: Launcher;
   readonly id: number;
   /** The fds requested as pipes, each of which must arrive before the child counts as started. */
@@ -88,13 +90,21 @@ class HostedChild
     syncRef(this.launcher);
   }
 
+  /** Otherwise every spawn holds its child and pipes until the reply deadline. */
+  clearWatchdog(): void {
+    clearTimeout(this.watchdog);
+    this.watchdog = undefined;
+  }
+
   fail(error: Error): void {
     this.settled = true;
+    this.clearWatchdog();
     this.emit("error", error);
   }
 
   exit(code: number | null, signal: NodeJS.Signals | null): void {
     this.settled = true;
+    this.clearWatchdog();
     this.exitCode = code;
     this.signalCode = signal;
     // Node destroys stdin at exit and drains output nobody reads, so pipes never hold a child.
@@ -142,10 +152,15 @@ const syncRef = (launcher: Launcher) => {
 };
 
 const killGroup = (pid: number) => {
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    // The group is already gone.
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  // A child that was not detached leads no group, so its own pid is the only handle on it.
+  for (const target of [-pid, pid]) {
+    try {
+      process.kill(target, "SIGKILL");
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) return;
+    }
   }
 };
 
@@ -195,6 +210,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       hung ? "The process launcher did not respond." : "The process launcher exited.",
     );
     for (const child of launcher.children.values()) {
+      child.clearWatchdog();
       if (child.settled || !child.referenced) continue;
       if (child.pid !== undefined) killGroup(child.pid);
       if (child.started) {
@@ -250,6 +266,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
           break;
         }
         child.started = true;
+        child.clearWatchdog();
         child.emit("spawn");
         break;
       case "exit":
@@ -336,16 +353,17 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
     });
     // The native spawner waits for the reply uninterruptibly, so a hung launcher must not hold it.
     // Hung means silent for a whole window; replies queued behind a busy server count once read.
-    const watch = (heard: number) =>
-      setTimeout(
+    const watch = (heard: number) => {
+      child.watchdog = setTimeout(
         () =>
           setImmediate(() => {
-            if (child.started || child.settled) return;
+            if (child.started || child.settled || launcher.closed) return;
             if (launcher.heard === heard) close(launcher, true);
             else watch(launcher.heard);
           }),
         Duration.toMillis(replyTimeout),
       ).unref();
+    };
     watch(launcher.heard);
     return child;
   };

@@ -22,6 +22,7 @@ import {
   HttpBody,
   HttpIncomingMessage,
   HttpRouter,
+  HttpServer,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
@@ -36,6 +37,7 @@ import {
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalAuth from "../security/LocalAuth.ts";
+import * as LoopbackGuard from "../security/LoopbackGuard.ts";
 import { hasAnySessionCookie, parseBearerToken } from "../security/utils.ts";
 import { browserArtifactThreadDirectoryName } from "../assets/browserArtifactPaths.ts";
 import * as ServerConfig from "../config.ts";
@@ -302,6 +304,19 @@ const DISCOVERY_LOOKUP_TIMEOUT = Duration.seconds(10);
 const makeMcpAuthMiddleware = Effect.fnUntraced(function* (maxBodyBytes: number) {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const localAuth = yield* Effect.serviceOption(LocalAuth.LocalAuth);
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  // Checked here on the matched route too, so no spelling of the path can skip the global guard.
+  const loopbackPolicy: LoopbackGuard.LoopbackGuardPolicy = {
+    ...(Option.isNone(config)
+      ? { port: 0 }
+      : yield* LoopbackGuard.resolveActivePolicy.pipe(
+          Effect.provideService(ServerConfig.ServerConfig, config.value),
+        )),
+    allowNonLoopback: false,
+  };
+  // In-process callers have no listener whose address a Host header could name.
+  const checksHost =
+    Option.isSome(config) && Option.isSome(yield* Effect.serviceOption(HttpServer.HttpServer));
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
@@ -519,6 +534,10 @@ const makeMcpAuthMiddleware = Effect.fnUntraced(function* (maxBodyBytes: number)
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    const check = LoopbackGuard.checkHttpServerRequest(request, loopbackPolicy);
+    if (!check.ok && (checksHost || check.code !== "invalid_host")) {
+      return LoopbackGuard.rejectionResponse(check);
+    }
     // `/mcp` refuses browser Origins and session cookies before evaluating credentials.
     if (request.headers.origin !== undefined || hasAnySessionCookie(request)) {
       return HttpServerResponse.empty({ status: 403 });
@@ -735,10 +754,16 @@ const parameterValidationMessage = (error: unknown) =>
 const isPreviewAutomationError = Schema.is(PreviewAutomationError);
 const isPreviewScreenshotSaveError = Schema.is(PreviewScreenshotSaveError);
 
+/** The caller gets a generic tool error for a defect, so its details only reach the log. */
+const logDefects = (toolName: string, cause: Cause.Cause<unknown>) =>
+  cause.reasons.some(Cause.isDieReason)
+    ? Effect.logError(`${toolName} hit an unexpected defect`, cause)
+    : Effect.void;
+
 const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
   cause: Cause.Cause<E>,
 ) {
-  if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isDieReason)) {
+  if (Cause.hasInterrupts(cause)) {
     return Effect.failCause(cause).pipe(Effect.orDie);
   }
   const failures = cause.reasons.filter(Cause.isFailReason);
@@ -763,7 +788,7 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
       error: {
         _tag: errorTag,
         operation: "snapshot",
-        failureCount: failures.length,
+        failureCount: cause.reasons.length,
         ...(message === undefined ? {} : { message }),
       },
     },
@@ -773,8 +798,8 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
   return Effect.logWarning("preview snapshot failed", {
     operation: "snapshot",
     errorTag,
-    failureCount: failures.length,
-  }).pipe(Effect.as(result));
+    failureCount: cause.reasons.length,
+  }).pipe(Effect.andThen(logDefects("preview snapshot", cause)), Effect.as(result));
 });
 
 const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot")(function* () {
@@ -916,7 +941,7 @@ interface ImageToolResult {
 const imageToolFailure =
   <E>(toolName: string, operation: string, failureText: string | ((error: E) => string)) =>
   (cause: Cause.Cause<E>) => {
-    if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isDieReason)) {
+    if (Cause.hasInterrupts(cause)) {
       return Effect.failCause(cause).pipe(Effect.orDie);
     }
     const failures = cause.reasons.filter(Cause.isFailReason);
@@ -938,7 +963,7 @@ const imageToolFailure =
         error: {
           _tag: errorTag,
           operation,
-          failureCount: failures.length,
+          failureCount: cause.reasons.length,
           ...(message === undefined ? {} : { message }),
         },
       },
@@ -953,8 +978,8 @@ const imageToolFailure =
     return Effect.logWarning(`${toolName} failed`, {
       operation,
       errorTag,
-      failureCount: failures.length,
-    }).pipe(Effect.as(result));
+      failureCount: cause.reasons.length,
+    }).pipe(Effect.andThen(logDefects(toolName, cause)), Effect.as(result));
   };
 
 /**

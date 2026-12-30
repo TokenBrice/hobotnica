@@ -5,6 +5,7 @@ import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -81,7 +82,7 @@ describe("MCP app asset responses", () => {
           expect(response.headers.get("etag")).toBeNull();
           expect(response.headers.get("last-modified")).toBeNull();
           expect(response.headers.get("content-security-policy")).toBe(
-            "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'",
+            "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'; form-action 'none'",
           );
           expect(yield* Effect.promise(() => response.text())).toBe(
             method === "HEAD" ? "" : expected,
@@ -327,6 +328,45 @@ describe("browser API CORS", () => {
   });
 });
 
+describe("browser API CORS for a bound address", () => {
+  it.each([
+    { host: "192.168.1.42", env: "1", allowed: true },
+    { host: "192.168.1.42", env: "0", allowed: false },
+    { host: "127.0.0.2", env: "0", allowed: true },
+  ])(
+    "answers the origin of $host with the flag at $env: $allowed",
+    async ({ host, env, allowed }) => {
+      const layerApp = ServerHttp.layerBrowserApiCors.pipe(
+        Layer.provide(
+          Layer.effect(
+            ServerConfig.ServerConfig,
+            Effect.map(ServerConfig.ServerConfig, (config) => ({ ...config, host, port: 3873 })),
+          ).pipe(Layer.provide(configTest("http-bound-cors-test-"))),
+        ),
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { HOBOTNICA_ALLOW_NON_LOOPBACK: env } }),
+          ),
+        ),
+        Layer.provide(NodeServices.layer),
+      );
+      const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+      try {
+        const origin = `http://${host}:3873`;
+        const response = await handler(
+          new Request(`${origin}/api/environment`, {
+            method: "OPTIONS",
+            headers: { origin, "access-control-request-method": "GET" },
+          }),
+        );
+        expect(response.headers.get("access-control-allow-origin")).toBe(allowed ? origin : null);
+      } finally {
+        await dispose();
+      }
+    },
+  );
+});
+
 describe("untraced requests", () => {
   it.effect("starts a separate trace for each request, not the server's lifetime trace", () =>
     Effect.gen(function* () {
@@ -403,6 +443,7 @@ it.layer(configTest("t3-static-http-test-").pipe(Layer.provideMerge(NodeServices
 
         const initial = yield* request("/app.js");
         expect(initial.status).toBe(200);
+        expect(initial.headers["x-content-type-options"]).toBe("nosniff");
         expect(yield* initial.text).toContain("first");
         const etag = initial.headers["etag"]!;
         const lastModified = initial.headers["last-modified"]!;
@@ -984,7 +1025,7 @@ describe("assetResponseHeaders", () => {
       expect(assetResponseHeaders(`/workspace/${name}`)).toMatchObject({
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy":
-          "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'",
+          "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'; form-action 'none'",
       });
     }
     expect(assetResponseHeaders("/workspace/page.xhtml")).toMatchObject({
@@ -1011,7 +1052,7 @@ describe("assetResponseHeaders", () => {
     ).toMatchObject({
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy":
-        "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'",
+        "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'; form-action 'none'",
     });
   });
 

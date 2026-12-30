@@ -724,6 +724,82 @@ it.layer(layerNodePlatform)("server settings", (it) => {
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect.each([
+    ["valid", '{ "responseStreamingMode": "turn" }'],
+    ["invalid", '{ "responseStreamingMode": "turn", '],
+    ["deleted", undefined],
+  ] as const)(
+    "reports a conflict and restores secrets when the file changes during a save: %s",
+    ([, external]) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const store = yield* ServerSecretStore.ServerSecretStore;
+        const id = ProviderInstanceId.make("openrouter");
+        const patch = (version: string) => ({
+          textGenerators: {
+            [id]: {
+              kind: "openaiCompatible" as const,
+              enabled: true,
+              baseUrl: "https://generator.test/v1",
+              apiKey: `${version}-key`,
+            },
+          },
+        });
+        yield* (yield* ServerSettingsModule.ServerSettingsService).updateSettings(patch("old"));
+
+        let editDuringSave = true;
+        // The secret write runs after the save read the file and before it replaces it.
+        const layerEditingStore = Layer.succeed(
+          ServerSecretStore.ServerSecretStore,
+          ServerSecretStore.ServerSecretStore.of({
+            ...store,
+            set: (name, value) =>
+              store.set(name, value).pipe(
+                Effect.tap(() => {
+                  if (!editDuringSave) return Effect.void;
+                  editDuringSave = false;
+                  return (
+                    external === undefined
+                      ? fs.remove(config.settingsPath)
+                      : fs.writeFileString(config.settingsPath, external)
+                  ).pipe(Effect.orDie);
+                }),
+              ),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const error = yield* Effect.flip(service.updateSettings(patch("new")));
+          assert.equal(error.operation, "write-file");
+          assert.deepInclude(error.cause, { _tag: "SettingsFileConflictError" });
+          assert.isFalse(editDuringSave);
+          if (external === undefined) {
+            assert.isFalse(yield* fs.exists(config.settingsPath));
+          } else {
+            assert.equal(yield* fs.readFileString(config.settingsPath), external);
+          }
+          const secrets = yield* Effect.forEach(
+            (yield* fs.readDirectory(config.secretsDir)).filter((file) => file.endsWith(".bin")),
+            (file) => fs.readFileString(`${config.secretsDir}/${file}`),
+          );
+          assert.include(secrets, "old-key");
+          assert.notInclude(secrets, "new-key");
+
+          if (external === '{ "responseStreamingMode": "turn" }') {
+            yield* service.updateSettings(patch("new"));
+            const settings = yield* service.getSettings;
+            assert.equal(settings.responseStreamingMode, "turn");
+            assert.equal(settings.textGenerators[id]?.enabled, true);
+          }
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(ServerSettingsModule.layer).pipe(Layer.provide(layerEditingStore)),
+          ),
+        );
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("refuses to save over a settings file it cannot parse", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

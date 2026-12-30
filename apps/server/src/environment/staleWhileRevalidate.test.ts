@@ -101,6 +101,29 @@ it.effect("starts over after a failed first scan", () =>
   }),
 );
 
+it.effect("fails a hung first scan so the next call can start over", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make(0);
+    const started = yield* Deferred.make<void>();
+    const read = yield* makeStaleWhileRevalidate(
+      Ref.updateAndGet(calls, (count) => count + 1).pipe(
+        Effect.tap((call) =>
+          call === 1
+            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.void,
+        ),
+      ),
+      "60 seconds",
+    );
+
+    const hung = yield* Effect.exit(read).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* TestClock.adjust("30 seconds");
+    assert.isTrue(Exit.isFailure(yield* Fiber.join(hung)));
+    assert.equal(yield* read, 2);
+  }),
+);
+
 it.effect("abandons a hung refresh so a later call can start another", () =>
   Effect.gen(function* () {
     const calls = yield* Ref.make(0);
