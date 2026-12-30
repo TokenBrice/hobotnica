@@ -322,14 +322,16 @@ const make = Effect.gen(function* () {
             yield* Queue.end(events);
           });
 
-          const configureSession = Effect.fnUntraced(function* (openAiDialect: boolean) {
+          const configureSession = Effect.fnUntraced(function* (
+            dialect: "openai" | "vllm" | "whisperlivekit",
+          ) {
             if (configured) return;
             configured = true;
-            if (openAiDialect) {
+            const language = input.language.trim();
+            const prompt = input.prompt?.trim();
+            if (dialect === "openai") {
               const transcription: Record<string, string> = { model: input.model };
-              const language = input.language.trim();
               if (language && language !== "auto") transcription.language = language;
-              const prompt = input.prompt?.trim();
               if (prompt) transcription.prompt = prompt;
               yield* sendJson({
                 type: "session.update",
@@ -340,10 +342,19 @@ const make = Effect.gen(function* () {
                 },
               });
             } else {
-              yield* sendJson({ type: "session.update", model: input.model });
+              // Both vLLM and WhisperLiveKit switch to 16 kHz PCM16 on top-level session.update.
+              const update: Record<string, unknown> = {
+                type: "session.update",
+                model: input.model,
+              };
+              if (dialect === "whisperlivekit") {
+                if (language && language !== "auto") update.language = language;
+                if (prompt) update.prompt = prompt;
+              }
+              yield* sendJson(update);
               yield* sendJson({ type: "input_audio_buffer.commit" });
             }
-            sender = yield* startSender(openAiDialect).pipe(
+            sender = yield* startSender(dialect === "openai").pipe(
               Effect.tapError((error) => Queue.fail(events, error)),
               Effect.forkScoped,
             );
@@ -399,13 +410,19 @@ const make = Effect.gen(function* () {
               if (!isRecord(parsed) || typeof parsed.type !== "string") continue;
               switch (parsed.type) {
                 case "session.created":
-                  yield* configureSession(isRecord(parsed.session));
+                  yield* configureSession(
+                    !isRecord(parsed.session)
+                      ? "vllm"
+                      : typeof parsed.id === "string"
+                        ? "whisperlivekit"
+                        : "openai",
+                  );
                   break;
                 case "transcription.delta":
                 case "transcription.text.delta":
                 case "conversation.item.input_audio_transcription.delta":
                 case "response.audio_transcript.delta":
-                  if (!configured) yield* configureSession(false);
+                  if (!configured) yield* configureSession("vllm");
                   if (typeof parsed.delta === "string" && parsed.delta) {
                     activeBuffer += parsed.delta;
                     yield* emitPartial();

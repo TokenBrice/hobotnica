@@ -386,6 +386,62 @@ it.effect("streams PCM over OpenAI / Speaches / WhisperLiveKit /v1/realtime dial
   }),
 );
 
+it.effect("uses 16 kHz top-level session.update with language and prompt for WhisperLiveKit", () =>
+  Effect.gen(function* () {
+    let fake: FakeRealtimeSocket | undefined;
+    const speech = yield* service(
+      HttpClient.make(() => Effect.die("Unexpected HTTP call")),
+      (url) => {
+        fake = new FakeRealtimeSocket(
+          url,
+          (payload, sock) => {
+            if (payload.type === "input_audio_buffer.append") {
+              sock.pushJson({ type: "transcription.delta", delta: "Live " });
+            }
+            if (payload.type === "input_audio_buffer.commit" && payload.final === true) {
+              sock.pushJson({ type: "transcription.done", text: "Live text" });
+            }
+          },
+          (sock) => {
+            sock.pushJson({
+              type: "session.created",
+              id: "sess_wlk_1",
+              created: 1700000000,
+              session: {
+                type: "transcription",
+                object: "realtime.transcription_session",
+                id: "sess_wlk_1",
+              },
+            });
+          },
+        );
+        return fake;
+      },
+    );
+    const events = yield* Stream.runCollect(
+      speech.streamTranscribe({
+        baseUrl: VOICE_DEFAULT_BASE_URL,
+        model: "large-v3-turbo",
+        language: "en",
+        prompt: "Hobotnica, Effect.fn",
+        pcmChunks: Stream.make(new Uint8Array(640)),
+      }),
+    );
+    expect(fake?.sent[0]).toEqual({
+      type: "session.update",
+      model: "large-v3-turbo",
+      language: "en",
+      prompt: "Hobotnica, Effect.fn",
+    });
+    expect(fake?.sent[1]).toEqual({ type: "input_audio_buffer.commit" });
+    expect(fake?.sent.at(-1)).toEqual({ type: "input_audio_buffer.commit", final: true });
+    expect(events).toEqual([
+      { type: "partial", text: "Live" },
+      { type: "final", text: "Live text" },
+    ]);
+  }),
+);
+
 it.effect("rejects non-loopback realtime URLs and times out stalled post-commit responses", () =>
   Effect.gen(function* () {
     const committed = Promise.withResolvers<void>();
