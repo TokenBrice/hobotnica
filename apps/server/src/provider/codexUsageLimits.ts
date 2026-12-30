@@ -1,5 +1,4 @@
 import type {
-  ProviderUsageLimitsUpdate,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
@@ -9,7 +8,11 @@ import * as Option from "effect/Option";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 
 import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
-import { clampPercent, makeUsageLimits } from "@hobotnica/provider-core/server/usageLimits";
+import {
+  clampPercent,
+  makeUsageLimits,
+  type UsageLimitsUpdate,
+} from "@hobotnica/provider-core/server/usageLimits";
 
 interface CodexRateLimitWindow {
   readonly usedPercent: number;
@@ -134,13 +137,33 @@ export function codexRateLimitsToLimits(input: {
   };
 }
 
+const WINDOW_FIELDS = {
+  primary: "primary",
+  secondary: "secondary",
+  individual: "individualLimit",
+} as const;
+
+/**
+ * Publishes only the windows a sparse notification names, read from the merged session snapshot
+ * so an omitted plan type keeps its window length. An explicit null removes its window.
+ */
 export function codexRateLimitsToUpdate(
-  snapshot: CodexRateLimitSnapshot,
+  notification: CodexRateLimitSnapshot,
   previous?: CodexRateLimitSnapshot,
-): ProviderUsageLimitsUpdate | undefined {
+): UsageLimitsUpdate | undefined {
+  if (notification.limitId && notification.limitId !== "codex") return undefined;
+  const merged = mergeCodexRateLimits(previous, notification) ?? notification;
   const previousWindows = previous ? codexRateLimitsToWindows(previous) : [];
+  const named = Object.entries(WINDOW_FIELDS).filter(
+    ([, field]) => notification[field] !== undefined,
+  );
+  const namedIds = new Set(named.map(([id]) => id));
+  const removedWindowIds = named
+    .filter(([, field]) => notification[field] === null && previous?.[field] !== null)
+    .map(([id]) => id);
   // Token ticks repeat session-cached limits that may predate an account probe or reset.
-  const windows = codexRateLimitsToWindows(snapshot).filter((window) => {
+  const windows = codexRateLimitsToWindows(merged).filter((window) => {
+    if (!namedIds.has(window.id)) return false;
     const existing = previousWindows.find((candidate) => candidate.id === window.id);
     return (
       !existing ||
@@ -150,7 +173,8 @@ export function codexRateLimitsToUpdate(
       existing.windowDurationMins !== window.windowDurationMins
     );
   });
-  return windows.length > 0 ? { windows } : undefined;
+  if (windows.length === 0 && removedWindowIds.length === 0) return undefined;
+  return { windows, ...(removedWindowIds.length > 0 ? { removedWindowIds } : {}) };
 }
 
 export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerError): string {

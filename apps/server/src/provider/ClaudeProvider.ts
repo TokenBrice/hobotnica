@@ -14,12 +14,14 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { createModelCapabilities } from "@hobotnica/shared/model";
 import { envTrampoline, supportsEnvChdir } from "@hobotnica/shared/envTrampoline";
@@ -510,6 +512,8 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
   });
 }
 
+const CLAUDE_GATEWAY_DISCOVERY_MAX_GRACE_MS = 60_000;
+
 /**
  * With gateway model discovery on, Claude Code refreshes its model cache in the background after
  * initialization, so the probe subprocess outlives init by Claude Code's discovery timeout.
@@ -521,7 +525,9 @@ function claudeGatewayDiscoveryGraceMs(environment: Readonly<Record<string, unkn
   if (!enabled || enabled === "0" || enabled === "false") return 0;
   if (!String(environment.ANTHROPIC_BASE_URL ?? "").trim()) return 0;
   const configured = Number(environment.CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS);
-  return Number.isFinite(configured) && configured > 0 ? configured : 3_000;
+  return Number.isFinite(configured) && configured > 0
+    ? Math.min(configured, CLAUDE_GATEWAY_DISCOVERY_MAX_GRACE_MS)
+    : 3_000;
 }
 
 class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilitiesProbeSdkError>()(
@@ -544,6 +550,19 @@ const probeClaudeCapabilities = (
   const abortProbe = Effect.sync(() => {
     if (!abort.signal.aborted) abort.abort();
   });
+  // The subprocess outlives the probe, but not the service that asked for it.
+  const abortProbeAfter = Effect.fnUntraced(function* (graceMs: number) {
+    const owner = yield* Effect.serviceOption(Scope.Scope);
+    const lingering = yield* Option.match(owner, {
+      onNone: () => Scope.make(),
+      onSome: (scope) => Scope.fork(scope),
+    });
+    yield* Scope.addFinalizer(lingering, abortProbe);
+    yield* Effect.sleep(graceMs).pipe(
+      Effect.andThen(Scope.close(lingering, Exit.void)),
+      Effect.forkIn(lingering),
+    );
+  }, Effect.uninterruptible);
   return Effect.gen(function* () {
     const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
     const executablePath = yield* resolveClaudeSdkExecutablePath(
@@ -650,13 +669,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
         } satisfies ClaudeCapabilitiesProbe;
-      }).pipe(
-        Effect.tap(() =>
-          graceMs > 0
-            ? Effect.sleep(graceMs).pipe(Effect.andThen(abortProbe), Effect.forkDetach)
-            : abortProbe,
-        ),
-      ),
+      }).pipe(Effect.tap(() => (graceMs > 0 ? abortProbeAfter(graceMs) : abortProbe))),
     ),
     Effect.onError(() => abortProbe),
     Effect.tapError((error) =>

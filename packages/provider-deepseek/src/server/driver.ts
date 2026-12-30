@@ -24,7 +24,12 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { deepseekClient } from "../client.ts";
 import { DeepSeekSettings } from "../settings.ts";
-import { deepSeekEnvironment, prepareDeepSeekHome, resolveDeepSeekBinary } from "./acpSupport.ts";
+import {
+  deepSeekEnvironment,
+  deepSeekSensitiveValues,
+  prepareDeepSeekHome,
+  resolveDeepSeekBinary,
+} from "./acpSupport.ts";
 import { makeDeepSeekAdapter } from "./adapter.ts";
 import {
   deepSeekLiveModels,
@@ -71,6 +76,7 @@ const create = Effect.fn("DeepSeekDriver.create")(
       instanceId,
       command,
       environment,
+      sensitiveValues: deepSeekSensitiveValues(input.environment, environment),
       location,
       maxSessionsPerProcess: config.maxSessionsPerProcess,
       enableUsagePatchPlugin: config.enableUsagePatchPlugin,

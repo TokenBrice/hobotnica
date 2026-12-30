@@ -1,10 +1,17 @@
 import * as DateTime from "effect/DateTime";
-import { ProviderDriverKind, ProviderInstanceId } from "@hobotnica/contracts";
-import { exhaustedUsageWindow } from "../lib/usageLimits.ts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
+} from "@hobotnica/contracts";
+import { applyUsageLimitsUpdate } from "@hobotnica/provider-core/server/usageLimits";
+import { exhaustedUsageWindow, usageHeadroom } from "../lib/usageLimits.ts";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type CodexRateLimitSnapshot,
   codexMessageResetAt,
   codexRateLimitsFailureMessage,
   codexRateLimitsToLimits,
@@ -41,7 +48,10 @@ describe("codexRateLimitsToLimits", () => {
         rateLimitsByLimitId: { codex: snapshot },
       }),
     ).toEqual({ checkedAt, windows });
-    expect(codexRateLimitsToUpdate(snapshot)).toEqual({ windows });
+    expect(codexRateLimitsToUpdate(snapshot)).toEqual({
+      windows,
+      removedWindowIds: ["primary", "secondary"],
+    });
   });
 
   it("keeps a seat-based workspace with a zero credit cap usable while its plan windows have room", () => {
@@ -207,6 +217,86 @@ describe("codexRateLimitsToUpdate", () => {
       ],
     });
     expect(codexRateLimitsToUpdate({ planType: "plus" })).toBeUndefined();
+  });
+
+  const provider = (usageLimits: ServerProviderUsageLimits | undefined): ServerProvider => ({
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    ...(usageLimits === undefined ? {} : { usageLimits }),
+  });
+  const headroom = (limits: ServerProviderUsageLimits | undefined) =>
+    usageHeadroom(provider(limits), Date.parse(checkedAt), "gpt-6.1-sol");
+
+  it.each([
+    ["with a sparse secondary tick", { usedPercent: 11, windowDurationMins: 10080 }, 12],
+    ["on its own", undefined, undefined],
+  ] as const)("frees an exhausted primary window that Codex clears %s", (_, weekly, nextWeekly) => {
+    const exhausted: CodexRateLimitSnapshot = {
+      limitId: "codex",
+      planType: "plus",
+      primary: { usedPercent: 100, resetsAt: 1_800_000_000, windowDurationMins: 300 },
+      ...(weekly === undefined ? {} : { secondary: weekly }),
+    };
+    const published = codexRateLimitsToLimits({ checkedAt, snapshot: exhausted });
+    expect(headroom(published)).toBe("exhausted");
+
+    const update = codexRateLimitsToUpdate(
+      {
+        primary: null,
+        ...(nextWeekly === undefined
+          ? {}
+          : { secondary: { usedPercent: nextWeekly, windowDurationMins: 10080 } }),
+      },
+      exhausted,
+    );
+    expect(update?.removedWindowIds).toEqual(["primary"]);
+    const cleared = applyUsageLimitsUpdate({ previous: published, update: update!, checkedAt });
+    expect(cleared?.windows.map(({ id, usedPercent }) => [id, usedPercent])).toEqual(
+      nextWeekly === undefined ? [] : [["secondary", nextWeekly]],
+    );
+    expect(headroom(cleared)).not.toBe("exhausted");
+  });
+
+  it("does not repeat a removal that the session already saw", () => {
+    const cleared = { limitId: "codex", primary: null };
+    expect(codexRateLimitsToUpdate({ primary: null }, cleared)).toBeUndefined();
+  });
+
+  it.each(["free", "go"])(
+    "keeps the %s monthly window on a tick without a plan type",
+    (planType) => {
+      const previous = { planType, primary: { usedPercent: 40 } };
+      expect(codexRateLimitsToUpdate({ primary: { usedPercent: 40 } }, previous)).toBeUndefined();
+      expect(codexRateLimitsToUpdate({ primary: { usedPercent: 41 } }, previous)).toEqual({
+        windows: [
+          {
+            id: "primary",
+            kind: "monthly",
+            label: "Monthly",
+            usedPercent: 41,
+            windowDurationMins: 43_200,
+          },
+        ],
+      });
+    },
+  );
+
+  it("leaves the main allowance alone when a model-specific limit is cleared", () => {
+    expect(
+      codexRateLimitsToUpdate(
+        { limitId: "codex_bengalfox", primary: null },
+        { limitId: "codex", primary: { usedPercent: 100 } },
+      ),
+    ).toBeUndefined();
   });
 
   it("ignores Spark notifications so they cannot overwrite the main allowance", () => {

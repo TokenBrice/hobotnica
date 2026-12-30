@@ -8,6 +8,7 @@ import { AcpRegistrySettings } from "../settings.ts";
 import * as Deferred from "effect/Deferred";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -63,6 +64,8 @@ const makeHarness = (
     const closed: number[] = [];
     const authenticated: string[] = [];
     const started: number[] = [];
+    const ended: string[] = [];
+    const environments: Array<NodeJS.ProcessEnv | undefined> = [];
     let runtimes = 0;
     let version = "1.0.0";
     let terminalSpawn: PtyAdapter.PtySpawnInput | undefined;
@@ -89,11 +92,12 @@ const makeHarness = (
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
               closed.push(id);
+              ended.push("runtime");
             }),
           );
           const initialized: AcpSchema.InitializeResponse = {
             protocolVersion: 2,
-            agentCapabilities: {},
+            agentCapabilities: { sessionCapabilities: { close: {} } },
             authMethods: [{ ...method, name: `${method.name} ${version}` }],
           };
           let elicitation:
@@ -140,16 +144,29 @@ const makeHarness = (
                   modelConfigId: undefined,
                 };
               }),
+            closeSession: (sessionId) =>
+              Effect.sync(() => {
+                ended.push(`close:${sessionId}`);
+                return {};
+              }),
+            deleteSession: (sessionId) =>
+              Effect.sync(() => {
+                ended.push(`delete:${sessionId}`);
+                return {};
+              }),
             logout: logoutError === undefined ? Effect.succeed({}) : Effect.fail(logoutError),
           };
         }),
     }).pipe(
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
         ...catalog,
-        resolve: () =>
-          Effect.suspend(() =>
-            resolveFailure === undefined ? Effect.succeed(resolved) : Effect.fail(resolveFailure),
-          ),
+        resolve: (_settings, _cwd, environment) =>
+          Effect.suspend(() => {
+            environments.push(environment);
+            return resolveFailure === undefined
+              ? Effect.succeed(resolved)
+              : Effect.fail(resolveFailure);
+          }),
         inspect: () =>
           Effect.sync(() => ({
             status: "ready" as const,
@@ -202,6 +219,8 @@ const makeHarness = (
       closed,
       authenticated,
       started,
+      ended,
+      environments,
       phase,
       state,
       terminalSpawn: () => terminalSpawn,
@@ -323,6 +342,44 @@ it.effect(
       assert.deepEqual(h.started, [3]);
       assert.deepEqual(h.changed, [true]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("ends the session a sign-in check opened before its agent stops", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.exit(0);
+    yield* h.phase("verifying");
+    h.ended.length = 0;
+    yield* Deferred.succeed(h.verify, undefined);
+    yield* h.phase("succeeded");
+    assert.deepEqual(h.ended, ["close:verified", "delete:verified", "runtime"]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps a GLM sign-in check out of the user's session history", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const h = yield* makeHarness(
+      terminalMethod,
+      false,
+      // A saved registry row with a command path runs that local executable.
+      decodeSettings({ source: "registry", agentId: "glm", commandPath: "/tools/glm-acp-agent" }),
+    );
+    assert.deepEqual(h.controller.credentialBinding?.key, `acp:local:${instanceId}`);
+    h.environments.length = 0;
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.exit(0);
+    yield* h.phase("verifying");
+    const directories = h.environments.map((environment) => environment?.ACP_GLM_SESSION_DIR ?? "");
+    assert.lengthOf(directories, 2);
+    for (const directory of directories) assert.isTrue(yield* fs.exists(directory));
+    yield* Deferred.succeed(h.verify, undefined);
+    yield* h.phase("succeeded");
+    for (const directory of directories) assert.isFalse(yield* fs.exists(directory));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("cancels the login PTY and rejects further terminal input", () =>

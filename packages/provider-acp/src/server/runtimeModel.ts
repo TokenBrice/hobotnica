@@ -1131,10 +1131,23 @@ export interface AcpMcpToolCallIdentity {
   readonly input?: Record<string, unknown>;
 }
 
-const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?:\s+(.+?))?\s*$/u;
+const ACP_MCP_FALLBACK_CALL = /(?<=^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?:\s+(?=\S)|$)/gu;
 
-function acpMcpFallbackInput(value: string | undefined): Record<string, unknown> | undefined {
-  if (value === undefined) return undefined;
+/** A trailing `acp-mcp-call <tool> [input]`; input that spans lines is not one call. */
+function acpMcpFallbackCall(
+  command: string,
+): { readonly tool: string; readonly input: string } | undefined {
+  const text = command.trimEnd();
+  const lastLine = text.length - (text.split(/[\n\r\u2028\u2029]/u).at(-1)?.length ?? 0);
+  for (const match of text.matchAll(ACP_MCP_FALLBACK_CALL)) {
+    const end = match.index + match[0].length;
+    if (match[1] !== undefined && end >= lastLine)
+      return { tool: match[1], input: text.slice(end) };
+  }
+  return undefined;
+}
+
+function acpMcpFallbackInput(value: string): Record<string, unknown> | undefined {
   const trimmed = value.trim();
   const candidates = [
     trimmed,
@@ -1354,10 +1367,10 @@ function reportedMcpToolCallIdentity(
     ...(options?.embeddedTerminalCommands ?? []),
   ];
   for (const command of commands) {
-    const match = ACP_MCP_FALLBACK_CALL.exec(command);
-    if (match?.[1] !== undefined) {
-      const input = acpMcpFallbackInput(match[2]);
-      return { server: MCP_SERVER_ID, tool: match[1], ...(input === undefined ? {} : { input }) };
+    const call = acpMcpFallbackCall(command);
+    if (call !== undefined) {
+      const input = acpMcpFallbackInput(call.input);
+      return { server: MCP_SERVER_ID, tool: call.tool, ...(input === undefined ? {} : { input }) };
     }
   }
   return undefined;
@@ -1466,35 +1479,40 @@ export const MAX_UNREAD_TOOL_CALLS = 4096;
  * so the paths they changed are not all known. Entries are never removed.
  */
 export interface AcpUnreadToolCalls {
-  /** Records the tool calls a dropped notification may have described. */
-  readonly add: (
-    unread: { readonly sessionId?: string; readonly toolCallId?: string },
-    /** The tool calls tracked for that session, used when the notification names none. */
-    trackedToolCallIds: Iterable<string>,
-  ) => void;
+  /**
+   * Records the tool calls a dropped notification may have described. One that names no tool call
+   * taints its whole session: the call it described may never have been tracked.
+   */
+  readonly add: (unread: { readonly sessionId?: string; readonly toolCallId?: string }) => void;
   readonly has: (sessionId: string, toolCallId: string) => boolean;
 }
 
 export function makeAcpUnreadToolCalls(): AcpUnreadToolCalls {
   // A notification whose session cannot be read is recorded for every session.
   const ANY_SESSION = Symbol("any session");
-  const bySession = new Map<string | typeof ANY_SESSION, Set<string>>();
+  const ANY_TOOL_CALL = Symbol("any tool call");
+  const bySession = new Map<string | typeof ANY_SESSION, Set<string | typeof ANY_TOOL_CALL>>();
   let size = 0;
+  const recorded = (session: string | typeof ANY_SESSION, toolCallId: string) => {
+    const ids = bySession.get(session);
+    return ids !== undefined && (ids.has(ANY_TOOL_CALL) || ids.has(toolCallId));
+  };
   return {
-    add: (unread, trackedToolCallIds) => {
+    add: (unread) => {
+      // Past the limit every tool call already counts as unread.
+      if (size > MAX_UNREAD_TOOL_CALLS) return;
       const session = unread.sessionId ?? ANY_SESSION;
-      const ids = bySession.get(session) ?? new Set<string>();
-      bySession.set(session, ids);
-      for (const id of unread.toolCallId === undefined ? trackedToolCallIds : [unread.toolCallId]) {
-        if (ids.has(id)) continue;
-        if (size < MAX_UNREAD_TOOL_CALLS) ids.add(id);
-        size += 1;
-      }
+      const id = unread.toolCallId ?? ANY_TOOL_CALL;
+      const ids = bySession.get(session);
+      if (ids?.has(id) === true) return;
+      size += 1;
+      if (ids === undefined) bySession.set(session, new Set([id]));
+      else ids.add(id);
     },
     has: (sessionId, toolCallId) =>
       size > MAX_UNREAD_TOOL_CALLS ||
-      bySession.get(sessionId)?.has(toolCallId) === true ||
-      bySession.get(ANY_SESSION)?.has(toolCallId) === true,
+      recorded(sessionId, toolCallId) ||
+      recorded(ANY_SESSION, toolCallId),
   };
 }
 

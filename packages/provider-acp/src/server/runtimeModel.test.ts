@@ -716,32 +716,35 @@ describe("AcpRuntimeModel", () => {
 
   it("records the tool calls a dropped notification may have described", () => {
     const unread = makeAcpUnreadToolCalls();
-    unread.add({ sessionId: "session-1", toolCallId: "tool-1" }, ["tool-9"]);
+    unread.add({ sessionId: "session-1", toolCallId: "tool-1" });
     expect(unread.has("session-1", "tool-1")).toBe(true);
     expect(unread.has("session-1", "tool-9")).toBe(false);
     // Tool ids are only unique within a session.
     expect(unread.has("session-2", "tool-1")).toBe(false);
 
-    // Without a tool call id, every tool call tracked for the session is recorded.
-    unread.add({ sessionId: "session-1" }, ["tool-2", "tool-3"]);
-    expect(unread.has("session-1", "tool-2")).toBe(true);
-    expect(unread.has("session-1", "tool-3")).toBe(true);
-    expect(unread.has("session-1", "tool-4")).toBe(false);
-
     // Without a session, the tool call is recorded for every session.
-    unread.add({ toolCallId: "tool-5" }, []);
+    unread.add({ toolCallId: "tool-5" });
     expect(unread.has("session-1", "tool-5")).toBe(true);
     expect(unread.has("session-2", "tool-5")).toBe(true);
+
+    // Without a tool call id, every tool call of the session counts, including ones never tracked.
+    unread.add({ sessionId: "session-1" });
+    expect(unread.has("session-1", "tool-future")).toBe(true);
+    expect(unread.has("session-2", "tool-future")).toBe(false);
+
+    // Without either, every tool call of every session counts.
+    unread.add({});
+    expect(unread.has("session-2", "tool-future")).toBe(true);
   });
 
   it("counts every tool call as unread once too many are recorded", () => {
     const unread = makeAcpUnreadToolCalls();
     for (let index = 0; index < MAX_UNREAD_TOOL_CALLS; index += 1) {
-      unread.add({ sessionId: "session-1", toolCallId: `tool-${index}` }, []);
+      unread.add({ sessionId: "session-1", toolCallId: `tool-${index}` });
     }
-    unread.add({ sessionId: "session-1", toolCallId: "tool-0" }, []);
+    unread.add({ sessionId: "session-1", toolCallId: "tool-0" });
     expect(unread.has("session-1", "never-named")).toBe(false);
-    unread.add({ sessionId: "session-1", toolCallId: "one-more" }, []);
+    unread.add({ sessionId: "session-1", toolCallId: "one-more" });
     expect(unread.has("session-1", "one-more")).toBe(true);
     expect(unread.has("session-2", "never-named")).toBe(true);
   });
@@ -1801,6 +1804,25 @@ describe("extractMcpToolCallIdentity", () => {
         ],
       }),
     ).toEqual({ server: "hobotnica", tool: "delegate_task", input: { task: "x" } });
+  });
+
+  it("reads only a trailing single-line acp-mcp-call and stays linear on whitespace", () => {
+    const identity = (command: string) =>
+      extractMcpToolCallIdentity({ toolCallId: "exec-1", command, data: {} });
+    expect(identity("node bin.ts acp-mcp-call task_status")).toEqual({
+      server: "hobotnica",
+      tool: "task_status",
+    });
+    expect(identity(`acp-mcp-call task_status  '{"taskId":"t"}' \n`)).toMatchObject({
+      tool: "task_status",
+    });
+    expect(identity("acp-mcp-call task_status one\nrm -rf build")).toBeUndefined();
+    expect(identity("acp-mcp-call first one\nacp-mcp-call second")?.tool).toBe("second");
+    expect(identity("not-acp-mcp-call task_status")).toBeUndefined();
+    const spaces = " ".repeat(200_000);
+    expect(identity(`acp-mcp-call${spaces}!`)).toBeUndefined();
+    expect(identity(`acp-mcp-call task_status${spaces}x\ny`)).toBeUndefined();
+    expect(identity(`${"acp-mcp-call a ".repeat(20_000)}b\ny z`)).toBeUndefined();
   });
 
   it("recovers Hobotnica identity from pi-acp title-only fallback execs", () => {

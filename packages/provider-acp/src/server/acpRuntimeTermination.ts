@@ -52,7 +52,6 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
     promptInactivityTimeoutMillis,
     activeTurn,
     runtimeRestartRequired,
-    activeSessionId,
     unreadToolCalls,
     nativeResponseAcknowledgements,
     emitNativeResponseLifecycle,
@@ -142,18 +141,11 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
       .pipe(Effect.asVoid);
   // A tool-call notification that was dropped may have named a path, so the calls it
   // could describe are recorded before the next message is read.
-  const noteUndecodableNotification = Effect.fn("AcpAdapterV2.noteUndecodableNotification")(
-    function* (method: string, payload: unknown) {
+  const noteUndecodableNotification = (method: string, payload: unknown) =>
+    Effect.sync(() => {
       const unread = unreadToolCallUpdate(method, payload);
-      if (unread === undefined) return;
-      const fromRootSession =
-        unread.sessionId === undefined || unread.sessionId === (yield* Ref.get(activeSessionId));
-      unreadToolCalls.add(
-        unread,
-        fromRootSession ? ((yield* Ref.get(activeTurn))?.tools.keys() ?? []) : [],
-      );
-    },
-  );
+      if (unread !== undefined) unreadToolCalls.add(unread);
+    });
   const makeRuntimeInput = (
     runtimeGeneration: number,
     agentRequests: Set<string>,
@@ -182,6 +174,9 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
       ...(flavor.interruptPromptOnCancel === undefined
         ? {}
         : { interruptPromptOnCancel: flavor.interruptPromptOnCancel }),
+      ...(flavor.toolOutlivesPrompt === undefined
+        ? {}
+        : { toolOutlivesPrompt: flavor.toolOutlivesPrompt }),
       clientCapabilities: {
         fs: {
           readTextFile: flavor.clientFileSystem !== undefined,

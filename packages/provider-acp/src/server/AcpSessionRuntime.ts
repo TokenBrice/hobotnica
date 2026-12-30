@@ -75,6 +75,8 @@ const MAX_SHOWN_TOOL_CALL_IDS = 256;
 
 interface AcpToolCallTrackedState {
   readonly state: AcpToolCallState;
+  /** The prompt that was newest when this call was last reported. */
+  readonly promptEpoch: number;
   readonly lastEmittedDetailLength: number | undefined;
   readonly skippedSinceEmit: number;
 }
@@ -181,6 +183,8 @@ interface AcpSessionOptions {
   readonly onUndecodableNotification?: EffectAcpClient.AcpClientOptions["onUndecodableNotification"];
   /** Unadvertised model IDs accepted by the config option; the agent validates them. */
   readonly customModels?: ReadonlyArray<string>;
+  /** A call the agent goes on reporting after its prompt ends; others are forgotten with it. */
+  readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
 }
 
 export interface AcpSessionRuntimeOptions extends AcpSessionOptions {
@@ -309,6 +313,8 @@ export class AcpSessionRuntime extends Context.Service<
       options?: {
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
+        /** This prompt steers the running turn instead of starting a new one. */
+        readonly steer?: boolean;
         readonly onUsage?: (sample: AcpSidebandPromptUsage) => void;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
@@ -351,24 +357,19 @@ export class AcpSessionRuntime extends Context.Service<
 
 interface AcpStartedState extends AcpSessionRuntimeStartResult {}
 
-type AcpStartState =
-  | { readonly _tag: "NotStarted" }
-  | {
-      readonly _tag: "Starting";
-      readonly deferred: Deferred.Deferred<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
-    }
-  | { readonly _tag: "Started"; readonly result: AcpStartedState };
+/** One run of the handshake or session setup, shared by every caller that asks while it runs. */
+interface AcpSharedAttempt<A> {
+  readonly settled: Deferred.Deferred<A, EffectAcpErrors.AcpError>;
+  fiber: Fiber.Fiber<unknown, unknown> | undefined;
+  waiters: number;
+  /** The last waiter was interrupted, so the state no longer belongs to this attempt. */
+  abandoned: boolean;
+}
 
-type AcpInitializeState =
+type AcpAttemptState<A> =
   | { readonly _tag: "NotStarted" }
-  | {
-      readonly _tag: "Starting";
-      readonly deferred: Deferred.Deferred<
-        EffectAcpSchema.InitializeResponse,
-        EffectAcpErrors.AcpError
-      >;
-    }
-  | { readonly _tag: "Started"; readonly result: EffectAcpSchema.InitializeResponse };
+  | { readonly _tag: "Starting"; readonly attempt: AcpSharedAttempt<A> }
+  | { readonly _tag: "Started"; readonly result: A };
 
 interface AcpAssistantSegmentState {
   readonly nextSegmentIndex: number;
@@ -421,6 +422,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
   const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallTrackedState>());
   const shownToolCallIds = new Set<string>();
+  let promptEpoch = 0;
   const assistantItemRuntimeId = yield* random.uuidV4().pipe(
     Effect.mapError(
       (cause) =>
@@ -432,11 +434,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   );
   const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
   const configOptionsRef = yield* SubscriptionRef.make(sessionConfigOptionsFromSetup(undefined));
-  const initializeStateRef = yield* Ref.make<AcpInitializeState>({ _tag: "NotStarted" });
-  const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
-  const startupMetadataRef = yield* Ref.make<ReadonlyArray<EffectAcpSchema.SessionNotification>>(
-    [],
-  );
+  const initializeStateRef = yield* Ref.make<AcpAttemptState<EffectAcpSchema.InitializeResponse>>({
+    _tag: "NotStarted",
+  });
+  const startStateRef = yield* Ref.make<AcpAttemptState<AcpStartedState>>({ _tag: "NotStarted" });
+  // Cleared in the same step that gives up the start it belongs to.
+  let startupMetadata: ReadonlyArray<EffectAcpSchema.SessionNotification> = [];
   const notificationSemaphore = yield* Semaphore.make(1);
   const terminationErrorRef = yield* Ref.make<Option.Option<EffectAcpErrors.AcpError>>(
     Option.none(),
@@ -453,10 +456,31 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const promptDispatchSemaphore = yield* Semaphore.make(1);
   // Prompts the agent has not answered. A steer releases its prompt early, but it stays here.
   const inFlightPrompts = new Set<AcpActivePrompt>();
+  // An agent often never ends the calls a stopped prompt left open, so the last open prompt's end
+  // drops them. Only a call that outlives a finished prompt keeps its state for later updates.
+  const retireToolCalls = (prompt: AcpActivePrompt) =>
+    Effect.suspend(() => {
+      if (inFlightPrompts.size > 0) return Effect.void;
+      const ended = prompt.fiber.pollUnsafe();
+      const finished =
+        ended !== undefined && Exit.isSuccess(ended) && ended.value.stopReason !== "cancelled";
+      return Ref.update(
+        toolCallsRef,
+        (current) =>
+          new Map(
+            [...current].filter(
+              ([, tracked]) => finished && options.toolOutlivesPrompt?.(tracked.state) === true,
+            ),
+          ),
+      );
+    });
   const finishPrompt = (prompt: AcpActivePrompt) =>
     Effect.suspend(() => {
-      inFlightPrompts.delete(prompt);
-      return Deferred.succeed(prompt.completed, undefined).pipe(Effect.asVoid);
+      if (!inFlightPrompts.delete(prompt)) return Effect.void;
+      return retireToolCalls(prompt).pipe(
+        Effect.andThen(Deferred.succeed(prompt.completed, undefined)),
+        Effect.asVoid,
+      );
     });
   const inFlightPromptsForSession = (sessionId: string) =>
     [...inFlightPrompts].filter((prompt) => prompt.sessionId === sessionId);
@@ -480,16 +504,19 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   // mode state unchanged.
   const sessionChangeCountRef = yield* Ref.make(0);
 
+  const runtimeClosedError = () =>
+    new EffectAcpErrors.AcpTransportError({
+      detail: "The ACP session runtime is closed.",
+      cause: undefined,
+    });
+
   const ensureConnected = Effect.gen(function* () {
     const error = yield* Ref.get(terminationErrorRef);
     if (Option.isSome(error)) {
       return yield* error.value;
     }
     if (yield* Ref.get(stoppingRef)) {
-      return yield* new EffectAcpErrors.AcpTransportError({
-        detail: "The ACP session runtime is closed.",
-        cause: undefined,
-      });
+      return yield* runtimeClosedError();
     }
   });
 
@@ -807,6 +834,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           modeStateRef,
           configOptionsRef,
           toolCallsRef,
+          promptEpoch,
           shownToolCallIds,
           assistantSegmentRef,
           assistantItemRuntimeId,
@@ -851,16 +879,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         const startState = yield* Ref.get(startStateRef);
         if (startState._tag === "Starting") {
           if (isStartupMetadataUpdate(notification)) {
-            yield* Ref.update(startupMetadataRef, (current) =>
-              [
-                ...current.filter(
-                  (previous) =>
-                    previous.sessionId !== notification.sessionId ||
-                    previous.update.sessionUpdate !== notification.update.sessionUpdate,
-                ),
-                notification,
-              ].slice(-maxStartupMetadataUpdates),
-            );
+            startupMetadata = [
+              ...startupMetadata.filter(
+                (previous) =>
+                  previous.sessionId !== notification.sessionId ||
+                  previous.update.sessionUpdate !== notification.update.sessionUpdate,
+              ),
+              notification,
+            ].slice(-maxStartupMetadataUpdates);
           }
           return;
         }
@@ -1383,38 +1409,115 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     return initializeResult;
   });
 
-  const initialize = Effect.gen(function* () {
-    yield* ensureConnected;
-    const deferred = yield* Deferred.make<
-      EffectAcpSchema.InitializeResponse,
-      EffectAcpErrors.AcpError
-    >();
-    const effect = yield* Ref.modify(initializeStateRef, (state) => {
-      switch (state._tag) {
-        case "Started":
-          return [Effect.succeed(state.result), state] as const;
-        case "Starting":
-          return [Deferred.await(state.deferred), state] as const;
-        case "NotStarted":
-          return [
-            initializeOnce.pipe(
-              Effect.tap((result) =>
-                Ref.set(initializeStateRef, { _tag: "Started", result }).pipe(
-                  Effect.andThen(Deferred.succeed(deferred, result)),
-                ),
-              ),
-              Effect.onError((cause) =>
-                Deferred.failCause(deferred, cause).pipe(
-                  Effect.andThen(Ref.set(initializeStateRef, { _tag: "NotStarted" })),
-                ),
+  /**
+   * Runs `work` once for every concurrent caller. The claim, the fork and the settlement cannot be
+   * interrupted apart, so no attempt is left that nothing settles. A caller's interruption ends
+   * only its own wait; the last one's also ends the work, and the next caller starts over.
+   */
+  const shareAttempt = <A>(
+    stateRef: Ref.Ref<AcpAttemptState<A>>,
+    work: (
+      commit: (result: A) => Effect.Effect<void>,
+    ) => Effect.Effect<A, EffectAcpErrors.AcpError>,
+    onReset: () => void = () => {},
+  ): Effect.Effect<A, EffectAcpErrors.AcpError> => {
+    const run = (attempt: AcpSharedAttempt<A>) =>
+      work((result) =>
+        Ref.modify(stateRef, (state) =>
+          state._tag === "Starting" && state.attempt === attempt
+            ? ([Effect.void, { _tag: "Started", result }] as const)
+            : ([Effect.interrupt, state] as const),
+        ).pipe(Effect.flatten),
+      ).pipe(
+        Effect.interruptible,
+        Effect.matchCauseEffect({
+          onSuccess: (result) => Deferred.succeed(attempt.settled, result),
+          onFailure: (cause) =>
+            Ref.update(stateRef, (state) => {
+              if (attempt.abandoned) return state;
+              onReset();
+              return { _tag: "NotStarted" as const };
+            }).pipe(
+              Effect.andThen(Ref.get(terminationErrorRef)),
+              Effect.flatMap((terminated) =>
+                // Closing the runtime interrupts the work, never the callers waiting for it.
+                Cause.hasInterruptsOnly(cause)
+                  ? Deferred.fail(
+                      attempt.settled,
+                      Option.getOrElse(terminated, () => runtimeClosedError()),
+                    )
+                  : Deferred.failCause(attempt.settled, cause),
               ),
             ),
-            { _tag: "Starting", deferred } satisfies AcpInitializeState,
-          ] as const;
-      }
-    });
-    return yield* effect;
-  });
+        }),
+      );
+    const leave = (attempt: AcpSharedAttempt<A>) =>
+      Ref.modify(stateRef, (state) => {
+        attempt.waiters -= 1;
+        if (attempt.waiters > 0 || state._tag !== "Starting" || state.attempt !== attempt) {
+          return [Effect.void, state] as const;
+        }
+        attempt.abandoned = true;
+        onReset();
+        const { fiber } = attempt;
+        return [
+          fiber === undefined ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.asVoid),
+          { _tag: "NotStarted" as const },
+        ] as const;
+      }).pipe(Effect.flatten);
+    return Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        yield* ensureConnected;
+        const claim = yield* Ref.modify(
+          stateRef,
+          (
+            state,
+          ): readonly [
+            (
+              | { readonly result: A }
+              | { readonly attempt: AcpSharedAttempt<A>; readonly owner: boolean }
+            ),
+            AcpAttemptState<A>,
+          ] => {
+            switch (state._tag) {
+              case "Started":
+                return [{ result: state.result }, state];
+              case "Starting":
+                state.attempt.waiters += 1;
+                return [{ attempt: state.attempt, owner: false }, state];
+              case "NotStarted": {
+                const attempt: AcpSharedAttempt<A> = {
+                  settled: Deferred.makeUnsafe(),
+                  fiber: undefined,
+                  waiters: 1,
+                  abandoned: false,
+                };
+                return [
+                  { attempt, owner: true },
+                  { _tag: "Starting", attempt },
+                ];
+              }
+            }
+          },
+        );
+        if ("result" in claim) return claim.result;
+        const { attempt } = claim;
+        if (claim.owner) {
+          // A closed scope interrupts the fork before it runs; uninterruptible, it still settles.
+          attempt.fiber = yield* run(attempt).pipe(
+            Effect.forkIn(runtimeScope, { uninterruptible: true }),
+          );
+        }
+        return yield* restore(Deferred.await(attempt.settled)).pipe(
+          Effect.onInterrupt(() => leave(attempt)),
+        );
+      }),
+    );
+  };
+
+  const initialize = shareAttempt(initializeStateRef, (commit) =>
+    initializeOnce.pipe(Effect.tap(commit)),
+  );
 
   let mcpTransport: AcpSessionMcpTransport | undefined;
   // Committed only once the session setup that attached it succeeds, so a failed load, resume,
@@ -1618,51 +1721,37 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     return nextState;
   });
 
-  const start = Effect.gen(function* () {
-    yield* ensureConnected;
-    const deferred = yield* Deferred.make<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>();
-    const effect = yield* Ref.modify(startStateRef, (state) => {
-      switch (state._tag) {
-        case "Started":
-          return [Effect.succeed(state.result), state] as const;
-        case "Starting":
-          return [Deferred.await(state.deferred), state] as const;
-        case "NotStarted":
-          return [
-            startOnce.pipe(
-              Effect.tap((result) =>
-                notificationSemaphore.withPermit(
-                  Effect.gen(function* () {
-                    const error = yield* Ref.get(terminationErrorRef);
-                    if (Option.isSome(error)) {
-                      return yield* error.value;
-                    }
-                    yield* Ref.set(startStateRef, { _tag: "Started", result });
-                    const changeCountBeforeMetadata = yield* Ref.get(sessionChangeCountRef);
-                    const metadata = yield* Ref.getAndSet(startupMetadataRef, []);
-                    for (const notification of metadata) {
-                      if (notification.sessionId === result.sessionId) {
-                        yield* processSessionUpdate(notification);
-                      }
-                    }
-                    yield* followLateSessionLoad(result, changeCountBeforeMetadata);
-                    yield* Deferred.succeed(deferred, result);
-                  }),
-                ),
-              ),
-              Effect.onError((cause) =>
-                Deferred.failCause(deferred, cause).pipe(
-                  Effect.andThen(Ref.set(startStateRef, { _tag: "NotStarted" })),
-                  Effect.andThen(Ref.set(startupMetadataRef, [])),
-                ),
-              ),
+  const start = shareAttempt(
+    startStateRef,
+    (commit) =>
+      startOnce.pipe(
+        Effect.tap((result) =>
+          notificationSemaphore.withPermit(
+            Effect.uninterruptible(
+              Effect.gen(function* () {
+                const error = yield* Ref.get(terminationErrorRef);
+                if (Option.isSome(error)) {
+                  return yield* error.value;
+                }
+                yield* commit(result);
+                const changeCountBeforeMetadata = yield* Ref.get(sessionChangeCountRef);
+                const metadata = startupMetadata;
+                startupMetadata = [];
+                for (const notification of metadata) {
+                  if (notification.sessionId === result.sessionId) {
+                    yield* processSessionUpdate(notification);
+                  }
+                }
+                yield* followLateSessionLoad(result, changeCountBeforeMetadata);
+              }),
             ),
-            { _tag: "Starting", deferred } satisfies AcpStartState,
-          ] as const;
-      }
-    });
-    return yield* effect;
-  });
+          ),
+        ),
+      ),
+    () => {
+      startupMetadata = [];
+    },
+  );
 
   const drainEvents = Effect.gen(function* () {
     if (yield* Ref.get(stoppingRef)) {
@@ -2056,6 +2145,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                   completed,
                   queued,
                 } satisfies AcpActivePrompt;
+                promptEpoch += 1;
                 inFlightPrompts.add(active);
                 if (promptOptions?.dispatched) {
                   yield* Deferred.succeed(promptOptions.dispatched, undefined);
@@ -2268,6 +2358,7 @@ const handleSessionUpdate =
     modeStateRef,
     configOptionsRef,
     toolCallsRef,
+    promptEpoch,
     shownToolCallIds,
     assistantSegmentRef,
     assistantItemRuntimeId,
@@ -2279,6 +2370,7 @@ const handleSessionUpdate =
       ReadonlyArray<EffectAcpSchema.SessionConfigOption>
     >;
     readonly toolCallsRef: Ref.Ref<Map<string, AcpToolCallTrackedState>>;
+    readonly promptEpoch: number;
     readonly shownToolCallIds: Set<string>;
     readonly assistantSegmentRef: Ref.Ref<AcpAssistantSegmentState>;
     readonly assistantItemRuntimeId: string;
@@ -2309,7 +2401,15 @@ const handleSessionUpdate =
     for (const event of parsed.events) {
       if (event._tag === "ToolCallUpdated") {
         const { merged, decision, active } = yield* Ref.modify(toolCallsRef, (current) => {
-          const tracked = current.get(event.toolCall.toolCallId);
+          const existing = current.get(event.toolCall.toolCallId);
+          // A new call can reuse the ID of one an earlier prompt left open; it inherits nothing.
+          const reused =
+            params.update.sessionUpdate === "tool_call" &&
+            existing !== undefined &&
+            existing.promptEpoch !== promptEpoch &&
+            event.toolCall.status !== "completed" &&
+            event.toolCall.status !== "failed";
+          const tracked = reused ? undefined : existing;
           const previous = tracked?.state;
           const nextToolCall = mergeToolCallState(previous, event.toolCall);
           const decision = decideToolCallUpdateEmission({
@@ -2324,6 +2424,7 @@ const handleSessionUpdate =
           } else {
             next.set(nextToolCall.toolCallId, {
               state: nextToolCall,
+              promptEpoch,
               lastEmittedDetailLength: decision.emit
                 ? toolCallProgressLength(nextToolCall)
                 : tracked?.lastEmittedDetailLength,

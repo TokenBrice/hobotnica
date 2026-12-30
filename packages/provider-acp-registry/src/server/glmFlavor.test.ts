@@ -17,6 +17,7 @@ import {
   classifyAcpProviderErrorText,
   glmUnfinishedStopMessage,
   glmUnsolicitedCancelFailure,
+  isGenericAcpErrorMessage,
   isGlmAcpRegistrySettings,
   isGlmHttpMcpStartupError,
   resolveAcpRegistryProcessEnvironment,
@@ -479,6 +480,25 @@ describe("glmFlavor", () => {
         retryable: true,
       });
       expect(classifyAcpProviderErrorText("400 tool ran for 5 hours", true)).toBeUndefined();
+    });
+
+    it("classifies whitespace floods and reads only the start of oversized errors", () => {
+      const flood = " ".repeat(60_000);
+      expect(
+        classifyAcpProviderErrorText(`429 usage limit reached, resets at${flood}x`, true),
+      ).toEqual({ class: "usage_limit", code: "429", retryable: false });
+      expect(classifyAcpProviderErrorText(`API Error${flood}x`, true)).toBeUndefined();
+      expect(isGenericAcpErrorMessage(`${flood}x`)).toBe(false);
+      expect(isGenericAcpErrorMessage(" Internal error. ")).toBe(true);
+      expect(
+        classifyAcpProviderErrorText(`failed${flood}rate limit reached`, true),
+      ).toBeUndefined();
+      for (const separator of [" at ", " at: ", "  = ", " time:", " "]) {
+        expect(
+          classifyAcpProviderErrorText(`1308: resets${separator}2026-12-05T10:13:41Z`, true)
+            ?.resetAt,
+        ).toBe("2026-12-05T10:13:41Z");
+      }
     });
 
     it("never treats an unpaid or expired plan as a transient 429", () => {

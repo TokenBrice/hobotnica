@@ -9,6 +9,7 @@ import {
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
+import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import { toCustomModelSetting } from "@hobotnica/shared/testing/model";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -1417,6 +1418,60 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       yield* instance.invalidateCaches ?? Effect.void;
       yield* instance.snapshot.refresh;
       expect(Option.isSome(yield* Fiber.join(refreshed))).toBe(true);
+    }),
+  );
+
+  it.effect("starts the agent once per refresh, reusing the probe's sign-in methods", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      const startsPath = path.join(directory, "starts.log");
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a", "model-b"]));
+      const writeAgent = (method: string) =>
+        fileSystem.writeFileString(
+          agentPath,
+          `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(startsPath)}, "${method}\\n");\n${fakeAgentSource.replace(
+            "authMethods: []",
+            `authMethods: [{ id: "${method}", name: "${method}" }]`,
+          )}`,
+        );
+      yield* writeAgent("boot");
+      const host = yield* ProviderHost.ProviderHost;
+
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: identity.instanceId,
+        displayName: identity.displayName,
+        enabled: true,
+        environment: [],
+        config: decodeSettings({ source: "local", commandPath: "agent" }),
+      }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({ status: "ready", agentId: "agent", version: null }),
+          resolve: () =>
+            Effect.succeed({
+              spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+            }),
+        }),
+        // Without the boot check, sign-in discovery is the only work that starts the agent here.
+        Effect.provideService(ProviderHost.ProviderHost, {
+          ...host,
+          awaitServerReady: Effect.never,
+        }),
+      );
+      const awaitMethod = (id: string) =>
+        instance.auth!.subscribe("owner").pipe(
+          Stream.filter((state) => state.methods?.[0]?.id === id),
+          Stream.runHead,
+        );
+      yield* awaitMethod("boot");
+
+      yield* writeAgent("refreshed");
+      yield* instance.snapshot.refresh;
+      yield* awaitMethod("refreshed");
+      expect(yield* fileSystem.readFileString(startsPath)).toBe("boot\nrefreshed\n");
     }),
   );
 

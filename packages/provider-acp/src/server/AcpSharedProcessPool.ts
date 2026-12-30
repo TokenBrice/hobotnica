@@ -27,12 +27,13 @@ import * as AcpV1 from "effect-acp/schema-v1";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { spawnAcpProcess, type AcpSessionRuntimeOptions } from "./AcpSessionRuntime.ts";
-import { appendAcpStderrTail } from "./stderr.ts";
+import { appendAcpStderrTail, sanitizeAcpStderrLogLine } from "./stderr.ts";
 
 const decodeSideband = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const isHttpServer = Schema.is(AcpV1.McpServerHttp);
 const requestTimeout = "90 seconds";
 const closeTimeout = "10 seconds";
+const stderrDrainTimeout = "250 millis";
 const earlyTtlMs = 5_000;
 const earlyMaxCount = 256;
 const earlyMaxBytes = 256 * 1024;
@@ -83,6 +84,8 @@ interface AcpSharedPoolOptions {
   readonly maxSessionsPerProcess?: number;
   readonly maxProcessesPerKey?: number;
   readonly idleProcessGraceMs?: number;
+  /** Literal secrets the agent can print; its last stderr lines reach every session it ends. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
   readonly onSlotStderr?: (tail: string) => Effect.Effect<void>;
 }
 
@@ -138,6 +141,9 @@ interface Slot {
   readonly scope: Scope.Closeable;
   readonly ready: Deferred.Deferred<Client, Errors.AcpError>;
   readonly disposed: Deferred.Deferred<void>;
+  /** Fails with the error that ended the slot, once it is known in full. */
+  readonly stopped: Deferred.Deferred<never, Errors.AcpError>;
+  readonly redact: (text: string) => string;
   readonly leases: Set<Lease>;
   readonly bound: Map<string, Lease>;
   readonly approvals: Map<string, Lease>;
@@ -149,6 +155,8 @@ interface Slot {
   idle: Deferred.Deferred<void> | undefined;
   initialized: Deferred.Deferred<Wire.InitializeResponse, Errors.AcpError> | undefined;
   exitCode: ChildProcessSpawner.ChildProcessHandle["exitCode"] | undefined;
+  /** The process exited and its last stderr is still being read; nothing else may name the cause. */
+  exiting: boolean;
 }
 
 interface Lease {
@@ -180,12 +188,37 @@ interface Lease {
 
 const transportError = (detail: string) =>
   new Errors.AcpTransportError({ detail, cause: undefined });
-const physicalError = (error: Errors.AcpError): Errors.AcpError => {
+const maxCauseDepth = 4;
+/** The innermost message of a spawn or exit cause, as text: the cause itself can hold the env. */
+const causeSummary = (cause: unknown, redact: (text: string) => string): Error | undefined => {
+  let current = Cause.isCause(cause) ? Cause.squash(cause) : cause;
+  for (let depth = 0; depth < maxCauseDepth && current instanceof Error; depth++) {
+    if (current.cause === undefined) break;
+    current = Cause.isCause(current.cause) ? Cause.squash(current.cause) : current.cause;
+  }
+  const message = current instanceof Error ? current.message : current;
+  const summary = typeof message === "string" ? redact(message) : "";
+  return summary.length > 0 ? new Error(summary) : undefined;
+};
+
+/** What a session may learn about a failure of the process it shares with other sessions. */
+const physicalError = (
+  error: Errors.AcpError,
+  redact: (text: string) => string = () => "",
+): Errors.AcpError => {
   switch (error._tag) {
-    case "AcpProcessExitedError":
-      return new Errors.AcpProcessExitedError({ code: error.code });
+    case "AcpProcessExitedError": {
+      const stderr = error.stderr === undefined ? "" : redact(error.stderr);
+      const cause = causeSummary(error.cause, redact);
+      return new Errors.AcpProcessExitedError({
+        ...(error.code === undefined ? {} : { code: error.code }),
+        ...(error.signal === undefined ? {} : { signal: error.signal }),
+        ...(stderr.length === 0 ? {} : { stderr }),
+        ...(cause === undefined ? {} : { cause }),
+      });
+    }
     case "AcpSpawnError":
-      return new Errors.AcpSpawnError({ cause: undefined });
+      return new Errors.AcpSpawnError({ cause: causeSummary(error.cause, redact) });
     case "AcpInputStreamEndedError":
       return new Errors.AcpInputStreamEndedError({});
     default:
@@ -193,10 +226,35 @@ const physicalError = (error: Errors.AcpError): Errors.AcpError => {
   }
 };
 
-const physicalRpc = <A>(rpc: Effect.Effect<A, Errors.AcpError>) =>
+const physicalRpc = <A>(slot: Slot, rpc: Effect.Effect<A, Errors.AcpError>) =>
   rpc.pipe(
-    Effect.mapError((error) => (error._tag === "AcpRequestError" ? error : physicalError(error))),
+    Effect.catch((error): Effect.Effect<never, Errors.AcpError> => {
+      if (error._tag === "AcpRequestError") return Effect.fail(error);
+      // The slot's own error carries the exited process's stderr; this one never does.
+      if (error._tag === "AcpProcessExitedError") return Deferred.await(slot.stopped);
+      return Effect.fail(physicalError(error));
+    }),
   );
+
+const secretEnvName = /key|token|secret|passw|credential|auth/i;
+const slotRedaction = (
+  env: Readonly<NodeJS.ProcessEnv>,
+  homeDirectory: string,
+  sensitiveValues: ReadonlyArray<string> = [],
+) => {
+  const secrets = [
+    ...sensitiveValues,
+    ...Object.entries(env).flatMap(([name, value]) =>
+      value !== undefined && secretEnvName.test(name) ? [value] : [],
+    ),
+  ];
+  return (text: string) =>
+    text
+      .split(/\r?\n/)
+      .map((line) => sanitizeAcpStderrLogLine(line, homeDirectory, secrets))
+      .filter((line) => line.length > 0)
+      .join("\n");
+};
 
 const unsupported = <A>(): Effect.Effect<A, Errors.AcpError> =>
   Effect.fail(Errors.AcpRequestError.methodNotFound("pooled ACP callback or operation"));
@@ -464,7 +522,9 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
   }
   const slots = new Set<Slot>();
   const fences = new Map<string, Lease>();
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   let shuttingDown = false;
+  let warnedContainment = false;
 
   const stopSlot = Effect.fnUntraced(function* (
     slot: Slot,
@@ -473,7 +533,9 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
   ) {
     if (slot.state === "dead") return;
     slot.state = "dead";
-    const error = typeof reason === "string" ? transportError(reason) : physicalError(reason);
+    const error =
+      typeof reason === "string" ? transportError(reason) : physicalError(reason, slot.redact);
+    Deferred.doneUnsafe(slot.stopped, Effect.fail(error));
     Deferred.doneUnsafe(slot.ready, Effect.fail(error));
     if (slot.initialized !== undefined) Deferred.doneUnsafe(slot.initialized, Effect.fail(error));
     const pendingResponses = new Map<Lease, Array<string>>();
@@ -554,25 +616,62 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
     env: NodeJS.ProcessEnv,
   ) {
     const platform = yield* HostProcess.Platform;
+    if (platform === "darwin" && !warnedContainment) {
+      warnedContainment = true;
+      yield* Effect.logWarning(
+        "Pooled ACP agents on macOS are stopped by process group only; a command that starts its own group can outlive its agent.",
+      );
+    }
     const { child } = yield* spawnAcpProcess(
       {
         cwd,
         spawn: { command: key.command, args: key.args, cwd, env, extendEnv: false, shell: false },
         ownDetachedProcessGroup: true,
-        ownDescendantProcessGroups: platform === "linux" || platform === "darwin",
+        // Only Linux can track descendants that leave the agent's process group.
+        ownDescendantProcessGroups: platform === "linux",
         processGroupPlatform: platform,
       },
       slot.scope,
       { fd3: slot.sideband !== undefined },
     );
     slot.exitCode = child.exitCode;
-    yield* child.exitCode.pipe(
-      Effect.matchEffect({
-        onFailure: (cause) =>
-          stopSlot(slot, new Errors.AcpProcessExitedError({ pid: child.pid, cause })),
-        onSuccess: (code) =>
-          stopSlot(slot, new Errors.AcpProcessExitedError({ pid: child.pid, code })),
+    let stderrTail = "";
+    const stderrDrained = yield* Deferred.make<void>();
+    const processFailed = (error: Errors.AcpError) =>
+      Effect.suspend(() => {
+        if (slot.exiting) return Effect.void;
+        if (error._tag !== "AcpProcessExitedError") return stopSlot(slot, error);
+        slot.exiting = true;
+        if (slot.state === "available") slot.state = "draining";
+        // The exit can be seen before the last stderr, which names why it happened.
+        return Deferred.await(stderrDrained).pipe(
+          Effect.timeoutOption(stderrDrainTimeout),
+          Effect.andThen(
+            Effect.suspend(() =>
+              stopSlot(
+                slot,
+                new Errors.AcpProcessExitedError({
+                  ...(error.code === undefined ? {} : { code: error.code }),
+                  ...(error.signal === undefined ? {} : { signal: error.signal }),
+                  ...(error.cause === undefined ? {} : { cause: error.cause }),
+                  pid: child.pid,
+                  stderr: stderrTail,
+                }),
+              ),
+            ),
+          ),
+        );
+      });
+    yield* child.exitStatus.pipe(
+      Effect.match({
+        onFailure: (cause) => new Errors.AcpProcessExitedError({ pid: child.pid, cause }),
+        onSuccess: (status) =>
+          new Errors.AcpProcessExitedError({
+            pid: child.pid,
+            ...(status._tag === "Exited" ? { code: status.code } : { signal: status.signal }),
+          }),
       }),
+      Effect.flatMap(processFailed),
       Effect.forkIn(slot.scope),
     );
 
@@ -584,7 +683,6 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
         Effect.forkIn(slot.scope),
       );
     }
-    let stderrTail = "";
     yield* child.stderr.pipe(
       Stream.decodeText(),
       Stream.runForEach((text) =>
@@ -594,6 +692,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
         }),
       ),
       Effect.ignoreCause({ log: true }),
+      Effect.ensuring(Deferred.succeed(stderrDrained, undefined)),
       Effect.forkIn(slot.scope),
     );
     if (slot.sideband !== undefined) {
@@ -601,7 +700,9 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
-            : stopSlot(slot, "The ACP sideband failed.", cause),
+            : slot.exiting
+              ? Effect.void
+              : stopSlot(slot, "The ACP sideband failed.", cause),
         ),
         Effect.forkIn(slot.scope),
       );
@@ -615,7 +716,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
           event.stage !== "decoded"
             ? Effect.void
             : Effect.map(Clock.currentTimeMillis, (now) => routeLog(slot, event, now)),
-        onTermination: (error) => stopSlot(slot, error),
+        onTermination: processFailed,
         onUndecodableNotification: (method, payload) =>
           Effect.suspend(() => {
             if (method !== "session/update") return Effect.void;
@@ -766,6 +867,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
           key.command,
           key.args,
           cwd,
+          stateHome,
           env,
           key.credentialsGeneration,
           key.permissionPolicyKey,
@@ -797,6 +899,15 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
               canResume(candidate),
           );
           if (slot !== undefined || matching.length < maxProcesses) break;
+          // A stopping process still holds its place until it is gone.
+          const stopping = matching.find((candidate) => candidate.state === "dead");
+          if (stopping !== undefined) {
+            const disposed = yield* restoreAcquire(
+              Deferred.await(stopping.disposed).pipe(Effect.timeoutOption(requestTimeout)),
+            );
+            if (Option.isSome(disposed)) continue;
+            return yield* transportError("The ACP process pool is full.");
+          }
           const idle = matching.find(
             (candidate) =>
               candidate.state === "available" &&
@@ -814,6 +925,8 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
             scope: Scope.makeUnsafe(),
             ready: Deferred.makeUnsafe(),
             disposed: Deferred.makeUnsafe(),
+            stopped: Deferred.makeUnsafe(),
+            redact: slotRedaction(env, homeDirectory, options.sensitiveValues),
             leases: new Set(),
             bound: new Map(),
             approvals: new Map(),
@@ -825,6 +938,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
             idle: undefined,
             initialized: undefined,
             exitCode: undefined,
+            exiting: false,
           };
           slots.add(slot);
         }
@@ -899,7 +1013,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                     : Deferred.await(physical.ready).pipe(
                         Effect.flatMap((client) =>
                           deadline(
-                            physicalRpc(client.agent.closeSession({ sessionId })),
+                            physicalRpc(physical, client.agent.closeSession({ sessionId })),
                             closeTimeout,
                             "session/close",
                           ),
@@ -1012,7 +1126,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
           if (physical.initialized !== undefined) return Deferred.await(physical.initialized);
           const pending = Deferred.makeUnsafe<Wire.InitializeResponse, Errors.AcpError>();
           physical.initialized = pending;
-          return physicalRpc(client.agent.initialize(initializePayload)).pipe(
+          return physicalRpc(physical, client.agent.initialize(initializePayload)).pipe(
             Effect.flatMap((result) => {
               if (result.authMethods?.length !== 0) {
                 return Effect.fail(
@@ -1182,7 +1296,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                       ),
                       Effect.forkScoped,
                     );
-                    return yield* physicalRpc(rpc()).pipe(
+                    return yield* physicalRpc(physical, rpc()).pipe(
                       Effect.tapError((error) =>
                         Effect.gen(function* () {
                           if (resumeId !== undefined && error._tag === "AcpRequestError") {
@@ -1266,7 +1380,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
             live(
               Effect.suspend(() =>
                 lease.admitted && payload.sessionId === lease.sessionId
-                  ? physicalRpc(run(payload)).pipe(
+                  ? physicalRpc(physical, run(payload)).pipe(
                       Effect.tap(() => (drainUpdates ? flushCallbacks(lease) : Effect.void)),
                       Effect.tapError((error) =>
                         drainUpdates && error._tag === "AcpRequestError"

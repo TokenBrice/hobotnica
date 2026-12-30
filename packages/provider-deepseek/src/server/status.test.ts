@@ -1,9 +1,19 @@
 import { assert, it } from "@effect/vitest";
 import type { ProviderCatalog } from "@hobotnica/provider-core/server/ModelCatalog";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import type * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as Wire from "effect-acp/compat";
 import { DeepSeekDriver } from "./driver.ts";
-import { deepSeekLiveModels, deepSeekOfflineModels, deepSeekSnapshot } from "./status.ts";
+import {
+  deepSeekLiveModels,
+  deepSeekOfflineModels,
+  deepSeekSnapshot,
+  probeDeepSeek,
+} from "./status.ts";
 
 const route = (provider: string, slug: string) => JSON.stringify([provider, slug]);
 
@@ -147,5 +157,40 @@ it.effect("omits deepseek-v4-pro from snapshots even when listed as a custom mod
       snapshot.models.map(({ slug }) => slug),
       ["deepseek-flash", "custom-model"],
     );
+  }),
+);
+
+it.effect("probes a Windows .cmd shim through the shell", () =>
+  Effect.gen(function* () {
+    const spawned: Array<ChildProcess.Command> = [];
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        spawned.push(command);
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.make(new TextEncoder().encode("dsh 1.2.3\n")),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+      }),
+    );
+    const probe = yield* probeDeepSeek("C:\\tools\\dsh.cmd", "C:\\work", {
+      DEEPSEEK_API_KEY: "key",
+      PATH: "C:\\tools",
+    }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    );
+    assert.equal(probe.version, "1.2.3");
+    const [command] = spawned;
+    assert.isTrue(command?._tag === "StandardCommand" && command.options.shell === true);
   }),
 );

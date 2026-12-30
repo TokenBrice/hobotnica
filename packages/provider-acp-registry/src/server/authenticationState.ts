@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
+import { resolveEffectiveSource } from "./AcpRegistrySupport.ts";
 
 const decodeState = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ binding: Schema.String, authenticated: Schema.Boolean })),
@@ -37,7 +38,7 @@ export const makeAcpRegistryAuthenticationState = Effect.fn("makeAcpRegistryAuth
     const filePath = path.join(input.cacheDir, `acp-auth-${yield* hash(input.instanceId)}.json`);
     // Cosmetic settings and model discovery do not change the account binding.
     const binding = yield* hash({
-      ...(input.settings.source === "local"
+      ...(resolveEffectiveSource(input.settings) === "local"
         ? { source: "local", commandArgs: input.settings.commandArgs }
         : {}),
       agentId: input.settings.agentId,

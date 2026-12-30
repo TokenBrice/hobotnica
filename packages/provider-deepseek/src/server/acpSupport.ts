@@ -58,6 +58,19 @@ export const deepSeekEnvironment = Effect.fn("DeepSeek.environment")(function* (
   return { ...merged, DSH_TELEMETRY_DISABLED: "1" };
 });
 
+/** The key and every variable marked sensitive, which DSH or its tools may echo in an error. */
+export function deepSeekSensitiveValues(
+  instanceEnvironment: ProviderInstanceEnvironment,
+  environment: NodeJS.ProcessEnv,
+): ReadonlyArray<string> {
+  const values = instanceEnvironment.flatMap(({ sensitive, value }) =>
+    sensitive && typeof value === "string" ? [value] : [],
+  );
+  return [...new Set([...values, environment[DEEPSEEK_API_KEY] ?? ""])].filter(
+    (value) => value.trim().length > 0,
+  );
+}
+
 export const prepareDeepSeekHome = Effect.fn("DeepSeek.prepareHome")(function* (input: {
   readonly instanceId: string;
   readonly stateDir: string;
@@ -210,8 +223,9 @@ export const applyDeepSeekModelSelection = Effect.fn("DeepSeek.applyModelSelecti
     );
   }
   if (selected !== undefined) {
-    const response = yield* runtime.setConfigOption("model", selected.value);
-    options = response.configOptions ?? (yield* runtime.getConfigOptions);
+    yield* runtime.setConfigOption("model", selected.value);
+    // An update pushed before the reply can already supersede the options the reply carries.
+    options = yield* runtime.getConfigOptions;
   }
 
   const requestedEffort = getModelSelectionStringOptionValue(

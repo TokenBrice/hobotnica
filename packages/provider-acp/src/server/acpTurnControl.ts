@@ -1065,6 +1065,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                       {
                         dispatched,
                         released: releasedForSteer,
+                        steer: true,
                         onUsage: (sample) => recordPromptUsage(context, sample),
                       },
                     ),

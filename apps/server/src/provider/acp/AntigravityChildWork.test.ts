@@ -2123,6 +2123,17 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
     yield* writeWorker(profile, 1, models[1]);
     return profile;
   });
+  const workerThree = "33333333-3333-4000-8000-333333333333";
+  const copyWorker = Effect.fn("copyWorker")(function* (profile: string, from: string, to: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const brain = path.join(profile, "antigravity-acp", "brain");
+    yield* fs.copy(path.join(brain, from), path.join(brain, to));
+    yield* fs.writeFileString(
+      path.join(brain, ROOT, ".system_generated", "subagents", `${to}.json`),
+      JSON.stringify({ conversationId: to, state: "SUBAGENT_STATE_ALIVE" }),
+    );
+  });
   const readBatch = (
     profile: string,
     executedModels?: ReadonlyMap<string, { readonly model: string }>,
@@ -2136,46 +2147,136 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
       executedModels,
     });
 
-  it.effect(
-    "shares a launch scan across followers and rejects ambiguous matches after refresh",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const profile = yield* writeBatch([undefined, undefined]);
-        const launch = (child: string, id: string) =>
-          fs.writeFileString(
-            path.join(
-              profile,
-              "antigravity-acp",
-              "brain",
-              child,
-              ".system_generated",
-              "messages",
-              "launch.json",
-            ),
-            JSON.stringify({
-              sender: ROOT,
-              sourceMetadata: { tool: { toolCall: { id, name: "invoke_subagent" } } },
-            }),
-          );
-        const follow = (nativeTaskId: string) =>
-          readAntigravitySubagentTranscript({
-            profileDirectory: profile,
-            rootSessionId: ROOT,
-            nativeTaskId,
-            launch: { title: null, prompt: "Inspect" },
-            siblings: [],
-          });
-        yield* launch(workerOne, "first");
-        yield* launch(workerTwo, "second");
-        expect((yield* follow("first")).entries[0]?.childKey).toBe(workerOne);
-        yield* launch(workerTwo, "first");
-        expect((yield* follow("second")).entries[0]?.childKey).toBe(workerTwo);
-        yield* TestClock.adjust("1 second");
-        expect((yield* follow("first")).entries).toEqual([]);
-        expect((yield* follow("second")).entries).toEqual([]);
-      }),
+  it.effect("keeps resolved launches and rejects a call that a new sibling also claims", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* writeBatch([undefined, undefined]);
+      const launch = (child: string, id: string) =>
+        fs.writeFileString(
+          path.join(
+            profile,
+            "antigravity-acp",
+            "brain",
+            child,
+            ".system_generated",
+            "messages",
+            "launch.json",
+          ),
+          JSON.stringify({
+            sender: ROOT,
+            sourceMetadata: { tool: { toolCall: { id, name: "invoke_subagent" } } },
+          }),
+        );
+      const follow = (nativeTaskId: string) =>
+        readAntigravitySubagentTranscript({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          nativeTaskId,
+          launch: { title: null, prompt: "Inspect" },
+          siblings: [],
+        });
+      yield* launch(workerOne, "first");
+      yield* launch(workerTwo, "second");
+      expect((yield* follow("first")).entries[0]?.childKey).toBe(workerOne);
+      expect((yield* follow("second")).entries[0]?.childKey).toBe(workerTwo);
+      yield* copyWorker(profile, workerOne, workerThree);
+      expect((yield* follow("first")).entries).toEqual([]);
+      expect((yield* follow("second")).entries[0]?.childKey).toBe(workerTwo);
+    }),
+  );
+
+  const inboxOf = (profile: string, child: string) =>
+    Effect.map(Path.Path, (path) =>
+      path.join(profile, "antigravity-acp", "brain", child, ".system_generated", "messages"),
+    );
+  const oversizeInbox = Effect.fn("oversizeInbox")(function* (profile: string, child: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const inbox = yield* inboxOf(profile, child);
+    const message = JSON.stringify({ sender: ROOT, content: "x".repeat(950_000) });
+    for (let i = 0; i < 9; i++) yield* fs.writeFileString(`${inbox}/extra-${i}.json`, message);
+  });
+
+  it.effect("reads no launch inbox again once its child is resolved", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profile = yield* writeBatch([undefined, undefined]);
+      const childrenOf = Effect.map(readBatch(profile), ({ entries }) =>
+        [...new Set(entries.map((entry) => entry.childKey))].toSorted(),
+      );
+      expect(yield* childrenOf).toEqual([workerOne, workerTwo]);
+
+      // Any further read of either inbox would now fail or exceed the budget.
+      yield* oversizeInbox(profile, workerOne);
+      yield* fs.remove(yield* inboxOf(profile, workerTwo), { recursive: true });
+      yield* TestClock.adjust("1 second");
+      expect(yield* childrenOf).toEqual([workerOne, workerTwo]);
+
+      // A sibling that cannot be read withdraws nothing already proven, but proves nothing new.
+      yield* copyWorker(profile, workerOne, workerThree);
+      expect(yield* childrenOf).toEqual([workerOne, workerTwo]);
+    }),
+  );
+
+  it.effect("retries a failed launch scan at once instead of caching the failure", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profile = yield* writeBatch([undefined, undefined]);
+      const broken = `${yield* inboxOf(profile, workerTwo)}/partial.json`;
+      yield* fs.writeFileString(broken, "{");
+      expect((yield* readBatch(profile)).entries).toEqual([]);
+      yield* fs.remove(broken);
+      expect((yield* readBatch(profile)).entries).not.toEqual([]);
+    }),
+  );
+
+  it.effect("shares no poll state with another runtime at the same clock time", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profile = yield* writeBatch([undefined, undefined]);
+      expect((yield* readBatch(profile)).entries).not.toEqual([]);
+      yield* fs.writeFileString(`${yield* inboxOf(profile, workerOne)}/partial.json`, "{");
+      expect((yield* readBatch(profile)).entries).not.toEqual([]);
+      const elsewhere = yield* readBatch(profile).pipe(Effect.provide(TestClock.layer()));
+      expect(elsewhere.entries).toEqual([]);
+    }),
+  );
+
+  it.effect("waits a bounded time for a batch worker that has not appeared", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-batch-missing-" });
+      const report = Effect.fn(function* (child: string) {
+        const inbox = yield* inboxOf(profile, ROOT);
+        yield* fs.makeDirectory(inbox, { recursive: true });
+        yield* fs.writeFileString(`${inbox}/${child}.json`, JSON.stringify({ sender: child }));
+      });
+      // Followers and turn settlement must give the same answer.
+      const batchActive = Effect.gen(function* () {
+        const atWork = yield* readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: ["call_batch"],
+        });
+        const settled = (yield* readBatch(profile)).settled === true;
+        expect(settled).toBe(atWork.length === 0);
+        return !settled;
+      });
+      yield* writeWorker(profile, 0, undefined);
+      yield* report(workerOne);
+      expect(yield* batchActive).toBe(true);
+      yield* TestClock.adjust("29 seconds");
+      expect(yield* batchActive).toBe(true);
+      yield* TestClock.adjust("1 second");
+      expect(yield* batchActive).toBe(false);
+
+      // A worker that starts late is still followed, then settles with the batch.
+      yield* writeWorker(profile, 1, undefined);
+      expect(yield* batchActive).toBe(true);
+      yield* report(workerTwo);
+      yield* TestClock.adjust("1 second");
+      expect(yield* batchActive).toBe(false);
+    }),
   );
 
   it.effect("rejects an incomplete scan when sibling inboxes together exceed the byte budget", () =>

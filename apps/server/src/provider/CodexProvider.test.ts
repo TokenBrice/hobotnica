@@ -46,7 +46,9 @@ it.effect("reports a model refresh error when the entire Codex probe times out",
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-function makeFakeCodexAppServers() {
+function makeFakeCodexAppServers(
+  account: unknown = { type: "chatgpt", email: "a@example.test", planType: "pro" },
+) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
@@ -104,7 +106,7 @@ function makeFakeCodexAppServers() {
               if (frame.method !== "skills/list") helper.requests.push(frame.method);
               if (frame.method === "account/read")
                 return respond(frame.id, {
-                  account: { type: "chatgpt", email: "a@example.test", planType: "pro" },
+                  account,
                   requiresOpenaiAuth: true,
                 });
               if (frame.method === "config/read")
@@ -181,6 +183,60 @@ it.effect.each(["managed", "native"])(
       ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner));
       assert.deepStrictEqual(probes, ["app-server", "version"]);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  {
+    stop: "its owner closes",
+    end: (owner: Scope.Closeable) => Scope.close(owner, Exit.void),
+  },
+  {
+    stop: "the grace period ends",
+    end: () => TestClock.adjust("1 minute"),
+  },
+])("lets a probed Codex finish startup work until $stop", ({ end }) =>
+  Effect.gen(function* () {
+    const { helpers, spawner } = makeFakeCodexAppServers(null);
+    const encoder = new TextEncoder();
+    // Another member of Codex's process group, such as git, is still running.
+    const busySpawner = ChildProcessSpawner.make((command) =>
+      command._tag === "StandardCommand" && command.command === "pgrep"
+        ? Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(900_000_100),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.succeed({
+                _tag: "Exited",
+                code: ChildProcessSpawner.ExitCode(0),
+              }),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.make(encoder.encode("900000001\n900000050\n")),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          )
+        : spawner.spawn(command),
+    );
+    const owner = yield* Scope.make();
+    const snapshot = yield* checkCodexProviderStatus(
+      yield* decodeCodexSettings({}),
+      undefined,
+      {},
+    ).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, busySpawner),
+      Scope.provide(owner),
+    );
+    assert.strictEqual(snapshot.auth.status, "unauthenticated");
+    assert.isFalse(helpers[0]?.closed);
+    yield* end(owner);
+    assert.isTrue(helpers[0]?.closed);
+    yield* Scope.close(owner, Exit.void);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("uses only account, config and rate limits on a warm Codex helper", () =>

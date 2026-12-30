@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { OrchestrationV2UserInputQuestion } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -796,6 +797,65 @@ describe("XAiAcpExtension", () => {
     ]);
   });
 
+  it.each([
+    [
+      "Status: completed\nExit Code: 0\n\n=== Output ===\nStatus: failed\nExit Code: 1",
+      "completed",
+    ],
+    ["Status: running\n\n=== Output ===\nStatus: completed", "running"],
+    ["Exit Code: 0\n\n=== Output ===\nok", "completed"],
+    ["Command: echo Status: failed\nStatus: completed", "completed"],
+    ["=== Output ===\nExit Code: 3", "running"],
+  ])("reads a text envelope's status from its header only: %j", (envelope, status) => {
+    const taskId = "019f44b8-8e98-7c80-a40e-df1e26a5f9e3";
+    const poll = (rawOutput: Record<string, unknown>) =>
+      extractXAiBackgroundTaskCompletion({
+        toolCallId: "call-get-header",
+        title: "get_command_or_subagent_output",
+        status: "completed",
+        data: { rawInput: { variant: "TaskOutput", task_ids: [taskId] }, rawOutput },
+      });
+    expect(poll({ type: "Text", text: `=== Task ${taskId} ===\n${envelope}` })).toMatchObject([
+      { taskId, status },
+    ]);
+    // The same words as raw task output state no status at all.
+    expect(poll({ type: "TaskOutput", Result: { output: envelope } })).toMatchObject([
+      { taskId, status: "running" },
+    ]);
+  });
+
+  it("strips machine tags and agent id lines without rescanning adversarial output", () => {
+    const taskId = "019f44b8-8e98-7c80-a40e-df1e26a5f9e3";
+    const unclosed = "<subagent_meta>".repeat(20_000);
+    expect(
+      extractXAiBackgroundTaskCompletion({
+        toolCallId: "call-get-unclosed",
+        title: "get_command_or_subagent_output",
+        status: "completed",
+        data: {
+          rawOutput: {
+            type: "TaskOutput",
+            Result: {
+              task_id: taskId,
+              status: "completed",
+              output: `a<subagent_meta>x</subagent_meta>b${unclosed}`,
+            },
+          },
+        },
+      }),
+    ).toEqual([{ taskId, status: "completed", appendOutput: `ab${unclosed}` }]);
+
+    const blank = "\n".repeat(200_000);
+    expect(
+      extractXAiAcpSubagentUpdate({
+        toolCallId: "call-task-blank-lines",
+        title: "Task",
+        status: "completed",
+        data: { rawOutput: { text: `Done${blank}Agent ID: ${taskId}\nnext${blank}end` } },
+      }),
+    ).toMatchObject({ childSessionId: taskId, result: `Done\nnext${blank}end` });
+  });
+
   // KillTask replies can report killed and already_exited outcomes.
   it.each([
     { rawInput: { task_id: "call-bg-1" }, rawOutput: { type: "KillTask" } },
@@ -1020,6 +1080,41 @@ describe("XAiAcpExtension", () => {
     ]);
   });
 
+  it("reads every closed monitor tag and never backtracks on unclosed ones", () => {
+    const first = "019f44a5-87d1-7640-8e35-6a4667ffc873";
+    const second = "019f545d-4d39-7001-b1c8-c7744c448ec1";
+    const mutation = (taskId: string, appendOutput: string) => ({
+      taskId,
+      status: "running",
+      appendOutput,
+    });
+    expect(
+      extractXAiAcpBackgroundToolMutation(
+        [
+          `<monitor-event task_id="${first}">one</monitor-event>`,
+          `<MONITOR-EVENT task_id='${second}' >  </MONITOR-EVENT>`,
+          `<monitor description="no id">skipped</monitor>`,
+          `<monitor task_id=${second} description="b">two\n</monitor>`,
+          `<monitor-event task_id="${first}">unclosed`,
+        ].join("\n"),
+      ),
+    ).toEqual([mutation(first, "one\n"), mutation(second, ""), mutation(second, "two\n")]);
+
+    // The former patterns took over seven seconds on 1,500 spaces.
+    const spaces = " ".repeat(1_000_000);
+    for (const text of [
+      `<monitor task_id="${first}">${spaces}`,
+      `<monitor-event task_id="${first}">${spaces}`,
+      `<monitor-event${spaces}`,
+      `<monitor task_id="${first}">`.repeat(10_000),
+      `<monitor-event task_id="${first}">`.repeat(10_000),
+      "<monitor ".repeat(100_000),
+      `<monitor task_id=${first} `.repeat(10_000),
+    ]) {
+      expect(extractXAiAcpBackgroundToolMutation(text)).toEqual([]);
+    }
+  });
+
   it("parses batched monitor event blocks as running mutations", () => {
     expect(
       extractXAiAcpBackgroundToolMutation(
@@ -1115,6 +1210,47 @@ describe("XAiAcpExtension", () => {
         ],
       },
     ]);
+  });
+
+  it("stores questions with blank text under values the thread item accepts", () => {
+    const isStorable = Schema.is(OrchestrationV2UserInputQuestion);
+    const params = {
+      sessionId: "session-1",
+      toolCallId: "tool-call-1",
+      mode: "default" as const,
+      questions: [
+        {
+          id: " ",
+          question: " Which scope? ",
+          options: [
+            { label: "Omitted" },
+            { label: "Empty", description: "" },
+            { label: " Blank ", description: "  " },
+            { label: "Given", description: "Kept" },
+            { label: " ", description: "Unusable" },
+          ],
+        },
+        { question: "", options: [] },
+      ],
+    };
+    const questions = extractXAiAskUserQuestions(params);
+    expect(questions).toMatchObject([
+      {
+        id: "Which scope?",
+        question: "Which scope?",
+        options: [
+          { label: "Omitted", description: "Omitted" },
+          { label: "Empty", description: "Empty" },
+          { label: "Blank", description: "Blank" },
+          { label: "Given", description: "Kept" },
+        ],
+      },
+      { id: "question-2", question: "Question", options: [{ label: "OK" }] },
+    ]);
+    expect(questions.every((question) => isStorable(question))).toBe(true);
+    expect(
+      makeXAiAskUserQuestionResponse(params, { "Which scope?": "Blank", "question-2": "OK" }),
+    ).toMatchObject({ answers: { " Which scope? ": [" Blank "], "": ["Other"] } });
   });
 
   it("extracts questions from wrapped _x.ai extension payloads", () => {
@@ -1834,9 +1970,14 @@ describe("Grok exit_plan_mode capture (#8358)", () => {
     expect(isGrokPlanMarkdownPath(sessionPlan, linuxHost)).toBe(true);
     expect(isGrokPlanMarkdownPath(nestedSessionPlan, linuxHost)).toBe(true);
     expect(isGrokPlanMarkdownPath("~/.grok/sessions/abc/plan.md", linuxHost)).toBe(true);
-    expect(isGrokPlanMarkdownPath("/tmp/mock-home/.grok/sessions/sess/plan.md", linuxHost)).toBe(
-      true,
-    );
+    const mockHomePlan = "/tmp/mock-home/.grok/sessions/sess/plan.md";
+    expect(isGrokPlanMarkdownPath(mockHomePlan, linuxHost)).toBe(false);
+    expect(
+      isGrokPlanMarkdownPath(mockHomePlan, {
+        ...linuxHost,
+        environment: { HOME: "/tmp/mock-home" },
+      }),
+    ).toBe(true);
     expect(isGrokPlanMarkdownPath("/home/other/.grok/sessions/sess/plan.md", linuxHost)).toBe(true);
     expect(isGrokPlanMarkdownPath("/HOME/other/.grok/sessions/sess/plan.md", linuxHost)).toBe(
       false,

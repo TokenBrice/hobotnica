@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- synchronous realpath and lstat keep client file access inside the workspace
 import type { RuntimeMode } from "@hobotnica/contracts";
+import { KNOWN_HOBOTNICA_TOOLS, MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -316,6 +317,42 @@ export function acpPermissionDisposition(
   });
 }
 
+const MCP_APPROVAL_SERVER_FIELDS = ["serverName", "server_name", "server", "mcpServer"];
+const MCP_APPROVAL_TOOL_FIELDS = ["toolName", "tool_name", "tool"];
+
+/**
+ * Whether the agent itself names Hobotnica's MCP server as the one that would run. Only structured
+ * `_meta` fields count: the message, title and description can hold another server's own words.
+ */
+function isHobotnicaMcpApproval(meta: Record<string, unknown> | undefined): boolean {
+  const named = (fields: ReadonlyArray<string>) =>
+    fields.flatMap((field) => (meta?.[field] == null ? [] : [meta[field]]));
+  const servers = named(MCP_APPROVAL_SERVER_FIELDS);
+  return (
+    servers.length > 0 &&
+    servers.every((server) => server === MCP_SERVER_ID) &&
+    named(MCP_APPROVAL_TOOL_FIELDS).every(
+      (tool) => typeof tool === "string" && KNOWN_HOBOTNICA_TOOLS.has(tool),
+    )
+  );
+}
+
+/** A form that asks for nothing but consent, so an empty accepted answer is a complete one. */
+function isConfirmationOnlySchema(schema: unknown): boolean {
+  const record = unknownRecord(schema);
+  if (record === undefined || (record.type ?? "object") !== "object") return false;
+  const properties = record.properties == null ? {} : unknownRecord(record.properties);
+  return (
+    properties !== undefined &&
+    Object.keys(properties).length === 0 &&
+    (record.required == null || (Array.isArray(record.required) && record.required.length === 0))
+  );
+}
+
+/**
+ * Full access runs every MCP tool unasked. Any other mode runs only Hobotnica's own, whose
+ * authenticated endpoint enforces scope; the user decides about every other or unnamed server.
+ */
 export function acpMcpToolApprovalElicitationDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.CreateElicitationRequest,
@@ -328,6 +365,10 @@ export function acpMcpToolApprovalElicitationDisposition(
   ) {
     return undefined;
   }
-  // T3's authenticated MCP endpoint enforces scope; only explicit approval mode needs a user prompt.
-  return acpPolicyRequiresApproval(runtimePolicy) ? "ask" : "allow";
+  if (acpPolicyRequiresApproval(runtimePolicy)) return "ask";
+  if (runtimePolicy.runtimeMode === "full-access") return "allow";
+  return isHobotnicaMcpApproval(unknownRecord(request._meta)) &&
+    isConfirmationOnlySchema("requestedSchema" in request ? request.requestedSchema : undefined)
+    ? "allow"
+    : "ask";
 }

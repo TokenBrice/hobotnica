@@ -136,7 +136,7 @@ describe("terminatePosixOwnedProcessTree", () => {
     }),
   );
 
-  it.live("preserves exact argv and strips wrapper-only environment before exec", () =>
+  it.live("preserves exact argv and the caller's environment through the wrapper", () =>
     Effect.gen(function* () {
       if ((yield* HostProcess.Platform) !== "linux") return;
       const lease = AcpProcessTree.makeLinuxCgroupController().create();
@@ -183,7 +183,6 @@ describe("terminatePosixOwnedProcessTree", () => {
         "fs.writeFileSync(process.argv[1], JSON.stringify({",
         "  args: process.argv.slice(2),",
         "  electron: process.env.ELECTRON_RUN_AS_NODE,",
-        "  wrapper: process.env.HOBOTNICA_ACP_CGROUP_WRAPPER,",
         "}));",
       ].join("\n");
       const wrapped = AcpProcessTree.wrapCommandForLinuxCgroup(lease, linkedNode, [
@@ -200,12 +199,11 @@ describe("terminatePosixOwnedProcessTree", () => {
           env: {
             ...process.env,
             ELECTRON_RUN_AS_NODE: "1",
-            HOBOTNICA_ACP_CGROUP_WRAPPER: "1",
           },
         });
         expect(result.status, result.stderr).toBe(0);
         expect(NodeFS.readFileSync(outputPath, "utf8")).toBe(
-          '{"args":["space value","single\'quote","double\\"quote"]}',
+          '{"args":["space value","single\'quote","double\\"quote"],"electron":"1"}',
         );
       } finally {
         yield* AcpProcessTree.terminateLinuxCgroupLease(lease).pipe(Effect.ignore);
@@ -238,7 +236,7 @@ describe("terminatePosixOwnedProcessTree", () => {
     try {
       const wrapped = AcpProcessTree.wrapCommandForLinuxCgroup(lease, "/bin/sh", [
         "-c",
-        'printf "%s\\n" "$0" "$1" "$2" "$3" "${ELECTRON_RUN_AS_NODE-}" "${HOBOTNICA_ACP_CGROUP_WRAPPER-}" > "$4"; printf "fd3-ready" >&3',
+        'printf "%s\\n" "$0" "$1" "$2" "$3" "${ELECTRON_RUN_AS_NODE-}" > "$4"; printf "fd3-ready" >&3',
         "packaged-target",
         "space value",
         "single'quote",
@@ -250,14 +248,13 @@ describe("terminatePosixOwnedProcessTree", () => {
         stdio: ["ignore", "pipe", "pipe", "pipe"],
         env: {
           ...process.env,
-          ELECTRON_RUN_AS_NODE: "1",
-          HOBOTNICA_ACP_CGROUP_WRAPPER: "1",
+          ELECTRON_RUN_AS_NODE: "caller",
         },
       });
       expect(result.status, result.stderr).toBe(0);
       expect(result.output[3]).toBe("fd3-ready");
       expect(NodeFS.readFileSync(outputPath, "utf8")).toBe(
-        "packaged-target\nspace value\nsingle'quote\ndouble\"quote\n\n\n",
+        "packaged-target\nspace value\nsingle'quote\ndouble\"quote\ncaller\n",
       );
       expect(NodeFS.readFileSync(NodePath.join(leasePath, "cgroup.procs"), "utf8")).toMatch(
         /^\d+\n$/,
@@ -383,6 +380,84 @@ describe("terminatePosixOwnedProcessTree", () => {
       });
       expect(fixture.signals).toContain("process:110:SIGTERM");
       expect(fixture.processes.has(110)).toBe(false);
+    }),
+  );
+
+  it("forgets exited children, but keeps the root and reparented grandchildren", () => {
+    const root = identity(100, process.pid, 100, 100);
+    const fixture = makeController({ processes: [server(), root] });
+    const observation = {
+      childQueues: new Map<number, Array<number>>(),
+      controller: fixture.controller,
+      frontier: new Map<number, AcpProcessTree.AcpOwnedPosixProcess>(),
+      ledger: new Map<string, AcpProcessTree.AcpOwnedPosixProcess>(),
+      root: { value: undefined } satisfies AcpProcessTree.AcpPosixOwnershipRoot,
+      rootPid: 100,
+    };
+    const ownedPids = () => [...observation.ledger.values()].map((owned) => owned.pid);
+    fixture.processes.set(110, identity(110, 100, 110, 110));
+    fixture.processes.set(111, identity(111, 110, 111, 111));
+    // Each pass reaches one generation further.
+    AcpProcessTree.observePosixOwnershipLedger(observation);
+    AcpProcessTree.observePosixOwnershipLedger(observation);
+    fixture.processes.delete(110);
+    fixture.processes.set(111, identity(111, 1, 111, 111));
+    for (let pid = 1_000; pid < 1_500; pid += 1) {
+      fixture.processes.set(pid, identity(pid, 100, pid, pid));
+      AcpProcessTree.observePosixOwnershipLedger(observation);
+      fixture.processes.delete(pid);
+    }
+    AcpProcessTree.observePosixOwnershipLedger(observation);
+    expect(ownedPids().toSorted()).toEqual([100, 111]);
+
+    fixture.processes.delete(100);
+    AcpProcessTree.observePosixOwnershipLedger(observation);
+    expect(ownedPids().toSorted()).toEqual([100, 111]);
+  });
+
+  it("keeps an owned process whose identity could not be read", () => {
+    const fixture = makeController({
+      processes: [server(), identity(100, process.pid, 100, 100), identity(110, 100, 110, 110)],
+    });
+    let unreadable = false;
+    const observation = {
+      childQueues: new Map<number, Array<number>>(),
+      controller: {
+        ...fixture.controller,
+        identity: (pid: number) => {
+          if (unreadable) throw Object.assign(new Error("too many open files"), { code: "EMFILE" });
+          return fixture.controller.identity(pid);
+        },
+      },
+      frontier: new Map<number, AcpProcessTree.AcpOwnedPosixProcess>(),
+      ledger: new Map<string, AcpProcessTree.AcpOwnedPosixProcess>(),
+      root: { value: undefined } satisfies AcpProcessTree.AcpPosixOwnershipRoot,
+      rootPid: 100,
+    };
+    AcpProcessTree.observePosixOwnershipLedger(observation);
+    unreadable = true;
+    expect(() => AcpProcessTree.observePosixOwnershipLedger(observation)).toThrow("too many");
+    unreadable = false;
+    fixture.processes.set(111, identity(111, 110, 111, 111));
+    AcpProcessTree.observePosixOwnershipLedger(observation);
+    expect([...observation.ledger.values()].map((owned) => owned.pid)).toEqual([100, 110, 111]);
+  });
+
+  it.live("skips the rest of the grace once the cgroup is empty", () =>
+    Effect.gen(function* () {
+      const states = [true, false];
+      const lease: AcpProcessTree.AcpLinuxCgroupLease = {
+        contains: () => false,
+        exists: () => true,
+        path: "/test/t3-acp-exited",
+        relativePath: "/test/t3-acp-exited",
+        kill: () => undefined,
+        populated: () => states.shift() ?? false,
+        remove: () => undefined,
+      };
+      // Sleeping through the hour would time this test out.
+      yield* AcpProcessTree.awaitLinuxCgroupExit(lease, "1 hour");
+      expect(states).toEqual([]);
     }),
   );
 
@@ -749,6 +824,33 @@ describe("terminatePosixOwnedProcessTree", () => {
 
       expect(snapshotCalls).toBe(6);
       expect(error.detail).toContain("110, 111");
+    }),
+  );
+
+  it.live("reports an unreadable final survivor snapshot as a typed failure", () =>
+    Effect.gen(function* () {
+      const fixture = makeController({
+        processes: [server(), identity(100, process.pid, 100, 100)],
+      });
+      let snapshotCalls = 0;
+      const error = yield* Effect.flip(
+        AcpProcessTree.terminatePosixOwnedProcessTree({
+          controller: {
+            ...fixture.controller,
+            snapshot: () => {
+              snapshotCalls += 1;
+              if (snapshotCalls === 6) throw new Error("proc is unavailable");
+              return fixture.controller.snapshot();
+            },
+          },
+          discoveryPasses: 2,
+          grace: 0,
+          rootPid: 100,
+        }),
+      );
+      expect(snapshotCalls).toBe(6);
+      expect(AcpProcessTree.isAcpProcessGroupTerminationError(error)).toBe(true);
+      expect(error.detail).toBe("Failed to snapshot ACP process tree 100");
     }),
   );
 

@@ -9,6 +9,7 @@ import {
   secretReferencesInSettings,
   type ServerProvider,
 } from "@hobotnica/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -141,6 +142,10 @@ const resolveEntryEnabled = (entry: ProviderInstanceConfig, typedConfig: unknown
   return entry.enabled ?? providerInstanceConfigEnabledFlag(typedConfig) ?? true;
 };
 
+// A finalizer defect belongs to one instance and must not abort the others.
+const closeInstanceScope = (scope: Scope.Closeable, exit: Exit.Exit<unknown, unknown>) =>
+  Scope.close(scope, exit).pipe(Effect.ignoreCause({ log: true }));
+
 type BlockedReason = (driver: ProviderDriverKind) => string | undefined;
 
 const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R>(input: {
@@ -224,23 +229,26 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
 
   const childScope = yield* Scope.fork(parentScope);
 
-  const createResult = yield* driver
-    .create({
+  const createResult = yield* Effect.suspend(() =>
+    driver.create({
       instanceId,
       displayName: entry.displayName,
       accentColor: entry.accentColor,
       environment: withoutSecretReferences(entry.environment ?? []),
       enabled,
       config: typedConfig,
-    })
-    .pipe(Effect.provideService(Scope.Scope, childScope), Effect.result);
+    }),
+  ).pipe(
+    Effect.provideService(Scope.Scope, childScope),
+    Effect.onError((cause) => closeInstanceScope(childScope, Exit.failCause(cause))),
+    Effect.result,
+  );
   if (createResult._tag === "Failure") {
     yield* Effect.logError("Failed to create provider instance", {
       instanceId: rawInstanceId,
       driver: entry.driver,
       detail: createResult.failure.detail,
     });
-    yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore);
     return {
       kind: "unavailable" as const,
       snapshot: yield* buildUnavailableProviderSnapshot({
@@ -308,7 +316,7 @@ const makeReconcile = <R>(input: {
       for (const id of retiredIds) {
         const live = previousEntries.get(id);
         if (live) {
-          yield* Scope.close(live.scope, Exit.void).pipe(Effect.ignore);
+          yield* closeInstanceScope(live.scope, Exit.void);
         }
       }
 
@@ -341,7 +349,29 @@ const makeReconcile = <R>(input: {
           instanceId,
           rawInstanceId,
           entry,
-        });
+        }).pipe(
+          // A driver defect must not abandon the healthy instances reconciled beside it.
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              yield* Effect.logError("Provider instance creation crashed", {
+                instanceId: rawInstanceId,
+                driver: entry.driver,
+                cause: Cause.pretty(cause),
+              });
+              const defect = Cause.squash(cause);
+              return {
+                kind: "unavailable" as const,
+                snapshot: yield* buildUnavailableProviderSnapshot({
+                  driverKind: entry.driver,
+                  instanceId,
+                  displayName: entry.displayName,
+                  accentColor: entry.accentColor,
+                  reason: `Driver '${entry.driver}' crashed while creating instance: ${defect instanceof Error ? defect.message : String(defect)}`,
+                }),
+              };
+            }),
+          ),
+        );
         if (result.kind === "live") {
           builtEntries.set(instanceId, result.live);
         } else {

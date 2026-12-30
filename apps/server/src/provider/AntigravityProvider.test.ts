@@ -1089,6 +1089,32 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect(yield* Ref.get(harness.probeCalls)).toBe(1);
     }),
   );
+
+  it.effect("keeps scanned skills and commands for the 32 most recent folders", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started);
+      const skills = [{ name: "deploy", path: "/skills/deploy/SKILL.md", enabled: true }];
+      const scan = Effect.fn(function* (cwd: string) {
+        yield* harness.provider.onAvailableCommands(commands, cwd);
+        yield* harness.provider.snapshotForCwd(cwd, skills);
+      });
+      for (let index = 0; index < 32; index++) yield* scan(`/workspace-${index}`);
+      // Scanning a folder again makes it the most recent.
+      yield* scan("/workspace-0");
+      yield* scan("/workspace-32");
+      // A later command report without folders separates remembered commands from the draft's.
+      yield* harness.provider.onAvailableCommands([]);
+
+      const known = yield* harness.provider.snapshotForCwd("/workspace-0");
+      expect(known.skills).toEqual(skills);
+      expect(known.slashCommands).toEqual(expectedCommands);
+      const evicted = yield* harness.provider.snapshotForCwd("/workspace-1");
+      expect(evicted.skills).toEqual([]);
+      expect(evicted.slashCommands).not.toEqual(expectedCommands);
+    }),
+  );
 });
 
 it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {

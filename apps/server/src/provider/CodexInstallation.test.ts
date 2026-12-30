@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -174,6 +175,49 @@ it.layer(NodeServices.layer)("CodexInstallation (offline)", (it) => {
 
         yield* installation.remove();
         expect(yield* fs.exists(installation.managedDirectory)).toBe(false);
+      }),
+  );
+
+  it.effect.skipIf(hostPlatform === "win32")(
+    "removes an unused managed runtime while a local Codex is in use",
+    () =>
+      Effect.gen(function* () {
+        const { installation, fs } = yield* makeHarness({
+          local: { version: "0.156.1" },
+          managedVersion: "0.156.1",
+        });
+        expect((yield* installation.acquire()).source).toBe("local");
+        yield* installation.remove();
+        expect(yield* fs.exists(installation.managedDirectory)).toBe(false);
+      }),
+  );
+
+  it.effect.skipIf(hostPlatform === "win32")(
+    "never deletes through a symlinked managed directory",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const outside = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-codex-outside-" });
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-codex-install-" });
+        yield* writeManagedRelease(outside, "0.156.1");
+        const linked = `${outside}/tools/codex`;
+        // An inactive release and a stale staging directory are what startup cleanup deletes.
+        yield* fs.makeDirectory(`${linked}/0.155.0`);
+        yield* fs.makeDirectory(`${linked}/.install-stale`);
+        yield* fs.utimes(`${linked}/.install-stale`, 0, 0);
+        yield* TestClock.setTime(Date.UTC(2026, 0, 1));
+        yield* fs.makeDirectory(`${baseDir}/tools`);
+        yield* fs.symlink(linked, `${baseDir}/tools/codex`);
+
+        const { installation } = yield* makeHarness({ baseDir });
+        const error = yield* installation.remove().pipe(Effect.flip);
+        expect(error.detail).toContain("symbolic link");
+        expect((yield* fs.readDirectory(linked)).toSorted()).toEqual([
+          ".install-stale",
+          "0.155.0",
+          "0.156.1",
+          "active.json",
+        ]);
       }),
   );
 });

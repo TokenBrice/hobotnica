@@ -21,8 +21,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Scheduler from "effect/Scheduler";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -30,6 +33,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import type { AcpAdapterV2Flavor } from "./acpAdapter.types.ts";
+import type { AcpToolCallState } from "./runtimeModel.ts";
 import { AcpProviderCapabilitiesV2, makeAcpAdapterV2 } from "./adapter.ts";
 
 interface PeerFrame {
@@ -320,6 +324,135 @@ it.effect("starts a new assistant segment for a tool call ID another session alr
     yield* tool("other", "pending");
     yield* text("other", "after");
     assert.notEqual(yield* Queue.take(segments), beforeTool);
+  }),
+);
+
+it.effect("settles every later start, however an earlier one was interrupted", () =>
+  Effect.gen(function* () {
+    // One op per slice makes each yield advance the victim by one instruction, so the sweep
+    // interrupts it at every boundary, including between the claim and its settlement.
+    const calls = [
+      (runtime: AcpSessionRuntime.AcpSessionRuntime["Service"]) =>
+        Effect.asVoid(runtime.initialize()),
+      (runtime: AcpSessionRuntime.AcpSessionRuntime["Service"]) => Effect.asVoid(runtime.start()),
+    ];
+    for (const call of calls) {
+      for (let steps = 0; steps < 150; steps++) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const peer = yield* makePeer();
+            const runtime = yield* peer.makeRuntime().pipe(Effect.provide(NodeCrypto.layer));
+            const victim = yield* call(runtime).pipe(
+              Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+              Effect.forkChild,
+            );
+            for (let step = 0; step < steps; step++) yield* Effect.yieldNow;
+            yield* Fiber.interrupt(victim);
+            assert.equal((yield* runtime.initialize()).protocolVersion, 2);
+            assert.equal((yield* runtime.start()).sessionId, "native");
+          }),
+        );
+      }
+    }
+  }),
+);
+
+it.effect("shares one start until its last caller is interrupted", () =>
+  Effect.gen(function* () {
+    const initializing = yield* Queue.unbounded<void>();
+    const release = yield* Deferred.make<void>();
+    const peer = yield* makePeer();
+    const runtime = yield* peer
+      .makeRuntime({
+        requestLogger: (event) =>
+          event.method === "initialize" && event.status === "started"
+            ? Queue.offer(initializing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+            : Effect.void,
+      })
+      .pipe(Effect.provide(NodeCrypto.layer));
+    const start = runtime.start().pipe(Effect.forkChild({ startImmediately: true }));
+
+    const alone = yield* start;
+    yield* Queue.take(initializing);
+    yield* Fiber.interrupt(alone);
+
+    const first = yield* start;
+    yield* Queue.take(initializing);
+    const second = yield* start;
+    yield* Fiber.interrupt(first);
+    assert.isUndefined(second.pollUnsafe());
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(second)).sessionId, "native");
+    assert.equal(yield* Queue.size(initializing), 0);
+  }),
+);
+
+it.effect("fails a waiting start with a typed error when the runtime closes", () =>
+  Effect.gen(function* () {
+    const initializing = yield* Deferred.make<void>();
+    const peer = yield* makePeer();
+    const scope = yield* Scope.make();
+    const runtime = yield* peer
+      .makeRuntime({
+        requestLogger: () =>
+          Deferred.succeed(initializing, undefined).pipe(Effect.andThen(Effect.never)),
+      })
+      .pipe(Effect.provide(NodeCrypto.layer), Effect.provideService(Scope.Scope, scope));
+    const waiting = yield* runtime.start().pipe(Effect.flip, Effect.forkChild);
+    yield* Deferred.await(initializing);
+    yield* Scope.close(scope, Exit.void);
+    assert.equal((yield* Fiber.join(waiting))._tag, "AcpTransportError");
+  }),
+);
+
+it.effect("forgets the calls a prompt left open, except ones that outlive a finished prompt", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer();
+    const runtime = yield* peer
+      .makeRuntime({ toolOutlivesPrompt: (toolCall) => toolCall.kind === "execute" })
+      .pipe(Effect.provide(NodeCrypto.layer));
+    yield* runtime.start();
+    const tools = yield* Queue.unbounded<AcpToolCallState>();
+    yield* runtime.getEvents().pipe(
+      Stream.runForEach((event) =>
+        event._tag === "ToolCallUpdated" ? Queue.offer(tools, event.toolCall) : Effect.void,
+      ),
+      Effect.forkScoped,
+    );
+    const report = (update: object) =>
+      peer
+        .send({ method: "session/update", params: { sessionId: "native", update } })
+        .pipe(Effect.andThen(Queue.take(tools)));
+    const open = (toolCallId: string, kind: string) =>
+      report({
+        sessionUpdate: "tool_call",
+        toolCallId,
+        kind,
+        title: "Old call",
+        status: "in_progress",
+        locations: [{ path: "/workspace/old.ts" }],
+      });
+    const progress = (toolCallId: string) =>
+      report({ sessionUpdate: "tool_call_update", toolCallId, status: "pending" });
+    const prompt = (stopReason: string) =>
+      Effect.gen(function* () {
+        const running = yield* runtime
+          .prompt({ prompt: [{ type: "text", text: "Hello" }] })
+          .pipe(Effect.forkChild);
+        const request = yield* Queue.take(peer.outgoing);
+        yield* open("read", "read");
+        yield* open("command", "execute");
+        yield* peer.reply(request.id!, { stopReason });
+        yield* Fiber.join(running);
+      });
+
+    yield* prompt("end_turn");
+    assert.isUndefined((yield* progress("read")).changedPaths);
+    assert.deepEqual((yield* progress("command")).changedPaths, ["/workspace/old.ts"]);
+
+    yield* prompt("cancelled");
+    assert.isUndefined((yield* progress("read")).changedPaths);
+    assert.isUndefined((yield* progress("command")).changedPaths);
   }),
 );
 

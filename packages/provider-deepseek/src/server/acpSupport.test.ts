@@ -10,6 +10,7 @@ import type * as Wire from "effect-acp/compat";
 import {
   applyDeepSeekModelSelection,
   deepSeekEnvironment,
+  deepSeekSensitiveValues,
   isExcludedDeepSeekModel,
   prepareDeepSeekHome,
   resolveDeepSeekBinary,
@@ -111,8 +112,9 @@ const effort = (value: string): Wire.SessionConfigOption => ({
   options: [{ value, name: "Effort" }],
 });
 
-const apply = (slug: string, effortId: string, calls: Array<unknown>) =>
-  applyDeepSeekModelSelection({
+const apply = (slug: string, effortId: string, calls: Array<unknown>) => {
+  let current = [model, effort("stale")];
+  return applyDeepSeekModelSelection({
     modelSelection: {
       instanceId: ProviderInstanceId.make("deepseek"),
       model: slug,
@@ -120,14 +122,69 @@ const apply = (slug: string, effortId: string, calls: Array<unknown>) =>
     },
     startResult: { sessionId: "session" },
     runtime: {
-      getConfigOptions: Effect.succeed([model, effort("stale")]),
+      getConfigOptions: Effect.sync(() => current),
       setConfigOption: (id, value) =>
         Effect.sync(() => {
           calls.push([id, value]);
-          return { configOptions: [model, effort(value === "" ? "" : "fresh")] };
+          current = [model, effort(value === "" ? "" : "fresh")];
+          return { configOptions: current };
         }),
     },
   });
+};
+
+it.effect.each([
+  { pushed: "newer", requested: "newer", written: true },
+  { pushed: "newer", requested: "fresh", written: false },
+])(
+  "checks effort $requested against an update that superseded the model reply",
+  ({ pushed, requested, written }) =>
+    Effect.gen(function* () {
+      const calls: Array<unknown> = [];
+      let current = [model, effort("stale")];
+      yield* applyDeepSeekModelSelection({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("deepseek"),
+          model: "synthetic",
+          options: [{ id: "reasoning_effort", value: requested }],
+        },
+        startResult: { sessionId: "session" },
+        runtime: {
+          getConfigOptions: Effect.sync(() => current),
+          setConfigOption: (id, value) =>
+            Effect.sync(() => {
+              calls.push([id, value]);
+              current = [model, effort(pushed)];
+              return { configOptions: [model, effort("fresh")] };
+            }),
+        },
+      });
+      assert.deepEqual(calls, [
+        ["model", primary],
+        ...(written ? [["reasoning_effort", requested]] : []),
+      ]);
+    }),
+);
+
+it("redacts the API key and every variable marked sensitive", () => {
+  const variable = (name: string, value: string, sensitive: boolean) => ({
+    name: ProviderInstanceEnvironmentVariableName.make(name),
+    value,
+    sensitive,
+  });
+  assert.deepEqual(
+    deepSeekSensitiveValues(
+      [
+        variable("DEEPSEEK_API_KEY", "key-value", true),
+        variable("PROXY_TOKEN", "proxy-value", true),
+        variable("EMPTY", " ", true),
+        variable("REGION", "eu", false),
+      ],
+      { DEEPSEEK_API_KEY: "key-value", REGION: "eu" },
+    ),
+    ["key-value", "proxy-value"],
+  );
+});
 
 it.effect("selects the official duplicate, then uses only refreshed effort choices", () =>
   Effect.gen(function* () {

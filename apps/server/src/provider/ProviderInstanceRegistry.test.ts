@@ -1029,3 +1029,53 @@ describe("ProviderInstanceRegistry rebuild", () => {
     }),
   );
 });
+
+describe("ProviderInstanceRegistry driver defects", () => {
+  it.effect("parks a crashing driver without touching its healthy siblings", () =>
+    Effect.gen(function* () {
+      const healthy = ProviderInstanceId.make("healthy");
+      const added = ProviderInstanceId.make("added");
+      const crashing = ProviderInstanceId.make("crashing");
+      const closed: Array<string> = [];
+      const driverFor = (kind: string, crash: boolean): AnyProviderDriver => ({
+        driverKind: ProviderDriverKind.make(kind),
+        metadata: { displayName: kind },
+        configSchema: Schema.Unknown,
+        defaultConfig: () => ({}),
+        create: (input) =>
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() => Effect.sync(() => closed.push(input.instanceId)));
+            if (crash) return yield* Effect.die(new Error("fixture crashed"));
+            return { instanceId: input.instanceId, enabled: input.enabled } as ProviderInstance;
+          }),
+      });
+      const steady = { driver: ProviderDriverKind.make("steady"), config: {} };
+      const broken = { driver: ProviderDriverKind.make("broken"), config: {} };
+      // Boot must survive a crashing driver too.
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driverFor("steady", false), driverFor("broken", true)],
+        configMap: { [healthy]: steady, [crashing]: broken },
+      });
+      const before = yield* registry.getInstance(healthy);
+      expect(before).toBeDefined();
+      expect(closed).toEqual(["crashing"]);
+
+      yield* mutator.reconcile({
+        [added]: steady,
+        [crashing]: { ...broken, config: { revision: 2 } },
+        [healthy]: steady,
+      });
+      expect(yield* registry.getInstance(healthy)).toBe(before);
+      expect(yield* registry.getInstance(added)).toBeDefined();
+      expect(yield* registry.getInstance(crashing)).toBeUndefined();
+      expect(closed).toEqual(["crashing", "crashing"]);
+      expect(yield* registry.listUnavailable).toMatchObject([
+        {
+          instanceId: crashing,
+          availability: "unavailable",
+          unavailableReason: "Driver 'broken' crashed while creating instance: fixture crashed",
+        },
+      ]);
+    }),
+  );
+});

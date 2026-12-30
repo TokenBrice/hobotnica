@@ -12,6 +12,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { signalProcessGroup } from "@hobotnica/provider-core/server/processGroup";
 import type { AcpSessionRuntimeOptions } from "./AcpSessionRuntime.ts";
 import {
+  awaitLinuxCgroupExit,
   makeLinuxCgroupController,
   terminateLinuxCgroupLease,
   resolveLinuxCgroupTargetCommand,
@@ -133,19 +134,11 @@ export const spawnAcpProcess = Effect.fn("AcpSessionRuntime.spawnAcpProcess")(fu
           ...wrapCommandForLinuxCgroup(linuxCgroupLease, containedTargetCommand, spawnCommand.args),
           shell: false,
         };
-  const spawnEnvironment =
-    linuxCgroupLease === undefined
-      ? options.spawn.env
-      : {
-          ...options.spawn.env,
-          ELECTRON_RUN_AS_NODE: "1",
-          HOBOTNICA_ACP_CGROUP_WRAPPER: "1",
-        };
   const child = yield* spawner
     .spawn(
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
-        ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
+        ...(options.spawn.env ? { env: options.spawn.env } : {}),
         extendEnv: spawnExtendsEnv(options.spawn),
         // Windows `detached` gives the child its own console, which breaks stdio pipes through
         // `.cmd` shims; taskkill /T cleans up the tree there without it.
@@ -297,7 +290,7 @@ export const spawnAcpProcess = Effect.fn("AcpSessionRuntime.spawnAcpProcess")(fu
         );
       }
       const grace = options.processGroupTerminationGrace ?? "1 second";
-      if (grace !== 0) yield* Effect.sleep(grace);
+      if (grace !== 0) yield* awaitLinuxCgroupExit(linuxCgroupLease, grace);
       return yield* terminateLinuxCgroupLease(linuxCgroupLease);
     }
     if (options.ownDescendantProcessGroups === true) {

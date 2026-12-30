@@ -557,13 +557,19 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
     if (clientFileSystem !== undefined) {
       yield* targetRuntime.handleReadTextFile((request) =>
         clientPolicy.pipe(
-          Effect.flatMap((policy) => clientFileSystem.readTextFile(request, policy.cwd)),
+          Effect.flatMap((policy) =>
+            clientFileSystem.readTextFile(request, policy.cwd, policy.workspace?.extraRoots ?? []),
+          ),
         ),
       );
       const writeTextFile = clientFileSystem.writeTextFile;
       if (writeTextFile !== undefined) {
         yield* targetRuntime.handleWriteTextFile((request) =>
-          clientPolicy.pipe(Effect.flatMap((policy) => writeTextFile(request, policy.cwd))),
+          clientPolicy.pipe(
+            Effect.flatMap((policy) =>
+              writeTextFile(request, policy.cwd, policy.workspace?.extraRoots ?? []),
+            ),
+          ),
         );
       }
     }

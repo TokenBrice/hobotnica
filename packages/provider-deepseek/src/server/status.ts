@@ -14,6 +14,7 @@ import {
   catalogServerModel,
   type ProviderCatalog,
 } from "@hobotnica/provider-core/server/ModelCatalog";
+import { resolveSpawnCommand } from "@hobotnica/shared/shell";
 import type * as Wire from "effect-acp/compat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -124,12 +125,14 @@ export const probeDeepSeek = Effect.fn("DeepSeek.probe")(function* (
 > {
   const probeEnv = providerProbeEnvironment(environment);
   delete probeEnv[DEEPSEEK_API_KEY];
+  const spawnCommand = yield* resolveSpawnCommand(command, ["--version"], { env: probeEnv });
   const result = yield* spawnAndCollect(
     command,
-    ChildProcess.make(command, ["--version"], {
+    ChildProcess.make(spawnCommand.command, spawnCommand.args, {
       cwd,
       env: probeEnv,
       extendEnv: false,
+      shell: spawnCommand.shell,
       stdin: "ignore",
     }),
   ).pipe(

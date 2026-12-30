@@ -222,7 +222,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator),
   );
   const startupKey =
-    options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
+    AcpRegistrySupport.resolveEffectiveSource(options.settings) === "local"
+      ? `local:${options.instanceId}`
+      : options.settings.agentId;
   const localExecutableName = acpRegistryLocalExecutableName(options.settings);
   const isGlm = isGlmAcpRegistrySettings(options.settings);
   if (localExecutableName.length > 0 && !isGlm) {

@@ -403,6 +403,10 @@ export interface AcpRegistryConfigurationProbeInput {
   /** Literal secrets redacted from the agent's stderr excerpts. */
   readonly sensitiveValues?: ReadonlyArray<string>;
   readonly modelDiscovery?: AcpRegistryModelDiscovery;
+  /** Called once the agent initialized, before a session is opened. */
+  readonly onAuthMethods?: (
+    methods: ReadonlyArray<AcpRegistryProbeAuthMethod>,
+  ) => Effect.Effect<void>;
 }
 
 type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput;
@@ -523,14 +527,15 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
           },
           clientInfo: { name: "hobotnica-provider-test", version: "0.0.0" },
           authenticateOnAuthRequired: false,
-          onInitialized: (initializeResult) =>
-            Ref.set(
-              authMethodsRef,
-              normalizeAcpRegistryAuthMethods(initializeResult.authMethods, {
-                command: resolved.spawn.command,
-                args: resolved.spawn.args,
-              }),
-            ),
+          onInitialized: (initializeResult) => {
+            const methods = normalizeAcpRegistryAuthMethods(initializeResult.authMethods, {
+              command: resolved.spawn.command,
+              args: resolved.spawn.args,
+            });
+            return Ref.set(authMethodsRef, methods).pipe(
+              Effect.andThen(input.onAuthMethods?.(methods) ?? Effect.void),
+            );
+          },
           ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
           ...(input.sensitiveValues === undefined
             ? {}

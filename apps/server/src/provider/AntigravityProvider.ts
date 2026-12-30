@@ -290,6 +290,19 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const discoveredSkills = new Map<string, ServerProvider["skills"]>();
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
+  const rememberScan = (
+    cwd: string,
+    skills: ServerProvider["skills"],
+    slashCommands: ServerProvider["slashCommands"] | undefined,
+  ) => {
+    discoveredSkills.delete(cwd);
+    discoveredSkills.set(cwd, skills);
+    if (slashCommands) workspaceCommands.set(cwd, slashCommands);
+    const oldest = discoveredSkills.keys().next().value;
+    if (discoveredSkills.size <= MAX_WORKSPACE_SNAPSHOTS || oldest === undefined) return;
+    discoveredSkills.delete(oldest);
+    workspaceCommands.delete(oldest);
+  };
   const thinkingLevels = new Map<string, ThinkingConfig | null>();
   let defaultModelSlug: string | undefined;
   const observeThinkingLevels = (
@@ -602,8 +615,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const snapshot = yield* getSnapshot;
     const workspace = snapshot.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
     if (skills) {
-      discoveredSkills.set(cwd, skills);
-      if (workspace) workspaceCommands.set(cwd, workspace.slashCommands);
+      rememberScan(cwd, skills, workspace?.slashCommands);
       // The registry keeps the folder it scans. Changing the entry mid-scan would discard the scan.
       yield* SubscriptionRef.updateSome(metadata, (state) =>
         state.draft.workspaceSnapshots?.some((entry) => entry.cwd === cwd)

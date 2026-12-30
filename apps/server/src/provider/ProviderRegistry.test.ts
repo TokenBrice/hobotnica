@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -581,6 +582,74 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
     ),
   ).pipe(Scope.provide(scope));
 });
+
+// A registry over a mutable instance list, closed by the test to observe shutdown.
+const makeLifecycleHarness = Effect.fnUntraced(function* (
+  initial: ReadonlyArray<ProviderInstance>,
+  layerFileSystem: Layer.Layer<FileSystem.FileSystem> = NodeServices.layer,
+) {
+  const instances = yield* Ref.make(initial);
+  const changes = yield* PubSub.unbounded<void>();
+  const scope = yield* Scope.make();
+  yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+  const services = yield* Layer.build(
+    ProviderRegistry.layer.pipe(
+      Layer.provide(layerUnusedMutator),
+      Layer.provide(layerFileSystem),
+      Layer.provideMerge(
+        Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+          getInstance: (id) =>
+            Ref.get(instances).pipe(Effect.map((all) => all.find((i) => i.instanceId === id))),
+          listInstances: Ref.get(instances),
+          listUnavailable: Effect.succeed([]),
+          streamChanges: Stream.fromPubSub(changes),
+          subscribeChanges: PubSub.subscribe(changes),
+        }),
+      ),
+      Layer.provideMerge(configTest("t3-provider-registry-lifecycle-")),
+      Layer.provideMerge(layerNodePlatform),
+    ),
+  ).pipe(Scope.provide(scope));
+  const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
+  const cachePath = (instanceId: ProviderInstanceId) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      return yield* resolveProviderStatusCachePath({
+        cacheDir: config.providerStatusCacheDir,
+        instanceId,
+      });
+    }).pipe(Effect.provide(services));
+  // Resolves once the registry has reconciled `next`, which changes what it publishes.
+  const reconcile = Effect.fnUntraced(function* (
+    next: ReadonlyArray<ProviderInstance>,
+    settled: (providers: ReadonlyArray<ServerProvider>) => boolean,
+  ) {
+    const published = yield* registry.streamChanges.pipe(
+      Stream.filter(settled),
+      Stream.runHead,
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* Ref.set(instances, next);
+    yield* PubSub.publish(changes, undefined);
+    yield* Fiber.join(published);
+  });
+  return { registry, instances, scope, services, cachePath, reconcile };
+});
+
+const lifecycleSnapshot = (version: string, driver = "codex") =>
+  ({
+    instanceId: ProviderInstanceId.make("work"),
+    driver: ProviderDriverKind.make(driver),
+    status: "ready",
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated" },
+    checkedAt: "2026-06-10T00:00:00.000Z",
+    version,
+    models: [],
+    slashCommands: [],
+    skills: [],
+  }) satisfies ServerProvider;
 
 const layerTestNodeServices = Layer.mergeAll(
   ProviderLatestVersions.layer,
@@ -2156,6 +2225,261 @@ it.layer(
       );
     });
 
+    describe("instance lifecycle", () => {
+      const makeStreamedInstance = Effect.fnUntraced(function* (snapshot: ServerProvider) {
+        const emissions = yield* Queue.unbounded<ServerProvider>();
+        const pulled = yield* Queue.unbounded<string | null>();
+        const unsubscribed = yield* Deferred.make<void>();
+        const instance = makeProviderInstance(
+          snapshot.instanceId,
+          snapshot.driver,
+          `${snapshot.driver}:work`,
+          Effect.succeed(snapshot),
+          {
+            snapshot: {
+              // Pull-based: the registry has handled an emission once it pulls the next one.
+              streamChanges: Stream.fromQueue(emissions).pipe(
+                Stream.tap((emitted) => Queue.offer(pulled, emitted.version)),
+                Stream.ensuring(Deferred.succeed(unsubscribed, undefined)),
+              ),
+            },
+          },
+        );
+        return { instance, emissions, pulled, unsubscribed };
+      });
+
+      it.effect.each(["removed", "replaced"] as const)(
+        "ignores late emissions from a %s instance and closes its subscription",
+        (scenario) =>
+          Effect.gen(function* () {
+            const retired = yield* makeStreamedInstance(lifecycleSnapshot("1.0.0"));
+            const replacement = yield* makeStreamedInstance(lifecycleSnapshot("2.0.0"));
+            const h = yield* makeLifecycleHarness([retired.instance]);
+            const next = scenario === "removed" ? [] : [replacement.instance];
+
+            // The instance registry has moved on, but this registry has not reconciled yet.
+            yield* Ref.set(h.instances, next);
+            yield* Queue.offerAll(retired.emissions, [
+              lifecycleSnapshot("late-1"),
+              lifecycleSnapshot("late-2"),
+            ]);
+            yield* Queue.take(retired.pulled);
+            yield* Queue.take(retired.pulled);
+            assert.deepStrictEqual(
+              (yield* h.registry.getProviders).map(({ version }) => version),
+              ["1.0.0"],
+            );
+
+            yield* h.reconcile(next, (providers) => providers[0]?.version !== "1.0.0");
+            yield* Deferred.await(retired.unsubscribed);
+            assert.deepStrictEqual(
+              (yield* h.registry.getProviders).map(({ version }) => version),
+              scenario === "removed" ? [] : ["2.0.0"],
+            );
+          }),
+      );
+
+      it.effect("gives a probe the service scope, not the scope of the request that asked", () =>
+        Effect.gen(function* () {
+          const probeScopes = yield* Queue.unbounded<Option.Option<Scope.Scope>>();
+          const snapshot = lifecycleSnapshot("1.0.0");
+          const instance = makeProviderInstance(
+            snapshot.instanceId,
+            snapshot.driver,
+            "codex:work",
+            Effect.serviceOption(Scope.Scope).pipe(
+              Effect.tap((scope) => Queue.offer(probeScopes, scope)),
+              Effect.as(snapshot),
+            ),
+          );
+          const h = yield* makeLifecycleHarness([instance]);
+          yield* Queue.clear(probeScopes);
+          const request = yield* Scope.make();
+          yield* h.registry.refreshInstance(snapshot.instanceId).pipe(Scope.provide(request));
+          yield* Scope.close(request, Exit.void);
+          const scope = Option.getOrThrow(yield* Queue.take(probeScopes));
+          assert.notStrictEqual(scope, request);
+          assert.strictEqual(scope.state._tag, "Open");
+        }),
+      );
+
+      it.effect("starts clean when an instance id is given to another driver", () =>
+        Effect.gen(function* () {
+          const model = {
+            slug: "gpt-6.1-sol",
+            name: "Sol",
+            isCustom: false,
+            capabilities: codexModelCapabilities,
+          } satisfies ServerProvider["models"][number];
+          const codex = yield* makeStreamedInstance({
+            ...lifecycleSnapshot("1.0.0"),
+            models: [model],
+          });
+          // An unfinished check keeps the same driver's earlier models.
+          const acp = yield* makeStreamedInstance({
+            ...lifecycleSnapshot("0.1.0", "acpRegistry"),
+            status: "warning",
+          });
+          const h = yield* makeLifecycleHarness([codex.instance]);
+          yield* h.registry.setProviderMaintenanceActionState({
+            instanceId: codex.instance.instanceId,
+            action: "update",
+            state: makeUpdateState("failed"),
+          });
+          yield* h.reconcile([acp.instance], ([provider]) => provider?.driver === "acpRegistry");
+
+          const [published] = yield* h.registry.getProviders;
+          assert.deepStrictEqual(published?.models, []);
+          assert.strictEqual(published?.updateState, undefined);
+          const cached = yield* readProviderStatusCache(
+            yield* h.cachePath(codex.instance.instanceId),
+          ).pipe(Effect.provide(NodeServices.layer));
+          assert.strictEqual(cached?.driver, "acpRegistry");
+          assert.deepStrictEqual(cached?.models, []);
+        }),
+      );
+
+      it.effect("never lets a slow older cache write land after a newer one", () =>
+        Effect.gen(function* () {
+          const firstRename = yield* Deferred.make<void>();
+          const releaseFirst = yield* Deferred.make<void>();
+          const landed: Array<string> = [];
+          let gated = false;
+          // Synchronous, so an unserialized second write would finish while the first is held.
+          const pending = new Map<string, string>();
+          const notFound = (method: string) =>
+            Effect.fail(
+              PlatformError.systemError({ _tag: "NotFound", module: "FileSystem", method }),
+            );
+          const layerMemoryFileSystem = FileSystem.layerNoop({
+            readLink: () => notFound("readLink"),
+            readFileString: () => notFound("readFileString"),
+            stat: () => notFound("stat"),
+            exists: () => Effect.succeed(false),
+            makeDirectory: () => Effect.void,
+            makeTempDirectory: () => Effect.succeed("/memory/temporary"),
+            remove: () => Effect.void,
+            chmod: () => Effect.void,
+            open: (path) =>
+              Effect.succeed({
+                writeAll: (bytes: Uint8Array) =>
+                  Effect.sync(() => void pending.set(path, new TextDecoder().decode(bytes))),
+                sync: Effect.void,
+              } as unknown as FileSystem.File),
+            rename: (from) => {
+              const { version } = decodeServerProvider(JSON.parse(pending.get(from) ?? "{}"));
+              const land = Effect.sync(() => void landed.push(version ?? "none"));
+              if (gated || version !== "2.0.0") return land;
+              gated = true;
+              return Deferred.succeed(firstRename, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseFirst)),
+                Effect.andThen(land),
+              );
+            },
+          });
+          const probed = yield* Deferred.make<void>();
+          const current = yield* Ref.make<ServerProvider>(lifecycleSnapshot("1.0.0"));
+          const emissions = yield* Queue.unbounded<ServerProvider>();
+          const newest = lifecycleSnapshot("3.0.0");
+          const instance = makeProviderInstance(
+            newest.instanceId,
+            newest.driver,
+            "codex:work",
+            Ref.get(current),
+            {
+              snapshot: {
+                refresh: Ref.set(current, newest).pipe(
+                  Effect.andThen(Deferred.succeed(probed, undefined)),
+                  Effect.as(newest),
+                ),
+                streamChanges: Stream.fromQueue(emissions),
+              },
+            },
+          );
+          const h = yield* makeLifecycleHarness([instance], layerMemoryFileSystem);
+          yield* Queue.offer(emissions, lifecycleSnapshot("2.0.0"));
+          yield* Deferred.await(firstRename);
+
+          const refresh = yield* h.registry
+            .refreshInstance(newest.instanceId)
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.await(probed);
+          yield* Effect.yieldNow;
+          assert.notInclude(landed, "3.0.0");
+          yield* Deferred.succeed(releaseFirst, undefined);
+          yield* Fiber.join(refresh);
+          assert.strictEqual(landed.at(-1), "3.0.0");
+        }),
+      );
+
+      it.effect.each(["instance", "all"] as const)(
+        "interrupts an in-flight refresh (%s) when the registry closes",
+        (target) =>
+          Effect.gen(function* () {
+            const probeStarted = yield* Deferred.make<void>();
+            const probeInterrupted = yield* Deferred.make<void>();
+            const initial = lifecycleSnapshot("1.0.0");
+            const h = yield* makeLifecycleHarness([
+              makeProviderInstance(
+                initial.instanceId,
+                initial.driver,
+                "codex:work",
+                Effect.succeed(initial),
+                {
+                  snapshot: {
+                    refresh: Deferred.succeed(probeStarted, undefined).pipe(
+                      Effect.andThen(Effect.never),
+                      Effect.onInterrupt(() => Deferred.succeed(probeInterrupted, undefined)),
+                    ),
+                  },
+                },
+              ),
+            ]);
+            const cachePath = yield* h.cachePath(initial.instanceId);
+            const readCache = readProviderStatusCache(cachePath).pipe(
+              Effect.provide(NodeServices.layer),
+            );
+            assert.isDefined(yield* readCache);
+            const run =
+              target === "all"
+                ? h.registry.refresh()
+                : h.registry.refreshInstance(initial.instanceId);
+            const caller = yield* run.pipe(Effect.forkChild);
+            yield* Deferred.await(probeStarted);
+
+            yield* Scope.close(h.scope, Exit.void);
+            yield* Deferred.await(probeInterrupted);
+            // The waiting caller settles instead of hanging, and so does one that arrives later.
+            assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(caller)));
+            assert.isTrue(Exit.hasInterrupts(yield* Effect.exit(run)));
+            // Closing removed the cache directory, so any later write would bring it back.
+            assert.isUndefined(yield* readCache);
+          }),
+      );
+    });
+
+    it("drops options that a new version's complete listing no longer reports", () => {
+      const model = (capabilities: ServerProvider["models"][number]["capabilities"]) => ({
+        slug: "gpt-6.1-sol",
+        name: "Sol",
+        isCustom: false,
+        capabilities,
+      });
+      const empty = createModelCapabilities({ optionDescriptors: [] });
+      const previous = { ...lifecycleSnapshot("1.0.0"), models: [model(codexModelCapabilities)] };
+      const merged = (next: Partial<ServerProvider>, capabilities: typeof empty | null = empty) =>
+        ProviderRegistry.mergeProviderSnapshot(previous, {
+          ...lifecycleSnapshot("2.0.0"),
+          ...next,
+          models: [model(capabilities)],
+        }).models[0]?.capabilities;
+
+      assert.deepStrictEqual(merged({}), empty);
+      assert.deepStrictEqual(merged({ version: "1.0.0" }), codexModelCapabilities);
+      assert.deepStrictEqual(merged({ status: "warning" }), codexModelCapabilities);
+      assert.deepStrictEqual(merged({}, null), codexModelCapabilities);
+    });
+
     it.effect("invalidates model caches only for an explicit model refresh", () =>
       Effect.gen(function* () {
         const updateEvents = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -2446,32 +2770,31 @@ it.layer(
           const instances = [makeInstance("present", true), makeInstance("missing", false)];
           const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
           const changes = yield* PubSub.unbounded<void>();
-          const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
-            Effect.provide(
-              ProviderRegistry.layer.pipe(
-                Layer.provide(
-                  Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
-                    rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
-                  }),
-                ),
-                Layer.provideMerge(
-                  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-                    getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
-                    listInstances: Effect.succeed(instances),
-                    listUnavailable: Effect.succeed([]),
-                    streamChanges: Stream.fromPubSub(changes),
-                    subscribeChanges: PubSub.subscribe(changes),
-                  }),
-                ),
-                Layer.provideMerge(
-                  ServerConfig.layerTest(process.cwd(), {
-                    prefix: "t3-provider-registry-path-",
-                  }),
-                ),
-                Layer.provideMerge(layerNodePlatform),
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(
+                Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+                  rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
+                }),
               ),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
+                  listInstances: Effect.succeed(instances),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.fromPubSub(changes),
+                  subscribeChanges: PubSub.subscribe(changes),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-path-",
+                }),
+              ),
+              Layer.provideMerge(layerNodePlatform),
             ),
           );
+          const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
 
           yield* registry.refresh();
 
@@ -2840,7 +3163,15 @@ it.layer(
       Effect.gen(function* () {
         const h = yield* makeWorkspaceRescanHarness;
         yield* h.seed("/workspace");
+        yield* h.seed("/barrier");
         const replacement = yield* h.makeInstance;
+        // The first rescan holds the serial consumer. The forwarder pulls the last report only
+        // after queueing the one before it.
+        yield* Queue.offerAll(h.first.rescans, ["/barrier", "/workspace", "/workspace"]);
+        const completeRetiredBarrier = yield* h.nextScan("/barrier");
+        yield* Queue.take(h.first.reports);
+        yield* Queue.take(h.first.reports);
+        yield* Queue.take(h.first.reports);
         const rebuilt = yield* h.registry.streamChanges.pipe(
           Stream.filter((providers) => providers[0]?.workspaceSnapshots === undefined),
           Stream.runHead,
@@ -2851,10 +3182,7 @@ it.layer(
         yield* Fiber.join(rebuilt);
         yield* h.seed("/workspace");
         yield* h.seed("/barrier");
-        // The forwarder pulls the second report only after queueing the first.
-        yield* Queue.offerAll(h.first.rescans, ["/workspace", "/workspace"]);
-        yield* Queue.take(h.first.reports);
-        yield* Queue.take(h.first.reports);
+        yield* completeRetiredBarrier("retired");
         yield* Queue.offer(replacement.rescans, "/barrier");
         // A scan started for the stale report would come before the barrier's.
         const completeBarrier = yield* h.nextScan("/barrier");

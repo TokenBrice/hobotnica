@@ -1,4 +1,5 @@
 import {
+  type AcpRegistryProbeAuthMethod,
   ProviderSetupError,
   type ProviderAuthMethod,
   type ProviderInstanceId,
@@ -10,6 +11,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -22,6 +24,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import * as PtyAdapter from "@hobotnica/shared/PtyAdapter";
 import * as ProviderAuthFlow from "@hobotnica/provider-core/server/providerAuthFlow";
 import { normalizeAcpRegistryAuthMethods, normalizeAcpRegistryWebUrl } from "./probe.ts";
+import { withEphemeralGlmSessionDirectory } from "./glmFlavor.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
@@ -34,6 +37,7 @@ const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 const isAcpProcessExitedError = Schema.is(EffectAcpErrors.AcpProcessExitedError);
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
+const VERIFIED_SESSION_END_TIMEOUT = "2 seconds";
 
 const appendDetail = (detail: string, reason: string): string => {
   let message = reason.trim();
@@ -130,7 +134,13 @@ const lastPrintedLines = (output: string): string => {
 
 type Runtime = Pick<
   AcpSessionRuntime.AcpSessionRuntime["Service"],
-  "initialize" | "authenticate" | "start" | "handleElicitation" | "logout"
+  | "initialize"
+  | "authenticate"
+  | "start"
+  | "handleElicitation"
+  | "logout"
+  | "closeSession"
+  | "deleteSession"
 >;
 
 export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (options: {
@@ -140,6 +150,8 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   readonly environment: NodeJS.ProcessEnv;
   /** Literal secrets redacted from the login command's output and the agent's errors. */
   readonly sensitiveValues?: ReadonlyArray<string>;
+  /** Methods the latest provider probe reported, waiting for one in progress. */
+  readonly probedMethods?: Effect.Effect<ReadonlyArray<AcpRegistryProbeAuthMethod> | undefined>;
   readonly onChanged: (authenticated: boolean) => Effect.Effect<void>;
   readonly makeRuntime?: (
     spawn: AcpSessionRuntime.AcpSpawnInput,
@@ -147,13 +159,16 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
 }) {
   const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const fileSystem = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const pty = yield* Effect.serviceOption(PtyAdapter.PtyAdapter);
   const coordinator = yield* Effect.serviceOption(
     AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
   );
   const agentKey =
-    options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
+    AcpRegistrySupport.resolveEffectiveSource(options.settings) === "local"
+      ? `local:${options.instanceId}`
+      : options.settings.agentId;
   const redact: Redact = (text) =>
     redactLiteralSecrets(
       sanitizeAcpStderrExcerpt(text, "", options.environment, options.sensitiveValues),
@@ -166,13 +181,27 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       detail: formatFailureDetail(detail, cause, redact),
       cause: redactFailureCause(cause, redact),
     });
-  const resolve = catalog
-    .resolve(options.settings, options.cwd, options.environment)
-    .pipe(
-      Effect.mapError((cause) =>
-        failure("start", "Could not prepare the selected ACP agent.", cause),
-      ),
-    );
+  const resolveIn = (environment: NodeJS.ProcessEnv) =>
+    catalog
+      .resolve(options.settings, options.cwd, environment)
+      .pipe(
+        Effect.mapError((cause) =>
+          failure("start", "Could not prepare the selected ACP agent.", cause),
+        ),
+      );
+  const resolve = resolveIn(options.environment);
+  // Sign-in is verified by opening a session, which must not appear in the user's GLM history.
+  const resolveForVerification = withEphemeralGlmSessionDirectory(
+    options.settings,
+    options.environment,
+    "hobotnica-glm-probe-",
+  ).pipe(
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.mapError((cause) =>
+      failure("start", "Could not create a temporary session directory for the GLM agent.", cause),
+    ),
+    Effect.flatMap(resolveIn),
+  );
   const makeRuntime =
     options.makeRuntime ??
     ((spawn) =>
@@ -210,6 +239,21 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         ),
       ));
 
+  const advertisedMethods = (
+    reported: ReadonlyArray<AcpRegistryProbeAuthMethod>,
+  ): ReadonlyArray<ProviderAuthMethod> =>
+    reported
+      .filter(
+        (method) => method.id.length <= 128 && (method.type !== "terminal" || Option.isSome(pty)),
+      )
+      .slice(0, 32)
+      .map((method) => ({
+        id: method.id,
+        name: method.name,
+        description: method.description,
+        type: method.type === "env_var" ? ("credentials" as const) : method.type,
+      }));
+
   let knownMethods:
     | { readonly version: string | null; readonly methods: ReadonlyArray<ProviderAuthMethod> }
     | undefined;
@@ -227,6 +271,8 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       // Path overrides can change in place; cache discovery only for registry versions.
       if (inspected.version !== null && knownMethods?.version === inspected.version)
         return knownMethods.methods;
+      const probed = yield* options.probedMethods ?? Effect.undefined;
+      if (probed !== undefined) return advertisedMethods(probed);
       const resolved = yield* resolve;
       const runtime = yield* makeRuntime(resolved.spawn);
       const initialized = yield* runtime
@@ -236,17 +282,9 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
             failure("methods", "Could not discover this agent's sign-in methods.", cause),
           ),
         );
-      const advertised = normalizeAcpRegistryAuthMethods(initialized.authMethods)
-        .filter(
-          (method) => method.id.length <= 128 && (method.type !== "terminal" || Option.isSome(pty)),
-        )
-        .slice(0, 32)
-        .map((method) => ({
-          id: method.id,
-          name: method.name,
-          description: method.description,
-          type: method.type === "env_var" ? ("credentials" as const) : method.type,
-        }));
+      const advertised = advertisedMethods(
+        normalizeAcpRegistryAuthMethods(initialized.authMethods),
+      );
       knownMethods = { version: inspected.version, methods: advertised };
       return advertised;
     }),
@@ -356,6 +394,29 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       });
   });
 
+  // Opening a session proves the sign-in. The session itself is never used, so it ends here.
+  const verifySession = Effect.fnUntraced(function* (runtime: Runtime, detail: string) {
+    const started = yield* runtime
+      .start()
+      .pipe(Effect.mapError((cause) => failure("verify", detail, cause)));
+    const close =
+      started.initializeResult.agentCapabilities?.sessionCapabilities?.close == null
+        ? Effect.void
+        : runtime.closeSession(started.sessionId);
+    yield* Effect.addFinalizer(() =>
+      close.pipe(
+        Effect.timeoutOption(VERIFIED_SESSION_END_TIMEOUT),
+        Effect.ignore,
+        // The runtime only sends session/delete when the agent advertises it.
+        Effect.andThen(
+          runtime
+            .deleteSession(started.sessionId)
+            .pipe(Effect.timeoutOption(VERIFIED_SESSION_END_TIMEOUT), Effect.ignore),
+        ),
+      ),
+    );
+  });
+
   const authenticate = Effect.fn("AcpRegistryAuth.authenticate")(function* (
     methodId: string,
     context: ProviderAuthFlow.ProviderAuthFlowContext,
@@ -364,7 +425,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       return yield* failure("start", "Enable this provider before signing in.");
     const login = Effect.scoped(
       Effect.gen(function* () {
-        const resolved = yield* resolve;
+        const resolved = yield* resolveForVerification;
         const runtimeScope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(runtimeScope, Exit.void));
         const runtime = yield* makeRuntime(resolved.spawn).pipe(
@@ -412,19 +473,12 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
           // Terminal login is a separate invocation. Reconnect after it exits so
           // the ACP process reads the credentials its login command persisted. Resolve
           // again: a launcher retargeted during login is revalidated before it spawns.
-          const verifiedRuntime = yield* makeRuntime((yield* resolve).spawn);
+          const verifiedRuntime = yield* makeRuntime((yield* resolveForVerification).spawn);
           yield* context.verifying();
-          yield* verifiedRuntime
-            .start()
-            .pipe(
-              Effect.mapError((cause) =>
-                failure(
-                  "verify",
-                  "The provider could not create a session after terminal sign-in.",
-                  cause,
-                ),
-              ),
-            );
+          yield* verifySession(
+            verifiedRuntime,
+            "The provider could not create a session after terminal sign-in.",
+          );
         } else {
           if (method.type === undefined || method.type === "agent") {
             if (!runtime.authenticate)
@@ -440,13 +494,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
           // Legacy env_var methods use the secret-backed environment fields in
           // provider settings. Never send their ID to authenticate.
           yield* context.verifying();
-          yield* runtime
-            .start()
-            .pipe(
-              Effect.mapError((cause) =>
-                failure("verify", "The provider could not create a session after sign-in.", cause),
-              ),
-            );
+          yield* verifySession(runtime, "The provider could not create a session after sign-in.");
         }
       }),
     );

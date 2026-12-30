@@ -706,12 +706,21 @@ const codexProcessGroupIsBusy = Effect.fn("codexProcessGroupIsBusy")(
   Effect.orElseSucceed(() => false),
 );
 
-const stopCodexAfterStartupWork = (pid: number, processScope: Scope.Closeable) =>
-  codexProcessGroupIsBusy(pid).pipe(
+/** Stops Codex once its startup work ends, or at once when `owner` closes. */
+const stopCodexAfterStartupWork = Effect.fnUntraced(function* (
+  pid: number,
+  processScope: Scope.Closeable,
+  owner: Scope.Scope | undefined,
+) {
+  const lingering = owner === undefined ? yield* Scope.make() : yield* Scope.fork(owner);
+  yield* Scope.addFinalizerExit(lingering, (exit) => Scope.close(processScope, exit));
+  yield* codexProcessGroupIsBusy(pid).pipe(
     Effect.repeat({ schedule: Schedule.spaced("500 millis"), while: (busy) => busy }),
     Effect.timeoutOption(CODEX_STARTUP_WORK_GRACE),
-    Effect.ensuring(Scope.close(processScope, Exit.void)),
+    Effect.andThen(Scope.close(lingering, Exit.void)),
+    Effect.forkIn(lingering),
   );
+}, Effect.uninterruptible);
 
 // Usage is an enrichment: a failure or a slow answer degrades to "no usage this
 // probe" rather than costing the account and models.
@@ -745,6 +754,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly skipNativeUsage?: boolean;
+  /** Owns a Codex process that outlives its probe to finish startup work. */
+  readonly lingerScope?: Scope.Scope;
 }) {
   const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -754,10 +765,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   yield* Effect.addFinalizer(() =>
     pid === undefined
       ? Scope.close(processScope, Exit.void)
-      : stopCodexAfterStartupWork(pid, processScope).pipe(
+      : stopCodexAfterStartupWork(pid, processScope, input.lingerScope).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.forkDetach,
-          Effect.asVoid,
         ),
   );
   const opened = yield* withCodexAppServerClient(input).pipe(Scope.provide(processScope));
@@ -1164,6 +1173,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
     readonly skipNativeUsage?: boolean;
+    readonly lingerScope?: Scope.Scope;
   }) => Effect.Effect<
     CodexAppServerProviderSnapshot,
     CodexErrors.CodexAppServerError,
@@ -1202,6 +1212,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
+  const lingerScope = yield* Effect.serviceOption(Scope.Scope);
   const probeResult = yield* probe({
     probeTimeoutMs,
     binaryPath: codexSettings.binaryPath,
@@ -1210,6 +1221,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     cwd: process.cwd(),
     environment: resolvedEnvironment,
     ...(managedAuth ? { skipNativeUsage: true } : {}),
+    ...(Option.isSome(lingerScope) ? { lingerScope: lingerScope.value } : {}),
   }).pipe(
     // Process teardown can outlast the work budget without discarding a completed snapshot.
     Effect.timeoutOption(Duration.millis(probeTimeoutMs)),

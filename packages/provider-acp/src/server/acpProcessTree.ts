@@ -7,6 +7,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Fiber from "effect/Fiber";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -122,7 +123,6 @@ export function wrapCommandForLinuxCgroup(
         '  case "$line" in 0::*) [ -z "$actual" ] || exit 126; actual=${line#0::};; esac',
         "done < /proc/self/cgroup || exit 125",
         '[ "$actual" = "$expected" ] || exit 126',
-        "unset ELECTRON_RUN_AS_NODE HOBOTNICA_ACP_CGROUP_WRAPPER",
         "trap 'exit 125' 0",
         // Bash can skip EXIT traps on failed exec; reject invalid targets with path and exit 125.
         '[ -f "$1" ] && [ -x "$1" ] || { printf "%s: %s: not an executable file\\n" "$0" "$1" >&2; exit 125; }',
@@ -255,7 +255,6 @@ function tryCreateLinuxCgroupLease(
     if (NodeFS.readFileSync(NodePath.join(childPath, "cgroup.type"), "utf8").trim() !== "domain") {
       throw new Error("ACP cgroup is not a domain cgroup");
     }
-    if (typeof process.execve !== "function") throw new Error("process.execve is unavailable");
   } catch {
     try {
       NodeFS.rmdirSync(childPath);
@@ -384,6 +383,26 @@ export function terminateLinuxCgroupLease(
   }).pipe(withWallClock);
 }
 
+/** Waits up to `grace` for the cgroup to empty, so an agent that already exited costs nothing. */
+export function awaitLinuxCgroupExit(
+  lease: AcpLinuxCgroupLease,
+  grace: Duration.Input,
+): Effect.Effect<void> {
+  const populated = Effect.sync(() => {
+    try {
+      return lease.populated();
+    } catch (cause) {
+      return (cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT";
+    }
+  });
+  return populated.pipe(
+    Effect.repeat({ while: (live) => live, schedule: Schedule.spaced("10 millis") }),
+    Effect.timeoutOption(grace),
+    Effect.asVoid,
+    withWallClock,
+  );
+}
+
 export function signalLinuxCgroupRootTerm(input: {
   readonly controller: AcpPosixProcessTreeController;
   readonly lease: AcpLinuxCgroupLease;
@@ -429,8 +448,11 @@ function readLinuxProcessIdentity(pid: number): AcpPosixProcessIdentity | undefi
       executable = undefined;
     }
     return { executable, pgid, pid, ppid, sid, startTime, state };
-  } catch {
-    return undefined;
+  } catch (cause) {
+    // Only a confirmed exit may drop a process from the ledger; EMFILE, for one, proves nothing.
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ESRCH") return undefined;
+    throw cause;
   }
 }
 
@@ -524,13 +546,16 @@ export function observePosixOwnershipLedger(input: {
     const entry = pending.shift();
     if (entry === undefined) continue;
     const [parentPid, parent] = entry;
-    input.frontier.delete(parentPid);
     if (visited.has(parent.pid)) continue;
     visited.add(parent.pid);
     remainingBudget -= 1;
     const observedParent = input.controller.identity(parent.pid);
+    // Reinserting moves a live parent to the back, so a bounded pass reaches the others next.
+    input.frontier.delete(parentPid);
     if (!samePosixProcessIdentity(parent, observedParent)) {
       input.childQueues.delete(parent.pid);
+      // Its children hold their own entries. The root stays reserved for finalizer retries.
+      if (parent.pid !== input.rootPid) input.ledger.delete(processIdentityKey(parent));
       continue;
     }
     const refreshedParent = { ...parent, ...observedParent };
@@ -743,6 +768,14 @@ export function terminatePosixOwnedProcessTree(input: {
 
   const fail = (detail: string, cause?: unknown) =>
     new AcpProcessGroupTerminationError({ detail, ...(cause === undefined ? {} : { cause }) });
+  const attempt = <A>(evaluate: () => A) =>
+    Effect.try({
+      try: evaluate,
+      catch: (cause) =>
+        isAcpProcessGroupTerminationError(cause)
+          ? cause
+          : fail(`Failed to inspect ACP process tree ${input.rootPid}`, cause),
+    });
   const snapshot = () => {
     try {
       return input.controller.snapshot();
@@ -834,27 +867,17 @@ export function terminatePosixOwnedProcessTree(input: {
   return Effect.gen(function* () {
     const passes = Math.max(2, Math.min(input.discoveryPasses ?? 4, 8));
     for (let pass = 0; pass < passes; pass += 1) {
-      yield* Effect.try({
-        try: () => signalPhase("SIGTERM", false),
-        catch: (cause) => cause as AcpProcessGroupTerminationError,
-      });
+      yield* attempt(() => signalPhase("SIGTERM", false));
       yield* Effect.sleep("10 millis");
     }
-    yield* Effect.try({
-      try: () => signalPhase("SIGTERM", true),
-      catch: (cause) => cause as AcpProcessGroupTerminationError,
-    });
+    yield* attempt(() => signalPhase("SIGTERM", true));
     const grace = input.grace ?? "1 second";
     if (grace !== 0) yield* Effect.sleep(grace);
     for (let pass = 0; pass < passes; pass += 1) {
-      yield* Effect.try({
-        try: () => signalPhase("SIGKILL", true),
-        catch: (cause) => cause as AcpProcessGroupTerminationError,
-      });
+      yield* attempt(() => signalPhase("SIGKILL", true));
       yield* Effect.sleep("10 millis");
     }
-    const finalTable = snapshot();
-    discover(finalTable);
+    const finalTable = yield* attempt(() => discover(snapshot()));
     const survivors = new Map(finalTable.map((entry) => [entry.pid, entry]));
     const residual = [...ledger.values()].filter((owned) => {
       const observed = survivors.get(owned.pid);
@@ -869,10 +892,6 @@ export function terminatePosixOwnedProcessTree(input: {
       );
     }
   }).pipe(withWallClock);
-}
-
-function windowsTaskkillResultIsSuccess(exitCode: number, _output?: string): boolean {
-  return exitCode === 0;
 }
 
 export const terminateWindowsProcessTreeWithTaskkill = (
@@ -896,7 +915,7 @@ export const terminateWindowsProcessTreeWithTaskkill = (
       const exitCode = Number(yield* taskkill.exitCode);
       const output = yield* Fiber.join(outputFiber);
       // A missing leader cannot prove that inherited descendants exited.
-      if (windowsTaskkillResultIsSuccess(exitCode, output)) return;
+      if (exitCode === 0) return;
       const trimmedOutput = output.trim();
       return yield* new AcpProcessGroupTerminationError({
         detail: `taskkill exited ${exitCode} for ACP process tree ${pid}`,

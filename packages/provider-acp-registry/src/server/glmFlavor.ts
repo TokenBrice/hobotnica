@@ -216,7 +216,7 @@ const MAX_ACP_ERROR_DATA_CHARS = 524_288;
 
 /** JSON-RPC's generic message, which an agent's SDK sends with the real error in `data`. */
 export function isGenericAcpErrorMessage(message: string): boolean {
-  return /^\s*(?:internal error\.?)?\s*$/iu.test(message);
+  return /^(?:internal error\.?)?$/iu.test(message.trim());
 }
 
 /**
@@ -243,8 +243,11 @@ export interface AcpProviderErrorClassification {
   readonly resetAt?: string;
 }
 
+// Codes, wording and reset times all lead an error; past this, text is a payload nobody reads.
+const MAX_CLASSIFIED_ERROR_CHARS = 8_192;
+
 // The OpenAI SDK glm-acp-agent uses words errors as `<status> <message>`.
-const HTTP_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)\s*[:=]?\s*)?([45]\d{2})(?=\s|$)/iu;
+const HTTP_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)\s*(?:[:=]\s*)?)?([45]\d{2})(?=\s|$)/iu;
 // `"code":"1308"`, `code: 1308`, `code=1308`, or a bare leading `1308:`; never `code1308`.
 const ZAI_BUSINESS_CODE =
   /(?:"code"\s*:\s*"?|(?<![\w-])code(?:\s*[:=]\s*|\s+))(1\d{3})(?![\w-])|^\s*(1\d{3})\s*[:-]/iu;
@@ -257,9 +260,10 @@ const GLM_RATE_LIMIT = /\b(?:rate limit (?:reached|exceeded)|too many requests)\
 const GLM_MISSING_KEY = /\bno api key found\b/iu;
 const GLM_CONTEXT_OVERFLOW = /\bcontext too large\b/iu;
 const GLM_STREAM_IDLE = /\bModelStreamIdleTimeoutError\b|\bNo provider stream data\b/u;
-// Only a time the text calls a reset, with a zone on the same line and a clean end.
+// Only a time the text calls a reset, with a zone on the same line and a clean end. Each gap is
+// bounded and cannot match whitespace the next one also could, which would backtrack.
 const RESET_TIMESTAMP =
-  /(?:\breset(?:s)?\s+(?:(?:at|on|time)\s*)?[:=]?\s*|"resetAt"\s*:\s*"?)(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:(Z)(?![A-Za-z0-9._:])|[ \t]*(?:(?:UTC|GMT)(?:[ \t]*([+-])(\d{1,2})(?::?(\d{2}))?)?|([+-])(\d{2}):?(\d{2}))(?![\w:+-]|\.\d))/iu;
+  /(?:\bresets?\s{1,8}(?:(?:at|on|time)\s{0,8})?(?:[:=]\s{0,8})?|"resetAt"\s*:\s*"?)(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:(Z)(?![A-Za-z0-9._:])|[ \t]*(?:(?:UTC|GMT)(?:[ \t]*([+-])(\d{1,2})(?::?(\d{2}))?)?|([+-])(\d{2}):?(\d{2}))(?![\w:+-]|\.\d))/iu;
 // Z.AI states its 5-hour window without a zone; the time is China Standard Time.
 const GLM_FIVE_HOUR_WINDOW = /\bfor\s+(?:5|five)\s+hours?\b/iu;
 // The time must end its segment: any other trailing token (a detached zone, a fraction,
@@ -315,10 +319,12 @@ function explicitResetAt(text: string): string | undefined {
  * error's `data`) is read for codes, wording and reset times, never for the HTTP status.
  */
 export function classifyAcpProviderErrorText(
-  text: string,
+  fullText: string,
   glm: boolean,
-  detail?: string,
+  fullDetail?: string,
 ): AcpProviderErrorClassification | undefined {
+  const text = fullText.slice(0, MAX_CLASSIFIED_ERROR_CHARS);
+  const detail = fullDetail?.slice(0, MAX_CLASSIFIED_ERROR_CHARS);
   const status = HTTP_STATUS.exec(text)?.[1];
   const glmText = detail === undefined ? text : `${text}\n${detail}`;
   const codeMatch = glm

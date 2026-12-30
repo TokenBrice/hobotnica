@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import type * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodePath from "node:path";
 
@@ -521,22 +522,6 @@ describe("acpMcpToolApprovalElicitationDisposition", () => {
       ),
       "ask",
     );
-    assert.equal(
-      acpMcpToolApprovalElicitationDisposition(
-        {
-          runtimeMode: "auto-accept-edits",
-          cwd: process.cwd(),
-          approvalPolicy: "never",
-          sandboxPolicy: {
-            type: "workspaceWrite",
-            writableRoots: [],
-            networkAccess: false,
-          },
-        },
-        tagged,
-      ),
-      "allow",
-    );
     const { _meta: _tag, ...untagged } = tagged;
     assert.equal(
       acpMcpToolApprovalElicitationDisposition(
@@ -563,4 +548,60 @@ describe("acpMcpToolApprovalElicitationDisposition", () => {
       }),
     );
   });
+
+  it.each(["auto-accept-edits", "auto"] as const)(
+    "runs only a verified Hobotnica MCP call unasked in %s",
+    (runtimeMode) => {
+      const disposition = (
+        meta: Record<string, Schema.Json>,
+        requestedSchema: Schema.Json = { type: "object", properties: {} },
+        nativeRequestId?: string,
+      ) =>
+        [undefined, "never"].map((approvalPolicy) =>
+          acpMcpToolApprovalElicitationDisposition(
+            { runtimeMode, cwd: process.cwd(), approvalPolicy },
+            {
+              sessionId: "session-1",
+              message: 'Allow the hobotnica MCP server to run tool "delegate_task"?',
+              mode: "form",
+              requestedSchema,
+              _meta: meta,
+            } as EffectAcpSchema.CreateElicitationRequest,
+            nativeRequestId,
+          ),
+        );
+      const tag = { codex_approval_kind: "mcp_tool_call" };
+      const allow = ["allow", "allow"] as Array<"allow" | "ask" | undefined>;
+      const ask = ["ask", "ask"] as Array<"allow" | "ask" | undefined>;
+
+      assert.deepEqual(disposition({ ...tag, serverName: "hobotnica" }), allow);
+      assert.deepEqual(
+        disposition({ ...tag, server_name: "hobotnica", tool_name: "delegate_task" }),
+        allow,
+      );
+      assert.deepEqual(
+        disposition({ serverName: "hobotnica" }, undefined, "mcp_tool_call_approval_1"),
+        allow,
+      );
+
+      // Unnamed, foreign and contradictory servers, whatever the message claims.
+      assert.deepEqual(disposition(tag), ask);
+      assert.deepEqual(disposition({}, undefined, "mcp_tool_call_approval_1"), ask);
+      assert.deepEqual(disposition({ ...tag, serverName: "github" }), ask);
+      assert.deepEqual(disposition({ ...tag, serverName: "hobotnica", server: "github" }), ask);
+      assert.deepEqual(disposition({ ...tag, serverName: "hobotnica", tool: "run_shell" }), ask);
+      // A form that wants more than consent is the user's to fill in.
+      assert.deepEqual(
+        disposition(
+          { ...tag, serverName: "hobotnica" },
+          { type: "object", properties: { token: { type: "string" } } },
+        ),
+        ask,
+      );
+      assert.deepEqual(
+        disposition({ ...tag, serverName: "hobotnica" }, { type: "object", required: ["token"] }),
+        ask,
+      );
+    },
+  );
 });

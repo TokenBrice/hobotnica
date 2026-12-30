@@ -1,4 +1,5 @@
 import {
+  type AcpRegistryProbeAuthMethod,
   ProviderDriverKind,
   type AcpRegistryOperationError,
   type AcpRegistryProbeModel,
@@ -13,6 +14,7 @@ import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
@@ -50,6 +52,7 @@ import {
   type AcpRegistryLiveConfiguration,
   type AcpRegistryModelDiscovery,
   probeAcpRegistryConfiguration,
+  type AcpRegistryConfigurationProbeInput,
 } from "./probe.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
@@ -321,7 +324,7 @@ function baseSnapshot(
         input.installed &&
         (input.probe
           ? input.probe.probe.authMethods.length > 0
-          : input.settings.source === "local"
+          : AcpRegistrySupport.resolveEffectiveSource(input.settings) === "local"
             ? (input.probeError?.authMethods?.length ?? 0) > 0
             : input.settings.agentId.length > 0),
     },
@@ -506,7 +509,7 @@ export function buildCheckedAcpRegistrySnapshot(
     ...input,
     installed: readiness.installed,
     version:
-      input.settings.source === "local"
+      AcpRegistrySupport.resolveEffectiveSource(input.settings) === "local"
         ? (input.probe?.probe.agentVersion ?? readiness.version)
         : readiness.version,
     // Failed discovery is a warning: an installed agent may still run real turns.
@@ -697,6 +700,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       continuationKey: continuationIdentity.continuationKey,
     };
     const effectiveConfig = { ...config, enabled } satisfies AcpRegistrySettings;
+    const isLocalAgent = AcpRegistrySupport.resolveEffectiveSource(effectiveConfig) === "local";
     const { environment: processEnvironment, sensitiveValues } =
       yield* resolveAcpRegistryProcessEnvironment({
         settings: effectiveConfig,
@@ -853,6 +857,34 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         discovered: yield* learnedModelOptions.getDiscovered,
       });
     });
+    // The provider probe already starts the agent, so sign-in reuses the methods it reported.
+    const unprobed = yield* Deferred.make<ReadonlyArray<AcpRegistryProbeAuthMethod> | undefined>();
+    yield* Deferred.succeed(unprobed, undefined);
+    const authMethodProbe = yield* Ref.make(unprobed);
+    const probeForSnapshot = Effect.fnUntraced(function* (
+      input: AcpRegistryConfigurationProbeInput,
+    ) {
+      const reported = yield* Deferred.make<
+        ReadonlyArray<AcpRegistryProbeAuthMethod> | undefined
+      >();
+      return yield* Ref.set(authMethodProbe, reported).pipe(
+        Effect.andThen(
+          probeAcpRegistryConfiguration({
+            ...input,
+            onAuthMethods: (methods) => Deferred.succeed(reported, methods).pipe(Effect.asVoid),
+          }),
+        ),
+        // A probe that never initialized leaves discovery to start the agent itself.
+        Effect.ensuring(Deferred.succeed(reported, undefined)),
+      );
+    });
+    const authController =
+      yield* Deferred.make<
+        Effect.Success<ReturnType<typeof AcpRegistryAuth.makeAcpRegistryAuth>>
+      >();
+    const refreshAuthMethods = Deferred.await(authController).pipe(
+      Effect.flatMap((controller) => controller.refreshMethods ?? Effect.void),
+    );
     const enrichProvider = Effect.fn("AcpRegistryDriver.enrichProvider")(function* (
       publishProbed: (
         provider: ServerProvider,
@@ -885,7 +917,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           },
         },
         (input) =>
-          probeAcpRegistryConfiguration(input).pipe(
+          probeForSnapshot(input).pipe(
             Effect.tap((result) =>
               Ref.set(modelsFromSelectRef, result.modelsFromModelSelect === true),
             ),
@@ -899,9 +931,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       return { provider, modelsFromModelSelect: yield* Ref.get(modelsFromSelectRef) };
     });
     const hasRegistryAgent =
-      effectiveConfig.enabled &&
-      effectiveConfig.source !== "local" &&
-      effectiveConfig.agentId.trim().length > 0;
+      effectiveConfig.enabled && !isLocalAgent && effectiveConfig.agentId.trim().length > 0;
     const clearLiveState = (
       Option.isSome(runtimeCoordinator)
         ? runtimeCoordinator.value
@@ -939,10 +969,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       const now = yield* Clock.currentTimeMillis;
       const cacheState = yield* Ref.get(enrichmentCache);
       const cached = cacheState.entry;
-      if (
-        cached !== null &&
-        isAcpRegistryCacheValid(cached, inspectedVersion, effectiveConfig.source === "local", now)
-      ) {
+      if (cached !== null && isAcpRegistryCacheValid(cached, inspectedVersion, isLocalAgent, now)) {
         return {
           provider: { ...cached.provider, checkedAt: baseSnapshot.checkedAt },
           generation: cacheState.generation,
@@ -963,7 +990,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       const remember = Effect.fn("AcpRegistryDriver.rememberEnrichment")(function* (
         enriched: ServerProvider,
       ) {
-        if (effectiveConfig.source === "local" && enriched.status === "ready") {
+        if (isLocalAgent && enriched.status === "ready") {
           yield* Ref.set(reportedLocalVersion, enriched.version);
         }
         if (enriched.status === "ready") {
@@ -1023,7 +1050,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         getSnapshot,
         publishSnapshot,
       }) {
-        if (!snapshot.installed) return;
+        if (!snapshot.installed) return yield* refreshAuthMethods;
         const publishEnriched = ({
           provider,
           generation,
@@ -1071,9 +1098,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         const publishEnrichment = (
           Option.isSome(runtimeCoordinator)
             ? runtimeCoordinator.value.runBackgroundProbe(
-                effectiveConfig.source === "local"
-                  ? `local:${instanceId}`
-                  : effectiveConfig.agentId,
+                isLocalAgent ? `local:${instanceId}` : effectiveConfig.agentId,
                 enrichment,
               )
             : enrichment.pipe(Effect.asSome)
@@ -1084,6 +1109,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               onSome: publishEnriched,
             }),
           ),
+          Effect.andThen(refreshAuthMethods),
         );
         if (Option.isNone(runtimeCoordinator)) return yield* publishEnrichment;
 
@@ -1183,6 +1209,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       cwd: host.paths.cwd,
       environment: processEnvironment,
       sensitiveValues,
+      probedMethods: Ref.get(authMethodProbe).pipe(Effect.flatMap(Deferred.await)),
       onChanged: (authenticated) =>
         confirmedAuthentication
           .set(authenticated)
@@ -1197,6 +1224,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(SecureRandom.SecureRandom, random),
     );
+    yield* Deferred.succeed(authController, controller);
     const auth = {
       ...controller,
       invalidate: (controller.invalidate ?? Effect.void).pipe(
@@ -1216,10 +1244,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       accentColor,
       enabled,
       auth,
-      snapshot: {
-        ...snapshot,
-        refresh: snapshot.refresh.pipe(Effect.tap(() => controller.refreshMethods ?? Effect.void)),
-      },
+      snapshot,
       invalidateCaches: liveSnapshotSemaphore.withPermit(
         (Option.isSome(runtimeCoordinator)
           ? runtimeCoordinator.value.clearLiveConfiguration(instanceId)

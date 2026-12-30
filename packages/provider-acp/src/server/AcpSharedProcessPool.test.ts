@@ -51,6 +51,10 @@ const makePeer = Effect.fnUntraced(function* (serial: number) {
     Queue.offer(incoming, encoder.encode(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n"));
   return {
     serial,
+    /** Set before `exited` to end the process by a signal. */
+    signal: undefined as ChildProcess.Signal | undefined,
+    /** Holds a stopping process open until this completes. */
+    kill: Effect.void as Effect.Effect<void>,
     incoming,
     fd3,
     stderr,
@@ -87,6 +91,7 @@ const makeFixture = Effect.fnUntraced(function* (
   reply?: Reply,
   options?: Parameters<typeof Pool.make>[1],
   beforeReady?: (peer: Peer) => Effect.Effect<void>,
+  platform: NodeJS.Platform = "freebsd",
 ) {
   const fs = yield* FileSystem.FileSystem;
   const home = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "acp-pool-" });
@@ -118,16 +123,21 @@ const makeFixture = Effect.fnUntraced(function* (
       assert.deepEqual(command.options.env, { PATH: "/usr/bin", API_KEY: "instance-value" });
       const peer = yield* makePeer(spawned.length + 1);
       spawned.push(peer);
-      const stop = Deferred.succeed(peer.exited, ChildProcessSpawner.ExitCode(0));
+      const stop = Effect.suspend(() => peer.kill).pipe(
+        Effect.andThen(Deferred.succeed(peer.exited, ChildProcessSpawner.ExitCode(0))),
+      );
       yield* Effect.addFinalizer(() => stop);
       yield* beforeReady?.(peer) ?? Effect.void;
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + peer.serial),
         exitCode: Deferred.await(peer.exited),
-        exitStatus: Effect.map(Deferred.await(peer.exited), (code) => ({
-          _tag: "Exited" as const,
-          code,
-        })),
+        exitStatus: Effect.map(
+          Deferred.await(peer.exited),
+          (code): ChildProcessSpawner.ExitStatus =>
+            peer.signal === undefined
+              ? { _tag: "Exited", code }
+              : { _tag: "Signaled", signal: peer.signal },
+        ),
         isRunning: Deferred.isDone(peer.exited).pipe(Effect.map((done) => !done)),
         kill: () => stop.pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),
@@ -136,7 +146,9 @@ const makeFixture = Effect.fnUntraced(function* (
           return reply?.({ peer, request }) ?? Queue.offer(requests, { peer, request });
         }),
         stdout: Stream.fromQueue(peer.incoming),
-        stderr: Stream.fromQueue(peer.stderr),
+        stderr: Stream.fromQueue(peer.stderr).pipe(
+          Stream.interruptWhen(Deferred.await(peer.exited)),
+        ),
         all: Stream.empty,
         getInputFd: () => Sink.drain,
         getOutputFd: (fd) => {
@@ -149,7 +161,7 @@ const makeFixture = Effect.fnUntraced(function* (
   );
   const pool = yield* Pool.make("instance", options).pipe(
     Effect.provideService(Scope.Scope, poolScope),
-    Effect.provideService(HostProcess.Platform, "freebsd"),
+    Effect.provideService(HostProcess.Platform, platform),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
   );
   const scopes = new Set<Scope.Closeable>();
@@ -167,7 +179,7 @@ const makeFixture = Effect.fnUntraced(function* (
       const value = yield* effect.pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(HostProcess.Platform, "freebsd"),
+        Effect.provideService(HostProcess.Platform, platform),
       );
       return { value, scope };
     });
@@ -716,7 +728,8 @@ it.effect("settles two leases, an opening lease and pending approvals when a slo
     const failures = yield* Queue.unbounded<string>();
     const termination = (label: string) => (error: Error) =>
       Effect.sync(() => {
-        assert.notInclude(JSON.stringify(error), "private process output");
+        assert.equal(error.message, "ACP process exited after signal SIGSEGV\nlogin [redacted]");
+        assert.notInclude(JSON.stringify(error), "instance-value");
       }).pipe(Effect.andThen(Queue.offer(failures, label)), Effect.asVoid);
     const { value: a } = yield* fixture.acquire(fixture.key, {}, termination("a"));
     const failedApproval = yield* Deferred.make<string>();
@@ -736,7 +749,7 @@ it.effect("settles two leases, an opening lease and pending approvals when a slo
     const peer = yield* completeOpen(fixture, a, "a", true);
     yield* completeOpen(fixture, b, "b");
     const otherPeer = yield* completeOpen(fixture, other, "other", true);
-    yield* Queue.offer(peer.stderr, new TextEncoder().encode("private process output"));
+    yield* Queue.offer(peer.stderr, new TextEncoder().encode("login instance-value\n"));
     yield* Deferred.await(stderrSeen);
 
     const permissionFinished = yield* Deferred.make<void>();
@@ -757,9 +770,12 @@ it.effect("settles two leases, an opening lease and pending approvals when a slo
       .createSession(setup)
       .pipe(Effect.flip, Effect.forkChild);
     yield* fixture.take("session/new");
+    peer.signal = "SIGSEGV";
     yield* Deferred.succeed(peer.exited, ChildProcessSpawner.ExitCode(1));
-    assert.equal((yield* Fiber.join(pending))._tag, "AcpProcessExitedError");
-    assert.equal((yield* Fiber.join(opening))._tag, "AcpProcessExitedError");
+    for (const error of [yield* Fiber.join(pending), yield* Fiber.join(opening)]) {
+      assert.equal(error._tag, "AcpProcessExitedError");
+      assert.include(error.message, "after signal SIGSEGV\nlogin [redacted]");
+    }
     yield* Deferred.await(permissionFinished);
     assert.equal(yield* Deferred.await(failedApproval), acpRequestIdentity(42));
     assert.sameMembers(yield* Queue.takeN(failures, 3), ["a", "b", "opening"]);
@@ -1308,7 +1324,58 @@ it.effect("detaches lease workers from a long-lived caller scope when spawn fail
     yield* Deferred.await(spawning);
     assert.equal(callerScope.state._tag, "Open");
     yield* Deferred.succeed(failSpawn, undefined);
-    assert.equal((yield* Fiber.join(acquiring))._tag, "AcpSpawnError");
+    const error = yield* Fiber.join(acquiring);
+    assert.equal(error._tag, "AcpSpawnError");
+    assert.equal(error.cause instanceof Error && error.cause.message, "mock spawn failed");
     assert.equal(callerScope.state._tag, "Empty");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("starts and stops a pooled session on macOS, which cannot track descendants", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture(undefined, undefined, undefined, "darwin");
+    const { value: lease } = yield* fixture.acquire();
+    const peer = yield* completeOpen(fixture, lease, "a", true);
+    yield* Scope.close(fixture.poolScope, Exit.void);
+    assert.isTrue(yield* Deferred.isDone(peer.exited));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("never shares a process between keys that differ only in state home", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture();
+    const stateHome = fixture.key.stateHome + "/other-home";
+    yield* (yield* FileSystem.FileSystem).makeDirectory(stateHome);
+    yield* fixture.acquire();
+    yield* fixture.acquire();
+    yield* fixture.acquire({ ...fixture.key, stateHome });
+    assert.lengthOf(fixture.spawned, 2);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("waits for a stopping process instead of reporting a full pool", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture(undefined, { maxProcessesPerKey: 1 });
+    const { value: first } = yield* fixture.acquire();
+    const opening = yield* first.client.agent
+      .createSession(setup)
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* fixture.take("initialize");
+    const peer = fixture.spawned[0]!;
+    const gone = yield* Deferred.make<void>();
+    peer.kill = Deferred.await(gone);
+    yield* TestClock.adjust("90 seconds");
+    assert.include((yield* Fiber.join(opening)).message, "timed out");
+
+    const next = yield* fixture.acquire().pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    assert.isUndefined(next.pollUnsafe());
+    assert.lengthOf(fixture.spawned, 1);
+    yield* Deferred.succeed(gone, undefined);
+    yield* Fiber.join(next);
+    assert.lengthOf(fixture.spawned, 2);
+
+    yield* Fiber.join(yield* fixture.acquire().pipe(Effect.forkChild));
+    assert.lengthOf(fixture.spawned, 2);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

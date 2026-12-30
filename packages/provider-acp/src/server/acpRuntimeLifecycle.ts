@@ -491,6 +491,7 @@ export function closeAcpSession(
     continuationPermit,
     continuationClosed,
     continuationGeneration,
+    activeSessionSetup,
     activeTurn,
     pendingRuntimeRequests,
     runtimeTransitionPermit,
@@ -530,7 +531,9 @@ export function closeAcpSession(
       { discard: true },
     );
     const transportHadOutstandingResponses = yield* ctx.ops.closeNativeTransport;
-    const sessionCapabilities = started.initializeResult.agentCapabilities?.sessionCapabilities;
+    // A restarted runtime can be another agent version, with its own capabilities.
+    const { initializeResult } = (yield* Ref.get(activeSessionSetup)) ?? started;
+    const sessionCapabilities = initializeResult.agentCapabilities?.sessionCapabilities;
     if (pooled) {
       yield* ctx.cell.runtime.closeSession().pipe(Effect.ignore);
     } else if (sessionCapabilities?.close != null) {

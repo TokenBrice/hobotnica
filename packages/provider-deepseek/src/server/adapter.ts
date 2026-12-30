@@ -63,6 +63,8 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
   readonly instanceId: ProviderInstanceId;
   readonly command: string;
   readonly environment: NodeJS.ProcessEnv;
+  /** Literal secrets redacted from process and prompt errors. */
+  readonly sensitiveValues: ReadonlyArray<string>;
   readonly location: { readonly home: string; readonly cwd: string } | undefined;
   readonly maxSessionsPerProcess: number;
   readonly enableUsagePatchPlugin: boolean;
@@ -75,6 +77,7 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
   const pool = yield* AcpSharedProcessPool.make(input.instanceId, {
     maxSessionsPerProcess: input.maxSessionsPerProcess,
     maxProcessesPerKey: MAX_PROCESSES_PER_KEY,
+    sensitiveValues: input.sensitiveValues,
   });
   const location = input.location;
   const platform = yield* HostProcess.Platform;
@@ -108,10 +111,9 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
     full: yield* materialize("full"),
     read_only: yield* materialize("read_only"),
   };
-  const apiKey = input.environment[DEEPSEEK_API_KEY];
   const failureOptions = {
     homeDirectory: yield* HostProcess.HomeDirectory,
-    sensitiveValues: apiKey === undefined ? [] : [apiKey],
+    sensitiveValues: input.sensitiveValues,
   };
   const adapter = yield* makeAcpAdapterV2({
     instanceId: input.instanceId,

@@ -401,15 +401,17 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         resolve().pipe(
           Effect.tap((executable) =>
             Effect.sync(() => {
-              const key = executable.managedVersionDirectory ?? executable.executablePath;
-              leases.set(key, (leases.get(key) ?? 0) + 1);
+              const key = executable.managedVersionDirectory;
+              // A local Codex never blocks removing the unused managed runtime.
+              if (key !== null) leases.set(key, (leases.get(key) ?? 0) + 1);
             }),
           ),
         ),
       ),
       (executable) =>
         Effect.sync(() => {
-          const key = executable.managedVersionDirectory ?? executable.executablePath;
+          const key = executable.managedVersionDirectory;
+          if (key === null) return;
           const remaining = (leases.get(key) ?? 1) - 1;
           if (remaining > 0) leases.set(key, remaining);
           else leases.delete(key);
@@ -439,7 +441,14 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     return true;
   });
 
+  // Recursive cleanup must never follow a link out of Hobotnica's own directory.
+  const managedDirectoryIsSymlink = fs.readLink(managedDirectory).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
   const pruneInactiveReleases = Effect.gen(function* () {
+    if (yield* managedDirectoryIsSymlink) return;
     const active = yield* readRecord(activePath, ActiveRelease);
     for (const entry of yield* fs.readDirectory(managedDirectory)) {
       if (
@@ -481,6 +490,12 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
             return yield* installationError(
               "remove",
               "Stop Codex sessions and sign-in flows before removing its managed runtime.",
+            );
+          }
+          if (yield* managedDirectoryIsSymlink) {
+            return yield* installationError(
+              "remove",
+              "The managed Codex directory is a symbolic link. Remove the link yourself.",
             );
           }
           const realManaged = yield* fs.realPath(managedDirectory).pipe(Effect.option);
@@ -532,7 +547,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         .readDirectory(managedDirectory)
         .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
       const now = yield* Clock.currentTimeMillis;
-      for (const entry of entries) {
+      const linked = yield* managedDirectoryIsSymlink;
+      for (const entry of linked ? [] : entries) {
         if (!entry.startsWith(".install-") && !entry.startsWith(".active-")) continue;
         const target = path.join(managedDirectory, entry);
         const info = yield* fs.stat(target).pipe(Effect.option);

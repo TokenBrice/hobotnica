@@ -57,6 +57,8 @@ const MAX_MESSAGE_FILES = 8_192;
 const MAX_INBOX_DIRECTORY_FILES = 16_384;
 const INBOX_READ_CONCURRENCY = 4;
 const POLL_LOOKUP_TTL_MS = 750;
+const MAX_POLLED_SESSIONS = 8;
+const MISSING_SIBLING_GRACE_MS = 30_000;
 const MAX_DETACHED_CHILDREN = 1_024;
 
 /** T3's title for a batch whose launch text it never saw. */
@@ -295,6 +297,7 @@ interface InvokeRecord {
   }>;
   /** How many children the call launched, when more may not have appeared yet. */
   readonly expectedChildren?: number | undefined;
+  readonly awaitsSiblingsUntil?: number | undefined;
 }
 
 const NATIVE_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -1257,12 +1260,12 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
               : undefined;
       const attribution = { executedModels, executedModel };
       const settled =
-        input.finalize !== true && detached
+        clock !== undefined && detached
           ? await areDetachedChildrenSettled(
               profileRoot,
               input.rootSessionId,
               children,
-              expected,
+              record.awaitsSiblingsUntil,
               clock,
             )
           : false;
@@ -1592,49 +1595,188 @@ async function readDetachedSubagent(profileRoot: string, rootSessionId: string, 
     : undefined;
 }
 
-// Only live followers share scans. Explicit reads and final drains always see fresh records.
-function makePollLookup<A>() {
+type PollLookup<A> = (clock: Clock.Clock, key: string, read: () => Promise<A>) => Promise<A>;
+
+/** Shares one read between concurrent followers, and briefly afterwards when `isComplete`. */
+function makePollLookup<A>(isComplete: (result: A) => boolean): PollLookup<A> {
   const cache = new Map<string, { expires: number; result: Promise<A> }>();
-  return (clock: Clock.Clock | undefined, key: string, read: () => Promise<A>) => {
-    if (clock === undefined) return read();
+  return (clock, key, read) => {
     const now = clock.currentTimeMillisUnsafe();
     for (const [id, entry] of cache) if (entry.expires <= now) cache.delete(id);
     const cached = cache.get(key);
     if (cached !== undefined) return cached.result;
     const oldest = cache.keys().next().value;
-    if (cache.size >= 8 && oldest !== undefined) cache.delete(oldest);
+    if (cache.size >= MAX_POLLED_SESSIONS && oldest !== undefined) cache.delete(oldest);
     const entry = { expires: Infinity, result: read() };
     cache.set(key, entry);
-    return entry.result.finally(() => {
-      entry.expires = clock.currentTimeMillisUnsafe() + POLL_LOOKUP_TTL_MS;
-    });
+    const forget = () => {
+      if (cache.get(key) === entry) cache.delete(key);
+    };
+    return entry.result.then(
+      (result) => {
+        if (isComplete(result))
+          entry.expires = clock.currentTimeMillisUnsafe() + POLL_LOOKUP_TTL_MS;
+        else forget();
+        return result;
+      },
+      (error: unknown) => {
+        forget();
+        throw error;
+      },
+    );
   };
 }
 
-const pollLaunches = makePollLookup<Map<string, Map<string, ChildMessage>> | undefined>();
-const pollSenders = makePollLookup<ParentInbox | undefined>();
+interface ResolvedLaunch {
+  readonly message: ChildMessage;
+  readonly launchedAt: number;
+}
+
+type LaunchesByCall = ReadonlyMap<string, ReadonlyMap<string, ResolvedLaunch>>;
+
+interface LaunchScan {
+  readonly launches: LaunchesByCall;
+  readonly complete: boolean;
+}
+
+/** agy writes a child's launching message once, so a resolved child's inbox is never reread for it. */
+interface LaunchIndex {
+  readonly byChild: Map<string, ReadonlyMap<string, ResolvedLaunch>>;
+  /** Calls answered by a complete scan. A later unreadable sibling does not withdraw them. */
+  readonly provenCalls: Set<string>;
+}
+
+interface PollState {
+  readonly launchIndexes: Map<string, LaunchIndex>;
+  readonly launches: PollLookup<LaunchScan>;
+  readonly senders: PollLookup<ParentInbox | undefined>;
+}
+
+// Live polls share state within one runtime, identified by its clock. Explicit reads and final
+// drains pass no clock and always see fresh records.
+const pollStates = new WeakMap<Clock.Clock, PollState>();
+
+function pollStateFor(clock: Clock.Clock): PollState {
+  const existing = pollStates.get(clock);
+  if (existing !== undefined) return existing;
+  const created: PollState = {
+    launchIndexes: new Map(),
+    launches: makePollLookup((scan) => scan.complete),
+    senders: makePollLookup((parent) => parent !== undefined),
+  };
+  pollStates.set(clock, created);
+  return created;
+}
+
+const makeLaunchIndex = (): LaunchIndex => ({ byChild: new Map(), provenCalls: new Set() });
+
+function launchIndexFor(state: PollState, key: string): LaunchIndex {
+  const index = state.launchIndexes.get(key) ?? makeLaunchIndex();
+  state.launchIndexes.delete(key);
+  state.launchIndexes.set(key, index);
+  const oldest = state.launchIndexes.keys().next().value;
+  if (state.launchIndexes.size > MAX_POLLED_SESSIONS && oldest !== undefined)
+    state.launchIndexes.delete(oldest);
+  return index;
+}
 
 async function scanLaunches(
   profileRoot: string,
   rootSessionId: string,
   childIds: ReadonlyArray<string>,
+  index: LaunchIndex,
   byteLimit: number,
-) {
+  now: number,
+): Promise<LaunchScan> {
+  const listed = new Set(childIds);
+  for (const childId of index.byChild.keys()) {
+    if (!listed.has(childId)) index.byChild.delete(childId);
+  }
   const budget = { remaining: byteLimit };
-  const launches = new Map<string, Map<string, ChildMessage>>();
+  let complete = true;
   for (const childId of childIds) {
+    if (index.byChild.has(childId)) continue;
     const messages = await readInbox(profileRoot, childId, budget).catch(() => undefined);
-    // An unreadable or oversized sibling inbox could also claim this id, so uniqueness is unproven.
-    if (messages === undefined) return undefined;
+    // An unreadable or oversized sibling inbox could also claim a call, so new calls stay unproven.
+    if (messages === undefined) {
+      complete = false;
+      continue;
+    }
+    const calls = new Map<string, ResolvedLaunch>();
     for (const message of messages) {
       const call = detachedLaunchCall(message, rootSessionId);
-      if (call === undefined) continue;
-      const byChild = launches.get(call.id) ?? new Map<string, ChildMessage>();
-      if (!byChild.has(childId)) byChild.set(childId, message);
-      launches.set(call.id, byChild);
+      if (call === undefined || calls.has(call.id)) continue;
+      calls.set(call.id, { message, launchedAt: Math.min(now, messageTime(message, now)) });
+    }
+    if (calls.size > 0) index.byChild.set(childId, calls);
+  }
+  const launches = new Map<string, Map<string, ResolvedLaunch>>();
+  for (const childId of childIds) {
+    for (const [callId, launch] of index.byChild.get(childId) ?? []) {
+      if (complete) index.provenCalls.add(callId);
+      else if (!index.provenCalls.has(callId)) continue;
+      const byChild = launches.get(callId) ?? new Map<string, ResolvedLaunch>();
+      byChild.set(childId, launch);
+      launches.set(callId, byChild);
     }
   }
-  return launches;
+  return { launches, complete };
+}
+
+async function readLaunches(
+  profileRoot: string,
+  rootSessionId: string,
+  childIds: ReadonlyArray<string>,
+  clock: Clock.Clock | undefined,
+): Promise<LaunchesByCall> {
+  if (clock === undefined) {
+    const scan = await scanLaunches(
+      profileRoot,
+      rootSessionId,
+      childIds,
+      makeLaunchIndex(),
+      MAX_LAUNCH_SCAN_BYTES,
+      0,
+    );
+    return scan.launches;
+  }
+  const state = pollStateFor(clock);
+  // A newly launched sibling invalidates the snapshot even inside the polling interval.
+  const scan = await state.launches(
+    clock,
+    JSON.stringify([profileRoot, rootSessionId, childIds]),
+    () =>
+      scanLaunches(
+        profileRoot,
+        rootSessionId,
+        childIds,
+        launchIndexFor(state, JSON.stringify([profileRoot, rootSessionId])),
+        MAX_SCAN_BYTES,
+        clock.currentTimeMillisUnsafe(),
+      ),
+  );
+  return scan.launches;
+}
+
+const launchArguments = (message: ChildMessage) => {
+  const argumentsJson = message.sourceMetadata?.tool?.toolCall?.argumentsJson;
+  return antigravitySubagentLaunches(
+    argumentsJson === undefined ? undefined : Option.getOrUndefined(decodeArgument(argumentsJson)),
+  );
+};
+
+/**
+ * When a batch call stops waiting for workers it asked for but that have no record yet. Followers
+ * and turn settlement share this bound, so a worker that never appears cannot hold the turn open.
+ */
+function siblingDeadline(children: ReadonlyMap<string, ResolvedLaunch>): number | undefined {
+  let expected = 0;
+  let launchedAt = Number.NEGATIVE_INFINITY;
+  for (const launch of children.values()) {
+    expected = Math.max(expected, launchArguments(launch.message)?.length ?? 0);
+    launchedAt = Math.max(launchedAt, launch.launchedAt);
+  }
+  return expected > children.size ? launchedAt + MISSING_SIBLING_GRACE_MS : undefined;
 }
 
 /**
@@ -1649,32 +1791,17 @@ async function findDetachedInvokeRecord(
 ): Promise<InvokeRecord | undefined> {
   const childIds = await listDetachedChildIds(profileRoot, rootSessionId);
   if (childIds === undefined || childIds.length === 0) return undefined;
-  // A newly launched sibling invalidates the snapshot even inside the polling interval.
-  const launches = await pollLaunches(
-    clock,
-    JSON.stringify([profileRoot, rootSessionId, childIds]),
-    () =>
-      scanLaunches(
-        profileRoot,
-        rootSessionId,
-        childIds,
-        clock === undefined ? MAX_LAUNCH_SCAN_BYTES : MAX_SCAN_BYTES,
-      ),
-  );
-  const candidates = launches?.get(nativeTaskId);
+  const launches = await readLaunches(profileRoot, rootSessionId, childIds, clock);
+  const candidates = launches.get(nativeTaskId);
   if (candidates === undefined) return undefined;
   const matches: Array<InvokeRecord & { readonly isSwarm: boolean }> = [];
-  for (const [childId, launchMessage] of candidates) {
+  const awaitsSiblingsUntil = siblingDeadline(candidates);
+  for (const [childId, { message: launchMessage }] of candidates) {
     const subagent = await readDetachedSubagent(profileRoot, rootSessionId, childId);
     if (subagent === undefined) return undefined;
     const call = launchMessage.sourceMetadata?.tool?.toolCall;
     const isSwarm = call?.name === "swarm";
-    const argumentsJson = call?.argumentsJson;
-    const parsedArgs =
-      argumentsJson === undefined
-        ? undefined
-        : Option.getOrUndefined(decodeArgument(argumentsJson));
-    const argLaunches = antigravitySubagentLaunches(parsedArgs);
+    const argLaunches = launchArguments(launchMessage);
     const descriptorLabel = swarmRoleLabel(subagent.subagentDescriptor?.role);
     const matchedLaunch =
       isSwarm && descriptorLabel !== undefined
@@ -1687,6 +1814,7 @@ async function findDetachedInvokeRecord(
       isSwarm,
       toolCallId: nativeTaskId,
       expectedChildren: argLaunches?.length,
+      awaitsSiblingsUntil,
       launches: [
         matchedLaunch ?? {
           role: descriptorLabel ?? subagent.subagentDescriptor?.role ?? "",
@@ -1710,6 +1838,7 @@ async function findDetachedInvokeRecord(
       launches: ordered.flatMap((entry) => entry.launches),
       children: ordered.flatMap((entry) => entry.children),
       expectedChildren: Math.max(...ordered.map((entry) => entry.expectedChildren ?? 0)),
+      awaitsSiblingsUntil,
     };
   }
   return undefined;
@@ -2087,12 +2216,16 @@ async function areDetachedChildrenSettled(
   profileRoot: string,
   rootSessionId: string,
   children: ReadonlyArray<{ readonly conversationId: string }>,
-  expected: number,
-  clock: Clock.Clock | undefined,
+  awaitsSiblingsUntil: number | undefined,
+  clock: Clock.Clock,
 ): Promise<boolean> {
-  if (children.length === 0 || children.length < expected) return false;
-  const parent = await pollSenders(clock, JSON.stringify([profileRoot, rootSessionId]), () =>
-    readInboxSenders(profileRoot, rootSessionId),
+  if (children.length === 0) return false;
+  if (awaitsSiblingsUntil !== undefined && clock.currentTimeMillisUnsafe() < awaitsSiblingsUntil)
+    return false;
+  const parent = await pollStateFor(clock).senders(
+    clock,
+    JSON.stringify([profileRoot, rootSessionId]),
+    () => readInboxSenders(profileRoot, rootSessionId),
   );
   if (parent === undefined) return false;
   const swarmMembers = await readDiskSwarmMembersByConversationId(profileRoot, rootSessionId);
@@ -2120,6 +2253,7 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     readonly toolCallIds: ReadonlyArray<string>;
   }) {
     if (!NATIVE_ID.test(input.rootSessionId) || input.toolCallIds.length === 0) return [];
+    const clock = yield* Clock.Clock;
     const read = async (): Promise<ReadonlyArray<string>> => {
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       const childIds =
@@ -2153,6 +2287,16 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
           if (launch !== undefined && input.toolCallIds.includes(launch.id)) {
             atWork.add(launch.id);
           }
+        }
+      }
+      // A batch whose known workers finished may still be starting the others.
+      if (input.toolCallIds.some((id) => !atWork.has(id))) {
+        const launches = await readLaunches(profileRoot, input.rootSessionId, childIds, clock);
+        const now = clock.currentTimeMillisUnsafe();
+        for (const id of input.toolCallIds) {
+          const children = launches.get(id);
+          const deadline = children === undefined ? undefined : siblingDeadline(children);
+          if (deadline !== undefined && now < deadline) atWork.add(id);
         }
       }
       return [...atWork];
