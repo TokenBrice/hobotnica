@@ -1,4 +1,5 @@
 import type { ModelSelection, ProjectId } from "@hobotnica/contracts";
+import type * as Duration from "effect/Duration";
 
 export interface ChangeProducer {
   readonly model: string;
@@ -16,7 +17,9 @@ export interface TranscriptCleanupInput {
   draftContext?: string | undefined;
   language?: string | undefined;
   dictionaryTerms?: ReadonlyArray<string> | undefined;
+  contextHints?: ReadonlyArray<string> | undefined;
   correctionCue?: string | undefined;
+  responseTimeout?: `${number} ${Duration.Unit}` | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }

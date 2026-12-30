@@ -89,6 +89,8 @@ export const CockpitUiInsertDictationCommand = Schema.Struct({
   captureId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   rawText: Schema.optionalKey(Schema.String),
   cleaned: Schema.optionalKey(Schema.Boolean),
+  cleanupPending: Schema.optionalKey(Schema.Boolean),
+  cleanupReplacement: Schema.optionalKey(Schema.Boolean),
   targetThreadId: Schema.NullOr(ThreadId),
   text: Schema.String,
   mode: DictationDraftMode,

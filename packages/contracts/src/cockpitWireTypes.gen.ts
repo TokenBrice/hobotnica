@@ -1848,6 +1848,7 @@ export interface WireOrchestrationV2RunAttempt {
   readonly id: string;
   readonly providerInstanceId: string;
   readonly runId: string;
+  readonly reason: "initial" | "provider_recovery" | "retry" | "steering_restart";
   readonly status:
     | "cancelled"
     | "completed"
@@ -1856,7 +1857,6 @@ export interface WireOrchestrationV2RunAttempt {
     | "pending"
     | "running"
     | "superseded";
-  readonly reason: "initial" | "provider_recovery" | "retry" | "steering_restart";
   readonly startedAt: string | null;
   readonly providerTurnId: string | null;
   readonly providerThreadId: string;
@@ -3238,8 +3238,8 @@ export interface WireOrchestrationV2SecretRequestTurnItem {
   readonly runId: string | null;
   readonly label: string;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly reason: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly updatedAt: string;
   readonly title: string | null;
   readonly startedAt: string | null;
@@ -3269,8 +3269,8 @@ export interface WireOrchestrationV2LinkRequestTurnItem {
   readonly id: string;
   readonly runId: string | null;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly reason: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly updatedAt: string;
   readonly title: string | null;
   readonly startedAt: string | null;
@@ -5297,6 +5297,7 @@ export type WireVoiceShortcutMode = "auto" | "hold" | "toggle";
 export interface WireVoiceDictionaryEntry {
   readonly term: string;
   readonly aliases?: ReadonlyArray<string>;
+  readonly promptOnly?: boolean;
 }
 
 export interface WireVoiceCleanupSettings {
@@ -5390,15 +5391,6 @@ export type WireVoiceCaptureSessionEvent =
   | {
       readonly durationMs: number;
       readonly truncatedByCap: boolean;
-      readonly type: "completed";
-      readonly captureId: string;
-      readonly text: string;
-      readonly rawText: string;
-      readonly cleaned: boolean;
-    }
-  | {
-      readonly durationMs: number;
-      readonly truncatedByCap: boolean;
       readonly type: "transcribing";
       readonly captureId: string;
     }
@@ -5410,6 +5402,27 @@ export type WireVoiceCaptureSessionEvent =
       readonly type: "cleaning";
       readonly captureId: string;
       readonly rawText: string;
+    }
+  | {
+      readonly type: "cleanupApplied";
+      readonly captureId: string;
+      readonly text: string;
+      readonly rawText: string;
+    }
+  | {
+      readonly type: "cleanupFailed";
+      readonly captureId: string;
+      readonly reason: "empty" | "failed" | "skipped" | "timeout" | "unchanged";
+    }
+  | {
+      readonly type: "completed";
+      readonly text: string;
+      readonly captureId: string;
+      readonly durationMs: number;
+      readonly truncatedByCap: boolean;
+      readonly rawText: string;
+      readonly cleaned: boolean;
+      readonly cleanupPending?: boolean;
     }
   | {
       readonly type: "error";
@@ -6449,7 +6462,9 @@ export interface WireCockpitUiInsertDictationCommand {
   readonly receivedAt: string;
   readonly captureId?: string | null;
   readonly rawText?: string;
+  readonly cleanupPending?: boolean;
   readonly cleaned?: boolean;
+  readonly cleanupReplacement?: boolean;
 }
 
 export interface WireCockpitUiInsertDraftCommand {

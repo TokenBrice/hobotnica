@@ -109,6 +109,7 @@ export const VoiceDictionaryEntry = Schema.Struct({
   aliases: Schema.optionalKey(
     Schema.Array(DictionaryTerm).check(Schema.isMaxLength(VOICE_DICTIONARY_MAX_ALIASES)),
   ),
+  promptOnly: Schema.optionalKey(Schema.Boolean),
 });
 export const VoiceDictionary = Schema.Array(VoiceDictionaryEntry).check(
   Schema.isMaxLength(VOICE_DICTIONARY_MAX_ENTRIES),
@@ -292,7 +293,19 @@ export const VoiceCaptureSessionEvent = Schema.Union([
     text: Schema.String,
     rawText: Schema.String,
     cleaned: Schema.Boolean,
+    cleanupPending: Schema.optionalKey(Schema.Boolean),
     ...timing,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("cleanupApplied"),
+    captureId,
+    text: Schema.String,
+    rawText: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("cleanupFailed"),
+    captureId,
+    reason: Schema.Literals(["skipped", "timeout", "failed", "empty", "unchanged"]),
   }),
   Schema.Struct({ type: Schema.Literal("cancelled"), captureId }),
   Schema.Struct({
