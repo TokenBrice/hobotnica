@@ -55,15 +55,26 @@ it("caps entries, aliases and complete prompt terms", () => {
   );
   expect(entries).toHaveLength(100);
   expect(entries[0]?.aliases).toHaveLength(8);
-  expect(buildVoiceSttPrompt(entries, 6)).toBe("one, 0");
-  expect(buildVoiceSttPrompt(entries, 2)).toBeUndefined();
+  expect(buildVoiceSttPrompt(entries, 7)).toBe("one, 0.");
+  expect(buildVoiceSttPrompt(entries, 1)).toBeUndefined();
   expect(buildVoiceSttPrompt([])).toBeUndefined();
-  expect(
-    buildVoiceSttPrompt([{ term: "Effect.fn" }], 480, [
-      "Hobotnica",
-      "hobotnica",
-      "feat/voice-live",
-    ]),
-  ).toBe("Effect.fn, Hobotnica, feat/voice-live");
-  expect(buildVoiceSttPrompt([{ term: "Effect.fn" }], 14, ["Hobotnica"])).toBe("Effect.fn");
+});
+
+it("puts context hints first, skips oversized terms and ends the prompt as a sentence", () => {
+  const hints = ["Hobotnica", "hobotnica", "feat/voice-live"];
+  expect(buildVoiceSttPrompt([{ term: "Effect.fn" }], undefined, hints)).toBe(
+    "Hobotnica, feat/voice-live, Effect.fn.",
+  );
+  expect(buildVoiceSttPrompt([{ term: "Effect.fn" }, { term: "Go" }], 14, ["Hobotnica"])).toBe(
+    "Hobotnica, Go.",
+  );
+  expect(buildVoiceSttPrompt([{ term: "Go" }], 14, ["x".repeat(14), "Hobotnica"])).toBe(
+    "Hobotnica, Go.",
+  );
+  expect(buildVoiceSttPrompt([{ term: "Yahoo!" }])).toBe("Yahoo!");
+
+  const dictionary = Array.from({ length: 100 }, (_, i) => ({ term: "term" + i }));
+  const prompt = buildVoiceSttPrompt(dictionary, undefined, hints);
+  expect(prompt?.startsWith("Hobotnica, feat/voice-live, term0, ")).toBe(true);
+  expect(prompt?.length).toBeLessThanOrEqual(200);
 });

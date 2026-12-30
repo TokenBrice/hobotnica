@@ -37,30 +37,27 @@ export function mergeVoiceDictionaries(
   return merged;
 }
 
+/** Whisper keeps only the last 224 prompt tokens, so the default stays well below that. */
 export function buildVoiceSttPrompt(
   entries: ReadonlyArray<VoiceDictionaryEntry>,
-  maxChars = 480,
+  maxChars = 200,
   contextHints: ReadonlyArray<string> = [],
 ): string | undefined {
   const seen = new Set<string>();
   let prompt = "";
-  const append = (raw: string) => {
+  // Hints go first so a large dictionary cannot displace the project, repository or branch.
+  for (const raw of [...contextHints, ...entries.map(({ term }) => term)]) {
     const term = normalize(raw);
     const key = term.toLowerCase();
-    if (!term || seen.has(key)) return true;
+    if (!term || seen.has(key)) continue;
     const next = prompt ? prompt + ", " + term : term;
-    if (next.length > maxChars) return false;
+    // One character stays free for the closing period.
+    if (next.length >= maxChars) continue;
     seen.add(key);
     prompt = next;
-    return true;
-  };
-  for (const { term } of entries) {
-    if (!append(term)) return prompt || undefined;
   }
-  for (const hint of contextHints) {
-    if (!append(hint)) break;
-  }
-  return prompt || undefined;
+  if (!prompt) return undefined;
+  return /[.!?…]$/u.test(prompt) ? prompt : prompt + ".";
 }
 
 export function applyVoiceDictionary(

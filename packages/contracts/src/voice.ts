@@ -13,7 +13,7 @@ import {
 } from "./baseSchemas.ts";
 
 export const VOICE_DEFAULT_BASE_URL = "http://127.0.0.1:8000";
-export const VOICE_DEFAULT_MODEL = "mistralai/Voxtral-Mini-4B-Realtime-2602";
+export const VOICE_DEFAULT_MODEL = "large-v3-turbo";
 export const VOICE_DEFAULT_MAX_DURATION_MS = 300_000;
 export const VOICE_MIN_DURATION_MS = 5_000;
 export const VOICE_MAX_DURATION_MS = 300_000;
@@ -30,6 +30,7 @@ export function isValidLoopbackSttBaseUrl(value: string): boolean {
       url.password ||
       url.search ||
       url.hash ||
+      url.port === "0" ||
       /[?#\\\p{Cc}]/u.test(value)
     )
       return false;
@@ -47,9 +48,20 @@ export const VoiceLocalSttBaseUrl = TrimmedNonEmptyString.check(
   Schema.isMaxLength(2048),
   Schema.makeFilter(isValidLoopbackSttBaseUrl),
 );
-const Model = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
-const DeviceId = Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(256)));
-const Language = TrimmedNonEmptyString.check(Schema.isMaxLength(32));
+export const VoiceLocalSttModel = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^[^\p{Cc}\p{Cf}]+$/u),
+);
+// pw-record receives this as an argument, so it must never read as an option.
+export const VoiceDeviceId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^(?!-)[^\p{Cc}\p{Cf}]+$/u),
+);
+const DeviceId = Schema.NullOr(VoiceDeviceId);
+export const VoiceLanguage = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(32),
+  Schema.isPattern(/^(?:auto|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)$/),
+);
 const MaxDuration = Schema.Int.check(
   Schema.isBetween({ minimum: VOICE_MIN_DURATION_MS, maximum: VOICE_MAX_DURATION_MS }),
 );
@@ -58,7 +70,7 @@ export const VoiceLocalSttSettings = Schema.Struct({
   baseUrl: VoiceLocalSttBaseUrl.pipe(
     Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_BASE_URL)),
   ),
-  model: Model.pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
+  model: VoiceLocalSttModel.pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
 });
 export const VoiceShortcutBinding = Schema.Struct({
   code: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
@@ -134,7 +146,7 @@ export const VoiceSettings = Schema.Struct({
   maxDurationMs: MaxDuration.pipe(
     Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MAX_DURATION_MS)),
   ),
-  language: Language.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  language: VoiceLanguage.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   local: VoiceLocalSttSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export const VoiceSettingsPatch = Schema.Struct({
@@ -153,11 +165,11 @@ export const VoiceSettingsPatch = Schema.Struct({
   externalDictationBridgeEnabled: Schema.optionalKey(Schema.Boolean),
   deviceId: Schema.optionalKey(DeviceId),
   maxDurationMs: Schema.optionalKey(MaxDuration),
-  language: Schema.optionalKey(Language),
+  language: Schema.optionalKey(VoiceLanguage),
   local: Schema.optionalKey(
     Schema.Struct({
       baseUrl: Schema.optionalKey(VoiceLocalSttBaseUrl),
-      model: Schema.optionalKey(Model),
+      model: Schema.optionalKey(VoiceLocalSttModel),
     }),
   ),
 });
@@ -226,7 +238,7 @@ export const VoiceStatusResult = Schema.Struct({
 });
 export const VoiceCaptureSessionInput = Schema.Struct({
   deviceId: Schema.optionalKey(DeviceId),
-  language: Schema.optionalKey(Language),
+  language: Schema.optionalKey(VoiceLanguage),
   projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
   threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   draftContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
@@ -273,7 +285,7 @@ export const VoiceCancelCaptureInput = Schema.Struct({ captureId: Schema.optiona
 export const VoiceCancelCaptureResult = Schema.Struct({ cancelled: Schema.Boolean });
 export const VoiceTestEndpointInput = Schema.Struct({
   baseUrl: Schema.optionalKey(VoiceLocalSttBaseUrl),
-  model: Schema.optionalKey(Model),
+  model: Schema.optionalKey(VoiceLocalSttModel),
 });
 export const VoiceTestEndpointResult = Schema.Struct({
   ok: Schema.Boolean,

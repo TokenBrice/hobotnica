@@ -284,6 +284,33 @@ export function deriveLegacyProjectOverrides(
   return { projectAgentBrowserAccessOverrides, projectAutoPullOverrides, projectScriptOverrides };
 }
 
+type VoiceCleanupSettings = ServerSettings["voice"]["cleanup"];
+
+// Consent names one recipient, so it never carries over to another provider instance or model.
+function mergeVoiceCleanupPatch(
+  current: VoiceCleanupSettings,
+  patch: NonNullable<ServerSettingsPatch["voice"]>["cleanup"],
+): VoiceCleanupSettings {
+  const next = { ...current, ...patch };
+  const recipientChanged =
+    next.modelSelection?.instanceId !== current.modelSelection?.instanceId ||
+    next.modelSelection?.model !== current.modelSelection?.model;
+  const freshConsent = patch?.consentedAt != null && patch.consentedAt !== current.consentedAt;
+  return recipientChanged && !freshConsent ? { ...next, enabled: false, consentedAt: null } : next;
+}
+
+/** Cleanup sends transcripts to a model, so it stays off without a chosen model and consent. */
+export function enforceVoiceCleanupConsent<S extends Pick<ServerSettings, "voice">>(
+  settings: S,
+): S {
+  const { cleanup } = settings.voice;
+  if (!cleanup.enabled || (cleanup.modelSelection && cleanup.consentedAt)) return settings;
+  return {
+    ...settings,
+    voice: { ...settings.voice, cleanup: { ...cleanup, enabled: false } },
+  };
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   patch: ServerSettingsPatch,
@@ -405,7 +432,7 @@ export function applyServerSettingsPatch(
             ...current.voice,
             ...voicePatch,
             local: { ...current.voice.local, ...voicePatch.local },
-            cleanup: { ...current.voice.cleanup, ...voicePatch.cleanup },
+            cleanup: mergeVoiceCleanupPatch(current.voice.cleanup, voicePatch.cleanup),
           },
     favorites,
     providerModelPreferences: nextModelPreferences,
@@ -532,7 +559,7 @@ export function applyServerSettingsPatch(
   );
   const nextWithReplacements = {
     ...withIdleCompaction(
-      nextWithReplacementsBase,
+      enforceVoiceCleanupConsent(nextWithReplacementsBase),
       patch.idleCompaction ?? globalIdleCompaction(current),
     ),
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),

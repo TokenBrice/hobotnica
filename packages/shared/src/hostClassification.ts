@@ -66,6 +66,7 @@ export function isValidLoopbackSttBaseUrl(value: string): boolean {
       url.password ||
       url.search ||
       url.hash ||
+      url.port === "0" ||
       /[?#\\\p{Cc}]/u.test(value)
     )
       return false;

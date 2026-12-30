@@ -14,7 +14,16 @@ import {
   ResponseStreamingMode,
   ServerSettings,
   ServerSettingsError,
+  TrimmedNonEmptyString,
+  VOICE_DEFAULT_BASE_URL,
+  VOICE_DEFAULT_MODEL,
+  VoiceDeviceId,
+  VoiceLanguage,
+  VoiceLocalSttBaseUrl,
+  VoiceLocalSttModel,
+  VoiceSettings,
   globalIdleCompaction,
+  isValidLoopbackSttBaseUrl,
   withIdleCompaction,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
@@ -28,7 +37,10 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { fromJsonStringPretty, fromLenientJson } from "@hobotnica/shared/schemaJson";
-import { deriveLegacyProjectOverrides } from "@hobotnica/shared/serverSettings";
+import {
+  deriveLegacyProjectOverrides,
+  enforceVoiceCleanupConsent,
+} from "@hobotnica/shared/serverSettings";
 
 import * as ServerConfig from "../config.ts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
@@ -134,6 +146,7 @@ export const normalizeServerSettings = (
     Effect.flatMap(decodeServerSettings),
     Effect.map(foldProviderInstanceEnabledFlags),
     Effect.map(stripUnknownSettingsSecrets),
+    Effect.map(enforceVoiceCleanupConsent),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -160,8 +173,56 @@ const PersistedResponseStreamingMode = Schema.Union([
   ),
 );
 
+// Older servers saved voice values that the current rules reject. Replace only those on load, so
+// one of them cannot reset all settings.
+const persistedVoiceValue = <A extends string | null>(
+  current: Schema.Codec<A, A>,
+  retired: Schema.Codec<string, string>,
+  fallback: A,
+) => {
+  const isCurrent = Schema.is(current);
+  return Schema.Union([current, retired]).pipe(
+    Schema.decodeTo(
+      Schema.toType(current),
+      SchemaTransformation.transform<A, A | string>({
+        decode: (value) => (isCurrent(value) ? value : fallback),
+        encode: (value) => value,
+      }),
+    ),
+  );
+};
+const PersistedVoiceSettings = Schema.Struct({
+  ...VoiceSettings.fields,
+  deviceId: persistedVoiceValue(
+    Schema.NullOr(VoiceDeviceId),
+    TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    null,
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  language: persistedVoiceValue(
+    VoiceLanguage,
+    TrimmedNonEmptyString.check(Schema.isMaxLength(32)),
+    "auto",
+  ).pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  local: Schema.Struct({
+    baseUrl: persistedVoiceValue(
+      VoiceLocalSttBaseUrl,
+      TrimmedNonEmptyString.check(
+        Schema.isMaxLength(2048),
+        Schema.makeFilter((url) => isValidLoopbackSttBaseUrl(url.replace(/:0+(?=\/|$)/, ""))),
+      ),
+      VOICE_DEFAULT_BASE_URL,
+    ).pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_BASE_URL))),
+    model: persistedVoiceValue(
+      VoiceLocalSttModel,
+      TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+      VOICE_DEFAULT_MODEL,
+    ).pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
+  }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
+
 const PersistedServerSettings = Schema.Struct({
   ...ServerSettings.fields,
+  voice: PersistedVoiceSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   teamRosters: Schema.Array(PersistedTeamRoster).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -208,7 +269,7 @@ function decodeSettingsFile(raw: string) {
       : undefined;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
-      ? decoded.value
+      ? enforceVoiceCleanupConsent(decoded.value)
       : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
         {
           ...DEFAULT_SERVER_SETTINGS,

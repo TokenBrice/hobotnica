@@ -9,15 +9,18 @@ import {
   type VoiceCaptureSessionEvent,
   type VoiceTestEndpointInput,
   type VoiceTestEndpointResult,
+  type VoiceTranscriptionError,
 } from "@hobotnica/contracts";
 import {
   applyVoiceDictionary,
   buildVoiceSttPrompt,
   mergeVoiceDictionaries,
 } from "@hobotnica/shared/voiceDictionary";
-import type * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -54,6 +57,41 @@ function buildProjectContextHints(
   }
   return hints;
 }
+
+const REALTIME_FINAL_TIMEOUT = "5 seconds";
+
+type FallbackReason =
+  | VoiceTranscriptionError["code"]
+  | "defect"
+  | "interrupted"
+  | "no_final"
+  | "stalled";
+type RealtimeFinal =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: FallbackReason };
+type CleanupOutcome = "off" | "cleaned" | "unchanged" | "empty" | "skipped" | "timeout" | "failed";
+
+/** Timings and outcomes only: never add transcripts, audio, prompts, device names or paths. */
+interface CaptureSettlement {
+  readonly captureId: string;
+  readonly startedAtMs: number;
+  outcome: "completed" | "cancelled" | "error" | "interrupted";
+  errorCode: Extract<VoiceCaptureSessionEvent, { type: "error" }>["code"] | null;
+  firstPartialAtMs: number | null;
+  stoppedAtMs: number | null;
+  fallbackReason: FallbackReason | null;
+  cleanupOutcome: CleanupOutcome | null;
+}
+
+function realtimeFailureReason(exit: Exit.Exit<unknown, VoiceTranscriptionError>): FallbackReason {
+  if (Exit.isSuccess(exit)) return "no_final";
+  if (Cause.hasDies(exit.cause)) return "defect";
+  return Option.match(Cause.findErrorOption(exit.cause), {
+    onNone: () => "interrupted" as const,
+    onSome: ({ code }) => code,
+  });
+}
+
 type ControlResult =
   | {
       readonly ok: true;
@@ -161,7 +199,8 @@ const make = Effect.gen(function* () {
       : null;
     const entries = mergeVoiceDictionaries(voice.customWords, projectShell?.voiceDictionary);
     const contextHints = buildProjectContextHints(projectShell, thread?.branch);
-    const prompt = buildVoiceSttPrompt(entries, 480, contextHints) ?? input.draftContext;
+    // The draft goes only to the consented cleanup model, never to the speech service.
+    const prompt = buildVoiceSttPrompt(entries, undefined, contextHints);
     const language = input.language ?? voice.language;
     const { maxDurationMs } = voice;
     const { captureId, startedAtMs, levels, pcmChunks, result } = yield* capture.startCapture({
@@ -169,33 +208,49 @@ const make = Effect.gen(function* () {
       deviceId: input.deviceId === undefined ? voice.deviceId : input.deviceId,
       maxDurationMs,
     });
-    const partials = yield* Queue.unbounded<
+    const settlement: CaptureSettlement = {
+      captureId,
+      startedAtMs,
+      outcome: "interrupted",
+      errorCode: null,
+      firstPartialAtMs: null,
+      stoppedAtMs: null,
+      fallbackReason: null,
+      cleanupOutcome: null,
+    };
+    // Each partial carries the full text so far, so a slow client only needs the latest.
+    const partials = yield* Queue.sliding<
       Extract<VoiceCaptureSessionEvent, { type: "partial" }>,
       Cause.Done
-    >();
-    const realtimeFinal = yield* Deferred.make<
-      { readonly ok: true; readonly text: string } | { readonly ok: false }
-    >();
-    const realtime = yield* speech
-      .streamTranscribe({
+    >(1);
+    const realtimeFinal = yield* Deferred.make<RealtimeFinal>();
+    const realtime = yield* Stream.suspend(() =>
+      speech.streamTranscribe({
         ...voice.local,
         language,
         pcmChunks,
         ...(prompt === undefined ? {} : { prompt }),
-      })
-      .pipe(
-        Stream.runForEach((event) => {
-          if (event.type === "partial") {
-            const text = applyVoiceDictionary(event.text, entries);
-            return Queue.offer(partials, { type: "partial", captureId, text });
+      }),
+    ).pipe(
+      Stream.runForEach((event) =>
+        Effect.gen(function* () {
+          if (event.type === "final") {
+            yield* Deferred.succeed(realtimeFinal, { ok: true, text: event.text });
+            return;
           }
-          return Deferred.succeed(realtimeFinal, { ok: true, text: event.text });
+          settlement.firstPartialAtMs ??= yield* Clock.currentTimeMillis;
+          const text = applyVoiceDictionary(event.text, entries);
+          yield* Queue.offer(partials, { type: "partial", captureId, text });
         }),
-        Effect.andThen(Deferred.succeed(realtimeFinal, { ok: false })),
-        Effect.catch(() => Deferred.succeed(realtimeFinal, { ok: false })),
-        Effect.ensuring(Queue.end(partials)),
-        Effect.forkScoped,
-      );
+      ),
+      // Defects must settle the result too, or a stopped capture would wait for it.
+      Effect.onExit((exit) =>
+        Deferred.succeed(realtimeFinal, { ok: false, reason: realtimeFailureReason(exit) }).pipe(
+          Effect.andThen(Queue.end(partials)),
+        ),
+      ),
+      Effect.forkScoped,
+    );
     const ready = Stream.succeed<VoiceCaptureSessionEvent>({
       type: "ready",
       captureId,
@@ -217,6 +272,7 @@ const make = Effect.gen(function* () {
           );
         }
         const { wavBytes, ...timing } = recording;
+        settlement.stoppedAtMs = startedAtMs + timing.durationMs;
         const transcribing = Stream.succeed<VoiceCaptureSessionEvent>({
           type: "transcribing",
           captureId,
@@ -224,7 +280,15 @@ const make = Effect.gen(function* () {
         });
         const completed = Stream.unwrap(
           Effect.gen(function* () {
-            const streamed = yield* Deferred.await(realtimeFinal);
+            const streamed = yield* Deferred.await(realtimeFinal).pipe(
+              Effect.timeoutOrElse({
+                duration: REALTIME_FINAL_TIMEOUT,
+                orElse: () => Effect.succeed<RealtimeFinal>({ ok: false, reason: "stalled" }),
+              }),
+            );
+            // Release the socket and the speech model before the batch request or cleanup starts.
+            yield* Fiber.interrupt(realtime);
+            if (!streamed.ok) settlement.fallbackReason = streamed.reason;
             const result = streamed.ok
               ? { text: streamed.text }
               : yield* speech.transcribe({
@@ -248,6 +312,7 @@ const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => null),
             );
             if (!cleanup?.enabled || !cleanup.consentedAt || !cleanup.modelSelection) {
+              settlement.cleanupOutcome = "off";
               return Stream.succeed(complete(rawText));
             }
             const { modelSelection } = cleanup;
@@ -263,25 +328,34 @@ const make = Effect.gen(function* () {
                   return next;
                 }),
             );
+            const keepRaw = (outcome: CleanupOutcome) => ({ text: rawText, outcome });
             const cleaned = Effect.gen(function* () {
-              if (yield* Deferred.isDone(skip)) return rawText;
-              return yield* generation
-                .cleanTranscript({
-                  cwd: "",
-                  transcript: rawText,
-                  draftContext: input.draftContext,
-                  language,
-                  dictionaryTerms: entries.map(({ term }) => term),
-                  correctionCue: cleanup.correctionCue,
-                  modelSelection,
-                  projectId: input.projectId,
-                })
-                .pipe(Effect.map(({ text }) => text.trim() || rawText));
+              if (yield* Deferred.isDone(skip)) return keepRaw("skipped");
+              const { text } = yield* generation.cleanTranscript({
+                cwd: "",
+                transcript: rawText,
+                draftContext: input.draftContext,
+                language,
+                dictionaryTerms: entries.map(({ term }) => term),
+                correctionCue: cleanup.correctionCue,
+                modelSelection,
+                projectId: input.projectId,
+              });
+              const trimmed = text.trim();
+              if (!trimmed) return keepRaw("empty");
+              if (trimmed === rawText) return keepRaw("unchanged");
+              return { text: trimmed, outcome: "cleaned" as const };
             }).pipe(
-              Effect.raceFirst(Deferred.await(skip).pipe(Effect.as(rawText))),
-              Effect.timeout("20 seconds"),
-              Effect.orElseSucceed(() => rawText),
-              Effect.map(complete),
+              Effect.raceFirst(Deferred.await(skip).pipe(Effect.as(keepRaw("skipped")))),
+              Effect.timeoutOrElse({
+                duration: "20 seconds",
+                orElse: () => Effect.succeed(keepRaw("timeout")),
+              }),
+              Effect.orElseSucceed(() => keepRaw("failed")),
+              Effect.map(({ text, outcome }) => {
+                settlement.cleanupOutcome = outcome;
+                return complete(text);
+              }),
             );
             return Stream.concat(
               Stream.succeed<VoiceCaptureSessionEvent>({ type: "cleaning", captureId, rawText }),
@@ -315,6 +389,22 @@ const make = Effect.gen(function* () {
       Stream.interruptWhen(disabled),
       Stream.catch(() =>
         Stream.succeed<VoiceCaptureSessionEvent>({ type: "cancelled", captureId }),
+      ),
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          if (event.type === "completed" || event.type === "cancelled") {
+            settlement.outcome = event.type;
+          } else if (event.type === "error") {
+            settlement.outcome = "error";
+            settlement.errorCode = event.code;
+          }
+        }),
+      ),
+      Stream.ensuring(
+        Effect.gen(function* () {
+          const settledAtMs = yield* Clock.currentTimeMillis;
+          yield* Effect.logInfo("voice.capture.settled", { ...settlement, settledAtMs });
+        }),
       ),
     );
   });

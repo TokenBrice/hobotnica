@@ -1,4 +1,5 @@
 import { it, expect } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as TestClock from "effect/testing/TestClock";
@@ -18,10 +19,13 @@ import {
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse, type HttpClientRequest } from "effect/http";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeRecorder } from "./VoiceCapture.testkit.ts";
 import * as VoiceSessionService from "./VoiceSessionService.ts";
@@ -191,7 +195,7 @@ it.effect("emits ready, level, transcribing and raw text on stop", () =>
     if (request.body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
     expect(request.body.formData.get("model")).toBe("whisper");
     expect(request.body.formData.get("language")).toBe("sr");
-    expect(request.body.formData.get("prompt")).toBe("context");
+    expect(request.body.formData.get("prompt")).toBeNull();
   }),
 );
 
@@ -412,7 +416,7 @@ it.effect(
       ]);
       const body = requests[0]!.body;
       if (body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
-      expect(body.formData.get("prompt")).toBe("Хоботница, personal, test, repo");
+      expect(body.formData.get("prompt")).toBe("test, repo, Хоботница, personal.");
     }),
 );
 
@@ -477,7 +481,7 @@ it.effect(
         rawText: "Хоботница world!",
         cleaned: false,
       });
-      expect(capturedPrompts).toEqual(["Хоботница, test, repo, feat/voice-live"]);
+      expect(capturedPrompts).toEqual(["test, repo, feat/voice-live, Хоботница."]);
       expect(requests).toEqual([]);
     }),
 );
@@ -669,4 +673,230 @@ it.effect(
       });
       expect(requests).toEqual([]);
     }),
+);
+
+it.effect("sends the draft to consented cleanup but never to the speech service", () =>
+  Effect.gen(function* () {
+    const realtimePrompts: Array<string | undefined> = [];
+    const { session, owner, stream, next, calls, requests } = yield* setup(true, 200, {
+      voice: { cleanup },
+      streamTranscribe: (input) => {
+        realtimePrompts.push(input.prompt);
+        return Stream.empty;
+      },
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "completed", cleaned: true });
+    expect(realtimePrompts).toEqual([undefined]);
+    const body = requests[0]!.body;
+    if (body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
+    expect(body.formData.get("prompt")).toBeNull();
+    expect(calls).toMatchObject([{ draftContext: "context" }]);
+  }),
+);
+
+it.effect.each([
+  ["a stream defect", () => Stream.die("realtime defect")],
+  [
+    "a synchronous throw",
+    () => {
+      throw new Error("realtime defect");
+    },
+  ],
+] as const)("falls back to batch transcription after %s", ([, streamTranscribe]) =>
+  Effect.gen(function* () {
+    const { session, owner, stream, next, requests } = yield* setup(true, 200, {
+      streamTranscribe,
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "completed", text: "Hello" });
+    expect(requests).toHaveLength(1);
+  }),
+);
+
+it.effect("interrupts realtime that stalls for 5 seconds before the batch fallback", () =>
+  Effect.gen(function* () {
+    let requestsAtRelease: number | undefined;
+    const setupResult = yield* setup(true, 200, {
+      streamTranscribe: () =>
+        Stream.never.pipe(
+          Stream.ensuring(
+            Effect.sync(() => {
+              requestsAtRelease = requests.length;
+            }),
+          ),
+        ),
+    });
+    const { session, owner, stream, next, requests } = setupResult;
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* next).type).toBe("transcribing");
+    yield* TestClock.adjust("4999 millis");
+    expect(requestsAtRelease).toBeUndefined();
+    expect(requests).toEqual([]);
+    yield* TestClock.adjust("1 millis");
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "completed", text: "Hello" });
+    expect(requestsAtRelease).toBe(0);
+    expect(requests).toHaveLength(1);
+  }),
+);
+
+it.effect("releases realtime before cleanup starts and when a recording is cancelled", () =>
+  Effect.gen(function* () {
+    for (const action of ["stop", "cancel"] as const) {
+      const released = yield* Deferred.make<void>();
+      const { session, owner, stream, next, requests } = yield* setup(true, 200, {
+        voice: { cleanup },
+        // Keep the connection open after the final result, as a real socket can.
+        streamTranscribe: (input) =>
+          Stream.fromEffect(Stream.runDrain(input.pcmChunks)).pipe(
+            Stream.as({ type: "final" as const, text: "done" }),
+            Stream.concat(Stream.never),
+            Stream.ensuring(Deferred.succeed(released, undefined)),
+          ),
+        clean: ({ transcript }) =>
+          Effect.map(Deferred.isDone(released), (done) => ({
+            text: done ? "released" : transcript,
+          })),
+      });
+      const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+      yield* next;
+      yield* action === "stop" ? session.stopCapture(owner) : session.cancelCapture(owner);
+      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject(
+        action === "stop" ? { type: "completed", text: "released" } : { type: "cancelled" },
+      );
+      expect(yield* Deferred.isDone(released)).toBe(true);
+      expect(requests).toEqual([]);
+    }
+  }),
+);
+
+it.effect("keeps only the latest partial for a slow client", () =>
+  Effect.gen(function* () {
+    const burst = yield* Deferred.make<void>();
+    const { session, owner, stream, next } = yield* setup(true, 200, {
+      streamTranscribe: (input) =>
+        Stream.make("one", "one two", "one two three").pipe(
+          Stream.map((text) => ({ type: "partial" as const, text })),
+          Stream.concat(Stream.fromEffect(Deferred.succeed(burst, undefined)).pipe(Stream.drain)),
+          Stream.concat(
+            Stream.fromEffect(Stream.runDrain(input.pcmChunks)).pipe(
+              Stream.as({ type: "final" as const, text: "one two three" }),
+            ),
+          ),
+        ),
+    });
+    const worker = yield* stream.pipe(
+      Stream.tap((event) => (event.type === "ready" ? Deferred.await(burst) : Effect.void)),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* next;
+    expect(yield* next).toMatchObject({ type: "partial", text: "one two three" });
+    yield* session.stopCapture(owner);
+    const events = yield* Fiber.join(worker);
+    expect(events.map(({ type }) => type)).toEqual([
+      "ready",
+      "partial",
+      "transcribing",
+      "completed",
+    ]);
+  }),
+);
+
+it.effect("logs one settlement without transcript, draft, prompt or device text", () => {
+  const messages: unknown[] = [];
+  return Effect.gen(function* () {
+    const { session, owner, stream, next } = yield* setup(true, 200, {
+      voice: { cleanup },
+      streamTranscribe: () =>
+        Stream.concat(
+          Stream.succeed({ type: "partial" as const, text: "Hello" }),
+          Stream.die("Hello defect"),
+        ),
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    expect((yield* next).type).toBe("partial");
+    yield* session.stopCapture(owner);
+    yield* Fiber.join(worker);
+    const settled = messages.filter(
+      (message) => Array.isArray(message) && message[0] === "voice.capture.settled",
+    );
+    expect(settled).toEqual([
+      [
+        "voice.capture.settled",
+        {
+          captureId: "1",
+          startedAtMs: 0,
+          outcome: "completed",
+          errorCode: null,
+          firstPartialAtMs: 0,
+          stoppedAtMs: 0,
+          settledAtMs: 0,
+          fallbackReason: "defect",
+          cleanupOutcome: "cleaned",
+        },
+      ],
+    ]);
+    expect(JSON.stringify(messages)).not.toMatch(/Hello|context|mic|repo/);
+  }).pipe(
+    Effect.provide(
+      Logger.layer([
+        Logger.make(({ message }) => {
+          messages.push(message);
+        }),
+      ]),
+    ),
+  );
+});
+
+it.effect("replaces only retired voice values when loading saved settings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { settingsPath } = yield* ServerConfig.ServerConfig;
+    const load = (voice: unknown) =>
+      fs
+        .writeFileString(settingsPath, JSON.stringify({ themePreference: "obsidian", voice }))
+        .pipe(Effect.andThen(ServerSettings.readServerSettingsFromDisk));
+    const retired = yield* load({
+      enabled: true,
+      deviceId: "-mic",
+      language: "zh_TW",
+      maxDurationMs: 60_000,
+      local: { baseUrl: "http://localhost:0", model: "whisper\u200b-large" },
+      cleanup: { enabled: true, modelSelection: cleanup.modelSelection },
+    });
+    expect(retired.themePreference).toBe("obsidian");
+    expect(retired.voice).toMatchObject({
+      enabled: true,
+      deviceId: null,
+      language: "auto",
+      maxDurationMs: 60_000,
+      local: { baseUrl: "http://127.0.0.1:8000", model: "large-v3-turbo" },
+      cleanup: { enabled: false, modelSelection: cleanup.modelSelection },
+    });
+    const valid = {
+      deviceId: "alsa_input.usb-mic",
+      language: "sr-Latn",
+      local: { baseUrl: "http://[::1]:9000/stt", model: "mistralai/Voxtral-Mini-4B-Realtime-2602" },
+    };
+    expect((yield* load(valid)).voice).toMatchObject(valid);
+    // A URL that was never allowed still rejects the file.
+    expect((yield* load({ local: { baseUrl: "http://example.org" } })).themePreference).not.toBe(
+      "obsidian",
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      ServerConfig.layerTest("/repo", { prefix: "voice-settings-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
 );

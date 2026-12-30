@@ -87,6 +87,9 @@ describe("hostClassification", () => {
       ["http://127.0.0.1:8000#frag", false],
       ["http://127.0.0.1:8000\\evil", false],
       ["ftp://127.0.0.1:8000", false],
+      ["http://127.0.0.1:0", false],
+      ["http://[::1]:00/v1", false],
+      ["http://localhost", true],
       ["http://example.com:8000", false],
       ["not-a-url", false],
     ] as const;

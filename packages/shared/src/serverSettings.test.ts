@@ -15,6 +15,7 @@ import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
+  enforceVoiceCleanupConsent,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
   parsePersistedServerObservabilitySettings,
@@ -999,4 +1000,70 @@ it("replaces voice shortcuts, words and pinned models without retaining previous
     applyServerSettingsPatch(updated, { voice: { cleanup: { modelSelection: null } } }).voice
       .cleanup.modelSelection,
   ).toBeNull();
+});
+
+describe("voice cleanup consent", () => {
+  const consentedAt = "2026-09-01T00:00:00.000Z";
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "first" };
+  const consented = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+    voice: { cleanup: { enabled: true, consentedAt, modelSelection } },
+  });
+  const cleanupAfter = (
+    cleanup: NonNullable<NonNullable<ServerSettingsPatch["voice"]>["cleanup"]>,
+  ) => applyServerSettingsPatch(consented, { voice: { cleanup } }).voice.cleanup;
+
+  it("accepts a model and consent from one patch", () => {
+    expect(consented.voice.cleanup).toMatchObject({ enabled: true, consentedAt, modelSelection });
+  });
+
+  it.each([
+    { modelSelection: null },
+    { modelSelection: { ...modelSelection, model: "second" } },
+    { modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("codex_work") } },
+    { modelSelection: { ...modelSelection, model: "second" }, enabled: true },
+    { modelSelection: { ...modelSelection, model: "second" }, enabled: true, consentedAt },
+    { modelSelection: { ...modelSelection, model: "second" }, consentedAt: null },
+  ])("resets consent when the recipient changes: %o", (patch) => {
+    expect(cleanupAfter(patch)).toMatchObject({
+      enabled: false,
+      consentedAt: null,
+      modelSelection: patch.modelSelection,
+    });
+  });
+
+  it("keeps cleanup on for a new model with fresh consent", () => {
+    const fresh = {
+      modelSelection: { ...modelSelection, model: "second" },
+      consentedAt: "2026-10-01T00:00:00.000Z",
+    };
+    expect(cleanupAfter(fresh)).toMatchObject({ ...fresh, enabled: true });
+  });
+
+  it("keeps consent when the recipient stays the same", () => {
+    const sameRecipient = { ...modelSelection, options: [{ id: "thinking", value: true }] };
+    expect(cleanupAfter({ modelSelection: sameRecipient })).toMatchObject({
+      enabled: true,
+      consentedAt,
+      modelSelection: sameRecipient,
+    });
+    expect(cleanupAfter({ correctionCue: "actually" })).toMatchObject({
+      enabled: true,
+      consentedAt,
+    });
+  });
+
+  it("cannot be enabled without consent and a model", () => {
+    expect(cleanupAfter({ consentedAt: null })).toMatchObject({ enabled: false });
+    expect(
+      applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        voice: { cleanup: { enabled: true, consentedAt } },
+      }).voice.cleanup,
+    ).toMatchObject({ enabled: false });
+    const { cleanup } = consented.voice;
+    const unconsented = {
+      voice: { ...consented.voice, cleanup: { ...cleanup, consentedAt: null } },
+    };
+    expect(enforceVoiceCleanupConsent(unconsented).voice.cleanup.enabled).toBe(false);
+    expect(enforceVoiceCleanupConsent(consented)).toBe(consented);
+  });
 });
