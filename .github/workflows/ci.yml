@@ -82,6 +82,9 @@ jobs:
       - name: Zero phone-home audit
         run: vp test run apps/server/src/security/noPhoneHome.test.ts
 
+      - name: Zero static runtime import cycles
+        run: vp test run scripts/no-runtime-cycles.test.ts
+
       - name: Docs parity
         run: >-
           vp test run

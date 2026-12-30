@@ -259,7 +259,7 @@ function saveApprovalFeedback(key: string, value: string): void {
 
 const IDLE_SUBMISSION: ApprovalSubmission = { busy: false, error: null };
 
-export function resetNeedsYouTrayDecisions(): void {
+export function resetNeedsYouTrayDecisionsForTest(): void {
   approvalSubmissions.setState({}, true);
   approvalFeedbackDrafts.clear();
 }

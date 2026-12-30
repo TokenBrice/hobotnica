@@ -1,7 +1,7 @@
 import { resetProviderSettingsTargetForTest } from "../components/providerSettingsTarget.ts";
 import { resetMarkdownContentStateForTest } from "../components/MarkdownContent.tsx";
 import { resetLocalMediaEmbedCacheForTest } from "../components/LocalMediaEmbed.tsx";
-import { resetNeedsYouTrayDecisions } from "../components/NeedsYouTray.tsx";
+import { resetNeedsYouTrayDecisionsForTest } from "../components/NeedsYouTray.tsx";
 import { resetConstellationPainterCachesForTest } from "../components/synaptic/constellation/constellationPainter.ts";
 import { resetConstellationSceneCacheForTest } from "../components/synaptic/constellation/constellationScene.ts";
 import { useBlockerCursor } from "../components/synaptic/SynapticWaveGraph.tsx";
@@ -61,7 +61,7 @@ const singletonResetHooks: ReadonlyArray<() => void> = [
   resetAttentionScrollForTest,
   resetBoardFeedbackContextForTest,
   resetQuestionDraftsForTest,
-  resetNeedsYouTrayDecisions,
+  resetNeedsYouTrayDecisionsForTest,
   resetPassageAnchorCachesForTest,
   resetElementSizeListenersForTest,
   resetConstellationTopbarSummaryCacheForTest,
