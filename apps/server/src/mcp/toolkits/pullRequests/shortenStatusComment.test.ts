@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { shortenStatusComment } from "./shortenStatusComment.ts";
+import { shortenStatusComment } from "../../pullRequests/shortenStatusComment.ts";
 
 const filler = "x".repeat(400);
 const fill = (part: string, length: number) =>

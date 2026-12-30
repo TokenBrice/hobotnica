@@ -69,6 +69,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { withToolListChanged } from "./mcpAuthMiddleware.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import { SERVER_MCP_TOOLKITS, layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as PreviewSnapshotBounds from "./previewSnapshotBounds.ts";
@@ -2723,7 +2724,7 @@ it.effect("inserts list_changed only at the matching complete SSE event", () =>
       ),
       { contentType: "text/event-stream", headers: { "mcp-session-id": "a" } },
     );
-    const response = McpHttpServer.withToolListChanged(upstream, activation);
+    const response = withToolListChanged(upstream, activation);
     expect(response.headers["mcp-session-id"]).toBe("a");
     if (response.body._tag !== "Stream") return yield* Effect.die("Expected SSE stream");
     const chunks: string[] = [];
@@ -2764,7 +2765,7 @@ it.effect.each([
       ],
     ] as const) {
       const exposure = { activated: new Set<string>(), revoked: false };
-      const response = McpHttpServer.withToolListChanged(upstream, {
+      const response = withToolListChanged(upstream, {
         id: "search",
         exposure,
         names: ["preview_open"],

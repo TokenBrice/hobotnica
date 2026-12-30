@@ -57,14 +57,14 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { listThreadPullRequests } from "../../PullRequestMcpService.ts";
 import * as PullRequestMcpService from "../../PullRequestMcpService.ts";
-import * as PullRequestsHandlers from "./handlers.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
   CreatePullRequestResult,
   NO_WATCH_ARMED_NEXT,
-  PullRequestsToolkit,
   type ReadPullRequestResult,
-} from "./tools.ts";
+} from "../../pullRequests/errors.ts";
+import * as PullRequestsHandlers from "./handlers.ts";
+import { PullRequestsToolkit } from "./tools.ts";
 
 const encodeCreated = Schema.encodeSync(CreatePullRequestResult);
 const PROJECT_ID = ProjectId.make("project-1");

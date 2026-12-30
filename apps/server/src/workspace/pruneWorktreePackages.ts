@@ -7,8 +7,8 @@ import * as Path from "effect/Path";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { removeEmptyDirectory } from "../vcs/removeEmptyDirectory.ts";
 import { isWithinRoot } from "./pathContainment.ts";
-import { makeCheckWorkspaceProcesses } from "./TaskFolders.ts";
 import { tryWorkspaceCleanupReservation, tryWorkspaceLeases } from "./workspaceLease.ts";
+import { makeCheckWorkspaceProcesses } from "./workspaceProcesses.ts";
 
 // Small installs and hardlinks to a shared store rarely repay the cost of reinstalling.
 const MIN_INSTALL_BYTES = 50 * 1024 * 1024;
