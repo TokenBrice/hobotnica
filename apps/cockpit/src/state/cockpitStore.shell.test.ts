@@ -24,6 +24,7 @@ import { createInitialShellState } from "./shellReducer.ts";
 import { readPersistedDrafts } from "./localPersistence.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { validateCockpitUiCommand } from "./store/storeHelpers.ts";
+import { getVoiceLevelSnapshot, getVoiceSnapshot } from "./voiceSession.ts";
 
 describe("cockpitStore shell, settled pagination, attention links, and UI commands", () => {
   beforeEach(() => {
@@ -1360,6 +1361,7 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
       targetThreadId: "one",
       startedAtMs: 0,
       truncatedByCap: false,
+      transport: "batch",
     };
     expect(
       validateCockpitUiCommand({ ...command, partialText: "a\u0000b", errorMessage: "a\u0000b" }),
@@ -1379,9 +1381,57 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
       { partialText: 42 },
       { errorMessage: true },
       { truncatedByCap: 1 },
+      { transport: "dual_pass" },
     ]) {
       expect(validateCockpitUiCommand({ ...command, ...invalid })).toBeNull();
     }
+  });
+
+  it("validates CLI levels and routes them to the matching capture only", async () => {
+    const level = {
+      type: "voiceLevel",
+      source: "voice_control",
+      captureId: "abc",
+      rms: 0,
+      peak: 1,
+    };
+    expect(validateCockpitUiCommand({ ...level, extra: true })).toEqual(level);
+    for (const invalid of [
+      { source: "external_dictation" },
+      { captureId: null },
+      { captureId: " " },
+      { rms: -0.1 },
+      { rms: NaN },
+      { rms: "0.5" },
+      { peak: 1.1 },
+      { peak: Infinity },
+      { peak: undefined },
+    ]) {
+      expect(validateCockpitUiCommand({ ...level, ...invalid })).toBeNull();
+    }
+
+    const { store, ws } = await connectedStore();
+    const requestId = ws.findRequests("cockpit.subscribeUiCommands")[0]!.id;
+    const send = (command: Record<string, unknown>) =>
+      ws.receiveJson({ _tag: "Chunk", requestId, values: [command] });
+    send({
+      type: "voiceStateChanged",
+      source: "voice_control",
+      phase: "recording",
+      captureId: "abc",
+      targetThreadId: null,
+    });
+    const session = getVoiceSnapshot();
+    expect(session).toMatchObject({ remote: true, phase: "recording", captureId: "abc" });
+    const state = store.getState();
+    send({ ...level, captureId: "stale", rms: 0.75 });
+    expect(getVoiceLevelSnapshot().next).toBe(0);
+    send({ ...level, rms: 0.5 });
+    const { levels, peaks, next } = getVoiceLevelSnapshot();
+    expect([levels[0], peaks[0], next]).toEqual([0.5, 1, 1]);
+    expect(getVoiceSnapshot()).toBe(session);
+    expect(store.getState()).toBe(state);
+    store.getState().reset();
   });
 
   it("keeps the capture of a CLI dictation", () => {

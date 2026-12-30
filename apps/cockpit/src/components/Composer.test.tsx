@@ -35,6 +35,7 @@ import {
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
+import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { formatRunLedger } from "../state/subagentFormat.ts";
 import { ContextBreakdownPopover } from "./ContextBreakdownPopover.tsx";
 
@@ -2811,5 +2812,186 @@ describe("Composer slash commands and layout", () => {
       await flushMicrotasks();
     });
     expect(onChangeModelSelection).not.toHaveBeenCalled();
+  });
+});
+
+describe("Composer voice feedback", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const remote = {
+    type: "voiceStateChanged",
+    source: "voice_control",
+    phase: "recording",
+    targetThreadId: null,
+    captureId: "cli",
+    startedAtMs: Date.parse(T0),
+  } as const;
+  const notify = (command: Partial<Parameters<typeof voiceBridge.notifyRemoteVoiceState>[0]>) =>
+    act(() => voiceBridge.notifyRemoteVoiceState({ ...remote, ...command }, "a"));
+  const pane = (key: string) => container.querySelector<HTMLElement>(`[data-pane="${key}"]`)!;
+  const button = (label: string) =>
+    pane("a").querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+
+  async function render(voice: Partial<NonNullable<WireServerSettings["voice"]>> = {}) {
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "setInterval",
+        "clearInterval",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
+    vi.setSystemTime(T0);
+    const settings = { voice: { enabled: true, language: "auto", ...voice } };
+    useCockpitStore.setState({ settings: settings as WireServerSettings });
+    act(() =>
+      root.render(
+        ["a", "b"].map((key) => (
+          <div key={key} data-pane={key}>
+            <Composer
+              draftKey={key}
+              threadId={key}
+              projectId="project"
+              providers={[]}
+              modelSelection={null}
+              hasActiveRun={false}
+              interactionMode="default"
+              textareaRef={createRef<HTMLTextAreaElement>()}
+              onChangeModelSelection={vi.fn()}
+              onSubmitMessage={vi.fn()}
+            />
+          </div>
+        )),
+      ),
+    );
+    await act(() => vi.dynamicImportSettled());
+  }
+
+  it("marks live words in the owning composer until the final arrives", async () => {
+    await render();
+    notify({ partialText: "hello world" });
+    act(() => vi.advanceTimersToNextFrame());
+    const tokens = (key: string) =>
+      Array.from(
+        pane(key).querySelectorAll(".hud-composer-tok-voice-partial"),
+        (token) => token.textContent,
+      );
+    expect(tokens("a")).toEqual(["hello world"]);
+    expect(tokens("b")).toEqual([]);
+    expect(pane("a").querySelector("textarea")!.dataset.syntaxActive).toBe("true");
+    act(() =>
+      voiceBridge.deliverRemoteDictation("a", {
+        text: "Hello world.",
+        mode: "append",
+        captureId: "cli",
+      }),
+    );
+    expect(pane("a").querySelector("textarea")!.value).toBe("Hello world.");
+    expect(pane("a").querySelector(".hud-composer-highlight")).toBeNull();
+  });
+
+  it("shows the meter, hints, transport and a persistent limit notice for CLI captures", async () => {
+    await render();
+    notify({});
+    const level = (atMs: number, rms: number, peak: number) =>
+      act(() => {
+        vi.setSystemTime(Date.parse(T0) + atMs);
+        voiceBridge.notifyRemoteVoiceLevel({
+          type: "voiceLevel",
+          source: "voice_control",
+          captureId: "cli",
+          rms,
+          peak,
+        });
+      });
+    expect(pane("a").querySelectorAll('svg[width="72"] rect')).toHaveLength(24);
+    level(0, 0, 0);
+    expect(pane("a").textContent).not.toContain("No sound detected");
+    level(2000, 0, 0);
+    expect(pane("a").textContent).toContain("No sound detected");
+    level(2100, 0.5, 1);
+    expect(pane("a").textContent).not.toContain("No sound detected");
+    expect(pane("a").textContent).toContain("Clipping");
+    notify({ phase: "transcribing", truncatedByCap: true, transport: "batch" });
+    expect(pane("a").textContent).toContain("Transcribing...Batch");
+    act(() =>
+      voiceBridge.deliverRemoteDictation("a", { text: "Hi", mode: "append", captureId: "cli" }),
+    );
+    expect(pane("a").textContent).toContain("Recording limit reached");
+    expect(pane("b").textContent).not.toContain("Recording limit reached");
+    act(() => button("Dismiss notice")!.click());
+    expect(pane("a").textContent).not.toContain("Recording limit reached");
+  });
+
+  it("counts down the last 15 seconds and names the final pass", async () => {
+    await render();
+    const client = new CockpitRpcClient();
+    const subscribe = vi
+      .spyOn(client, "subscribe")
+      .mockReturnValue({ requestId: "1", unsubscribe: vi.fn() });
+    useCockpitStore.setState({ getVoiceRuntime: () => ({ epoch: 1, client }) });
+    act(() => button("Start recording")!.click());
+    const { onValue } = subscribe.mock.calls[0]![2];
+    act(() =>
+      onValue({
+        type: "ready",
+        captureId: "app",
+        startedAtMs: Date.parse(T0),
+        maxDurationMs: 60_000,
+      }),
+    );
+    const countdown = () => pane("a").querySelector('[title="Time remaining"]')?.textContent;
+    act(() => vi.advanceTimersByTime(44_000));
+    expect(countdown()).toBeUndefined();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(countdown()).toBe("0:15");
+    act(() => vi.advanceTimersByTime(17_000));
+    expect(countdown()).toBe("0:00");
+    act(() =>
+      onValue({
+        type: "transcribing",
+        captureId: "app",
+        durationMs: 60_000,
+        truncatedByCap: true,
+        transport: "dual_pass",
+      }),
+    );
+    expect(pane("a").textContent).toContain("Final pass...");
+  });
+
+  it("names the shortcut on the microphone and cycles the dictation language", async () => {
+    const modifiers = { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false };
+    await render({ shortcut: { code: "KeyV", key: "v", ...modifiers } });
+    expect(button("Start recording (Alt+V)")!.title).toBe("Start recording (Alt+V)");
+    const setVoice = (patch: object) =>
+      useCockpitStore.setState(({ settings }) => ({
+        settings: { ...settings!, voice: { ...settings!.voice!, ...patch } },
+      }));
+    act(() => setVoice({ shortcut: { code: "F13", key: "F13", ...modifiers, altKey: false } }));
+    expect(button("Start recording (F13)")).not.toBeNull();
+
+    const updateSettings = vi.fn(async ({ patch }: { patch: { voice?: object } }) => {
+      setVoice(patch.voice!);
+      return useCockpitStore.getState().settings!;
+    });
+    useCockpitStore.setState({ updateSettings });
+    for (const [label, language] of [
+      ["Auto", "en"],
+      ["EN", "fr"],
+      ["FR", "auto"],
+    ]) {
+      const toggle = button(`Dictation language: ${label}`)!;
+      expect(toggle.textContent).toBe(label);
+      await act(async () => toggle.click());
+      expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { language } } });
+    }
+    updateSettings.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => button("Dictation language: Auto")!.click());
+    expect(useCockpitStore.getState().lastError).toBe("offline");
+    expect(button("Dictation language: Auto")!.disabled).toBe(false);
   });
 });

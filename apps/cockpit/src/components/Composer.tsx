@@ -1,5 +1,9 @@
 import { useStoppedRun } from "../state/useStoppedRun.ts";
-import { registerVoicePaneTarget, queueSubmitAfterVoice } from "../state/voiceBridge.ts";
+import {
+  registerVoicePaneTarget,
+  queueSubmitAfterVoice,
+  useVoiceLiveSpan,
+} from "../state/voiceBridge.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireModelSelection,
@@ -498,6 +502,7 @@ export const Composer = memo(function Composer({
   const settings = useCockpitStore((state) => state.settings);
   const voiceEnabled = settings?.voice?.enabled === true;
   const voiceBusy = useCockpitStore((state) => state.voiceBusyDraftKey === draftKey);
+  const voiceLiveSpan = useVoiceLiveSpan(draftKey);
   const [voiceTriggerHost, setVoiceTriggerHost] = useState<HTMLDivElement | null>(null);
   const serverDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
@@ -1236,8 +1241,8 @@ export const Composer = memo(function Composer({
       ? resolveRuntimeSecurity(runtimeMode, defaultRuntimeMode)
       : undefined;
   const highlightSegments = useMemo(
-    () => tokenizeComposerHighlight(storedDraft.text, matchedRosters),
-    [matchedRosters, storedDraft.text],
+    () => tokenizeComposerHighlight(storedDraft.text, matchedRosters, voiceLiveSpan),
+    [matchedRosters, storedDraft.text, voiceLiveSpan],
   );
   const syntaxHighlightActive = highlightSegments !== null && !isComposing;
 
@@ -1781,7 +1786,9 @@ export const Composer = memo(function Composer({
                       className={
                         segment.kind === "slash"
                           ? "hud-composer-tok-slash"
-                          : "hud-composer-tok-roster"
+                          : segment.kind === "roster"
+                            ? "hud-composer-tok-roster"
+                            : "hud-composer-tok-voice-partial"
                       }
                     >
                       {segment.text}

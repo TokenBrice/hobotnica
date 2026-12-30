@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { observeComposerLayout } from "./composerLayout.ts";
+import { observeComposerLayout, tokenizeComposerHighlight } from "./composerLayout.ts";
 
 function mountLayout(nativeSizing = false) {
   const observed = new Set<Element>();
@@ -171,5 +171,51 @@ describe("composer height budget", () => {
     view.update("", 0);
     expect(view.textarea.style.height).toBe("");
     view.disconnect();
+  });
+});
+
+describe("composer highlight tokens", () => {
+  const roster = { id: "r", name: "Review", keywords: ["review"], seats: [] };
+  const tokens = (text: string, span: { start: number; end: number } | null) =>
+    tokenizeComposerHighlight(text, [roster], span)?.map(({ kind, text }) => [kind, text]);
+
+  it("marks the live range and nothing without one", () => {
+    expect(tokens("Say hello there", { start: 4, end: 9 })).toEqual([
+      ["plain", "Say "],
+      ["voice-partial", "hello"],
+      ["plain", " there"],
+    ]);
+    expect(tokens("Say hello there", null)).toBeUndefined();
+    expect(tokens("Say", { start: 3, end: 3 })).toBeUndefined();
+  });
+
+  it("splits the live range around slash and roster tokens it covers or touches", () => {
+    const text = "/plan please review with @council now";
+    const live = { start: text.indexOf("please"), end: text.indexOf("cil") };
+    expect(tokens(text, live)).toEqual([
+      ["slash", "/plan"],
+      ["plain", " "],
+      ["voice-partial", "please "],
+      ["roster", "review"],
+      ["voice-partial", " with "],
+      ["roster", "@council"],
+      ["plain", " now"],
+    ]);
+  });
+
+  it("covers the text exactly once, even with a span past its end", () => {
+    const text = "a review b\n";
+    for (const span of [
+      { start: 0, end: 99 },
+      { start: 50, end: 99 },
+      { start: 3, end: 10 },
+    ]) {
+      const segments = tokenizeComposerHighlight(text, [roster], span)!;
+      expect(segments.map((segment) => segment.text).join("")).toBe(text);
+      for (const { offset, text: part } of segments) {
+        expect(text.slice(offset, offset + part.length)).toBe(part);
+      }
+      expect(new Set(segments.map(({ offset }) => offset)).size).toBe(segments.length);
+    }
   });
 });

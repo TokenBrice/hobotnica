@@ -9,6 +9,8 @@ import {
   handleVoiceHotkeyKeyDown,
   handleVoiceHotkeyKeyUp,
   handleVoiceWindowBlur,
+  getVoiceLiveSpan,
+  notifyRemoteVoiceLevel,
   notifyRemoteVoiceState,
   notifyVoiceDisconnect,
   notifyVoiceRuntimeReset,
@@ -21,7 +23,7 @@ import {
   clearQueuedSubmit,
   queueSubmitAfterVoice,
   skipCleanup,
-  dismissError,
+  dismissNotice,
   getVoiceLevelSnapshot,
   getVoiceSnapshot,
   startRecording,
@@ -311,7 +313,7 @@ describe("voice session", () => {
     handlers.onValue({ type: "error", captureId: "a", code: "network_error", message: "lost" });
     expect(draft()).toBe("Ћ one two three!");
 
-    dismissError();
+    dismissNotice();
     startRecording({ ...input, baselineText: draft()!, selectionStart: 0, selectionEnd: 0 });
     const second = subscribe.mock.calls[1]![2];
     second.onValue({ ...ready, captureId: "b" });
@@ -469,7 +471,7 @@ describe("voice session", () => {
       expect(getVoiceSnapshot()).toMatchObject({ phase: "error", errorCode: code });
       expect(unsubscribe).toHaveBeenCalledOnce();
       expect(useCockpitStore.getState().voiceBusyDraftKey).toBeNull();
-      dismissError();
+      dismissNotice();
       expect(getVoiceSnapshot().phase).toBe("idle");
     },
   );
@@ -683,10 +685,138 @@ describe("voice session", () => {
   it("publishes nothing when a remote state repeats", () => {
     setup();
     cancelRecording();
-    notifyRemoteVoiceState(remote, "thread-a");
+    notifyRemoteVoiceState({ ...remote, partialText: "hello" }, "thread-a");
     const before = getVoiceSnapshot();
     notifyRemoteVoiceState({ ...remote, partialText: "hello" }, "thread-a");
     expect(getVoiceSnapshot()).toBe(before);
+  });
+
+  it("meters only the active CLI recording without republishing the session", () => {
+    setup();
+    const level = { type: "voiceLevel", source: "voice_control", rms: 0.25, peak: 0.5 } as const;
+    const version = () => getVoiceLevelSnapshot().levelVersion;
+    let before = version();
+    notifyRemoteVoiceLevel({ ...level, captureId: "r1" });
+    expect(version()).toBe(before);
+    cancelRecording();
+    notifyRemoteVoiceState(remote, "thread-a");
+    const session = getVoiceSnapshot();
+    before = version();
+    notifyRemoteVoiceLevel({ ...level, captureId: "other" });
+    expect(version()).toBe(before);
+    notifyRemoteVoiceLevel({ ...level, captureId: "r1" });
+    const { levels, peaks, next } = getVoiceLevelSnapshot();
+    expect([levels[0], peaks[0], next, version()]).toEqual([0.25, 0.5, 1, before + 1]);
+    expect(getVoiceSnapshot()).toBe(session);
+    notifyRemoteVoiceState({ ...remote, phase: "transcribing" }, "thread-a");
+    notifyRemoteVoiceLevel({ ...level, captureId: "r1" });
+    expect(version()).toBe(before + 1);
+  });
+
+  it("flags two quiet seconds and recent clipping", () => {
+    const start = 1_000_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    const { handlers, input } = setup();
+    handlers.onValue(ready);
+    const sample = (atMs: number, rms: number, peak = rms) => {
+      vi.setSystemTime(start + atMs);
+      handlers.onValue({ type: "level", captureId: "a", rms, peak, elapsedMs: atMs });
+      const { silent, clipping } = getVoiceLevelSnapshot();
+      return { silent, clipping };
+    };
+    expect(sample(0, 0.004)).toEqual({ silent: false, clipping: false });
+    expect(sample(1999, 0.004).silent).toBe(false);
+    expect(sample(2000, 0.004).silent).toBe(true);
+    expect(sample(2050, 0.005).silent).toBe(false);
+    expect(sample(4049, 0).silent).toBe(false);
+    expect(sample(4050, 0).silent).toBe(true);
+    expect(sample(5000, 0.3, 0.98)).toEqual({ silent: false, clipping: true });
+    expect(sample(6499, 0.3).clipping).toBe(true);
+    expect(sample(6500, 0.3).clipping).toBe(false);
+    sample(9000, 0, 1);
+    cancelRecording();
+    startRecording(input);
+    expect(getVoiceLevelSnapshot()).toMatchObject({ silent: false, clipping: false });
+  });
+
+  it("marks only the live words, follows edits around them and clears with the capture", () => {
+    const { handlers } = setup();
+    const marked = () => {
+      const span = getVoiceLiveSpan("thread-a");
+      expect(getVoiceSnapshot().liveSpan).toBe(span);
+      return span && draft()!.slice(span.start, span.end);
+    };
+    handlers.onValue(ready);
+    // The selection the words will replace is not tentative text.
+    expect(marked()).toBeNull();
+    handlers.onValue({ type: "partial", captureId: "a", text: "live words" });
+    expect(marked()).toBe("live words");
+    expect(getVoiceLiveSpan("thread-b")).toBeNull();
+    original.updateThreadDraft("thread-a", (current) => ({
+      ...current,
+      text: "Typed " + current.text,
+    }));
+    expect(marked()).toBe("live words");
+    handlers.onValue({
+      type: "transcribing",
+      captureId: "a",
+      durationMs: 1,
+      truncatedByCap: false,
+      transport: "dual_pass",
+    });
+    expect(marked()).toBe("live words");
+    expect(getVoiceSnapshot().transport).toBe("dual_pass");
+    // Editing the words themselves hands them to the user.
+    original.updateThreadDraft("thread-a", (current) => ({
+      ...current,
+      text: current.text.replace("live", "my"),
+    }));
+    expect(marked()).toBeNull();
+    handlers.onValue(completed);
+    expect(getVoiceSnapshot()).toMatchObject({ phase: "idle", liveSpan: null, transport: null });
+  });
+
+  it.each(["complete", "cancel"])("clears the live span on %s", (end) => {
+    const { handlers } = setup();
+    handlers.onValue(ready);
+    handlers.onValue({ type: "partial", captureId: "a", text: "live" });
+    expect(getVoiceLiveSpan("thread-a")).toEqual({ start: 2, end: 6 });
+    if (end === "cancel") cancelRecording();
+    else handlers.onValue({ ...completed, cleanupPending: true });
+    expect(getVoiceLiveSpan("thread-a")).toBeNull();
+    expect(getVoiceSnapshot().liveSpan).toBeNull();
+  });
+
+  it("keeps the CLI transport and the time limit notice until dismissed or the next recording", () => {
+    const { input } = setup();
+    cancelRecording();
+    const limited = () => {
+      const { phase, truncatedByCap, ownerDraftKey } = getVoiceSnapshot();
+      return { phase, truncatedByCap, ownerDraftKey };
+    };
+    const notice = { phase: "idle", truncatedByCap: true, ownerDraftKey: "thread-a" };
+    const finishAtLimit = (captureId: string) => {
+      const command = { ...remote, captureId };
+      notifyRemoteVoiceState(command, "thread-a");
+      notifyRemoteVoiceState(
+        { ...command, phase: "transcribing", truncatedByCap: true, transport: "batch" },
+        "thread-a",
+      );
+      expect(getVoiceSnapshot().transport).toBe("batch");
+      deliverRemoteDictation("thread-a", { text: "done", mode: "append", captureId });
+      notifyRemoteVoiceState({ ...command, phase: "idle", truncatedByCap: true }, "thread-a");
+    };
+    finishAtLimit("r1");
+    expect(limited()).toEqual(notice);
+    expect(useCockpitStore.getState().voiceBusyDraftKey).toBeNull();
+    dismissNotice();
+    expect(limited()).toEqual({ phase: "idle", truncatedByCap: false, ownerDraftKey: null });
+    finishAtLimit("r2");
+    expect(limited()).toEqual(notice);
+    startRecording(input);
+    expect(limited()).toMatchObject({ phase: "starting", truncatedByCap: false });
+    dismissNotice();
+    expect(getVoiceSnapshot().phase).toBe("starting");
   });
 
   it("inserts a CLI dictation without partials at the focused caret", () => {

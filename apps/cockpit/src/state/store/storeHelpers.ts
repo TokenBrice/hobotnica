@@ -101,6 +101,10 @@ function isCaptureId(value: unknown): value is string | null {
   );
 }
 
+function isUnitLevel(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= 1;
+}
+
 function sanitizeDictation(value: string, limit: number) {
   return sanitizeDraftText(preBoundRawInput(value, limit * 2), limit);
 }
@@ -110,6 +114,18 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
   const record = raw as Readonly<Record<string, unknown>>;
   if (record.type === "insertDraft") {
     return validateGitHobotnicaInsertDraftCommand(record);
+  }
+  if (record.type === "voiceLevel") {
+    const { source, captureId, rms, peak } = record;
+    if (
+      source !== "voice_control" ||
+      captureId === null ||
+      !isCaptureId(captureId) ||
+      !isUnitLevel(rms) ||
+      !isUnitLevel(peak)
+    )
+      return null;
+    return { type: record.type, source, captureId, rms, peak };
   }
   if (record.type === "insertDictation" || record.type === "voiceStateChanged") {
     const { source, targetThreadId } = record;
@@ -123,6 +139,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
       return null;
     if (record.type === "voiceStateChanged") {
       const { phase, captureId, startedAtMs, truncatedByCap, partialText, errorMessage } = record;
+      const { transport } = record;
       if (
         source !== "voice_control" ||
         (phase !== "idle" &&
@@ -133,6 +150,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
         !isCaptureId(captureId) ||
         (startedAtMs !== undefined &&
           (typeof startedAtMs !== "number" || !Number.isFinite(startedAtMs) || startedAtMs < 0)) ||
+        (transport !== undefined && transport !== "live" && transport !== "batch") ||
         (truncatedByCap !== undefined && typeof truncatedByCap !== "boolean") ||
         (partialText !== undefined && typeof partialText !== "string") ||
         (errorMessage !== undefined && typeof errorMessage !== "string")
@@ -145,6 +163,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
         captureId,
         targetThreadId,
         ...(startedAtMs !== undefined && { startedAtMs }),
+        ...(transport !== undefined && { transport }),
         ...(truncatedByCap !== undefined && { truncatedByCap }),
         ...(partialText !== undefined && {
           partialText: sanitizeDictation(partialText, MAX_VOICE_DICTATION_BYTES),

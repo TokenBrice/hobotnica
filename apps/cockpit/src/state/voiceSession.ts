@@ -1,12 +1,14 @@
 // Facade keeps the test-only reset hook in voiceSessionCore out of lazy chunks.
 export {
+  CLIPPING_PEAK,
   cancelRecording,
   clearQueuedSubmit,
   deliverRemoteDictation,
-  dismissError,
+  dismissNotice,
   getVoiceLevelSnapshot,
   getVoiceSnapshot,
   pressHotkey,
+  pushRemoteLevel,
   queueSubmitAfterVoice,
   releaseHotkey,
   remoteCaptureDraftKey,

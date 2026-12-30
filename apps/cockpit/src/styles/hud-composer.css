@@ -113,6 +113,13 @@
   color: var(--accent-brand);
 }
 
+/* No property here may change text metrics: the textarea caret sits over the mirrored words. */
+.hud-composer-tok-voice-partial {
+  color: var(--ink-secondary);
+  text-decoration: underline dotted color-mix(in oklab, var(--syn-cyan) 68%, transparent);
+  text-underline-offset: 3px;
+}
+
 .hud-composer-input[data-syntax-active="true"] {
   position: relative;
   z-index: 1;

@@ -1,6 +1,7 @@
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import type { RefObject } from "react";
 
+import type { VoiceLiveSpan } from "../../state/voiceBridge.ts";
 import { useTopLayerPopover } from "../useTopLayerPopover.ts";
 
 function supportsFieldSizingContent(): boolean {
@@ -237,7 +238,7 @@ export function observeComposerLayout(
 }
 
 interface ComposerHighlightSegment {
-  readonly kind: "plain" | "slash" | "roster";
+  readonly kind: "plain" | "slash" | "roster" | "voice-partial";
   readonly offset: number;
   readonly text: string;
 }
@@ -246,9 +247,11 @@ function escapeHighlightRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
+/** Slash and roster tokens keep their own highlight where they meet `voiceLiveSpan`. */
 export function tokenizeComposerHighlight(
   text: string,
   matchedRosters: ReadonlyArray<WireTeamRoster>,
+  voiceLiveSpan: VoiceLiveSpan | null = null,
 ): ReadonlyArray<ComposerHighlightSegment> | null {
   if (text.length === 0) return null;
 
@@ -290,16 +293,26 @@ export function tokenizeComposerHighlight(
     }
   }
 
-  if (ranges.length === 0) return null;
+  const live =
+    voiceLiveSpan && text.slice(voiceLiveSpan.start, voiceLiveSpan.end) ? voiceLiveSpan : null;
+  if (ranges.length === 0 && live === null) return null;
 
   ranges.sort((a, b) => a.start - b.start || b.end - a.end);
   const segments: ComposerHighlightSegment[] = [];
+  const push = (kind: "plain" | "voice-partial", start: number, end: number) => {
+    if (end > start) segments.push({ kind, offset: start, text: text.slice(start, end) });
+  };
+  const pushUntokenized = (start: number, end: number) => {
+    const liveStart = Math.min(end, Math.max(start, live?.start ?? end));
+    const liveEnd = Math.min(end, Math.max(liveStart, live?.end ?? end));
+    push("plain", start, liveStart);
+    push("voice-partial", liveStart, liveEnd);
+    push("plain", liveEnd, end);
+  };
   let cursor = 0;
   for (const range of ranges) {
     if (range.start < cursor) continue;
-    if (range.start > cursor) {
-      segments.push({ kind: "plain", offset: cursor, text: text.slice(cursor, range.start) });
-    }
+    pushUntokenized(cursor, range.start);
     segments.push({
       kind: range.kind,
       offset: range.start,
@@ -307,9 +320,7 @@ export function tokenizeComposerHighlight(
     });
     cursor = range.end;
   }
-  if (cursor < text.length) {
-    segments.push({ kind: "plain", offset: cursor, text: text.slice(cursor) });
-  }
+  pushUntokenized(cursor, text.length);
   return segments;
 }
 

@@ -1,5 +1,6 @@
 import type {
   WireVoiceCaptureSessionEvent,
+  WireCockpitUiVoiceLevelCommand,
   WireCockpitUiVoiceStateCommand,
   WireVoiceShortcutMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -16,7 +17,9 @@ import {
   markDelivered,
   wasDelivered,
   registerVoiceBridge,
+  setVoiceLiveSpan,
   type RemoteDictationInput,
+  type VoiceLiveSpan,
   type VoicePaneTarget,
 } from "./voiceBridge.ts";
 import type { CockpitStoreState } from "./store/types.ts";
@@ -37,7 +40,10 @@ interface VoiceSnapshot {
   readonly startedAtMs: number | null;
   readonly localStartedAtMs: number | null;
   readonly maxDurationMs: number | null;
+  /** Outlives a completed capture, with its `ownerDraftKey`, until dismissed or the next recording. */
   readonly truncatedByCap: boolean;
+  readonly transport: "live" | "batch" | "dual_pass" | null;
+  readonly liveSpan: VoiceLiveSpan | null;
   readonly errorCode: string | null;
   readonly errorMessage: string | null;
 }
@@ -88,6 +94,8 @@ const idle: VoiceSnapshot = {
   localStartedAtMs: null,
   maxDurationMs: null,
   truncatedByCap: false,
+  transport: null,
+  liveSpan: null,
   errorCode: null,
   errorMessage: null,
 };
@@ -96,7 +104,10 @@ const listeners = new Set<() => void>();
 const levelListeners = new Set<() => void>();
 const levels = new Float32Array(64);
 const peaks = new Float32Array(64);
-let levelSnapshot = { levels, peaks, next: 0, levelVersion: 0 };
+const initialLevels = { levels, peaks, next: 0, levelVersion: 0, silent: false, clipping: false };
+let levelSnapshot = initialLevels;
+let quietSinceMs: number | null = null;
+let lastClipAtMs = Number.NEGATIVE_INFINITY;
 let active: ActiveSession | null = null;
 let nextOrder = 0;
 const remoteCapturesById = new Map<string | null, ActiveSession>();
@@ -143,27 +154,65 @@ export const getVoiceLevelSnapshot = () => levelSnapshot;
 
 export function resetVoiceSessionForTest(): void {
   resetSessions(false);
-  snapshot = idle;
-  levels.fill(0);
-  peaks.fill(0);
-  levelSnapshot = { levels, peaks, next: 0, levelVersion: 0 };
   listeners.clear();
   levelListeners.clear();
+  snapshot = idle;
+  resetLevels();
+  levelSnapshot = initialLevels;
 }
 
-function publishLevel(next: number) {
-  levelSnapshot = { levels, peaks, next, levelVersion: levelSnapshot.levelVersion + 1 };
+function publishLevel(next: number, silent = false, clipping = false) {
+  const levelVersion = levelSnapshot.levelVersion + 1;
+  levelSnapshot = { levels, peaks, next, levelVersion, silent, clipping };
   for (const listener of levelListeners) listener();
 }
 
 function resetLevels() {
   levels.fill(0);
   peaks.fill(0);
+  quietSinceMs = null;
+  lastClipAtMs = Number.NEGATIVE_INFINITY;
   publishLevel(0);
 }
 
+const SILENCE_RMS = 0.005;
+const SILENCE_HINT_MS = 2000;
+// Speech RMS never nears full scale, so clipping shows only in the sample peak.
+export const CLIPPING_PEAK = 0.98;
+const CLIPPING_HINT_MS = 1500;
+
+function pushLevel({ rms, peak }: { readonly rms: number; readonly peak: number }) {
+  const { next } = levelSnapshot;
+  const now = Date.now();
+  levels[next] = rms;
+  peaks[next] = peak;
+  if (quietSinceMs === null || rms >= SILENCE_RMS) quietSinceMs = now;
+  if (peak >= CLIPPING_PEAK) lastClipAtMs = now;
+  publishLevel(
+    (next + 1) % levels.length,
+    now - quietSinceMs >= SILENCE_HINT_MS,
+    now - lastClipAtMs < CLIPPING_HINT_MS,
+  );
+}
+
+/** The live words of `session` in the draft as it reads now, including edits since the last partial. */
+function tentativeSpan({ state, cleanup, liveAnchor, draftKey }: ActiveSession) {
+  const { phase } = state;
+  if (cleanup || (phase !== "recording" && phase !== "transcribing")) return null;
+  // Until something is rendered the anchor spans the selection, not live words.
+  if (liveAnchor.lastRenderedText === null) return null;
+  const { liveStart: start, liveEnd: end } = reconcileAnchor(liveAnchor, draftText(draftKey));
+  if (end <= start) return null;
+  const { liveSpan } = snapshot;
+  return liveSpan?.start === start && liveSpan.end === end ? liveSpan : { start, end };
+}
+
 function publish(next: VoiceSnapshot) {
-  if (active) active.state = next;
+  if (active) {
+    active.state = next;
+    const liveSpan = tentativeSpan(active);
+    if (next.liveSpan !== liveSpan) active.state = next = { ...next, liveSpan };
+  }
   const changed = !shallow(snapshot, next);
   if (changed) snapshot = next;
   // Delivered raw text can be edited and sent like any other draft.
@@ -172,6 +221,7 @@ function publish(next: VoiceSnapshot) {
     useCockpitStore.setState({ voiceBusyDraftKey });
   }
   if (!changed) return;
+  setVoiceLiveSpan(next.ownerDraftKey, next.liveSpan);
   for (const listener of listeners) listener();
 }
 
@@ -535,15 +585,18 @@ export function startRecording(input: Recording) {
         if (session.stopOnReady) void stopRecording();
         break;
       case "level":
-        levels[levelSnapshot.next] = event.rms;
-        peaks[levelSnapshot.next] = event.peak;
-        publishLevel((levelSnapshot.next + 1) % levels.length);
+        pushLevel(event);
         break;
       case "partial":
         queuePartial(session, event.text);
         break;
       case "transcribing":
-        publish({ ...snapshot, phase: "transcribing", truncatedByCap: event.truncatedByCap });
+        publish({
+          ...snapshot,
+          phase: "transcribing",
+          truncatedByCap: event.truncatedByCap,
+          transport: event.transport ?? null,
+        });
         break;
       case "cleaning":
         publish({ ...snapshot, phase: "cleaning" });
@@ -649,8 +702,9 @@ function discardCapture(): boolean {
   return true;
 }
 
-export function dismissError() {
-  if (snapshot.phase === "error") publish(idle);
+/** Clears the error or the time limit notice a finished capture left behind. */
+export function dismissNotice() {
+  if (!active) publish(idle);
 }
 
 export function queueSubmitAfterVoice(
@@ -674,7 +728,12 @@ function complete(session: ActiveSession) {
   const { draftKey } = session;
   const intent = session === active ? snapshot.queuedSubmitIntent : null;
   const undo = useCockpitStore.getState().lastDictationUndo;
-  finish(session);
+  finish(
+    session,
+    session.state.truncatedByCap
+      ? { ...idle, ownerDraftKey: draftKey, truncatedByCap: true }
+      : idle,
+  );
   if (!session.submit || !intent || undo?.draftKey !== draftKey) return;
   queueMicrotask(() => {
     const state = useCockpitStore.getState();
@@ -774,6 +833,7 @@ function startRemoteSession(draftKey: string): ActiveSession {
 
 export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: string) {
   const { phase, captureId, startedAtMs, errorMessage, truncatedByCap, partialText } = command;
+  const { transport } = command;
   let session = remoteSession(captureId);
   if (
     (wasDelivered(captureId) && !session?.cleanup) ||
@@ -828,10 +888,16 @@ export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: s
     startedAtMs: startedAtMs ?? previous.startedAtMs,
     localStartedAtMs: previous.localStartedAtMs ?? startedAtMs ?? Date.now(),
     truncatedByCap: truncatedByCap ?? previous.truncatedByCap,
+    transport: transport ?? previous.transport,
     errorMessage: errorMessage ?? null,
   };
   queuePartial(session, partialText);
   if (session === active) publish(session.state);
+}
+
+export function pushRemoteLevel(command: WireCockpitUiVoiceLevelCommand) {
+  const { remote, phase, captureId } = snapshot;
+  if (remote && phase === "recording" && captureId === command.captureId) pushLevel(command);
 }
 
 export function suspendRemoteCapture() {
@@ -887,6 +953,7 @@ registerVoiceBridge({
     pressHotkey,
     releaseHotkey,
     remoteState,
+    pushRemoteLevel,
     queueSubmitAfterVoice,
     deliverRemoteDictation,
     suspendRemoteCapture,
@@ -895,6 +962,8 @@ registerVoiceBridge({
 useCockpitStore.subscribe((state, previous) => {
   if (previous.settings?.voice?.enabled && !state.settings?.voice?.enabled) discardCapture();
   if (state.draftsByThreadId === previous.draftsByThreadId) return;
+  // Keep the marked words in place as the user types around them.
+  if (active) publish(active.state);
   for (const session of sessions()) {
     if (!session.cleanup) continue;
     const text = draftText(session.draftKey);

@@ -25,6 +25,7 @@ import {
 import {
   deliverRemoteDictation,
   notifyVoiceRuntimeReset,
+  notifyRemoteVoiceLevel,
   notifyRemoteVoiceState,
   notifyVoiceDisconnect,
   remoteVoiceDraftKey,
@@ -1327,6 +1328,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     const applyCockpitUiCommand = (rawCommand: unknown) => {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
+      if (command.type === "voiceLevel") {
+        notifyRemoteVoiceLevel(command);
+        return;
+      }
       if (command.type === "voiceStateChanged") {
         notifyRemoteVoiceState(command, get().activeThreadId);
         return;

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus
 
 import {
   deliverRemoteDictation,
+  notifyRemoteVoiceLevel,
   notifyRemoteVoiceState,
   notifyVoiceRuntimeReset,
   registerVoiceBridge,
@@ -45,6 +46,20 @@ it("pins a remote capture to its draft while the voice session is still loading"
     phase: "transcribing",
     ownerDraftKey: "thread-a",
   });
+});
+
+it("drops levels that arrive before the voice session has loaded", async () => {
+  notifyRemoteVoiceState(recording, "thread-a");
+  notifyRemoteVoiceLevel({
+    type: "voiceLevel",
+    source: "voice_control",
+    captureId: "a",
+    rms: 0.5,
+    peak: 0.5,
+  });
+  expect(await loadVoiceSession()).toMatchObject({ remote: true, phase: "recording" });
+  const { getVoiceLevelSnapshot } = await import("./voiceSession.ts");
+  expect(getVoiceLevelSnapshot().next).toBe(0);
 });
 
 it("completes a dictation that arrives before the voice session has loaded", async () => {

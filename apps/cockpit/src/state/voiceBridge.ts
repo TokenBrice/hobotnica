@@ -1,7 +1,9 @@
 import type {
+  WireCockpitUiVoiceLevelCommand,
   WireCockpitUiVoiceStateCommand,
   WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { useSyncExternalStore } from "react";
 import { isImeKeyEvent } from "./cockpitHelpers.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import type { CockpitStoreState } from "./store/types.ts";
@@ -22,6 +24,7 @@ type VoiceActions = Pick<
   typeof import("./voiceSession.ts"),
   | "remoteCaptureDraftKey"
   | "remoteState"
+  | "pushRemoteLevel"
   | "pressHotkey"
   | "releaseHotkey"
   | "queueSubmitAfterVoice"
@@ -38,6 +41,37 @@ export interface VoicePaneTarget {
   readonly projectId: string | null;
   readonly threadId?: string | null | undefined;
   readonly getTextarea: () => HTMLTextAreaElement | null;
+}
+
+/** Offsets of the live words in a draft that the capture may still rewrite. */
+export interface VoiceLiveSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+// Kept here so the composer can mark live words without loading the lazy voice session.
+let liveSpan: VoiceLiveSpan | null = null;
+let liveSpanDraftKey: string | null = null;
+const liveSpanListeners = new Set<() => void>();
+
+export function setVoiceLiveSpan(draftKey: string | null, span: VoiceLiveSpan | null) {
+  if (liveSpan === span && liveSpanDraftKey === draftKey) return;
+  liveSpan = span;
+  liveSpanDraftKey = draftKey;
+  for (const listener of liveSpanListeners) listener();
+}
+
+export const getVoiceLiveSpan = (draftKey: string) =>
+  liveSpanDraftKey === draftKey ? liveSpan : null;
+
+function subscribeLiveSpan(listener: () => void) {
+  liveSpanListeners.add(listener);
+  return () => liveSpanListeners.delete(listener);
+}
+
+/** Re-renders only the composer that owns the live words. */
+export function useVoiceLiveSpan(draftKey: string) {
+  return useSyncExternalStore(subscribeLiveSpan, () => getVoiceLiveSpan(draftKey));
 }
 
 let hooks: VoiceHooks | undefined;
@@ -88,6 +122,9 @@ export function resetVoiceBridgeForTest(): void {
   abandonQueue(false);
   deliveredCaptureIds.clear();
   targets.clear();
+  liveSpan = null;
+  liveSpanDraftKey = null;
+  liveSpanListeners.clear();
 }
 
 export function registerVoicePaneTarget(draftKey: string, target: VoicePaneTarget) {
@@ -171,6 +208,11 @@ export function notifyRemoteVoiceState(
     }
   }
   withVoice((actions) => actions.remoteState(command, key));
+}
+
+/** Levels are only worth showing live, so none wait for the voice session to load. */
+export function notifyRemoteVoiceLevel(command: WireCockpitUiVoiceLevelCommand) {
+  hooks?.actions?.pushRemoteLevel(command);
 }
 
 export function remoteVoiceDraftKey(captureId?: string | null) {
