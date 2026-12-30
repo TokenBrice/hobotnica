@@ -56,15 +56,7 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type {
-  BrowserContext,
-  CDPSession,
-  Dialog,
-  Download,
-  FileChooser,
-  Page,
-  Response,
-} from "playwright-core";
+import type { BrowserContext, CDPSession, Dialog, Page, Response } from "playwright-core";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -74,6 +66,13 @@ import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { readPreviewUploads } from "./PreviewUpload.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
+import {
+  clearStartupDirectories,
+  createServerBrowserDownloads,
+  type AbortedNavigationState,
+  type ServerDownload,
+  type ServerFileChooser,
+} from "./serverBrowserDownloads.ts";
 import { pagePainting, presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
@@ -104,15 +103,6 @@ const isHostSetupError = Schema.is(
     PreviewBrowserHost.PreviewBrowserRootError,
   ]),
 );
-
-class ServerBrowserStartupCleanupError extends Schema.TaggedError<ServerBrowserStartupCleanupError>()(
-  "ServerBrowserStartupCleanupError",
-  { path: Schema.String, cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return `The server preview could not clear ${this.path} from an earlier run.`;
-  }
-}
 
 export class ServerBrowserLaunchError extends Schema.TaggedError<ServerBrowserLaunchError>()(
   "ServerBrowserLaunchError",
@@ -160,10 +150,7 @@ interface ServerTab {
   readonly openerTabId: string | undefined;
 
   readonly downloads: Array<ServerDownload>;
-  fileChooser: {
-    readonly chooser: FileChooser;
-    readonly accept: string;
-  } | null;
+  fileChooser: ServerFileChooser | null;
   dialog: Dialog | null;
   setting: PreviewViewportSetting;
   colorScheme: PreviewAppearancePreference;
@@ -179,21 +166,9 @@ interface ServerTab {
   titleWatch: { readonly contextId: number; readonly title: string } | null;
   lastReport: PreviewReportStatusInput | null;
 
-  abortedNavigation: {
-    readonly url: string;
-    readonly generation: number;
-    readonly timer: ReturnType<typeof setTimeout>;
-  } | null;
+  abortedNavigation: AbortedNavigationState | null;
 
   captureLock: Promise<void>;
-}
-
-interface ServerDownload {
-  readonly fileName: string;
-  readonly path: string;
-  readonly sizeBytes: number;
-  readonly url: string;
-  readonly completedAt: string;
 }
 
 /** Any agent may run these on any tab; evaluate needs ownership because scripts can mutate the page. */
@@ -222,10 +197,7 @@ const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
 const IDLE_SWEEP_INTERVAL = "1 minute";
 const UNWATCHED_PAINT_MS = 2 * 60_000;
 
-const DOWNLOAD_LIMIT = 20;
-const ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS = 5_000;
 const PAGE_CLOSE_GRACE_MS = 5_000;
-const DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 
 const tabKey = (threadId: string, tabId: string) => `${threadId}\u0000${tabId}`;
 
@@ -544,6 +516,16 @@ const make = Effect.gen(function* () {
     if (changed && !tab.closing && !tab.loadError) await reportLoaded(tab);
   };
 
+  const downloadsRoot = NodePath.join(config.stateDir, "server-browser", "downloads");
+  yield* clearStartupDirectories([downloadsRoot, launchersDir]);
+  const downloads = createServerBrowserDownloads<ServerTab>({
+    downloadsRoot,
+    report,
+    reportLoaded,
+    readUploads: (threadId, paths) => runPromise(readPreviewUploads(threadId, paths)),
+    logWarning: (message, cause) => runFork(Effect.logWarning(message, { cause })),
+  });
+
   const reportLiveTabs = () => {
     const connectionId = hostConnectionId;
     if (connectionId === null) return;
@@ -638,7 +620,7 @@ const make = Effect.gen(function* () {
     if (tabs.get(key) !== tab) return;
     tabs.delete(key);
     tab.closing = true;
-    clearAbortedNavigation(tab);
+    downloads.clearAbortedNavigation(tab);
     void tab.control.close().catch(constVoid);
     const page = tab.page;
     // `runBeforeUnload` returns before the page closes, so closing an isolated context
@@ -659,7 +641,7 @@ const make = Effect.gen(function* () {
       .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
       .catch(() => page.close())
       .catch(constVoid);
-    void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
+    downloads.cleanupTabDownloads(tab);
     reportLiveTabs();
     if (closeSession) {
       runFork(manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore));
@@ -717,7 +699,6 @@ const make = Effect.gen(function* () {
       () => ServerBrowserPage.invalidateRefs(page),
       (run, agent) => whilePainting(tab, run, agent),
     );
-    let pendingFileChooserOffer = Promise.resolve();
     const tab: ServerTab = {
       threadId: ThreadId.make(snapshot.threadId),
       tabId: snapshot.tabId,
@@ -791,12 +772,13 @@ const make = Effect.gen(function* () {
         // A redirect into an app link ends the navigation that led there.
         const redirectedFrom = request.redirectedFrom();
         const generation = redirectedFrom && navigationGenerations.get(redirectedFrom);
-        if (generation) settleAbortedNavigation(tab, generation, request.url(), undefined);
+        if (generation)
+          downloads.settleAbortedNavigation(tab, generation, request.url(), undefined);
         return;
       }
       if (!isMainNavigation(request)) return;
       navigationGenerations.set(request, ++tab.navigationGeneration);
-      clearAbortedNavigation(tab);
+      downloads.clearAbortedNavigation(tab);
       tab.loading = true;
       tab.loadError = undefined;
       tab.crash = undefined;
@@ -811,12 +793,7 @@ const make = Effect.gen(function* () {
       void reportLoaded(tab);
     });
     page.on("framenavigated", (frame) => {
-      const open = tab.fileChooser;
-      if (open) {
-        void isFileChooserCurrent(open.chooser).then((current) => {
-          if (!current && tab.fileChooser?.chooser === open.chooser) tab.fileChooser = null;
-        });
-      }
+      downloads.refreshFileChooserOnNavigation(tab);
       // Same-document navigations (SPA routes) fire no load event.
       if (frame === page.mainFrame() && !tab.loading) void reportLoaded(tab);
     });
@@ -842,18 +819,7 @@ const make = Effect.gen(function* () {
       if (generation !== tab.navigationGeneration) return;
       // An aborted navigation is usually a download; its `download` event settles the status.
       if (errorText.includes("ERR_ABORTED")) {
-        const url = request.url();
-        const navigationGeneration = tab.navigationGeneration;
-        clearAbortedNavigation(tab);
-        tab.abortedNavigation = {
-          url,
-          generation: navigationGeneration,
-          timer: setTimeout(() => {
-            if (tab.abortedNavigation?.generation !== navigationGeneration) return;
-            tab.abortedNavigation = null;
-            if (!tab.closing) settleAbortedNavigation(tab, navigationGeneration, url, undefined);
-          }, ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS),
-        };
+        downloads.scheduleAbortedNavigation(tab, request.url());
         return;
       }
       tab.loading = false;
@@ -929,13 +895,7 @@ const make = Effect.gen(function* () {
       }
       tab.dialog = dialog;
     });
-    page.on("download", (download) => void saveDownload(tab, download));
-    page.on("filechooser", (chooser) => {
-      pendingFileChooserOffer = pendingFileChooserOffer
-        .then(() => offerFileChooser(tab, chooser))
-        .catch(constVoid);
-      return pendingFileChooserOffer;
-    });
+    downloads.attachPageListeners(tab);
     // Popups become tabs and keep `window.opener`, so sign-in popups can report back.
     page.on("popup", (popup) => {
       tab.popup = adoptPopup(tab, popup);
@@ -970,168 +930,6 @@ const make = Effect.gen(function* () {
       else void tab.initialNavigation.catch(constVoid);
     }
     return tab;
-  };
-
-  const downloadsRoot = NodePath.join(config.stateDir, "server-browser", "downloads");
-  // Saved downloads are indexed in memory, and a launcher outlives its Chrome only when a run
-  // ended abruptly, so earlier runs' files there have no live owner.
-  yield* Effect.forEach(
-    [downloadsRoot, launchersDir],
-    (path) =>
-      Effect.tryPromise({
-        try: () => NodeFSP.rm(path, { recursive: true, force: true }),
-        catch: (cause) => new ServerBrowserStartupCleanupError({ path, cause }),
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("server preview could not clear an earlier run's files", { cause }),
-        ),
-      ),
-    { discard: true },
-  );
-  // Tab ids are opaque server strings; hashing keeps them out of the path.
-  const downloadDir = (tab: ServerTab) =>
-    NodePath.join(
-      downloadsRoot,
-      NodeCrypto.createHash("sha256").update(tabKey(tab.threadId, tab.tabId)).digest("hex"),
-    );
-
-  const clearAbortedNavigation = (tab: ServerTab) => {
-    if (tab.abortedNavigation !== null) clearTimeout(tab.abortedNavigation.timer);
-    tab.abortedNavigation = null;
-  };
-
-  const settleAbortedNavigation = (
-    tab: ServerTab,
-    generation: number,
-    url: string,
-    offered: { readonly id: string; readonly fileName: string } | undefined,
-  ) => {
-    if (tab.navigationGeneration !== generation) return;
-    tab.loading = false;
-    if (tab.page.url() !== "about:blank") {
-      void reportLoaded(tab);
-      return;
-    }
-    report(tab, {
-      _tag: "LoadFailed",
-      url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
-      title: "",
-      code: -3,
-      description: "ERR_ABORTED",
-      ...(offered === undefined ? {} : { download: offered }),
-    });
-  };
-
-  const saveDownload = async (tab: ServerTab, download: Download) => {
-    const id = NodeCrypto.randomUUID();
-    // Clients infer the viewer from the path. Keep only a short extension from the page.
-    const suggested = download.suggestedFilename();
-    const extension = NodePath.extname(suggested).toLowerCase();
-    const path = NodePath.join(
-      downloadDir(tab),
-      /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
-    );
-    const navigation =
-      download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
-    if (navigation !== null) clearAbortedNavigation(tab);
-    let offered: { readonly id: string; readonly fileName: string } | undefined;
-    try {
-      if (await download.failure()) return;
-      const artifact = await download.path();
-      if (tab.closing || (await NodeFSP.stat(artifact)).size > DOWNLOAD_MAX_BYTES) return;
-      await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
-      // mkdir leaves the mode of a folder that already exists, such as one an older build made.
-      await NodeFSP.chmod(downloadDir(tab), 0o700);
-      await download.saveAs(path);
-      // saveAs copies with the process umask; a download should stay readable by its owner only.
-      await NodeFSP.chmod(path, 0o600);
-      const { size } = await NodeFSP.stat(path);
-      if (tab.closing || size > DOWNLOAD_MAX_BYTES) {
-        await NodeFSP.rm(path, { force: true });
-        return;
-      }
-      const saved: ServerDownload = {
-        fileName: suggested.slice(0, 255) || "download",
-        path,
-        sizeBytes: size,
-        url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
-        completedAt: new Date().toISOString(),
-      };
-      tab.downloads.push(saved);
-      for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
-        await NodeFSP.rm(evicted.path, { force: true }).catch(constVoid);
-      }
-      offered = { id, fileName: saved.fileName };
-    } catch (cause) {
-      await NodeFSP.rm(path, { force: true }).catch(constVoid);
-      runFork(Effect.logWarning("server preview download failed", { cause }));
-    } finally {
-      if (navigation !== null && !tab.closing) {
-        settleAbortedNavigation(tab, navigation, download.url(), offered);
-      }
-      // saveAs copies the artifact; cached profile contexts otherwise retain the original.
-      await download.delete().catch(constVoid);
-    }
-  };
-
-  // Not isConnected: upload helpers often click an input never added to the page. The handle's
-  // context is destroyed with its document, so a replaced document rejects.
-  const isFileChooserCurrent = (chooser: FileChooser) =>
-    chooser
-      .element()
-      .evaluate(
-        (element) =>
-          element.ownerDocument === (globalThis as unknown as { document: unknown }).document,
-      )
-      .catch(() => false);
-
-  const offerFileChooser = async (tab: ServerTab, chooser: FileChooser) => {
-    const accept =
-      (await chooser
-        .element()
-        .getAttribute("accept")
-        .catch(() => null)) ?? "";
-    if (!(await isFileChooserCurrent(chooser))) return;
-    tab.fileChooser = {
-      chooser,
-      accept: accept.slice(0, 1024),
-    };
-  };
-
-  const uploadFiles = async (
-    tab: ServerTab,
-    { paths, ...target }: PreviewAutomationUploadInput,
-    deadlineMs: number,
-  ) => {
-    const relative = paths.find((path) => !NodePath.isAbsolute(path));
-    if (relative !== undefined)
-      throw new ServerBrowserPage.ServerBrowserOperationError({
-        tag: "PreviewAutomationExecutionError",
-        message: `Upload paths must be absolute: ${relative}`,
-      });
-    const open = tab.fileChooser;
-    const generation = tab.control.generation;
-    const files = await runPromise(readPreviewUploads(tab.threadId, paths));
-    if (generation !== tab.control.generation) throw new BrowserControlInterrupted();
-    if (performance.now() >= deadlineMs)
-      throw new DOMException("Upload expired while reading files.", "TimeoutError");
-    const timeout = remainingMs(deadlineMs);
-    if (await ServerBrowserPage.setInputFiles(tab.page, { ...target, timeoutMs: timeout }, files))
-      return undefined;
-    if (!open || tab.fileChooser !== open)
-      throw new ServerBrowserPage.ServerBrowserOperationError({
-        tag: "PreviewAutomationExecutionError",
-        message:
-          "The file picker is missing or changed. Click the upload control again, or pass the file input's locator.",
-      });
-    if (files.length > 1 && !open.chooser.isMultiple())
-      throw new ServerBrowserPage.ServerBrowserOperationError({
-        tag: "PreviewAutomationExecutionError",
-        message: "This file picker accepts one file.",
-      });
-    if (files.length > 0) await open.chooser.setFiles(files, { timeout });
-    if (tab.fileChooser === open) tab.fileChooser = null;
-    return undefined;
   };
 
   const preparedContexts = new WeakSet<BrowserContext>();
@@ -1508,22 +1306,14 @@ const make = Effect.gen(function* () {
         generation: tab.control.generation,
       },
       dialog: dialogStatus(tab),
-      fileChooser: tab.fileChooser
-        ? { multiple: tab.fileChooser.chooser.isMultiple(), accept: tab.fileChooser.accept }
-        : null,
+      fileChooser: downloads.fileChooserStatus(tab),
       viewportSetting: tab.setting,
       ...(viewport ? { viewport } : {}),
       tabs: [...tabs.values()]
         .filter((candidate) => candidate.threadId === tab.threadId)
         .map((candidate) => statusTab(candidate, agentSessionId)),
       ...profileStatus(),
-      downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-        fileName,
-        path,
-        sizeBytes,
-        url,
-        completedAt,
-      })),
+      downloads: downloads.downloadsStatus(tab),
     };
   };
 
@@ -2087,7 +1877,7 @@ const make = Effect.gen(function* () {
         );
       case "upload":
         return recordAction(tab, "upload", () =>
-          uploadFiles(tab, input as PreviewAutomationUploadInput, deadlineMs),
+          downloads.uploadFiles(tab, input as PreviewAutomationUploadInput, deadlineMs),
         );
       case "fill": {
         const fillInput = input as PreviewAutomationFillInput;
