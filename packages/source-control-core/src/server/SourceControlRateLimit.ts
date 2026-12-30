@@ -103,22 +103,46 @@ export function retryAtFromHeader(value: string | undefined, now: number): numbe
   return Number.isFinite(retryAt) && retryAt > now ? retryAt : undefined;
 }
 
+const MAX_RETIRED_GENERATIONS = 512;
+
+interface RateLimitState {
+  readonly entries: ReadonlyMap<string, RateLimitEntry>;
+  readonly retiredGenerations: ReadonlyMap<string, number>;
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
-  const entries = yield* Ref.make<ReadonlyMap<string, RateLimitEntry>>(new Map());
-  // Monotonic floor prevents reclaimed idle keys from reusing old generations or accepting stale leases.
-  let generationFloor = 0;
+  const stateRef = yield* Ref.make<RateLimitState>({
+    entries: new Map(),
+    retiredGenerations: new Map(),
+  });
+
+  const recordRetiredGeneration = (
+    retired: Map<string, number>,
+    key: string,
+    generation: number,
+  ): void => {
+    const floor = Math.max(retired.get(key) ?? 0, generation);
+    retired.delete(key);
+    retired.set(key, floor);
+    while (retired.size > MAX_RETIRED_GENERATIONS) {
+      const oldest = retired.keys().next();
+      if (oldest.done) break;
+      retired.delete(oldest.value);
+    }
+  };
 
   const pruneIdleEntries = (
-    map: Map<string, RateLimitEntry>,
+    entries: Map<string, RateLimitEntry>,
+    retired: Map<string, number>,
     now: number,
     skipKey?: string,
   ): void => {
-    for (const [existingKey, existing] of map) {
+    for (const [existingKey, existing] of entries) {
       if (existingKey === skipKey) continue;
       if (existing.retryAt <= now && existing.attempt === 0) {
-        generationFloor = Math.max(generationFloor, existing.generation);
-        map.delete(existingKey);
+        recordRetiredGeneration(retired, existingKey, existing.generation);
+        entries.delete(existingKey);
       }
     }
   };
@@ -128,7 +152,8 @@ export const make = Effect.gen(function* () {
   )(function* (input, options) {
     const now = yield* Clock.currentTimeMillis;
     const key = normalizedKey(input, yield* CredentialScope);
-    const entry = (yield* Ref.get(entries)).get(key);
+    const state = yield* Ref.get(stateRef);
+    const entry = state.entries.get(key);
     if (entry !== undefined && entry.retryAt > now && options?.allowPaused !== true) {
       return yield* new SourceControlRateLimitPausedError({
         provider: input.provider,
@@ -136,7 +161,7 @@ export const make = Effect.gen(function* () {
         retryAt: entry.retryAt,
       });
     }
-    return entry?.generation ?? generationFloor;
+    return entry?.generation ?? state.retiredGenerations.get(key) ?? 0;
   });
 
   const recordRateLimit: SourceControlRateLimit["Service"]["recordRateLimit"] = Effect.fn(
@@ -144,9 +169,9 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     const now = yield* Clock.currentTimeMillis;
     const key = normalizedKey(input, yield* CredentialScope);
-    yield* Ref.update(entries, (current) => {
-      const previous = current.get(key);
-      const effectiveGeneration = previous?.generation ?? generationFloor;
+    yield* Ref.update(stateRef, (current) => {
+      const previous = current.entries.get(key);
+      const effectiveGeneration = previous?.generation ?? current.retiredGenerations.get(key) ?? 0;
       if (effectiveGeneration > input.lease) {
         const previousRetryAt = previous?.retryAt ?? 0;
         if (previousRetryAt <= now && (input.retryAt === undefined || input.retryAt <= now)) {
@@ -157,14 +182,16 @@ export const make = Effect.gen(function* () {
             ? input.retryAt
             : previousRetryAt;
         if (previous !== undefined && retryAt === previous.retryAt) return current;
-        const next = new Map(current);
-        pruneIdleEntries(next, now, key);
-        next.set(key, {
+        const nextEntries = new Map(current.entries);
+        const nextRetired = new Map(current.retiredGenerations);
+        pruneIdleEntries(nextEntries, nextRetired, now, key);
+        nextRetired.delete(key);
+        nextEntries.set(key, {
           attempt: previous?.attempt ?? 1,
           generation: effectiveGeneration,
           retryAt,
         });
-        return next;
+        return { entries: nextEntries, retiredGenerations: nextRetired };
       }
 
       const attempt = (previous?.attempt ?? 0) + 1;
@@ -176,14 +203,16 @@ export const make = Effect.gen(function* () {
         previous !== undefined && previous.retryAt > now
           ? Math.max(previous.retryAt, proposedRetryAt)
           : proposedRetryAt;
-      const next = new Map(current);
-      pruneIdleEntries(next, now, key);
-      next.set(key, {
+      const nextEntries = new Map(current.entries);
+      const nextRetired = new Map(current.retiredGenerations);
+      pruneIdleEntries(nextEntries, nextRetired, now, key);
+      nextRetired.delete(key);
+      nextEntries.set(key, {
         attempt,
         generation: Math.max(effectiveGeneration, input.lease) + 1,
         retryAt,
       });
-      return next;
+      return { entries: nextEntries, retiredGenerations: nextRetired };
     });
   });
 
@@ -192,16 +221,17 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     const now = yield* Clock.currentTimeMillis;
     const key = normalizedKey(input, yield* CredentialScope);
-    yield* Ref.update(entries, (current) => {
-      const previous = current.get(key);
+    yield* Ref.update(stateRef, (current) => {
+      const previous = current.entries.get(key);
       if (previous === undefined || previous.generation !== input.lease || previous.retryAt > now) {
         return current;
       }
-      const next = new Map(current);
-      generationFloor = Math.max(generationFloor, previous.generation);
-      next.delete(key);
-      pruneIdleEntries(next, now);
-      return next;
+      const nextEntries = new Map(current.entries);
+      const nextRetired = new Map(current.retiredGenerations);
+      recordRetiredGeneration(nextRetired, key, previous.generation);
+      nextEntries.delete(key);
+      pruneIdleEntries(nextEntries, nextRetired, now);
+      return { entries: nextEntries, retiredGenerations: nextRetired };
     });
   });
 

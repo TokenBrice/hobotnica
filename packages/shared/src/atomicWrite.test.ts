@@ -423,6 +423,117 @@ it.layer(NodeServices.layer)("writeFileStringAtomically", (it) => {
       );
     }),
   );
+
+  it.effect(
+    "runs beforeRename on the resolved target after temp sync and aborts without renaming on failure",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-atomic-write-" });
+        const destination = path.join(root, "dotfiles", "settings.json");
+        const link = path.join(root, "home", "settings.json");
+        yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(link), { recursive: true });
+        yield* fs.writeFileString(destination, "before");
+        yield* fs.symlink(destination, link);
+
+        const events: Array<string> = [];
+        const recording = FileSystem.make({
+          ...fs,
+          open: (openedPath, options) =>
+            fs.open(openedPath, options).pipe(
+              Effect.map((file): FileSystem.File =>
+                Object.create(file, {
+                  sync: {
+                    value: file.sync.pipe(
+                      Effect.tap(() => Effect.sync(() => events.push("sync temp file"))),
+                    ),
+                  },
+                }),
+              ),
+            ),
+          rename: (from, to) =>
+            fs.rename(from, to).pipe(Effect.tap(() => Effect.sync(() => events.push("rename")))),
+        });
+
+        let committed = false;
+        const failure = yield* writeFileStringAtomically({
+          filePath: link,
+          contents: "after",
+          beforeRename: (resolvedTarget) =>
+            Effect.sync(() => {
+              events.push(`beforeRename:${resolvedTarget}`);
+            }).pipe(Effect.andThen(Effect.fail("conflict" as const))),
+          onCommit: () => {
+            committed = true;
+          },
+        }).pipe(Effect.provideService(FileSystem.FileSystem, recording), Effect.flip);
+
+        assert.strictEqual(failure, "conflict");
+        assert.isFalse(committed);
+        assert.deepStrictEqual(events, ["sync temp file", `beforeRename:${destination}`]);
+        assert.strictEqual(yield* fs.readFileString(destination), "before");
+        assert.deepStrictEqual(yield* fs.readDirectory(path.dirname(destination)), [
+          "settings.json",
+        ]);
+      }),
+  );
+
+  it.effect("re-runs beforeRename on Windows rename retries and aborts with its error", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-atomic-write-" });
+      const filePath = path.join(root, "settings.json");
+      yield* fs.writeFileString(filePath, "before");
+      const firstAttempt = yield* Deferred.make<void>();
+      let renameAttempts = 0;
+      let beforeRenameChecks = 0;
+      const lockedOnce = FileSystem.make({
+        ...fs,
+        rename: (from, to) =>
+          Effect.suspend(() => {
+            renameAttempts += 1;
+            return renameAttempts === 1
+              ? Deferred.succeed(firstAttempt, undefined).pipe(
+                  Effect.andThen(Effect.fail(renameError("EBUSY", to))),
+                )
+              : fs.rename(from, to);
+          }),
+      });
+
+      let committed = false;
+      const writeFiber = yield* writeFileStringAtomically({
+        filePath,
+        contents: "after",
+        beforeRename: () =>
+          Effect.suspend(() => {
+            beforeRenameChecks += 1;
+            return beforeRenameChecks === 2
+              ? Effect.fail("conflict-on-retry" as const)
+              : Effect.void;
+          }),
+        onCommit: () => {
+          committed = true;
+        },
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, lockedOnce),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.flip,
+        Effect.forkChild,
+      );
+
+      yield* Deferred.await(firstAttempt);
+      yield* TestClock.adjust("100 millis");
+      assert.strictEqual(yield* Fiber.join(writeFiber), "conflict-on-retry");
+      assert.strictEqual(beforeRenameChecks, 2);
+      assert.strictEqual(renameAttempts, 1);
+      assert.isFalse(committed);
+      assert.strictEqual(yield* fs.readFileString(filePath), "before");
+      assert.deepStrictEqual(yield* fs.readDirectory(root), ["settings.json"]);
+    }),
+  );
 });
 
 const renameError = (code: string, path: string) =>

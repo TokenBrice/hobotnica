@@ -203,18 +203,52 @@ interface Directive {
   readonly attributes: Record<string, string | null>;
 }
 
+interface DirectiveBracketCache {
+  noClosingBracketFrom: number;
+  unmatched?: Set<number>;
+}
+
 /** `[label]{attributes}` after a directive name at `index`, or undefined when malformed. */
-function readDirectiveTail(text: string, index: number, labelAllowed: boolean) {
+function readDirectiveTail(
+  text: string,
+  index: number,
+  labelAllowed: boolean,
+  brackets?: DirectiveBracketCache,
+) {
   let label: string | undefined;
   let cursor = index;
   if (text[cursor] === "[" && labelAllowed) {
+    if (brackets && (cursor >= brackets.noClosingBracketFrom || brackets.unmatched?.has(cursor))) {
+      return undefined;
+    }
     let depth = 0;
+    let sawClose = false;
     for (; cursor < text.length; cursor++) {
       if (text[cursor] === "\\") cursor++;
       else if (text[cursor] === "[") depth++;
-      else if (text[cursor] === "]" && --depth === 0) break;
+      else if (text[cursor] === "]") {
+        sawClose = true;
+        if (--depth === 0) break;
+      }
     }
-    if (cursor >= text.length) return undefined;
+    if (cursor >= text.length) {
+      if (brackets) {
+        if (!sawClose) {
+          brackets.noClosingBracketFrom = Math.min(brackets.noClosingBracketFrom, index);
+        } else {
+          // Record every unclosed `[` in one pass so later directives do not rescan to EOF.
+          const open: number[] = [];
+          for (let scan = index; scan < text.length; scan++) {
+            if (text[scan] === "\\") scan++;
+            else if (text[scan] === "[") open.push(scan);
+            else if (text[scan] === "]") open.pop();
+          }
+          const unmatched = (brackets.unmatched ??= new Set());
+          for (const pos of open) unmatched.add(pos);
+        }
+      }
+      return undefined;
+    }
     label = text.slice(index + 1, cursor);
     cursor += 1;
   }
@@ -244,13 +278,19 @@ function readDirectiveTail(text: string, index: number, labelAllowed: boolean) {
   return directive;
 }
 
-function readDirective(text: string, index: number, name: string, labelAllowed = true) {
+function readDirective(
+  text: string,
+  index: number,
+  name: string,
+  labelAllowed = true,
+  brackets?: DirectiveBracketCache,
+) {
   if (!text.startsWith(name, index)) return undefined;
   const after = index + name.length;
   if (!DIRECTIVE_NAME_END.test(text.slice(after, after + 1)) || text[after] === "-")
     return undefined;
   if (text[after] === "_") return undefined;
-  return readDirectiveTail(text, after, labelAllowed);
+  return readDirectiveTail(text, after, labelAllowed, brackets);
 }
 
 const FILE_CITATION = ":codex-file-citation";
@@ -1425,7 +1465,9 @@ function parseInline(source: string, options: InlineOptions, depth = 0): Markdow
   const nodes: MarkdownNode[] = [];
   const delimiters: Delimiter[] = [];
   const brackets: Bracket[] = [];
-  let buffer = "";
+  const bufferChunks: string[] = [];
+  let lineBuffer = "";
+  let recentTail = "";
   let wordDriveLocked = false;
   let line = 0;
   let noMoreCommentClose = false;
@@ -1434,6 +1476,7 @@ function parseInline(source: string, options: InlineOptions, depth = 0): Markdow
   let noMoreCdataClose = false;
   let noMoreTagClose = false;
   let noClosingBacktickRun: Set<number> | undefined;
+  const directiveBrackets: DirectiveBracketCache = { noClosingBracketFrom: Infinity };
 
   const appendBuffer = (chunk: string) => {
     if (chunk.length === 0) return;
@@ -1442,10 +1485,10 @@ function parseInline(source: string, options: InlineOptions, depth = 0): Markdow
       if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || UNICODE_WHITESPACE.test(ch)) {
         wordDriveLocked = false;
       } else if (!wordDriveLocked && (ch === "/" || ch === "\\")) {
-        const tail = buffer.slice(Math.max(0, buffer.length - 3));
-        if (DRIVE_PREFIX_AT_END.test(tail)) wordDriveLocked = true;
+        if (DRIVE_PREFIX_AT_END.test(recentTail)) wordDriveLocked = true;
       }
-      buffer += ch;
+      lineBuffer += ch;
+      recentTail = recentTail.length < 3 ? recentTail + ch : recentTail.slice(1) + ch;
       return;
     }
     if (/\s/.test(chunk)) {
@@ -1455,29 +1498,48 @@ function parseInline(source: string, options: InlineOptions, depth = 0): Markdow
         wordDriveLocked = true;
       }
     } else if (!wordDriveLocked && (chunk.includes("/") || chunk.includes("\\"))) {
-      const tail = buffer.slice(Math.max(0, buffer.length - 3));
-      if (DRIVE_PREFIX_WITH_SEP.test(tail + chunk)) wordDriveLocked = true;
+      if (DRIVE_PREFIX_WITH_SEP.test(recentTail + chunk)) wordDriveLocked = true;
     }
-    buffer += chunk;
+    lineBuffer += chunk;
+    recentTail = chunk.length >= 3 ? chunk.slice(-3) : (recentTail + chunk).slice(-3);
   };
   const isUnfinishedDrivePath = () => {
     if (wordDriveLocked) return true;
-    if (buffer.length < 2 || buffer.at(-1) !== ":") return false;
-    return DRIVE_PREFIX_AT_END.test(buffer.slice(Math.max(0, buffer.length - 3)));
+    if (recentTail.length < 2 || recentTail.at(-1) !== ":") return false;
+    return DRIVE_PREFIX_AT_END.test(recentTail);
   };
   const flush = () => {
-    if (buffer) nodes.push(text(buffer));
-    buffer = "";
+    if (lineBuffer.length > 0) {
+      bufferChunks.push(lineBuffer);
+      lineBuffer = "";
+    }
+    if (bufferChunks.length > 0) {
+      nodes.push(text(bufferChunks.length === 1 ? bufferChunks[0]! : bufferChunks.join("")));
+      bufferChunks.length = 0;
+    }
+    recentTail = "";
     wordDriveLocked = false;
   };
   const lineBreak = (hard: boolean, ending: string) => {
-    buffer = buffer.replace(/[ \t]+$/, "");
+    let end = lineBuffer.length;
+    while (end > 0) {
+      const code = lineBuffer.charCodeAt(end - 1);
+      if (code !== 32 && code !== 9) break;
+      end -= 1;
+    }
+    if (end > 0) {
+      bufferChunks.push(end < lineBuffer.length ? lineBuffer.slice(0, end) : lineBuffer);
+    }
+    lineBuffer = "";
     wordDriveLocked = false;
     line += 1;
     if (hard || options.breaks) {
       flush();
       nodes.push(element("br"));
-    } else buffer += ending;
+    } else {
+      bufferChunks.push(ending);
+      recentTail = ending;
+    }
     const lead = options.leads?.[line];
     if (lead) nodes.push({ type: "text", value: "", properties: { lead } });
   };
@@ -1554,7 +1616,10 @@ function parseInline(source: string, options: InlineOptions, depth = 0): Markdow
       continue;
     }
     if (character === "\n" || character === "\r") {
-      const hard = / {2,}$/.test(buffer);
+      const hard =
+        recentTail.length >= 2 &&
+        recentTail.charCodeAt(recentTail.length - 1) === 32 &&
+        recentTail.charCodeAt(recentTail.length - 2) === 32;
       const ending = source.startsWith("\r\n", index) ? "\r\n" : character;
       index += ending.length;
       while (source[index] === " " || source[index] === "\t") index++;
@@ -1647,8 +1712,10 @@ function parseInline(source: string, options: InlineOptions, depth = 0): Markdow
       }
     }
     if (character === ":" && source[index - 1] !== ":") {
-      const citation = readDirective(source, index, FILE_CITATION);
-      const followUp = citation ? undefined : readDirective(source, index, FOLLOW_UP);
+      const citation = readDirective(source, index, FILE_CITATION, true, directiveBrackets);
+      const followUp = citation
+        ? undefined
+        : readDirective(source, index, FOLLOW_UP, true, directiveBrackets);
       const directive = citation ?? followUp;
       if (directive) {
         flush();
@@ -2887,6 +2954,7 @@ export function renderCodexInlineDirectivesAsMarkdownForTest(markdown: string): 
   let linkDepth = 0;
   let nextCode = 0;
   let noClosingBacktickRun: Set<number> | undefined;
+  const directiveBrackets: DirectiveBracketCache = { noClosingBracketFrom: Infinity };
   for (let index = 0; index < markdown.length; index++) {
     const character = markdown[index]!;
     // Ranges arrive in source order and the scan only moves forward.
@@ -2933,8 +3001,10 @@ export function renderCodexInlineDirectivesAsMarkdownForTest(markdown: string): 
     if (character === "[") linkDepth++;
     else if (character === "]") linkDepth = Math.max(0, linkDepth - 1);
     if (character !== ":" || markdown[index - 1] === ":") continue;
-    const citation = readDirective(markdown, index, FILE_CITATION);
-    const followUp = citation ? undefined : readDirective(markdown, index, FOLLOW_UP);
+    const citation = readDirective(markdown, index, FILE_CITATION, true, directiveBrackets);
+    const followUp = citation
+      ? undefined
+      : readDirective(markdown, index, FOLLOW_UP, true, directiveBrackets);
     const directive = citation ?? followUp;
     if (!directive) continue;
     let replacement: string | undefined;

@@ -33,9 +33,11 @@ const isUnsupportedSync = (error: PlatformError.PlatformError) => {
 };
 
 /** Resolves symlink targets before renaming so writes preserve the link. */
-export const writeFileStringAtomically = (input: {
+export const writeFileStringAtomically = <E = never, R = never>(input: {
   readonly filePath: string;
   readonly contents: string;
+  /** Called on the resolved target after the temporary file closes and before each rename attempt. */
+  readonly beforeRename?: (resolvedTarget: string) => Effect.Effect<void, E, R>;
   /** Called after rename, before directory sync, with the original file identity when available. */
   readonly onCommit?: (info: FileSystem.File.Info | undefined) => void;
 }) =>
@@ -74,10 +76,14 @@ export const writeFileStringAtomically = (input: {
           return undefined;
         }),
       );
+      const runBeforeRename: Effect.Effect<void, E, R> = input.beforeRename
+        ? input.beforeRename(targetPath)
+        : Effect.void;
       const rename = fs
         .rename(tempPath, targetPath)
         .pipe(Effect.tap(() => Effect.sync(() => input.onCommit?.(info))));
       if (platform !== "win32") {
+        yield* runBeforeRename;
         yield* rename;
         // Persists the rename. A directory without read access cannot be opened to sync, and
         // replacing in one needs only write and search access, so that save stands.
@@ -104,6 +110,7 @@ export const writeFileStringAtomically = (input: {
         Effect.option,
       );
       const before = yield* targetVersion;
+      yield* runBeforeRename;
       const firstAttempt = yield* Effect.result(rename);
       if (Result.isSuccess(firstAttempt)) return;
       const lockError = firstAttempt.failure;
@@ -113,6 +120,7 @@ export const writeFileStringAtomically = (input: {
       for (let retry = 0; retry < LOCKED_RENAME_RETRIES; retry += 1) {
         yield* Effect.sleep(LOCKED_RENAME_RETRY_DELAY);
         const current = yield* targetVersion;
+        yield* runBeforeRename;
         if (Option.isNone(current) || current.value.id !== before.value.id) break;
         const attempt = yield* Effect.result(rename);
         if (Result.isSuccess(attempt)) return;

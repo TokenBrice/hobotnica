@@ -800,6 +800,168 @@ it.layer(layerNodePlatform)("server settings", (it) => {
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect.each([
+    ["valid", '{ "worktreesDirectory": "/external" }'],
+    ["invalid", '{ "worktreesDirectory": "/external", '],
+    ["deleted", undefined],
+  ] as const)(
+    "reports a conflict and restores secrets when the file changes at the temp-file sync barrier: %s",
+    ([, external]) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const id = ProviderInstanceId.make("openrouter");
+        const patch = (version: string, defaultAutoPull: boolean) => ({
+          defaultAutoPull,
+          textGenerators: {
+            [id]: {
+              kind: "openaiCompatible" as const,
+              enabled: true,
+              baseUrl: "https://generator.test/v1",
+              apiKey: `${version}-key`,
+            },
+          },
+        });
+        yield* (yield* ServerSettingsModule.ServerSettingsService).updateSettings({
+          worktreesDirectory: "/initial",
+          ...patch("old", false),
+        });
+
+        let editAtSyncBarrier = true;
+        // Edit or delete settings.json right as the staged temp file finishes syncing, before rename.
+        const barrierFs = FileSystem.make({
+          ...fs,
+          open: (openedPath, options) =>
+            fs.open(openedPath, options).pipe(
+              Effect.map((file): FileSystem.File =>
+                path.basename(openedPath) === "contents.tmp"
+                  ? Object.create(file, {
+                      sync: {
+                        value: file.sync.pipe(
+                          Effect.tap(() => {
+                            if (!editAtSyncBarrier) return Effect.void;
+                            editAtSyncBarrier = false;
+                            return (
+                              external === undefined
+                                ? fs.remove(config.settingsPath)
+                                : fs.writeFileString(config.settingsPath, external)
+                            ).pipe(Effect.orDie);
+                          }),
+                        ),
+                      },
+                    })
+                  : file,
+              ),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const error = yield* Effect.flip(service.updateSettings(patch("new", true)));
+          assert.equal(error.operation, "write-file");
+          assert.deepInclude(error.cause, { _tag: "SettingsFileConflictError" });
+          assert.isFalse(editAtSyncBarrier);
+          if (external === undefined) {
+            assert.isFalse(yield* fs.exists(config.settingsPath));
+          } else {
+            assert.equal(yield* fs.readFileString(config.settingsPath), external);
+          }
+          const dirEntries = yield* fs.readDirectory(path.dirname(config.settingsPath));
+          assert.isEmpty(dirEntries.filter((entry) => entry.startsWith("hobotnica-write-")));
+          const secrets = yield* Effect.forEach(
+            (yield* fs.readDirectory(config.secretsDir)).filter((file) => file.endsWith(".bin")),
+            (file) => fs.readFileString(`${config.secretsDir}/${file}`),
+          );
+          assert.include(secrets, "old-key");
+          assert.notInclude(secrets, "new-key");
+
+          if (external === '{ "worktreesDirectory": "/external" }') {
+            assert.equal((yield* service.getSettings).worktreesDirectory, "/external");
+            yield* service.updateSettings(patch("new", true));
+            const settings = yield* service.getSettings;
+            assert.equal(settings.worktreesDirectory, "/external");
+            assert.equal(settings.defaultAutoPull, true);
+          }
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(ServerSettingsModule.layer).pipe(
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, barrierFs)),
+            ),
+          ),
+        );
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect.each([
+    ["edited", '{ "worktreesDirectory": "/external-migration" }'],
+    ["deleted", undefined],
+  ] as const)(
+    "postpones migration without overwriting when settings.json changes at the temp-file sync barrier: %s",
+    ([, external]) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.makeDirectory(path.dirname(config.settingsPath), { recursive: true });
+        // Legacy `providers` blob triggers a migration rewrite on first load.
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            worktreesDirectory: "/initial",
+            providers: { codex: { enabled: false } },
+          }),
+        );
+
+        let editAtSyncBarrier = true;
+        const barrierFs = FileSystem.make({
+          ...fs,
+          open: (openedPath, options) =>
+            fs.open(openedPath, options).pipe(
+              Effect.map((file): FileSystem.File =>
+                path.basename(openedPath) === "contents.tmp"
+                  ? Object.create(file, {
+                      sync: {
+                        value: file.sync.pipe(
+                          Effect.tap(() => {
+                            if (!editAtSyncBarrier) return Effect.void;
+                            editAtSyncBarrier = false;
+                            return (
+                              external === undefined
+                                ? fs.remove(config.settingsPath)
+                                : fs.writeFileString(config.settingsPath, external)
+                            ).pipe(Effect.orDie);
+                          }),
+                        ),
+                      },
+                    })
+                  : file,
+              ),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          yield* service.getSettings;
+          assert.isFalse(editAtSyncBarrier);
+          if (external === undefined) {
+            assert.isFalse(yield* fs.exists(config.settingsPath));
+          } else {
+            assert.equal(yield* fs.readFileString(config.settingsPath), external);
+            assert.equal((yield* service.getSettings).worktreesDirectory, "/external-migration");
+          }
+          const dirEntries = yield* fs.readDirectory(path.dirname(config.settingsPath));
+          assert.isEmpty(dirEntries.filter((entry) => entry.startsWith("hobotnica-write-")));
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(ServerSettingsModule.layer).pipe(
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, barrierFs)),
+            ),
+          ),
+        );
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("refuses to save over a settings file it cannot parse", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

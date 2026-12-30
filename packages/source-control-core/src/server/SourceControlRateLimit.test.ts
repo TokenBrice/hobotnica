@@ -143,3 +143,41 @@ it.effect(
       assert.equal(stillPaused.retryAt, 600_000);
     }).pipe(Effect.provide(SourceControlRateLimit.layer)),
 );
+
+it.effect("does not let recovery on another credential invalidate an in-flight lease", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(0);
+    const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
+
+    // Key A takes an in-flight lease before key B hits a rate limit and recovers.
+    const leaseA = yield* limits
+      .check(github)
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-a"));
+
+    const leaseB = yield* limits
+      .check(github)
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-b"));
+    yield* limits
+      .recordRateLimit({ ...github, lease: leaseB, retryAt: 5_000 })
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-b"));
+
+    yield* TestClock.adjust("10 seconds");
+    const recoveredLeaseB = yield* limits
+      .check(github)
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-b"));
+    yield* limits
+      .recordSuccess({ ...github, lease: recoveredLeaseB })
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-b"));
+
+    // Key A receives a 429 without Retry-After; it must be paused despite key B recovering.
+    yield* limits
+      .recordRateLimit({ ...github, lease: leaseA })
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-a"));
+
+    const pausedA = yield* limits
+      .check(github)
+      .pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "cred-a"), Effect.flip);
+    assert.strictEqual(pausedA._tag, "SourceControlRateLimitPausedError");
+    assert.equal(pausedA.retryAt, 40_000);
+  }).pipe(Effect.provide(SourceControlRateLimit.layer)),
+);

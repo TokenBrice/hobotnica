@@ -701,6 +701,9 @@ class SettingsFileConflictError extends Schema.TaggedError<SettingsFileConflictE
   }
 }
 
+const isServerSettingsError = Schema.is(ServerSettingsError);
+const isSettingsFileConflictError = Schema.is(SettingsFileConflictError);
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -743,16 +746,32 @@ const make = Effect.gen(function* () {
   // What the last load read, or `undefined` without a file. A save starts from it, so other
   // contents on disk mean someone edited the file in between.
   let loadedContents: string | undefined;
-  const changedSinceLoad = fs.readFileString(settingsPath).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound",
-      () => Effect.undefined,
-    ),
-    Effect.map((contents) => contents !== loadedContents),
-    Effect.mapError(
-      (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
-    ),
-  );
+  const changedSinceLoadAt = (targetPath: string) =>
+    fs.readFileString(targetPath).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+      Effect.map((contents) => contents !== loadedContents),
+      Effect.mapError(
+        (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
+      ),
+    );
+  const changedSinceLoad = changedSinceLoadAt(settingsPath);
+  const assertUnchangedBeforeRename = (resolvedTarget: string) =>
+    changedSinceLoadAt(resolvedTarget).pipe(
+      Effect.flatMap((changed) =>
+        changed
+          ? Effect.fail(
+              new ServerSettingsError({
+                settingsPath,
+                operation: "write-file",
+                cause: new SettingsFileConflictError(),
+              }),
+            )
+          : Effect.void,
+      ),
+    );
 
   const writeSettingsAtomically = Effect.fnUntraced(
     function* (
@@ -766,19 +785,21 @@ const make = Effect.gen(function* () {
       return yield* writeFileStringAtomically({
         filePath: settingsPath,
         contents,
+        beforeRename: assertUnchangedBeforeRename,
         ...(onCommit && { onCommit: (info) => onCommit(contents, info) }),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, pathService),
       );
     },
-    Effect.mapError(
-      (cause) =>
-        new ServerSettingsError({
-          settingsPath,
-          operation: "write-file",
-          cause,
-        }),
+    Effect.mapError((cause) =>
+      isServerSettingsError(cause)
+        ? cause
+        : new ServerSettingsError({
+            settingsPath,
+            operation: "write-file",
+            cause,
+          }),
     ),
   );
 
@@ -846,6 +867,7 @@ const make = Effect.gen(function* () {
           ...lastValid,
           parseFailure: Option.some<unknown>(Cause.squash(file.failure)),
           migratedSecrets: false,
+          migrationPostponed: false,
         };
       }
       if (file.legacy !== undefined) {
@@ -937,21 +959,36 @@ const make = Effect.gen(function* () {
       canRewrite ? sourceControlMigration.settings : folded,
     );
     const migrated = canRewrite ? yield* moveInlineSettingsSecrets(sanitized) : sanitized;
+    let migrationPostponed = false;
     if (
       canRewrite &&
       (migrated !== loaded || legacyProviders !== undefined || hasLegacySourceControl)
     ) {
       // The legacy file and secrets stay usable, so the next load migrates the newer edit.
       if (yield* changedSinceLoad) {
+        migrationPostponed = true;
         yield* Effect.logWarning("settings.json changed on disk, postponing its migration", {
           path: settingsPath,
         });
       } else {
-        yield* writeSettingsAtomically(migrated, (contents) => {
+        const migratedOnDisk = yield* writeSettingsAtomically(migrated, (contents) => {
           loadedContents = contents;
-        });
-        for (const move of sourceControlMigration.secretMoves) {
-          yield* secretStore.remove(move.from).pipe(Effect.ignore);
+        }).pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            (error) => isSettingsFileConflictError(error.cause),
+            () =>
+              Effect.logWarning("settings.json changed on disk, postponing its migration", {
+                path: settingsPath,
+              }).pipe(Effect.as(false)),
+          ),
+        );
+        if (migratedOnDisk) {
+          for (const move of sourceControlMigration.secretMoves) {
+            yield* secretStore.remove(move.from).pipe(Effect.ignore);
+          }
+        } else {
+          migrationPostponed = true;
         }
       }
     }
@@ -961,6 +998,7 @@ const make = Effect.gen(function* () {
       parseFailure,
       legacyGitHubMigrationError,
       migratedSecrets: migrated !== sanitized || sourceControlMigration.secretMoves.length > 0,
+      migrationPostponed,
     };
   });
 
@@ -1029,7 +1067,7 @@ const make = Effect.gen(function* () {
           ? { source: loaded.settings, value: toEffective(resolved.success) }
           : null;
       }
-      cached = loaded;
+      cached = loaded.migrationPostponed ? undefined : loaded;
       return loaded;
     }).pipe(
       Effect.onError(() =>
@@ -1310,6 +1348,8 @@ const make = Effect.gen(function* () {
             if (Exit.isFailure(writeExit)) {
               if (renamedContents === undefined) {
                 yield* rollbackSecretChanges;
+                savedRevision = undefined;
+                cached = undefined;
                 return yield* Effect.failCause(writeExit.cause);
               }
               // A failed directory sync leaves the rename visible. Never restore old credentials

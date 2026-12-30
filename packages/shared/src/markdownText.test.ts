@@ -245,9 +245,54 @@ describe("adversarial inline input", () => {
     expect(plainText(markdownTree(`${"+ ".repeat(5_000)}hi`))).toContain("hi");
     expect(plainText(markdownTree(`${"<div>".repeat(3_000)}hi`, { html: true }))).toContain("hi");
   });
+
+  it("handles 64 KB repeated unclosed directives and Insight paragraphs in linear time", () => {
+    const repeatedDirective = ":codex-followup[".repeat(4_096);
+    expect(plainText(markdownTree(repeatedDirective))).toBe(repeatedDirective);
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(repeatedDirective)).toBe(repeatedDirective);
+
+    const trailingCloseDirective = `${":codex-followup[".repeat(4_096)}]`;
+    expect(plainText(markdownTree(trailingCloseDirective))).toBe(trailingCloseDirective);
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(trailingCloseDirective)).toBe(
+      trailingCloseDirective,
+    );
+
+    const insightLine = "★ Insight ─────\n";
+    const openCount = Math.ceil(65_536 / insightLine.length);
+    const repeatedInsightOpen = insightLine.repeat(openCount);
+    expect(plainText(markdownTree(repeatedInsightOpen))).toBe(repeatedInsightOpen.slice(0, -1));
+    expect(plainText(markdownTree(repeatedInsightOpen, { insights: true }))).toBe(
+      `\n${insightLine.repeat(openCount - 1)}`,
+    );
+
+    const insightBlock = "★ Insight ─────\nx\n─────\n";
+    const blockCount = Math.ceil(65_536 / insightBlock.length);
+    const repeatedInsightBlock = insightBlock.repeat(blockCount);
+    expect(plainText(markdownTree(repeatedInsightBlock))).toBe(repeatedInsightBlock.slice(0, -1));
+    expect(plainText(markdownTree(repeatedInsightBlock, { insights: true }))).toBe(
+      Array.from({ length: blockCount }, () => "\nx\n").join("\n"),
+    );
+  });
 });
 
 describe("markdown parser correctness", () => {
+  it("keeps a valid follow-up directive after an earlier unclosed directive bracket", () => {
+    const markdown = ':codex-followup[ prefix :codex-followup[Next step]{prompt="Do it"}';
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(markdown)).toBe(
+      ":codex-followup[ prefix Next step",
+    );
+    expect(plainText(markdownTree(markdown))).toBe(":codex-followup[ prefix Next step");
+  });
+
+  it("handles trailing spaces and tabs before line breaks", () => {
+    expect(findElement(markdownTree("a  \nb"), "br")).toBeDefined();
+    expect(findElement(markdownTree("a   \nb"), "br")).toBeDefined();
+    expect(findElement(markdownTree("a \nb"), "br")).toBeUndefined();
+    expect(plainText(markdownTree("a \nb"))).toBe("a\nb");
+    expect(findElement(markdownTree("a\t\nb"), "br")).toBeUndefined();
+    expect(plainText(markdownTree("a\t\nb"))).toBe("a\nb");
+  });
+
   it("closes short HTML blocks on the opening line", () => {
     for (const prefix of ["<!-->", "<??>", "<!A>"]) {
       const tree = markdownTree(`${prefix}\n\nHello`, { html: true });
