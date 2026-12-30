@@ -96,6 +96,62 @@ describe("ACP agent bundle cache", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect.each([
+    { holds: "null", manifest: "null" },
+    { holds: "an array", manifest: '["agent.ts"]' },
+    { holds: "a record of non-strings", manifest: '{"agent.ts":1}' },
+  ])("rebuilds when a cached manifest holds $holds", ({ manifest }) =>
+    Effect.gen(function* () {
+      const { fs, path, build } = yield* makeFixture;
+      const cached = yield* build();
+      yield* fs.writeFileString(path.join(cached.directory, "inputs.json"), manifest);
+      assert.notEqual((yield* build()).directory, cached.directory);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("evicts expired entries when it reuses another one", () =>
+    Effect.gen(function* () {
+      const { fs, path, cacheRoot, source, compiled, build } = yield* makeFixture;
+      const expired = yield* build();
+      yield* fs.writeFileString(source, "v2");
+      const current = yield* build();
+      yield* fs.utimes(expired.directory, LONG_UNUSED, LONG_UNUSED);
+      // The reused entry is old too: picking it must refresh it before the sweep.
+      yield* fs.utimes(current.directory, LONG_UNUSED, LONG_UNUSED);
+
+      assert.deepEqual(yield* build(), current);
+      assert.deepEqual(compiled, ["v1", "v2"]);
+      assert.deepEqual(yield* fs.readDirectory(cacheRoot), [path.basename(current.directory)]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("checks the newest entry first and reads each input once per lookup", () =>
+    Effect.gen(function* () {
+      const { fs, path, source, build } = yield* makeFixture;
+      const directories: Array<string> = [];
+      for (const version of ["v1", "v2", "v3"]) {
+        yield* fs.writeFileString(source, version);
+        directories.push((yield* build()).directory);
+      }
+      const now = DateTime.nowUnsafe();
+      for (const [age, directory] of directories.toReversed().entries()) {
+        const stamp = DateTime.toDateUtc(DateTime.subtract(now, { minutes: 10 * (age + 1) }));
+        yield* fs.utimes(directory, stamp, stamp);
+      }
+      // Only the oldest entry matches, so the lookup walks past the other two.
+      yield* fs.writeFileString(source, "v1");
+      vi.mocked(NodeFSP.readFile).mockClear();
+      assert.equal((yield* build()).directory, directories[0]);
+
+      const reads = vi.mocked(NodeFSP.readFile).mock.calls.map(([file]) => String(file));
+      assert.deepEqual(
+        reads.filter((file) => file.endsWith("inputs.json")).map((file) => path.dirname(file)),
+        directories.toReversed(),
+      );
+      assert.lengthOf(reads, new Set(reads).size);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("rebuilds when another run evicts the entry it just checked", () =>
     Effect.gen(function* () {
       const { fs, build } = yield* makeFixture;

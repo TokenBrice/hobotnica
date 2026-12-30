@@ -47,12 +47,32 @@ type CompileAcpAgents = (
   onInput: (file: string) => Promise<void>,
 ) => Promise<void>;
 
-const hashFile = async (file: string) => NodeCrypto.hash("sha256", await NodeFSP.readFile(file));
+type HashFile = (file: string) => Promise<string>;
 
-const isUnchanged = async (inputs: Inputs) => {
+const hashFile: HashFile = async (file) => NodeCrypto.hash("sha256", await NodeFSP.readFile(file));
+
+/** Cached builds share most of their inputs, so one lookup reads each of them once. */
+const memoizedHashFile = (): HashFile => {
+  const hashes = new Map<string, Promise<string>>();
+  return (file) => {
+    const known = hashes.get(file);
+    if (known !== undefined) return known;
+    const hash = hashFile(file);
+    hashes.set(file, hash);
+    return hash;
+  };
+};
+
+const isInputs = (value: unknown): value is Inputs =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.values(value).every((hash) => typeof hash === "string");
+
+const isUnchanged = async (inputs: Inputs, hash: HashFile) => {
   try {
     const matches = await Promise.all(
-      Object.entries(inputs).map(async ([file, hash]) => (await hashFile(file)) === hash),
+      Object.entries(inputs).map(async ([file, recorded]) => (await hash(file)) === recorded),
     );
     return matches.every(Boolean);
   } catch {
@@ -73,17 +93,29 @@ const bundlesIn = (directory: string): BundledAcpAgents => ({
   compileCache: NodePath.join(directory, "compile-cache"),
 });
 
-const isCurrent = async (directory: string) => {
+const isCurrent = async (directory: string, hash: HashFile) => {
   const { mock, replay } = bundlesIn(directory);
   if (!(await isNonEmptyFile(mock)) || !(await isNonEmptyFile(replay))) return false;
-  let inputs: Inputs;
+  let inputs: unknown;
   try {
     inputs = JSON.parse(await NodeFSP.readFile(NodePath.join(directory, MANIFEST), "utf8"));
   } catch {
     // An unfinished or damaged build.
     return false;
   }
-  return Object.keys(inputs).length > 0 && (await isUnchanged(inputs));
+  return isInputs(inputs) && Object.keys(inputs).length > 0 && (await isUnchanged(inputs, hash));
+};
+
+/** Newest first: the entry another run just used is the likeliest match. */
+const newestFirst = async (entries: ReadonlyArray<string>) => {
+  const stamped = await Promise.all(
+    entries.map(async (entry) => ({
+      entry,
+      // An entry evicted since the listing sorts last and fails its lookup.
+      mtimeMs: (await NodeFSP.stat(entry).catch(() => undefined))?.mtimeMs ?? 0,
+    })),
+  );
+  return stamped.toSorted((left, right) => right.mtimeMs - left.mtimeMs).map(({ entry }) => entry);
 };
 
 const isExpired = async (entry: string, now: Date) => {
@@ -110,6 +142,22 @@ const evict = async (cacheRoot: string, entry: string, now: Date) => {
     return;
   }
   await removeEvicted(evicted);
+};
+
+const findCachedBundles = async (entries: ReadonlyArray<string>, now: Date) => {
+  const hash = memoizedHashFile();
+  for (const entry of await newestFirst(entries)) {
+    if (!(await isCurrent(entry, hash))) continue;
+    try {
+      await NodeFSP.utimes(entry, now, now);
+    } catch (cause) {
+      // Another run evicted the entry after the check above.
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw cause;
+    }
+    return bundlesIn(entry);
+  }
+  return undefined;
 };
 
 const compileAcpAgents: CompileAcpAgents = async (directory, onInput) => {
@@ -155,17 +203,8 @@ export async function buildAcpAgentBundles(
     .filter((name) => !name.startsWith(EVICTED_PREFIX))
     .map((name) => NodePath.join(cacheRoot, name));
   const now = new Date();
-  for (const entry of entries) {
-    if (!(await isCurrent(entry))) continue;
-    try {
-      await NodeFSP.utimes(entry, now, now);
-    } catch (cause) {
-      // Another run evicted the entry after the check above.
-      if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw cause;
-    }
-    return bundlesIn(entry);
-  }
+  // Picking an entry refreshes its age, so the sweep below keeps it.
+  const cached = await findCachedBundles(entries, now);
   // Another run may still use an outdated entry, so only drop those no run has picked for a day.
   for (const entry of entries) {
     if (await isExpired(entry, now)) await evict(cacheRoot, entry, now);
@@ -176,6 +215,7 @@ export async function buildAcpAgentBundles(
       await removeEvicted(entry);
     }
   }
+  if (cached !== undefined) return cached;
 
   for (let attempt = 0; attempt < MAX_BUILD_ATTEMPTS; attempt++) {
     const directory = await NodeFSP.mkdtemp(NodePath.join(cacheRoot, "build-"));
@@ -186,7 +226,8 @@ export async function buildAcpAgentBundles(
       };
       await Promise.all(CONFIG_INPUTS.map(recordInput));
       await compile(directory, recordInput);
-      if (await isUnchanged(inputs)) {
+      // Read again rather than remembered: an input may have changed while it compiled.
+      if (await isUnchanged(inputs, hashFile)) {
         // Published last and atomically: an entry without its manifest is never reused.
         const manifest = NodePath.join(directory, MANIFEST);
         await NodeFSP.writeFile(`${manifest}.tmp`, JSON.stringify(inputs));

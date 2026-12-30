@@ -3,35 +3,47 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { testBrowserExecutable, testBrowserLaunchOptions } from "./testBrowser.ts";
 
-const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-test-browser-"));
-const write = (name: string, mode: number) => {
-  const path = NodePath.join(dir, name);
-  NodeFS.writeFileSync(path, "#!/bin/sh\n", { mode });
-  return path;
-};
-const configured = write("configured", 0o755);
-const headlessShell = write("headless-shell", 0o755);
-const system = write("system", 0o755);
-const bundled = write("bundled", 0o755);
-const notExecutable = write("not-executable", 0o644);
-const missing = NodePath.join(dir, "missing");
-const playwright = NodePath.join(dir, "ms-playwright");
-const writeInstall = (install: string, build: string, name: string, mode: number) => {
-  NodeFS.mkdirSync(NodePath.join(playwright, install, build), { recursive: true });
-  return write(NodePath.join("ms-playwright", install, build, name), mode);
-};
-const fullChromium = NodePath.join(playwright, "chromium-1200", "chrome-linux", "chrome");
-const shell = writeInstall(
-  "chromium_headless_shell-1200",
-  "chrome-headless-shell-linux64",
-  "chrome-headless-shell",
-  0o755,
-);
-writeInstall("chromium_headless_shell-1300", "chrome-linux", "headless_shell", 0o644);
+let dir = "";
+let configured = "";
+let headlessShell = "";
+let system = "";
+let bundled = "";
+let notExecutable = "";
+let missing = "";
+let fullChromium = "";
+let shell = "";
+
+beforeAll(() => {
+  dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-test-browser-"));
+  const write = (name: string, mode: number) => {
+    const path = NodePath.join(dir, name);
+    NodeFS.writeFileSync(path, "#!/bin/sh\n", { mode });
+    return path;
+  };
+  configured = write("configured", 0o755);
+  headlessShell = write("headless-shell", 0o755);
+  system = write("system", 0o755);
+  bundled = write("bundled", 0o755);
+  notExecutable = write("not-executable", 0o644);
+  missing = NodePath.join(dir, "missing");
+  const playwright = NodePath.join(dir, "ms-playwright");
+  const writeInstall = (install: string, build: string, name: string, mode: number) => {
+    NodeFS.mkdirSync(NodePath.join(playwright, install, build), { recursive: true });
+    return write(NodePath.join("ms-playwright", install, build, name), mode);
+  };
+  fullChromium = NodePath.join(playwright, "chromium-1200", "chrome-linux", "chrome");
+  shell = writeInstall(
+    "chromium_headless_shell-1200",
+    "chrome-headless-shell-linux64",
+    "chrome-headless-shell",
+    0o755,
+  );
+  writeInstall("chromium_headless_shell-1300", "chrome-linux", "headless_shell", 0o644);
+});
 
 afterAll(() => {
   NodeFS.rmSync(dir, { recursive: true, force: true });

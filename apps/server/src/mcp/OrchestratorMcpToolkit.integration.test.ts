@@ -368,6 +368,9 @@ describe("orchestrator MCP toolkit", () => {
       const transcript = yield* CodexOrchestratorReplayHarness.decodeTranscript(
         materializeReplayTranscriptWorkspace(rawTranscript, cwd),
       );
+      // One registry layer, so the orchestrator and the toolkit share one replay.
+      const layerRegistry =
+        CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript);
       const layerOrchestrator = ProviderReplayHarness.layerProviderReplay(
         {
           name: "delegated-task-status/codex",
@@ -375,7 +378,10 @@ describe("orchestrator MCP toolkit", () => {
           commands: [],
           runtimePolicyOverride: { cwd },
         },
-        CodexOrchestratorReplayHarness,
+        {
+          ...CodexOrchestratorReplayHarness,
+          makeProviderAdapterRegistryLayer: () => layerRegistry,
+        },
       );
       // SQL spans carry no bound parameters, so this records which thread each tool read.
       const threadRecordReads: Array<{
@@ -418,11 +424,7 @@ describe("orchestrator MCP toolkit", () => {
       const layerTest = layerOrchestratorToolkit.pipe(
         Layer.provideMerge(layerInProcessMcpServer),
         Layer.provideMerge(layerOrchestration),
-        Layer.provide(
-          CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript).pipe(
-            Layer.provide(McpProviderSessions.layer),
-          ),
-        ),
+        Layer.provide(layerRegistry.pipe(Layer.provide(McpProviderSessions.layer))),
         Layer.provide(layerProviderRegistry),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(

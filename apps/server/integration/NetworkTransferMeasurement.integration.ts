@@ -3,11 +3,14 @@ import * as NodeZlib from "node:zlib";
 
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { WsRpcGroup } from "@hobotnica/contracts";
+import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 
@@ -18,6 +21,18 @@ export class TransferHttpRequestError extends Schema.TaggedError<TransferHttpReq
     cause: Schema.Defect(),
   },
 ) {}
+
+export class TransferSocketOpenError extends Schema.TaggedError<TransferSocketOpenError>()(
+  "TransferSocketOpenError",
+  {
+    url: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `The measured WebSocket to ${this.url} did not open.`;
+  }
+}
 
 export interface HttpTransferMeasurement {
   readonly status: number;
@@ -101,8 +116,8 @@ export interface WebSocketTransferRecorder {
   ) => globalThis.WebSocket;
   readonly totals: () => WebSocketTransferTotals;
   readonly negotiatedExtensions: () => string;
-  /** Resolves after upgrade; later totals exclude the upgrade response. */
-  readonly awaitOpen: Effect.Effect<void>;
+  /** Resolves after upgrade, whose response the totals exclude. */
+  readonly awaitOpen: Effect.Effect<void, TransferSocketOpenError>;
 }
 
 interface NodeWebSocketWithTransport extends NodeWS.WebSocket {
@@ -118,16 +133,16 @@ function rawDataBytes(data: NodeWS.RawData): number {
   return data.byteLength;
 }
 
-function makeWebSocketTransferRecorder(): WebSocketTransferRecorder {
+function makeWebSocketTransferRecorder(endpoint: string): WebSocketTransferRecorder {
   let socket: NodeWebSocketWithTransport | null = null;
   // Keep wire totals after WebSocket close for reconnect measurements.
   let transport: NodeWebSocketWithTransport["_socket"] | null = null;
+  let upgradeBytes = 0;
   let decodedBytes = 0;
   let messages = 0;
-  let resolveOpen: () => void = () => {};
-  const opened = new Promise<void>((resolve) => {
-    resolveOpen = resolve;
-  });
+  const opened = Promise.withResolvers<void>();
+  // A socket can fail before anyone awaits it.
+  opened.promise.catch(() => {});
 
   return {
     connect: (url, protocols, cookie) => {
@@ -138,8 +153,14 @@ function makeWebSocketTransferRecorder(): WebSocketTransferRecorder {
       socket = nextSocket;
       nextSocket.once("open", () => {
         transport = nextSocket._socket ?? null;
-        resolveOpen();
+        upgradeBytes = transport?.bytesRead ?? 0;
+        opened.resolve();
       });
+      // Both follow a successful open too, when rejecting is a no-op.
+      nextSocket.once("error", opened.reject);
+      nextSocket.once("close", (code) =>
+        opened.reject(new Error(`Closed with code ${code} before opening`)),
+      );
       nextSocket.on("message", (data) => {
         const bytes = rawDataBytes(data);
         decodedBytes += bytes;
@@ -148,15 +169,22 @@ function makeWebSocketTransferRecorder(): WebSocketTransferRecorder {
       return nextSocket as unknown as globalThis.WebSocket;
     },
     totals: () => ({
-      wireBytes: transport?.bytesRead ?? socket?._socket?.bytesRead ?? 0,
+      wireBytes:
+        transport === null || transport === undefined ? 0 : transport.bytesRead - upgradeBytes,
       decodedBytes,
       messages,
     }),
     negotiatedExtensions: () => socket?.extensions ?? "",
-    awaitOpen: Effect.promise(() => opened).pipe(
+    awaitOpen: Effect.tryPromise({
+      try: () => opened.promise,
+      catch: (cause) => new TransferSocketOpenError({ url: endpoint, cause }),
+    }).pipe(
       Effect.timeoutOrElse({
         duration: "10 seconds",
-        orElse: () => Effect.die(new Error("Timed out waiting for the WebSocket to open")),
+        orElse: () =>
+          Effect.fail(
+            new TransferSocketOpenError({ url: endpoint, cause: new Error("Timed out") }),
+          ),
       }),
     ),
   };
@@ -190,9 +218,19 @@ export interface MeasuredWsClient {
   readonly close: Effect.Effect<void>;
 }
 
+/** Feeds a queue from `stream` until `scope` closes; takers then see how the stream ended. */
+export const forkStreamToQueue = Effect.fn("TransferBudget.forkStreamToQueue")(function* <A, E>(
+  stream: Stream.Stream<A, E>,
+  scope: Scope.Scope,
+) {
+  const queue = yield* Queue.unbounded<A, E | Cause.Done>();
+  yield* Stream.runIntoQueue(stream, queue).pipe(Scope.provide(scope), Effect.forkIn(scope));
+  return queue;
+});
+
 export const openMeasuredWsClient = Effect.fn("TransferBudget.openMeasuredWsClient")(
   function* (input: { readonly url: string; readonly cookie: string }) {
-    const recorder = makeWebSocketTransferRecorder();
+    const recorder = makeWebSocketTransferRecorder(input.url);
     const parent = yield* Effect.scope;
     const scope = yield* Scope.fork(parent);
     const protocol = yield* Layer.buildWithScope(

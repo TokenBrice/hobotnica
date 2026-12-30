@@ -32,6 +32,8 @@ export function assertStopBackgroundWorkAfterFailedTurnOutput(
   assert.equal(command?.status, "interrupted");
   assert.isNotNull(command?.completedAt);
   const shell = result.shellSnapshot.threads.find((thread) => thread.id === projection.thread.id);
+  // A missing shell would otherwise pass for one with no work left.
+  assert.isDefined(shell);
   assert.deepEqual(shell?.pendingBackgroundTasks ?? [], []);
   assert.include(
     projection.turnItems.map((item) => item.type),

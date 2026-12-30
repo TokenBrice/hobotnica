@@ -53,6 +53,11 @@ function layerAcpRegistryProviderAdapterRegistryReplay(
         })
         .pipe(Effect.orDie);
       const statusPath = path.join(replayDir, "status.json");
+      // Runs before the directory is removed, and after the session manager released its
+      // sessions: a failure inside its shutdown is only logged.
+      yield* Effect.addFinalizer(() =>
+        makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript).pipe(Effect.orDie),
+      );
       const scriptPath = yield* bundledReplayAgentPath;
       const adapter = yield* makeAcpRegistryAdapterV2({
         instanceId: ACP_REGISTRY_DEFAULT_INSTANCE_ID,
@@ -67,7 +72,6 @@ function layerAcpRegistryProviderAdapterRegistryReplay(
           fileSystem,
           ...(replayGate === undefined ? {} : { replayGate }),
         }),
-        assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
       });
       return [adapter];
     }),

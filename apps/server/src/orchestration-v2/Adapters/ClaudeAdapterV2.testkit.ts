@@ -59,8 +59,8 @@ import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.test
 import {
   makeReplayServerConfig,
   type OrchestratorV2ProviderReplayHarness,
+  type ProviderReplayAdapterOptions,
 } from "../testkit/ProviderReplayHarness.ts";
-import type { ProviderReplayGate } from "@hobotnica/provider-testing/replayGate";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -537,12 +537,32 @@ function makeClaudeSessionForkFrame(
 
 function makeReplayQueryRunner(
   transcript: ClaudeAgentSdkReplayTranscript,
-  replayOptions: { readonly replayGate?: ProviderReplayGate } = {},
+  replayOptions: ProviderReplayAdapterOptions = {},
 ): ClaudeQueryRunner {
   let cursor = 0;
   let failure: ClaudeAgentSdkReplayError | null = null;
   let cursorAdvanced = makeCursorSignal();
   const iteratorAbortControllers = new Set<AbortController>();
+
+  const signalCursorWaiters = () => {
+    const signal = cursorAdvanced;
+    cursorAdvanced = makeCursorSignal();
+    signal.resolve();
+  };
+
+  const canEmitInbound = () =>
+    failure === null &&
+    iteratorAbortControllers.size > 0 &&
+    cursor < transcript.entries.length &&
+    transcript.entries[cursor]?.type !== "expect_outbound";
+  replayOptions.onReplayStarted?.(async () => {
+    while (canEmitInbound()) await cursorAdvanced.promise;
+  });
+
+  const closeReplayIterator = (abortController: AbortController) => {
+    iteratorAbortControllers.delete(abortController);
+    signalCursorWaiters();
+  };
 
   const abortReplayIterators = () => {
     for (const abortController of iteratorAbortControllers) {
@@ -553,8 +573,8 @@ function makeReplayQueryRunner(
   const fail = (error: ClaudeAgentSdkReplayError): never => {
     failure = error;
     abortReplayIterators();
-    replayOptions.replayGate?.releaseAll();
-    cursorAdvanced.resolve();
+    replayOptions.replayGate?.fail(error);
+    signalCursorWaiters();
     throw error;
   };
 
@@ -566,9 +586,7 @@ function makeReplayQueryRunner(
 
   const advance = () => {
     cursor += 1;
-    const signal = cursorAdvanced;
-    cursorAdvanced = makeCursorSignal();
-    signal.resolve();
+    signalCursorWaiters();
   };
 
   async function* replayMessages(
@@ -684,11 +702,11 @@ function makeReplayQueryRunner(
           try {
             const result = await iterator.next();
             if (result.done) {
-              iteratorAbortControllers.delete(abortController);
+              closeReplayIterator(abortController);
             }
             return result;
           } catch (cause) {
-            iteratorAbortControllers.delete(abortController);
+            closeReplayIterator(abortController);
             throw cause;
           }
         },
@@ -698,7 +716,7 @@ function makeReplayQueryRunner(
           try {
             return await iterator.return();
           } finally {
-            iteratorAbortControllers.delete(abortController);
+            closeReplayIterator(abortController);
           }
         },
       };
@@ -997,10 +1015,7 @@ function replayQueryRunnerService(
 
 function layerClaudeAgentSdkReplay(
   transcript: ClaudeAgentSdkReplayTranscript,
-  options: {
-    readonly replayGate?: ProviderReplayGate;
-    readonly queryRunner?: ClaudeQueryRunner;
-  } = {},
+  options: ProviderReplayAdapterOptions & { readonly queryRunner?: ClaudeQueryRunner } = {},
 ): Layer.Layer<ClaudeAgentSdkQueryRunner> {
   if (options.queryRunner !== undefined) {
     return Layer.succeed(
@@ -1070,10 +1085,7 @@ const writeReplayTaskOutputFiles = Effect.fn("ClaudeReplay.writeTaskOutputFiles"
 
 function layerClaudeProviderAdapterRegistryReplay(
   transcript: ClaudeAgentSdkReplayTranscript,
-  options: {
-    readonly replayGate?: ProviderReplayGate;
-    readonly queryRunner?: ClaudeQueryRunner;
-  } = {},
+  options: ProviderReplayAdapterOptions & { readonly queryRunner?: ClaudeQueryRunner } = {},
 ) {
   const layerServerConfig = Layer.effect(
     ServerConfig.ServerConfig,

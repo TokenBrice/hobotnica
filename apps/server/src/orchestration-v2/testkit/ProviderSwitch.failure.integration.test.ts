@@ -76,7 +76,7 @@ describe("orchestration v2 provider switching", () => {
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(name);
+        const cwd = yield* checkpointWorkspace(name, {}, { initGit: false });
         return yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -144,7 +144,7 @@ describe("orchestration v2 provider switching", () => {
     ),
   ];
 
-  it.live("fails honestly when the provider reuses its session for a context handoff", () =>
+  it.effect("fails honestly when the provider reuses its session for a context handoff", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       yield* unverifiedReplacementHarness(
@@ -208,7 +208,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live("fails without retrying when a failed resume's replacement reuses the session", () =>
+  it.effect("fails without retrying when a failed resume's replacement reuses the session", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const failResumeOnce = yield* Ref.make(false);
@@ -259,7 +259,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live("keeps failing honestly on the next turn after rejecting a reused session", () =>
+  it.effect("keeps failing honestly on the next turn after rejecting a reused session", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       yield* unverifiedReplacementHarness(
@@ -308,7 +308,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live("drops replacement bookkeeping when the run stops during replacement", () =>
+  it.effect("drops replacement bookkeeping when the run stops during replacement", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const failResumeOnce = yield* Ref.make(false);
@@ -388,14 +388,14 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live.each(["an older handoff", "a missed request"] as const)(
+  it.effect.each(["an older handoff", "a missed request"] as const)(
     "keeps the latest turn when a resume fallback also delivers %s",
     (older) =>
       Effect.gen(function* () {
         // A run that fails before its provider turn starts is retried as a missed request.
         const missed = older === "a missed request";
         const name = `resume-fallback-handoff-order${missed ? "-missed" : ""}`;
-        const cwd = yield* checkpointWorkspace(name);
+        const cwd = yield* checkpointWorkspace(name, {}, { initGit: false });
         const failStartOnce = yield* Ref.make(false);
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
@@ -513,7 +513,7 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live.each([
+  it.effect.each([
     ["background work", new ClaudeBackgroundWorkBlocksQueryReplacementError()],
     ["an unreadable append file", new ClaudeAppendSystemPromptFileError({ path: "missing.md" })],
     [
@@ -556,7 +556,7 @@ describe("orchestration v2 provider switching", () => {
     ],
   ] as const)("retains missed images after %s", ([, refusalCause, inject, loseSession]) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("refused-start-keeps-native");
+      const cwd = yield* checkpointWorkspace("refused-start-keeps-native", {}, { initGit: false });
       const failResumeOnce = yield* Ref.make(false);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
@@ -654,7 +654,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live.each(
+  it.effect.each(
     (
       [
         ["failed", false, false, false, false],
@@ -674,7 +674,11 @@ describe("orchestration v2 provider switching", () => {
     ),
   )("hands off %s", ([, { status, queued, returning, native, broken }]) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`handoff-${status}-${queued}-${returning}`);
+      const cwd = yield* checkpointWorkspace(
+        `handoff-${status}-${queued}-${returning}`,
+        {},
+        { initGit: false },
+      );
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const started = yield* Deferred.make<void>();
@@ -859,10 +863,10 @@ describe("orchestration v2 provider switching", () => {
 
   // regression: #15993 t3_worktree_handoff releases the Claude session that runs it. Nothing
   // was left to report how the call ended, so it stayed running and the thread stayed Waiting.
-  it.live("interrupts the handoff tool call that releases its own session", () =>
+  it.effect("interrupts the handoff tool call that releases its own session", () =>
     Effect.gen(function* () {
       const key = "handoff-cuts-off-tool-call";
-      const worktreePath = yield* checkpointWorkspace(key);
+      const worktreePath = yield* checkpointWorkspace(key, {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const toolCallId = TurnItemId.make(`turn-item:${key}`);
@@ -965,7 +969,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live.each([
+  it.effect.each([
     { name: "a slash command", text: "/implement do X", verbatim: true },
     { name: "a message opening with a path", text: "/usr/lib/foo is broken", verbatim: false },
   ] as const)(
@@ -973,7 +977,11 @@ describe("orchestration v2 provider switching", () => {
     ({ text: firstMessage, verbatim }) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const cwd = yield* checkpointWorkspace(`slash-command-handoff-${verbatim}`);
+          const cwd = yield* checkpointWorkspace(
+            `slash-command-handoff-${verbatim}`,
+            {},
+            { initGit: false },
+          );
           const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
           const originalPrompt = "Keep the release marker violet and preserve the existing API.";
           const codexResponse = "I checked the API and found the release configuration.";
@@ -1075,124 +1083,130 @@ describe("orchestration v2 provider switching", () => {
       ),
   );
 
-  it.live("checks the queued provider's capability while the current provider stays running", () =>
-    Effect.gen(function* () {
-      for (const scenario of [
-        { activeSupportsQueue: false, selectedSupportsQueue: true },
-        { activeSupportsQueue: true, selectedSupportsQueue: false },
-      ]) {
-        const key = `active-${scenario.activeSupportsQueue}-selected-${scenario.selectedSupportsQueue}`;
-        const cwd = yield* checkpointWorkspace(`queued-capability-${key}`);
-        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const started = yield* Deferred.make<void>();
-        const scenarioThreadId = ThreadId.make(`thread:queued-capability:${key}`);
-        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
-          makeTestAdapter({
-            instanceId: CODEX_MODEL_SELECTION.instanceId,
-            driver: CODEX_DRIVER,
-            capabilities: {
-              ...CodexProviderCapabilitiesV2,
-              turns: {
-                ...CodexProviderCapabilitiesV2.turns,
-                supportsQueuedMessages: scenario.activeSupportsQueue,
-              },
-            },
-            modelSelection: CODEX_MODEL_SELECTION,
-            responseByRunOrdinal: {},
-            capturedTurns,
-            holdFirstTurn: started,
-          }),
-          makeTestAdapter({
-            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
-            driver: CLAUDE_DRIVER,
-            capabilities: {
-              ...ClaudeProviderCapabilitiesV2,
-              turns: {
-                ...ClaudeProviderCapabilitiesV2.turns,
-                supportsQueuedMessages: scenario.selectedSupportsQueue,
-              },
-            },
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            responseByRunOrdinal: {},
-            capturedTurns,
-          }),
-        ]);
-        yield* Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-          yield* orchestrator.dispatch(
-            commands.threadCreate({
-              commandId: CommandId.make(`command:queued-capability:create:${key}`),
-              threadId: scenarioThreadId,
-              projectId: ProjectId.make(`project:queued-capability:${key}`),
-              title: "Queued capability",
-              modelSelection: CODEX_MODEL_SELECTION,
-              worktreePath: cwd,
-            }),
+  it.effect(
+    "checks the queued provider's capability while the current provider stays running",
+    () =>
+      Effect.gen(function* () {
+        for (const scenario of [
+          { activeSupportsQueue: false, selectedSupportsQueue: true },
+          { activeSupportsQueue: true, selectedSupportsQueue: false },
+        ]) {
+          const key = `active-${scenario.activeSupportsQueue}-selected-${scenario.selectedSupportsQueue}`;
+          const cwd = yield* checkpointWorkspace(
+            `queued-capability-${key}`,
+            {},
+            { initGit: false },
           );
-          yield* orchestrator.dispatch(
-            commands.messageDispatch({
-              commandId: CommandId.make(`command:queued-capability:first:${key}`),
-              threadId: scenarioThreadId,
-              messageId: MessageId.make(`message:queued-capability:first:${key}`),
-              text: "Current Codex turn",
-              modelSelection: CODEX_MODEL_SELECTION,
-            }),
-          );
-          yield* Deferred.await(started);
-          yield* worker.drain();
-          const queue = orchestrator.dispatch(
-            commands.messageDispatch({
-              commandId: CommandId.make(`command:queued-capability:claude:${key}`),
-              threadId: scenarioThreadId,
-              messageId: MessageId.make(`message:queued-capability:claude:${key}`),
-              text: "Queued Claude turn",
-              modelSelection: CLAUDE_MODEL_SELECTION,
-              dispatchMode: { type: "queue_after_active" },
-            }),
-          );
-          if (scenario.selectedSupportsQueue) {
-            yield* queue;
-          } else {
-            const error = yield* queue.pipe(Effect.flip);
-            assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
-            assert.instanceOf(error.cause, CommandPolicyCapabilityUnsupportedError);
-            assert.equal(error.cause.capability, "queued_messages");
-          }
-          const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
-          assert.deepEqual(
-            projection.runs.map((run) => run.status),
-            scenario.selectedSupportsQueue ? ["running", "queued"] : ["running"],
-          );
-          assert.deepEqual(projection.thread.modelSelection, CODEX_MODEL_SELECTION);
-        }).pipe(
-          Effect.provide(
-            ProviderReplayHarness.layerWithRegistry(
-              {
-                name: `queued-capability-${key}`,
-                runtimePolicyOverride: {
-                  cwd,
-                  approvalPolicy: "never",
-                  sandboxPolicy: {
-                    type: "readOnly",
-                    access: { type: "fullAccess" },
-                    networkAccess: false,
-                  },
+          const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+          const started = yield* Deferred.make<void>();
+          const scenarioThreadId = ThreadId.make(`thread:queued-capability:${key}`);
+          const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
+            makeTestAdapter({
+              instanceId: CODEX_MODEL_SELECTION.instanceId,
+              driver: CODEX_DRIVER,
+              capabilities: {
+                ...CodexProviderCapabilitiesV2,
+                turns: {
+                  ...CodexProviderCapabilitiesV2.turns,
+                  supportsQueuedMessages: scenario.activeSupportsQueue,
                 },
               },
-              layerRegistry,
+              modelSelection: CODEX_MODEL_SELECTION,
+              responseByRunOrdinal: {},
+              capturedTurns,
+              holdFirstTurn: started,
+            }),
+            makeTestAdapter({
+              instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+              driver: CLAUDE_DRIVER,
+              capabilities: {
+                ...ClaudeProviderCapabilitiesV2,
+                turns: {
+                  ...ClaudeProviderCapabilitiesV2.turns,
+                  supportsQueuedMessages: scenario.selectedSupportsQueue,
+                },
+              },
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              responseByRunOrdinal: {},
+              capturedTurns,
+            }),
+          ]);
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            yield* orchestrator.dispatch(
+              commands.threadCreate({
+                commandId: CommandId.make(`command:queued-capability:create:${key}`),
+                threadId: scenarioThreadId,
+                projectId: ProjectId.make(`project:queued-capability:${key}`),
+                title: "Queued capability",
+                modelSelection: CODEX_MODEL_SELECTION,
+                worktreePath: cwd,
+              }),
+            );
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:queued-capability:first:${key}`),
+                threadId: scenarioThreadId,
+                messageId: MessageId.make(`message:queued-capability:first:${key}`),
+                text: "Current Codex turn",
+                modelSelection: CODEX_MODEL_SELECTION,
+              }),
+            );
+            yield* Deferred.await(started);
+            yield* worker.drain();
+            const queue = orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:queued-capability:claude:${key}`),
+                threadId: scenarioThreadId,
+                messageId: MessageId.make(`message:queued-capability:claude:${key}`),
+                text: "Queued Claude turn",
+                modelSelection: CLAUDE_MODEL_SELECTION,
+                dispatchMode: { type: "queue_after_active" },
+              }),
+            );
+            if (scenario.selectedSupportsQueue) {
+              yield* queue;
+            } else {
+              const error = yield* queue.pipe(Effect.flip);
+              assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+              assert.instanceOf(error.cause, CommandPolicyCapabilityUnsupportedError);
+              assert.equal(error.cause.capability, "queued_messages");
+            }
+            const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
+            assert.deepEqual(
+              projection.runs.map((run) => run.status),
+              scenario.selectedSupportsQueue ? ["running", "queued"] : ["running"],
+            );
+            assert.deepEqual(projection.thread.modelSelection, CODEX_MODEL_SELECTION);
+          }).pipe(
+            Effect.provide(
+              ProviderReplayHarness.layerWithRegistry(
+                {
+                  name: `queued-capability-${key}`,
+                  runtimePolicyOverride: {
+                    cwd,
+                    approvalPolicy: "never",
+                    sandboxPolicy: {
+                      type: "readOnly",
+                      access: { type: "fullAccess" },
+                      networkAccess: false,
+                    },
+                  },
+                },
+                layerRegistry,
+              ),
             ),
-          ),
-        );
-      }
-    }),
+          );
+        }
+      }),
   );
 
   const steerProviderSwitchHarness = Effect.fn("steerProviderSwitchHarness")(function* (
     key: string,
     holdOpenSession?: Deferred.Deferred<void>,
   ) {
-    const cwd = yield* checkpointWorkspace(`steer-provider-switch-${key}`);
+    const cwd = yield* checkpointWorkspace(`steer-provider-switch-${key}`, {}, { initGit: false });
     const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const started = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
@@ -1311,7 +1325,7 @@ describe("orchestration v2 provider switching", () => {
     };
   });
 
-  it.live.each(["is running", "has no provider session yet"] as const)(
+  it.effect.each(["is running", "has no provider session yet"] as const)(
     "runs a provider switch steered into a Claude turn that %s after that turn",
     (phase) =>
       Effect.gen(function* () {
@@ -1379,7 +1393,7 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live("stops a Claude turn for a /goal steered into it with another provider", () =>
+  it.effect("stops a Claude turn for a /goal steered into it with another provider", () =>
     Effect.gen(function* () {
       const harness = yield* steerProviderSwitchHarness("goal");
       yield* Effect.gen(function* () {
@@ -1420,7 +1434,7 @@ describe("orchestration v2 provider switching", () => {
   );
 
   // regression: #32891 a steer that Stop already reached is refused, not queued
-  it.live("refuses a provider switch steered into a Claude turn that Stop reached", () =>
+  it.effect("refuses a provider switch steered into a Claude turn that Stop reached", () =>
     Effect.gen(function* () {
       const harness = yield* steerProviderSwitchHarness("after-stop");
       yield* Effect.gen(function* () {

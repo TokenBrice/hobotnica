@@ -261,14 +261,23 @@ const readProvidedBundles = (): BundledAcpAgents | undefined => {
   }
 };
 
-let lazyBundles: Promise<BundledAcpAgents> | undefined;
+/** Shares one build between callers, but lets the next caller retry after a failed one. */
+export const makeLazyBundles = (build: () => Promise<BundledAcpAgents>) => {
+  let pending: Promise<BundledAcpAgents> | undefined;
+  return () => {
+    pending ??= build().catch((cause: unknown) => {
+      pending = undefined;
+      throw cause;
+    });
+    return pending;
+  };
+};
+
+const lazyBundles = makeLazyBundles(() => buildAcpAgentBundles());
 
 const loadBundledAcpAgents = Effect.suspend((): Effect.Effect<BundledAcpAgents> => {
   const provided = readProvidedBundles();
-  if (provided !== undefined) return Effect.succeed(provided);
-  lazyBundles ??= buildAcpAgentBundles();
-  const pending = lazyBundles;
-  return Effect.promise(() => pending);
+  return provided === undefined ? Effect.promise(lazyBundles) : Effect.succeed(provided);
 });
 
 export const bundledMockAgentPath = loadBundledAcpAgents.pipe(Effect.map((agents) => agents.mock));

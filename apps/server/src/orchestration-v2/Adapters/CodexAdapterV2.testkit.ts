@@ -21,6 +21,7 @@ import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as ServerConfig from "../../config.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -67,6 +68,37 @@ export class CodexReplayTranscriptDecodeError extends Schema.TaggedError<CodexRe
     return `Failed to decode Codex app-server replay transcript for scenario ${this.scenario ?? "<unknown>"}.`;
   }
 }
+
+export class CodexReplayIncompleteError extends Schema.TaggedError<CodexReplayIncompleteError>()(
+  "CodexReplayIncompleteError",
+  {
+    scenario: Schema.String,
+    cursor: Schema.Number,
+    remaining: Schema.Number,
+    nextEntry: Schema.Unknown,
+  },
+) {
+  override get message(): string {
+    return `Codex app-server replay ended with ${this.remaining} unconsumed entries at cursor ${this.cursor} in scenario ${this.scenario}. Next entry: ${JSON.stringify(this.nextEntry)}.`;
+  }
+}
+
+/** Fails unless the replay consumed its whole transcript without a mismatch. */
+export const assertCodexReplayComplete = Effect.fn("CodexReplay.assertComplete")(function* (
+  driver: CodexReplay.CodexAppServerReplayDriver,
+) {
+  const { cursor, failure } = yield* Ref.get(driver.state);
+  if (failure !== null) return yield* failure;
+  const { entries, scenario } = driver.transcript;
+  if (cursor !== entries.length) {
+    return yield* new CodexReplayIncompleteError({
+      scenario,
+      cursor,
+      remaining: entries.length - cursor,
+      nextEntry: entries[cursor],
+    });
+  }
+});
 
 export const CodexOrchestratorReplayHarnessError = Schema.Union([
   CodexReplayTranscriptDecodeError,
@@ -129,11 +161,14 @@ function metadataFromTranscript(transcript: ProviderReplayTranscript): {
 export function layer(input: {
   readonly transcript: CodexReplay.CodexAppServerReplayTranscript;
   readonly driver?: CodexReplay.CodexAppServerReplayDriver;
+  /** Aborted as soon as `driver` records a mismatch, so no scenario step waits for a dead replay. */
+  readonly replayGate?: ProviderReplayGate;
 }) {
+  const { driver, replayGate } = input;
   const layerReplay =
-    input.driver === undefined
+    driver === undefined
       ? CodexReplay.layerReplay(input.transcript)
-      : CodexReplay.layerReplayWithDriver(input.driver);
+      : CodexReplay.layerReplayWithDriver(driver);
   const layerReplayClientFactory = Layer.succeed(CodexAppServerClientFactory, {
     open: (openInput) =>
       Effect.gen(function* () {
@@ -147,10 +182,19 @@ export function layer(input: {
               }),
           ),
         );
-        return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
-          Effect.map((client) => withCodexReplayChildMetadata(client, input.transcript)),
+        const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
           Effect.provide(context),
         );
+        if (driver !== undefined && replayGate !== undefined) {
+          yield* client.awaitTermination.pipe(
+            Effect.catch(() => Ref.get(driver.state)),
+            Effect.tap(({ failure }) =>
+              failure === null ? Effect.void : Effect.sync(() => replayGate.fail(failure)),
+            ),
+            Effect.forkScoped,
+          );
+        }
+        return withCodexReplayChildMetadata(client, input.transcript);
       }),
   });
   const layerServerConfig = Layer.effect(
@@ -206,9 +250,6 @@ export const CodexOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness
     return Layer.effectContext(
       Effect.gen(function* () {
         const replayGate = options.replayGate;
-        if (replayGate !== undefined) {
-          yield* Effect.addFinalizer(() => Effect.sync(() => replayGate.releaseAll()));
-        }
         const driver = yield* CodexReplay.makeReplayDriver(
           transcript,
           replayGate === undefined
@@ -218,7 +259,14 @@ export const CodexOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness
                   Effect.promise((signal) => replayGate.beforeEmit(entry.label, signal)),
               },
         );
-        return yield* Layer.build(layer({ transcript, driver }));
+        // Runs after the session manager released its sessions, whose shutdown only logs failures.
+        yield* Effect.addFinalizer(() => assertCodexReplayComplete(driver).pipe(Effect.orDie));
+        if (replayGate !== undefined) {
+          yield* Effect.addFinalizer(() => Effect.sync(() => replayGate.releaseAll()));
+        }
+        return yield* Layer.build(
+          layer({ transcript, driver, ...(replayGate === undefined ? {} : { replayGate }) }),
+        );
       }),
     );
   },

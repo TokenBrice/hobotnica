@@ -53,9 +53,13 @@ import {
 } from "./ProviderSwitch.integration.testkit.ts";
 
 describe("orchestration v2 provider switching", () => {
-  it.live("hands completed Grok steering context to earlier queued Codex and later Claude", () =>
+  it.effect("hands completed Grok steering context to earlier queued Codex and later Claude", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("queued-steer-provider-switch");
+      const cwd = yield* checkpointWorkspace(
+        "queued-steer-provider-switch",
+        {},
+        { initGit: false },
+      );
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
@@ -255,9 +259,9 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live("resumes a queued account switch without requiring a portable handoff", () =>
+  it.effect("resumes a queued account switch without requiring a portable handoff", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("queued-account-switch");
+      const cwd = yield* checkpointWorkspace("queued-account-switch", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const alternateSelection: ModelSelection = {
@@ -426,9 +430,9 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live("finishes earlier queued Codex turns before handing context to queued Claude", () =>
+  it.effect("finishes earlier queued Codex turns before handing context to queued Claude", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("queued-provider-switch");
+      const cwd = yield* checkpointWorkspace("queued-provider-switch", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
@@ -651,7 +655,7 @@ describe("orchestration v2 provider switching", () => {
   );
 
   // regression: #20343 sending to an instance with separate history must release the old session
-  it.live.each([
+  it.effect.each([
     [
       "detaches the previous instance's session when a send hands off to another instance",
       { background: false, queued: false, sharedHistory: false },
@@ -670,7 +674,7 @@ describe("orchestration v2 provider switching", () => {
     ],
   ] as const)("%s", ([, { background, queued, sharedHistory }]) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("handoff-releases-session");
+      const cwd = yield* checkpointWorkspace("handoff-releases-session", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const backgroundWork = yield* Ref.make(background);
       const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -886,14 +890,22 @@ describe("orchestration v2 provider switching", () => {
   );
 
   // regression: #16000 thread setting changes must not end a Claude session's background work
-  it.live.each([
+  it.effect.each([
     ["runtime mode", "runtime-mode"],
     ["worktree", "worktree"],
     ["provider instance", "instance"],
   ] as const)("keeps background work alive when the %s changes on an idle thread", ([, change]) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`settings-background-${change}`);
-      const nextCwd = yield* checkpointWorkspace(`settings-background-${change}-next`);
+      const cwd = yield* checkpointWorkspace(
+        `settings-background-${change}`,
+        {},
+        { initGit: false },
+      );
+      const nextCwd = yield* checkpointWorkspace(
+        `settings-background-${change}-next`,
+        {},
+        { initGit: false },
+      );
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const backgroundWork = yield* Ref.make(false);
       const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -1002,11 +1014,15 @@ describe("orchestration v2 provider switching", () => {
   );
 
   // regression: a session kept by a queued hand-off is probed when a later change detaches it
-  it.live(
+  it.effect(
     "refuses a later instance change while a retained hand-off session runs background work",
     () =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("retained-session-background");
+        const cwd = yield* checkpointWorkspace(
+          "retained-session-background",
+          {},
+          { initGit: false },
+        );
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const codexBackgroundWork = yield* Ref.make(true);
         const firstStarted = yield* Deferred.make<void>();
@@ -1131,7 +1147,7 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live.each([
+  it.effect.each([
     "immediately",
     "behind a running turn",
     "and recovers it after it breaks",
@@ -1144,7 +1160,7 @@ describe("orchestration v2 provider switching", () => {
         const restarted = variant === "and recovers it after it breaks and the server restarts";
         const broken = restarted || variant === "and recovers it after it breaks";
         const key = queued ? "queued" : restarted ? "restarted" : broken ? "broken" : "immediate";
-        const cwd = yield* checkpointWorkspace(`fresh-context-${key}`);
+        const cwd = yield* checkpointWorkspace(`fresh-context-${key}`, {}, { initGit: false });
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
         const runtimeStarts = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -1355,11 +1371,15 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live(
+  it.effect(
     "starts a scheduled fresh run while the previous run's session still has background work",
     () =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("scheduled-fresh-background");
+        const cwd = yield* checkpointWorkspace(
+          "scheduled-fresh-background",
+          {},
+          { initGit: false },
+        );
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
         const backgroundWork = yield* Ref.make(false);
@@ -1441,9 +1461,9 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live("keeps the user's conversation after a scheduled fresh run in the same thread", () =>
+  it.effect("keeps the user's conversation after a scheduled fresh run in the same thread", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("scheduled-fresh-user-chat");
+      const cwd = yield* checkpointWorkspace("scheduled-fresh-user-chat", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
@@ -1580,11 +1600,15 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live(
+  it.effect(
     "keeps the post-clear conversation when the pre-clear session's background task settles",
     () =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("fresh-context-old-session-wake");
+        const cwd = yield* checkpointWorkspace(
+          "fresh-context-old-session-wake",
+          {},
+          { initGit: false },
+        );
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const backgroundWork = yield* Ref.make(false);
         const started = yield* Deferred.make<void>();
@@ -1703,9 +1727,9 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live("keeps the thread a queued fresh run reserved for that run", () =>
+  it.effect("keeps the thread a queued fresh run reserved for that run", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("fresh-context-reserved");
+      const cwd = yield* checkpointWorkspace("fresh-context-reserved", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
@@ -1810,7 +1834,7 @@ describe("orchestration v2 provider switching", () => {
   );
 
   // regression: #21314 a queued PR update must follow the provider that took over the thread
-  it.live.each([
+  it.effect.each([
     ["automatic", "Claude"],
     ["queue.resume", "compatible Codex"],
     ["queue.resume", "broken compatible Codex"],
@@ -1818,7 +1842,7 @@ describe("orchestration v2 provider switching", () => {
     "delivers a queued PR update on the current provider through %s (%s)",
     ([delivery, target]) =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(`pr-wake-${delivery}`);
+        const cwd = yield* checkpointWorkspace(`pr-wake-${delivery}`, {}, { initGit: false });
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -2041,9 +2065,9 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live("fails an unsupported queued handoff and advances to the next queued provider", () =>
+  it.effect("fails an unsupported queued handoff and advances to the next queued provider", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("queued-handoff-rejection");
+      const cwd = yield* checkpointWorkspace("queued-handoff-rejection", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const rejectedThreadId = ThreadId.make("thread:queued-handoff-rejection");
@@ -2285,7 +2309,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live.each([
+  it.effect.each([
     "immediately",
     "behind a running turn",
     "after a cancelled queued switch",
@@ -2296,7 +2320,11 @@ describe("orchestration v2 provider switching", () => {
         const queued = variant !== "immediately";
         const cancelled = variant === "after a cancelled queued switch";
         const key = cancelled ? "cancelled" : queued ? "queued" : "immediate";
-        const cwd = yield* checkpointWorkspace(`fork-switch-history-${key}`);
+        const cwd = yield* checkpointWorkspace(
+          `fork-switch-history-${key}`,
+          {},
+          { initGit: false },
+        );
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -2440,7 +2468,7 @@ describe("orchestration v2 provider switching", () => {
     "persisted-failure",
   ] as const)("handles an inline context handoff after a failed returning turn (%s)", (variant) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`dropped-handoff-${variant}`);
+      const cwd = yield* checkpointWorkspace(`dropped-handoff-${variant}`, {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       // A restart cancels the turn with no adapter left to report the drop.
       const cutByRestart = variant === "cancelled-by-restart";
@@ -2599,7 +2627,7 @@ describe("orchestration v2 provider switching", () => {
 
   it.effect("resends a stopped request the provider dropped once its session closed", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("stopped-request-dropped");
+      const cwd = yield* checkpointWorkspace("stopped-request-dropped", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
@@ -2684,7 +2712,11 @@ describe("orchestration v2 provider switching", () => {
 
   it.effect("restores a handoff that a turn cut by a restart carried from an earlier run", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("carried-handoff-cut-by-restart");
+      const cwd = yield* checkpointWorkspace(
+        "carried-handoff-cut-by-restart",
+        {},
+        { initGit: false },
+      );
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const refuseStarts = yield* Ref.make(0);
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([

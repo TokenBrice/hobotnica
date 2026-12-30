@@ -200,6 +200,7 @@ export function makeAcpReplayCompletenessAssertion(
 function holdGatedReplayLines(
   transcript: AcpReplayTranscript,
   replayGate: ProviderReplayGate,
+  failReplayGate: Effect.Effect<void>,
 ): NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["transformStdout"]> {
   const inboundLabels = transcript.entries.flatMap((entry) =>
     entry.type === "emit_inbound" ? [entry.label] : [],
@@ -216,6 +217,8 @@ function holdGatedReplayLines(
           Effect.as(encoder.encode(`${line}\n`)),
         );
       }),
+      // The agent records a mismatch before it exits, and the client may stop reading at that exit.
+      Stream.ensuring(failReplayGate),
     );
 }
 
@@ -239,6 +242,23 @@ export function makeAcpReplayRuntime(input: {
 > {
   // Transcripts exceed the kernel's 128 KiB per-environment-variable limit.
   const transcriptPath = `${input.statusPath}.transcript.json`;
+  const { replayGate } = input;
+  const failReplayGate = input.fileSystem.readFileString(input.statusPath).pipe(
+    Effect.andThen((raw) =>
+      Effect.sync(() => {
+        const status = decodeReplayStatus(raw);
+        if (status.failure === undefined) return;
+        replayGate?.fail(
+          new EffectAcpErrors.AcpTransportError({
+            detail: `ACP replay failed for ${input.transcript.scenario}`,
+            cause: status.failure,
+          }),
+        );
+      }),
+    ),
+    // The completeness assertion reports an unreadable status.
+    Effect.ignore,
+  );
   return (runtimeInput) =>
     Effect.gen(function* () {
       yield* input.fileSystem
@@ -271,9 +291,11 @@ export function makeAcpReplayRuntime(input: {
           ...(input.cancelMeta === undefined ? {} : { cancelMeta: input.cancelMeta }),
           ...(input.cancelBehavior === undefined ? {} : { cancelBehavior: input.cancelBehavior }),
           ...(input.initializeMeta === undefined ? {} : { initializeMeta: input.initializeMeta }),
-          ...(input.replayGate === undefined
+          ...(replayGate === undefined
             ? {}
-            : { transformStdout: holdGatedReplayLines(input.transcript, input.replayGate) }),
+            : {
+                transformStdout: holdGatedReplayLines(input.transcript, replayGate, failReplayGate),
+              }),
         }).pipe(
           Layer.provide(
             Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, input.childProcessSpawner),

@@ -19,12 +19,15 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
+import { TestClock } from "effect/testing";
 
 import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "../Adapters/claudeQueryErrors.ts";
+import * as EffectWorker from "../EffectWorker.ts";
 import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
@@ -478,7 +481,7 @@ export const waitForIdle = Effect.fn("ProviderSwitchTest.waitForIdle")(function*
   const eventSink = yield* EventSink.EventSinkV2;
   const isIdle = (projection: OrchestrationV2ThreadProjection) =>
     projection.runs.every(
-      (run) => !["queued", "starting", "running", "waiting"].includes(run.status),
+      (run) => !["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
     );
   const afterSequence = yield* eventSink.latestSequence();
   const current = yield* orchestrator.getThreadProjection(targetThreadId);
@@ -499,6 +502,28 @@ export const waitForIdle = Effect.fn("ProviderSwitchTest.waitForIdle")(function*
   }
   return idle;
 });
+
+const MAX_EFFECT_ATTEMPTS = 10;
+
+/**
+ * Runs queued effects through every retry, jumping the clock to each recorded deadline. Needs a
+ * harness built with `runEffectWorker: false`: a daemon could hold the claim this drain looks for.
+ */
+export const drainThroughRetries = Effect.fn("ProviderSwitchTest.drainThroughRetries")(
+  function* () {
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    for (let attempt = 0; attempt < MAX_EFFECT_ATTEMPTS; attempt++) {
+      yield* worker.drain();
+      const next = yield* worker.nextClaimableAt();
+      if (Option.isNone(next)) return;
+      const now = yield* DateTime.now;
+      yield* TestClock.adjust(
+        Math.max(0, DateTime.toEpochMillis(next.value) - DateTime.toEpochMillis(now)),
+      );
+    }
+    return yield* Effect.die(new Error("Effects kept retrying past every recorded deadline"));
+  },
+);
 
 // Same tag as the adapter's unexported error raised when Claude never answers setMcpServers.
 export class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegistrationTimeoutError>()(

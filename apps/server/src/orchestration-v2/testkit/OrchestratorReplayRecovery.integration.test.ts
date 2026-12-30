@@ -228,6 +228,7 @@ describe("orchestrator replay recovery", () => {
           harness,
           { ...options, recoverOnStartup: true },
         );
+        yield* CodexAdapterV2Testkit.assertCodexReplayComplete(driver);
 
         assertBaseProjection({
           result,

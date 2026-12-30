@@ -5,7 +5,10 @@ export interface SqlStatementCounter {
   readonly count: () => number;
 }
 
-/** Install on every test runtime to include background reactor statements. */
+/**
+ * Counts the SQL client's traced statement spans, so untraced writes such as EventSink's are not
+ * included. Install on every test runtime to include background reactor statements.
+ */
 export function makeSqlStatementCounter(): SqlStatementCounter {
   let statements = 0;
   const tracer = Tracer.make({

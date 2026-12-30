@@ -6,6 +6,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as References from "effect/References";
 import * as Semaphore from "effect/Semaphore";
@@ -29,9 +30,21 @@ export interface SqliteTemplateGlobalSetupProject {
   readonly provide: (key: string, value: unknown) => void;
 }
 
+// node:sqlite supplies errcode; classifySqliteError expects errno.
+const withErrno = (cause: unknown) => {
+  if (
+    Predicate.hasProperty(cause, "errcode") &&
+    typeof cause.errcode === "number" &&
+    !Predicate.hasProperty(cause, "errno")
+  ) {
+    Object.assign(cause, { errno: cause.errcode });
+  }
+  return cause;
+};
+
 const setupSqlError = (cause: unknown) =>
   new SqlError({
-    reason: classifySqliteError(cause, {
+    reason: classifySqliteError(withErrno(cause), {
       message: "Failed to execute SQLite template setup statement",
       operation: "execute",
     }),
@@ -46,13 +59,15 @@ const makeSetupConnection = (db: NodeSqlite.DatabaseSync): Connection => {
     Effect.try({
       try: () => {
         const statement = db.prepare(sql);
+        // The SQLite compiler only emits values node:sqlite can bind.
+        const bindings = params as ReadonlyArray<NodeSqlite.SQLInputValue>;
         if (statement.columns().length === 0) {
-          if (mode === "raw") return [statement.run(...(params as any))];
-          statement.run(...(params as any));
+          if (mode === "raw") return [statement.run(...bindings)];
+          statement.run(...bindings);
           return [];
         }
         if (mode === "values") statement.setReturnArrays(true);
-        return statement.all(...(params as any));
+        return statement.all(...bindings);
       },
       catch: setupSqlError,
     });

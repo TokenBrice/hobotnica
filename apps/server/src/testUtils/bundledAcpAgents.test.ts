@@ -8,6 +8,7 @@ import {
   bundledAgentCompileCache,
   bundledMockAgentPath,
   bundledReplayAgentPath,
+  makeLazyBundles,
   toMockAgentEnv,
   useBundledAcpAgents,
   type AcpMockAgentOptions,
@@ -45,6 +46,27 @@ describe("bundled ACP agents", () => {
       assert.isTrue(yield* fs.exists(replay));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("builds again after a failed lazy build and then shares the result", async () => {
+    const built: BundledAcpAgents = {
+      directory: "/agents",
+      mock: "/agents/mock.mjs",
+      replay: "/agents/replay.mjs",
+      compileCache: "/agents/compile-cache",
+    };
+    const outcomes = [Promise.reject(new Error("bundler crashed")), Promise.resolve(built)];
+    let builds = 0;
+    const load = makeLazyBundles(() => outcomes[builds++]!);
+
+    const failures = await Promise.allSettled([load(), load()]);
+    assert.deepEqual(
+      failures.map(({ status }) => status),
+      ["rejected", "rejected"],
+    );
+    assert.equal(builds, 1, "concurrent callers share the failing build");
+    assert.deepEqual(await Promise.all([load(), load()]), [built, built]);
+    assert.equal(builds, 2);
+  });
 
   it.effect("reuses a cached build until one of its input files changes", () =>
     Effect.gen(function* () {

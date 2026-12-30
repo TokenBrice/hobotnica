@@ -442,7 +442,7 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
     "# Hobotnica thread transfer budget",
     "",
     "Wire values are thread data bytes read from local HTTP and WebSocket sockets. HTTP includes response headers; WebSocket measurement starts after the resumed thread subscription synchronizes. TCP/IP, TLS framing, and the WebSocket upgrade are excluded. WebSocket permessage-deflate is negotiated.",
-    "The measured turn is observed on three sockets at once: one with only the thread subscription (the capped rows), one with only the shell subscription, and a second client holding both. Server egress is the sum of the three. After the turn the second client disconnects and new sockets resubscribe from the cursor it held before the turn, which is the cursor a backgrounded phone would hold. SQL statements are the SQL client's per-statement spans, counted across V2 persistence and the HTTP/WebSocket handlers.",
+    "The measured turn is observed on three sockets at once: one with only the thread subscription (the capped rows), one with only the shell subscription, and a second client holding both. Server egress is the sum of the three. After the turn the second client disconnects and new sockets resubscribe from the cursor it held before the turn, which is the cursor a backgrounded phone would hold. Traced SQL statements are the SQL client's per-statement spans across V2 persistence and the HTTP/WebSocket handlers; untraced event writes are not counted.",
     `Scenario: ${TRANSFER_HISTORY_TURN_COUNT} historical turns with ${TRANSFER_HISTORY_TOOLS_PER_TURN} command tools and one retained ${formatBytes(TRANSFER_HISTORY_MCP_RESULT_BYTES)} MCP result each, followed by one measured turn with ${TRANSFER_MEASURED_TOOLS} command tools and a retained ${formatBytes(TRANSFER_MEASURED_MCP_RESULT_BYTES)} MCP result. Synthetic V2 domain events exercise persistence, wire projection, and production HTTP/subscription handlers; this does not measure provider adapter ingestion. Payloads contain no user data.`,
     `The long turn rows read a second thread whose last user turn holds ${LONG_TURN_WORK_ROWS} rows of reasoning, commands, file changes, MCP calls, progress messages, checkpoints, and subagents. While that turn runs, web and mobile load the compact bounded snapshot and then one older page. Once it finishes, its work is deferred: the cold open is read over HTTP as web does and over the socket alone as mobile does, then the first page of the deferred work is loaded as an expanded work group does.`,
     "The resume rows open a new socket from a cursor the client already holds: the first thread after one more ordinary turn, the long-turn thread with nothing new, and the shell from a cursor too old to replay. A client that holds shell rows first names their cursor to the HTTP shell route: the resume check row is the answer that keeps the rows, and the stale shell reload row is the snapshot that replaces them.",
@@ -510,7 +510,7 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
       infoRow(
         run.provider,
         "measured turn",
-        "SQL statements",
+        "Traced SQL statements",
         run.measuredTurnSqlStatements,
         String,
       ),
@@ -524,7 +524,13 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
         `reconnect, shell (${run.reconnectShell.mode})`,
         run.reconnectShell,
       ),
-      infoRow(run.provider, "reconnect", "SQL statements", run.reconnectSqlStatements, String),
+      infoRow(
+        run.provider,
+        "reconnect",
+        "Traced SQL statements",
+        run.reconnectSqlStatements,
+        String,
+      ),
       ...scenarioRows(run).map(({ phase, metric, unit, observed, maximum }) => {
         const format = unit === "bytes" ? formatBytes : String;
         return maximum === undefined

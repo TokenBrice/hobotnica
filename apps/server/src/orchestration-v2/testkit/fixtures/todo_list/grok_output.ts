@@ -33,7 +33,7 @@ export function assertTodoListGrokOutput(
   ]);
   assertUserMessagesInclude(projection, [TODO_LIST_PROMPT]);
   assertAssistantTextIncludes(projection, "todo list fixture complete");
-  if (transcript.provider === "grok") assertNoAcpClientFileOrTerminalRequests(transcript);
+  assertNoAcpClientFileOrTerminalRequests(transcript);
 
   const planEvents = result.domainEvents.filter((event) => event.type === "plan.updated");
   assert.lengthOf(planEvents, 2);

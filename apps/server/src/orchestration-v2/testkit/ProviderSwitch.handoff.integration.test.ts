@@ -30,12 +30,13 @@ import {
   CODEX_DRIVER,
   threadId,
   projectId,
+  drainThroughRetries,
   encodeJson,
   makeTestAdapter,
 } from "./ProviderSwitch.integration.testkit.ts";
 
 describe("orchestration v2 provider switching", () => {
-  it.live.each([
+  it.effect.each([
     "compact-native",
     "compact-legacy",
     "large-current-input",
@@ -57,7 +58,10 @@ describe("orchestration v2 provider switching", () => {
     "delivery-write-failure",
   ] as const)("preserves handoffs through %s", (scenario) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`handoff-${scenario}`);
+      const cwd = yield* checkpointWorkspace(`handoff-${scenario}`, {}, { initGit: false });
+      // Background work refuses every attempt, so these runs fail only after the outbox backoff.
+      const retriesTurnStart =
+        scenario.includes("target-background") || scenario.includes("target-subagent");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const reasoningScenario = scenario.includes("reasoning-change");
@@ -108,7 +112,7 @@ describe("orchestration v2 provider switching", () => {
           ...(scenario.includes("retry") || scenario.includes("unsent") ? { failStartOnce } : {}),
           ...(replaceNative ? { failResumeOnce, nativeThreadGeneration: generation } : {}),
           ...(exhaustedTarget ? { nativeThreadGeneration: generation } : {}),
-          ...(scenario.includes("target-background") || scenario.includes("target-subagent")
+          ...(retriesTurnStart
             ? {
                 pendingBackgroundWork,
                 subagentOnlyBackgroundWork: scenario.includes("target-subagent"),
@@ -203,14 +207,18 @@ describe("orchestration v2 provider switching", () => {
             dispatchMode: { type: "start_immediately" },
           });
         const wait = (ordinal: number) =>
-          orchestrator.streamStoredEvents.pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "run.updated" &&
-                event.payload.ordinal === ordinal &&
-                (event.payload.status === "completed" || event.payload.status === "failed"),
+          (retriesTurnStart ? drainThroughRetries() : Effect.void).pipe(
+            Effect.andThen(
+              orchestrator.streamStoredEvents.pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.ordinal === ordinal &&
+                    (event.payload.status === "completed" || event.payload.status === "failed"),
+                ),
+                Stream.runHead,
+              ),
             ),
-            Stream.runHead,
             Effect.andThen(worker.drain()),
           );
         yield* orchestrator.dispatch({
@@ -358,8 +366,7 @@ describe("orchestration v2 provider switching", () => {
           yield* Ref.set(failResumeOnce, true);
         }
         if (scenario.includes("retry")) yield* Ref.set(failStartOnce, true);
-        if (scenario.includes("target-background") || scenario.includes("target-subagent"))
-          yield* Ref.set(pendingBackgroundWork, true);
+        if (retriesTurnStart) yield* Ref.set(pendingBackgroundWork, true);
         yield* dispatch(targetOrdinal, current, targetSelection);
         yield* wait(targetOrdinal);
         if (scenario.includes("retry")) {
@@ -455,7 +462,7 @@ describe("orchestration v2 provider switching", () => {
           assert.equal(yield* Ref.get(generation), 1);
           assert.equal(projection.messages.at(-1)!.text, current);
           assert.deepEqual(projection.messages.at(-1)!.attachments, screenshots);
-          if (scenario.includes("target-background") || scenario.includes("target-subagent")) {
+          if (retriesTurnStart) {
             assert.isTrue(yield* Ref.get(pendingBackgroundWork));
             const failure = projection.turnItems.findLast((item) => item.type === "error");
             assert.equal(
@@ -637,12 +644,13 @@ describe("orchestration v2 provider switching", () => {
               },
             },
             layerRegistry,
+            { runEffectWorker: !retriesTurnStart },
           ),
         ),
       );
     }),
   );
-  it.live.each([
+  it.effect.each([
     "turn-start",
     "injection",
     "large-missed-request",
@@ -651,7 +659,7 @@ describe("orchestration v2 provider switching", () => {
     "recovers %s failure without duplicating history in the same native thread",
     (failure) =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(`handoff-retry-${failure}`);
+        const cwd = yield* checkpointWorkspace(`handoff-retry-${failure}`, {}, { initGit: false });
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const failOnce = yield* Ref.make(true);
@@ -826,9 +834,9 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live("keeps a native session whose stored prose is far below an unreported window", () =>
+  it.effect("keeps a native session whose stored prose is far below an unreported window", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("handoff-estimate-headroom");
+      const cwd = yield* checkpointWorkspace("handoff-estimate-headroom", {}, { initGit: false });
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const generation = yield* Ref.make(0);
       // About 112 KB of ordinary English is about 25k tokens: a quarter of a 128k window.
@@ -916,7 +924,7 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  it.live.each([
+  it.effect.each([
     "live",
     "legacy",
     "raw-error",
@@ -926,7 +934,7 @@ describe("orchestration v2 provider switching", () => {
   ] as const)("recovers invalid encrypted Codex history on the next prompt: %s", (scenario) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("codex-rejected-history");
+        const cwd = yield* checkpointWorkspace("codex-rejected-history", {}, { initGit: false });
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const generation = yield* Ref.make(0);
@@ -986,6 +994,7 @@ describe("orchestration v2 provider switching", () => {
               modelSelection: CODEX_MODEL_SELECTION,
               dispatchMode: { type: "start_immediately" },
             });
+            if (scenario === "background") yield* drainThroughRetries();
             yield* orchestrator.streamStoredEvents.pipe(
               Stream.filter(
                 ({ event }) =>
@@ -1123,6 +1132,7 @@ describe("orchestration v2 provider switching", () => {
                 },
               },
               registry,
+              { runEffectWorker: scenario !== "background" },
             ),
           ),
         );
@@ -1130,11 +1140,15 @@ describe("orchestration v2 provider switching", () => {
     ),
   );
 
-  it.live.each(["native", "legacy"] as const)(
+  it.effect.each(["native", "legacy"] as const)(
     "starts a replacement native thread as new after the resume fallback with %s attempts",
     (attempts) =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("resume-fallback-native-turns");
+        const cwd = yield* checkpointWorkspace(
+          "resume-fallback-native-turns",
+          {},
+          { initGit: false },
+        );
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const failResumeOnce = yield* Ref.make(false);
         const generation = yield* Ref.make(0);
@@ -1259,11 +1273,11 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live(
+  it.effect(
     "opens a fresh native session with the kept transcript after its native handle is dropped",
     () =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("dropped-native-handle");
+        const cwd = yield* checkpointWorkspace("dropped-native-handle", {}, { initGit: false });
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const generation = yield* Ref.make(0);
         const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([

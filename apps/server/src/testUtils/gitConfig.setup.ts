@@ -8,7 +8,9 @@ const entries: ReadonlyArray<readonly [key: string, value: string]> = [
   ["init.defaultBranch", "main"],
 ];
 
-const existing = Number(process.env.GIT_CONFIG_COUNT ?? "0");
+const inherited = Number(process.env.GIT_CONFIG_COUNT ?? "0");
+// Git refuses to run with a malformed count, so start over instead of writing GIT_CONFIG_KEY_NaN.
+const existing = Number.isSafeInteger(inherited) && inherited >= 0 ? inherited : 0;
 const alreadyApplied =
   existing >= entries.length &&
   entries.every(([key, value], offset) => {

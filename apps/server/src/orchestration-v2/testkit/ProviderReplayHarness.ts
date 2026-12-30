@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as References from "effect/References";
 import * as Scope from "effect/Scope";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { MigrationError } from "effect/sql/Migrator";
@@ -75,6 +76,9 @@ import {
   type ProviderReplayGate,
 } from "@hobotnica/provider-testing/replayGate";
 
+// Many replays fail on purpose. Their expected error traces drown real failures, so opt in.
+const REPLAY_LOG_LEVEL = process.env.HOBOTNICA_TEST_VERBOSE_LOGS === "1" ? "Error" : "Fatal";
+
 export function makeReplayServerConfig(
   scenario: string,
 ): Effect.Effect<
@@ -108,7 +112,7 @@ export function makeReplayServerConfig(
     }
 
     return {
-      logLevel: "Error",
+      logLevel: REPLAY_LOG_LEVEL,
       traceMinLevel: "Info",
       traceTimingEnabled: true,
       traceBatchWindowMs: 200,
@@ -158,6 +162,15 @@ export interface OrchestratorV2ProviderReplayScenario<
   readonly runtimePolicyOverride?: RuntimePolicy.RuntimePolicyV2Override;
 }
 
+export interface ProviderReplayAdapterOptions {
+  readonly replayGate?: ProviderReplayGate;
+  /**
+   * Receives a wait for the inbound frames the replay can still emit on its own. A provider may
+   * send frames after its last committed event, so no stored event marks the end of the transcript.
+   */
+  readonly onReplayStarted?: (awaitInboundDrained: () => Promise<void>) => void;
+}
+
 export interface OrchestratorV2ProviderReplayHarness<
   Transcript extends ProviderReplayTranscript = ProviderReplayTranscript,
   Error = never,
@@ -168,7 +181,7 @@ export interface OrchestratorV2ProviderReplayHarness<
   ) => Effect.Effect<Transcript, Error>;
   readonly makeProviderAdapterRegistryLayer: (
     transcript: Transcript,
-    options?: { readonly replayGate?: ProviderReplayGate },
+    options?: ProviderReplayAdapterOptions,
   ) => Layer.Layer<
     ProviderAdapterRegistry.ProviderAdapterRegistryV2,
     Error,
@@ -212,13 +225,20 @@ export function runOrchestratorV2ProviderReplayScenario<
         : [],
     ) ?? [],
   );
+  let awaitInboundDrained: () => Promise<void> = () => Promise.resolve();
   const layer = layerProviderReplay(scenario, harness, {
     ...options,
     replayGate,
+    onReplayStarted: (drained) => {
+      awaitInboundDrained = drained;
+    },
   });
 
   return Effect.gen(function* () {
-    const result = yield* runOrchestratorV2Scenario(scenario, { replayGate });
+    const result = yield* runOrchestratorV2Scenario(scenario, {
+      replayGate,
+      awaitInboundDrained: () => awaitInboundDrained(),
+    });
     const recorder = yield* CommandOutputRecorder.CommandOutputRecorder;
     return { ...result, commandOutput: yield* recorder.snapshot };
   }).pipe(Effect.provide(layer));
@@ -236,11 +256,10 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
     readonly runContinuationWorker?: boolean;
     readonly recoverOnStartup?: boolean;
     readonly continueThreadsAfterServerUpdate?: boolean;
-    readonly replayGate?: ProviderReplayGate;
     readonly providerInstances?: Partial<
       ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]
     >;
-  } = {},
+  } & ProviderReplayAdapterOptions = {},
 ): Layer.Layer<
   | Orchestrator.OrchestratorV2
   | EffectWorker.OrchestrationEffectWorkerV2
@@ -249,11 +268,14 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
   | ProviderSessionManager.ProviderSessionManagerV2,
   Error | MigrationError | PlatformError.PlatformError | SqlError
 > {
-  const layerRegistry = harness.makeProviderAdapterRegistryLayer(
-    scenario.transcript,
-    options.replayGate === undefined ? {} : { replayGate: options.replayGate },
+  const layerRegistry = harness.makeProviderAdapterRegistryLayer(scenario.transcript, {
+    ...(options.replayGate === undefined ? {} : { replayGate: options.replayGate }),
+    ...(options.onReplayStarted === undefined ? {} : { onReplayStarted: options.onReplayStarted }),
+  });
+  // Kept out of layerWithRegistry, whose tests may assert on the warnings they log.
+  return layerWithRegistry(scenario, layerRegistry, options).pipe(
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, REPLAY_LOG_LEVEL)),
   );
-  return layerWithRegistry(scenario, layerRegistry, options);
 }
 
 /**

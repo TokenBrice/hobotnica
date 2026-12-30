@@ -40,6 +40,7 @@ import {
   CLIENT_THREAD_SUBSCRIPTION,
   type ShellResumeField,
 } from "@hobotnica/shared/orchestrationV2Transfer";
+import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -69,6 +70,7 @@ import * as OrchestrationHttp from "../src/orchestration-v2/http.ts";
 import * as ServerHttp from "../src/http.ts";
 import { subscribeOrchestrationV2Thread, subscribeOrchestrationV2Shell } from "../src/ws.ts";
 import {
+  forkStreamToQueue,
   measureHttpGet,
   openMeasuredWsClient,
   type HttpTransferMeasurement,
@@ -99,6 +101,8 @@ import {
   threadCreated,
   turnEvents,
 } from "./TransferBudgetV2Fixture.integration.ts";
+
+const LOG_TRANSFER_BUDGET_REPORT = process.env.HOBOTNICA_TRANSFER_BUDGET_REPORT === "1";
 
 const query = (optIns: Readonly<Record<string, string>>) => new URLSearchParams(optIns).toString();
 const CLIENT_BOUNDED_QUERY = query(
@@ -242,8 +246,9 @@ function difference(
   };
 }
 type StreamItem = OrchestrationV2ThreadStreamItem | OrchestrationV2ShellStreamItem;
+type StreamItemQueue = Queue.Dequeue<StreamItem, Cause.Done>;
 const collectUntil = Effect.fn("transfer.collectUntil")(function* <T extends StreamItem>(
-  queue: Queue.Queue<T>,
+  queue: Queue.Dequeue<T, Cause.Done>,
   done: (item: T) => boolean,
 ) {
   const items: T[] = [];
@@ -259,44 +264,38 @@ type Subscription =
 function subscriptionStream(
   client: MeasuredWsClient,
   subscription: Subscription,
-): Stream.Stream<StreamItem, unknown> {
+): Stream.Stream<StreamItem> {
   if ("thread" in subscription) {
     const { thread, ...resume } = subscription;
     return client.client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
       ...CLIENT_THREAD_SUBSCRIPTION,
       ...resume,
       threadId: thread,
-    });
+    }).pipe(Stream.orDie);
   }
   const { shell: _, ...resume } = subscription;
   return client.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({
     ...CLIENT_SHELL_SUBSCRIPTION,
     ...resume,
-  });
+  }).pipe(Stream.orDie);
 }
 const subscribe = Effect.fn("transfer.subscribe")(function* (
   client: MeasuredWsClient,
   subscription: Subscription,
 ) {
-  const queue = yield* Queue.unbounded<StreamItem>();
-  yield* subscriptionStream(client, subscription).pipe(
-    Stream.runForEach((item) => Queue.offer(queue, item)),
-    Scope.provide(client.scope),
-    Effect.forkIn(client.scope),
-  );
-  return queue;
+  return yield* forkStreamToQueue(subscriptionStream(client, subscription), client.scope);
 });
-const synchronizedItems = (queue: Queue.Queue<StreamItem>) =>
+const synchronizedItems = (queue: StreamItemQueue) =>
   collectUntil(queue, (item) => item.kind === "synchronized");
 const syncMode = (items: ReadonlyArray<StreamItem>) =>
   items.some((item) => item.kind === "snapshot") ? ("snapshot" as const) : ("replay" as const);
-const synchronized = (queue: Queue.Queue<StreamItem>) =>
+const synchronized = (queue: StreamItemQueue) =>
   synchronizedItems(queue).pipe(Effect.map(syncMode));
 
 // A resumed stream emits its current ledger after synchronization, then only changes. A stream
 // that opened with a snapshot already carried it.
 const takeLedger = Effect.fn("transfer.takeLedger")(function* (
-  queue: Queue.Queue<StreamItem>,
+  queue: StreamItemQueue,
   runs: number,
 ) {
   const item = yield* Queue.take(queue);
@@ -321,7 +320,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
             yield* sink.write({ events: turnEvents(provider, index, false) });
           const context = yield* Effect.context<Layer.Success<typeof layerServices>>();
           const server = yield* Layer.build(
-            HttpRouter.serve(layerRoutes, { disableListenLog: true }).pipe(
+            HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
               Layer.provide(Layer.succeedContext(context)),
               Layer.provideMerge(
                 NodeHttpServer.layer(NodeHttp.createServer, {
@@ -406,7 +405,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const shellTerminal = (item: StreamItem) =>
             item.kind === "thread.updated" && NodeUtil.isDeepStrictEqual(item.thread, finalShell);
           // The ledger and event streams merge concurrently. Charge both to the measured turn.
-          const collectTurn = (queue: Queue.Queue<StreamItem>) => {
+          const collectTurn = (queue: StreamItemQueue) => {
             let finished = false;
             let ledger = false;
             return collectUntil(queue, (item) => {
@@ -509,7 +508,6 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
                 Stream.takeUntil((item) => item.kind === "synchronized"),
                 Stream.runCollect,
                 Scope.provide(socket.scope),
-                Effect.orDie,
               );
               const totals = socket.recorder.totals();
               yield* socket.close;
@@ -683,7 +681,8 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
       [outputPaths.scenarios, formatTransferBudgetScenarios(runs)],
     ])
       if (path && contents) yield* fs.writeFileString(path, contents);
-    yield* Effect.log(report);
-    assert.deepEqual(transferBudgetViolations(runs), []);
+    const violations = transferBudgetViolations(runs);
+    if (violations.length > 0 || LOG_TRANSFER_BUDGET_REPORT) yield* Effect.log(report);
+    assert.deepEqual(violations, []);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
