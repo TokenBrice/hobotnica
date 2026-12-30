@@ -19,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -1596,5 +1597,218 @@ describe("HTML preview browser safety", () => {
       // The same files are fine under any other home.
       yield* htmlRender.prepare(`<img src="${image}">`);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses multiply hardlinked local images even for full-access callers", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-fullaccess-nlink-" });
+      const stock = path.join(dir, ".t3");
+      const allowed = path.join(dir, "public");
+      yield* fs.makeDirectory(stock);
+      yield* fs.makeDirectory(allowed);
+      const secretImage = path.join(stock, "secret.png");
+      const hardlink = path.join(allowed, "alias.png");
+      yield* fs.writeFile(secretImage, PNG_BYTES);
+      yield* fs.link(secretImage, hardlink);
+
+      const error = yield* htmlRender
+        .prepare(`<img src="${hardlink}">`)
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, dir), Effect.flip);
+      expect(error).toBeInstanceOf(HtmlRender.HtmlRenderImagesNotFoundError);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "computes Linux /proc RSS despite transient vanished PIDs, hidepid errors, and zombie children, retiring idle spares",
+    () =>
+      Effect.gen(function* () {
+        const statuses: Record<string, string> = {
+          "/proc/100/status": "Name:\tchrome\nState:\tS (sleeping)\nPPid:\t1\nVmRSS:\t409600 kB\n",
+          "/proc/101/status":
+            "Name:\tchrome-gpu\nState:\tS (sleeping)\nPPid:\t100\nVmRSS:\t204800 kB\n",
+          "/proc/102/status": "Name:\tchrome-z\nState:\tZ (zombie)\nPPid:\t100\n",
+        };
+        const mockFs = FileSystem.layerNoop({
+          readDirectory: (target) =>
+            target === "/proc"
+              ? Effect.succeed(["100", "101", "102", "103", "104", "self"])
+              : Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "readDirectory",
+                    pathOrDescriptor: target,
+                  }),
+                ),
+          readFileString: (target) => {
+            const content = statuses[target];
+            if (content !== undefined) return Effect.succeed(content);
+            if (target === "/proc/103/status") {
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "FileSystem",
+                  method: "readFileString",
+                  pathOrDescriptor: target,
+                }),
+              );
+            }
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "readFileString",
+                pathOrDescriptor: target,
+              }),
+            );
+          },
+        });
+
+        const rss = yield* WarmChromePool.readProcessTreeRss(100).pipe(Effect.provide(mockFs));
+        expect(rss).toBe(600 * 1024 * 1024);
+
+        const missingRoot = yield* WarmChromePool.readProcessTreeRss(999).pipe(
+          Effect.provide(mockFs),
+        );
+        expect(missingRoot).toBeUndefined();
+
+        let spareClosed = false;
+        let launches = 0;
+        const spareLaunched = yield* Deferred.make<void>();
+        const spareClosedDeferred = yield* Deferred.make<void>();
+        const launcher: LaunchBrowser = () =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              const id = ++launches;
+              if (id === 2) Deferred.doneUnsafe(spareLaunched, Effect.void);
+              return {
+                pid: 100,
+                isConnected: () => true,
+                disconnected: Effect.never,
+                capture: () => Effect.die("unused"),
+              };
+            }),
+            () =>
+              Effect.sync(() => {
+                if (launches >= 2) {
+                  spareClosed = true;
+                  Deferred.doneUnsafe(spareClosedDeferred, Effect.void);
+                }
+              }),
+          );
+
+        const pool = yield* WarmChromePool.make().pipe(
+          Effect.provide(mockFs),
+          Effect.provideService(BrowserLauncher, launcher),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, {
+            HOBOTNICA_HTML_PREVIEW_IDLE_RSS_MIB: "512",
+          }),
+        );
+        yield* pool.withBrowser(
+          { executable: "/opt/chrome", noSandbox: false, launchersDir: "/tmp" },
+          () => Effect.succeed("ok"),
+        );
+        yield* Deferred.await(spareLaunched);
+        yield* TestClock.adjust("10 seconds");
+        yield* Deferred.await(spareClosedDeferred);
+        expect(spareClosed).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "serves PAGE_URL only once for the initial main-frame Document and denies subframe or Fetch access",
+    () =>
+      Effect.gen(function* () {
+        const listeners = new Map<string, (event: unknown) => void>();
+        const sent: Array<{ readonly method: string; readonly params: unknown }> = [];
+        const session = {
+          on: (event: string, listener: (payload: unknown) => void) => {
+            listeners.set(event, listener);
+          },
+          send: async (method: string, params?: unknown) => {
+            sent.push({ method, params });
+            if (method === "Page.getFrameTree")
+              return { frameTree: { frame: { id: "main-frame" } } };
+            if (method === "Page.navigate") {
+              const onPaused = listeners.get("Fetch.requestPaused")!;
+              onPaused({
+                requestId: "req-main-1",
+                frameId: "main-frame",
+                resourceType: "Document",
+                request: { url: "http://hobotnica-page.localhost/page.html" },
+              });
+              onPaused({
+                requestId: "req-subframe",
+                frameId: "child-frame",
+                resourceType: "Document",
+                request: { url: "http://hobotnica-page.localhost/page.html" },
+              });
+              onPaused({
+                requestId: "req-fetch",
+                frameId: "main-frame",
+                resourceType: "Fetch",
+                request: { url: "http://hobotnica-page.localhost/page.html" },
+              });
+              onPaused({
+                requestId: "req-main-2",
+                frameId: "main-frame",
+                resourceType: "Document",
+                request: { url: "http://hobotnica-page.localhost/page.html" },
+              });
+              listeners.get("Page.loadEventFired")?.({});
+              return {};
+            }
+            if (method === "Runtime.evaluate") return { result: { value: 120 } };
+            if (method === "Page.captureScreenshot") {
+              return { data: Buffer.from(PNG_BYTES).toString("base64") };
+            }
+            return {};
+          },
+        };
+        const fakeBrowser = {
+          isConnected: () => true,
+          on: () => {},
+          off: () => {},
+          close: async () => {},
+          newContext: async () => ({
+            addInitScript: async () => {},
+            newPage: async () => ({
+              once: () => {},
+            }),
+            newCDPSession: async () => session,
+            close: async () => {},
+          }),
+        } as unknown as Browser;
+
+        const browser = yield* attachBrowser(Effect.succeed(fakeBrowser));
+        yield* browser.capture({
+          html: "<!doctype html><p>hi</p>",
+          appearance: "dark",
+          width: 400,
+          urlFragment: "",
+        });
+
+        const fetchReplies = sent.filter((entry) => entry.method.startsWith("Fetch."));
+        expect(fetchReplies).toContainEqual({
+          method: "Fetch.fulfillRequest",
+          params: expect.objectContaining({ requestId: "req-main-1", responseCode: 200 }),
+        });
+        expect(fetchReplies).toContainEqual({
+          method: "Fetch.failRequest",
+          params: { requestId: "req-subframe", errorReason: "AccessDenied" },
+        });
+        expect(fetchReplies).toContainEqual({
+          method: "Fetch.failRequest",
+          params: { requestId: "req-fetch", errorReason: "AccessDenied" },
+        });
+        expect(fetchReplies).toContainEqual({
+          method: "Fetch.fulfillRequest",
+          params: expect.objectContaining({ requestId: "req-main-2", responseCode: 403 }),
+        });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

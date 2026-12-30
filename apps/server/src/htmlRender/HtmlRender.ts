@@ -460,7 +460,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
           )
             return yield* denied;
           if (yield* isServerInternalPath(canonical)) continue;
-          const info = yield* openMediaFile(canonical).pipe(
+          const info = yield* openMediaFile(canonical, undefined, root === null).pipe(
             Effect.map((file) => file?.info),
             Effect.orElseSucceed(() => undefined),
             Effect.scoped,
@@ -505,7 +505,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
     files.filter((file) => file.canonical !== undefined),
     (file) =>
       Effect.gen(function* () {
-        const read = yield* openMediaFile(file.canonical, file).pipe(
+        const read = yield* openMediaFile(file.canonical, file, root === null).pipe(
           Effect.orElseSucceed(() => null),
           Effect.flatMap((opened) => {
             if (opened === null) return Effect.succeedNone;

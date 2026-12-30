@@ -101,6 +101,7 @@ function emptyStage(id: WorktreeSetupStageId): WorktreeSetupStage {
 }
 
 export const make = Effect.gen(function* () {
+  const serviceScope = yield* Effect.scope;
   const setups = yield* Ref.make(new Map<ThreadId, TrackedSetup>());
   const workspaceHolds = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<{
@@ -301,7 +302,7 @@ export const make = Effect.gen(function* () {
           if (retentionFibers.get(threadId) === fiber) retentionFibers.delete(threadId);
         }),
       ),
-      Effect.forkDetach,
+      Effect.forkIn(serviceScope),
     );
     retentionFibers.set(threadId, fiber);
     return snapshot;

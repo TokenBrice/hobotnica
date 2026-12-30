@@ -14,6 +14,7 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Result from "effect/Result";
 import { exhaustedUsageWindow } from "../lib/usageLimits.ts";
 import { fallbackTextGenerationModelSelection } from "@hobotnica/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
@@ -43,6 +44,7 @@ const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
   operation: TextGenerationOp,
   instanceId: ProviderInstanceId,
+  settingsError?: { readonly detail: string },
 ): Effect.Effect<ProviderInstance["textGeneration"], TextGenerationError> =>
   registry.getInstance(instanceId).pipe(
     Effect.flatMap((instance) =>
@@ -51,7 +53,9 @@ const resolveInstance = (
         : Effect.fail(
             new TextGenerationError({
               operation,
-              detail: `No provider instance registered for id '${instanceId}'.`,
+              detail:
+                settingsError?.detail ?? `No provider instance registered for id '${instanceId}'.`,
+              ...(settingsError === undefined ? {} : { cause: settingsError }),
             }),
           ),
     ),
@@ -108,13 +112,16 @@ export const make = Effect.gen(function* () {
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
-    const textGenerator = yield* textGenerators.runner(selection.instanceId);
-    if (textGenerator !== undefined) {
+    const textGeneratorResult = yield* Effect.result(textGenerators.runner(selection.instanceId));
+    if (Result.isSuccess(textGeneratorResult) && textGeneratorResult.success !== undefined) {
       return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        TextGenerationOperations.fromRunner("TextGenerator", textGeneratorResult.success),
         selection,
       );
     }
+    const textGeneratorSettingsError = Result.isFailure(textGeneratorResult)
+      ? textGeneratorResult.failure
+      : undefined;
     if (operation === "cleanTranscript") {
       // Consent covers only this exact instance and model. Never consult fallback routing.
       return yield* installationGate.execute(
@@ -226,7 +233,7 @@ export const make = Effect.gen(function* () {
     }
     return yield* installationGate.execute(
       selection.instanceId,
-      resolveInstance(registry, operation, selection.instanceId).pipe(
+      resolveInstance(registry, operation, selection.instanceId, textGeneratorSettingsError).pipe(
         Effect.flatMap((service) => invoke(service, selection)),
       ),
     );

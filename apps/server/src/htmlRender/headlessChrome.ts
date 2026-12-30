@@ -592,19 +592,24 @@ const captureIn = Effect.fnUntraced(function* (browser: Browser, input: CaptureI
       record({ level: entry.level, text: entry.url ? `${entry.text} ${entry.url}` : entry.text });
     }
   });
+  let servedMainDocument = false;
   session.on("Fetch.requestPaused", (paused) => {
     const { requestId } = paused;
     const url = paused.request.url.split("#", 1)[0]!;
     const document = paused.resourceType === "Document";
-    const reply: Promise<unknown> =
-      url === PAGE_URL
-        ? session.send("Fetch.fulfillRequest", { requestId, ...PAGE_RESPONSE, body })
-        : document && paused.frameId === mainFrameId
-          ? session.send("Fetch.fulfillRequest", { requestId, ...NAVIGATION_BLOCKED_RESPONSE })
-          : // Subframes may show other sites covered by Local Network Access.
-            document && !url.startsWith(`${PAGE_ORIGIN}/`)
-            ? session.send("Fetch.continueRequest", { requestId })
-            : session.send("Fetch.failRequest", { requestId, errorReason: "AccessDenied" });
+    const isInitialMainDocument =
+      url === PAGE_URL && document && paused.frameId === mainFrameId && !servedMainDocument;
+    if (isInitialMainDocument) {
+      servedMainDocument = true;
+    }
+    const reply: Promise<unknown> = isInitialMainDocument
+      ? session.send("Fetch.fulfillRequest", { requestId, ...PAGE_RESPONSE, body })
+      : document && paused.frameId === mainFrameId
+        ? session.send("Fetch.fulfillRequest", { requestId, ...NAVIGATION_BLOCKED_RESPONSE })
+        : // Subframes may show other sites covered by Local Network Access.
+          document && !url.startsWith(`${PAGE_ORIGIN}/`)
+          ? session.send("Fetch.continueRequest", { requestId })
+          : session.send("Fetch.failRequest", { requestId, errorReason: "AccessDenied" });
     reply.catch(constVoid);
   });
 

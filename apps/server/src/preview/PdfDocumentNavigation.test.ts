@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { installPdfDocumentNavigation } from "./PdfDocumentNavigation.ts";
 
-const source = "https://environment.test/api/assets/signed-token/files/Study%20guide.PDF";
+const source = "http://127.0.0.1:3873/api/assets/signed-token/files/Study%20guide.PDF";
 
 function fixture(nativePdfViewer = false) {
   const completed = Promise.withResolvers<{ method: string; params: Record<string, unknown> }>();
@@ -60,11 +60,28 @@ describe("PDF document navigation", () => {
   it("escapes filenames in the browser document", async () => {
     const test = fixture();
     await installPdfDocumentNavigation(test.cdp);
-    const result = await test.navigate(
-      "https://environment.test/api/assets/token/%3Cscript%3E.pdf",
-    );
+    const result = await test.navigate("http://127.0.0.1:3873/api/assets/token/%3Cscript%3E.pdf");
     expect(Buffer.from(String(result.params.body), "base64").toString()).toContain(
       "<title>&lt;script>.pdf</title>",
+    );
+  });
+
+  it("ignores /api/assets/*.pdf URLs on non-loopback origins", async () => {
+    const test = fixture();
+    await installPdfDocumentNavigation(test.cdp);
+    expect(await test.navigate("https://evil.example/api/assets/token/doc.pdf")).toEqual({
+      method: "Fetch.continueRequest",
+      params: { requestId: "request-1" },
+    });
+  });
+
+  it("handles malformed percent-encoding in PDF filenames without throwing", async () => {
+    const test = fixture();
+    await installPdfDocumentNavigation(test.cdp);
+    const result = await test.navigate("http://localhost:5833/api/assets/token/%E0%A4%A.pdf");
+    expect(result.method).toBe("Fetch.fulfillRequest");
+    expect(Buffer.from(String(result.params.body), "base64").toString()).toContain(
+      "<title>%E0%A4%A.pdf</title>",
     );
   });
 

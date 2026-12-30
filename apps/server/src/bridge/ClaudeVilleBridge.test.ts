@@ -27,8 +27,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {
@@ -2768,6 +2772,230 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             configTest("hobotnica-bridge-dedup-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "re-reads rotated/deleted outbound tokens, preserves custom parent dir mode, scopes GETs, and guards out-of-order portrait status & initial chunked boot change",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const customDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-custom-token-" });
+        yield* fs.chmod(customDir, 0o755);
+        const customTokenPath = path.join(customDir, "bridge.token");
+
+        const seenAuthHeaders: Array<string | undefined> = [];
+        const scopeClosedEvents: Array<string> = [];
+        const slowProbeGate = yield* Deferred.make<void>();
+        const slowProbeStarted = yield* Deferred.make<void>();
+        let statusProbeCount = 0;
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            const maybeScope = yield* Effect.serviceOption(Scope.Scope);
+            if (Option.isSome(maybeScope)) {
+              yield* Scope.addFinalizer(
+                maybeScope.value,
+                Effect.sync(() => void scopeClosedEvents.push(url.pathname)),
+              );
+            }
+            if (url.pathname === "/api/focus") {
+              seenAuthHeaders.push(request.headers["authorization"]);
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ focused: true }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (url.pathname === "/api/portrait") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response("not found", { status: 404 }),
+              );
+            }
+            if (url.pathname === "/api/portrait/status") {
+              const call = ++statusProbeCount;
+              if (call === 1) {
+                yield* Deferred.succeed(slowProbeStarted, undefined);
+                yield* Deferred.await(slowProbeGate);
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ available: true, assetVersion: "v1-old" }), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  }),
+                );
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ available: true, assetVersion: "v2-new" }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }));
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({
+          pushEnabled: false,
+          tokenPath: customTokenPath,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, mockHttpClient));
+
+        // 1. Pre-existing 0755 custom token parent directory retains mode 0755.
+        const dirStat = yield* fs.stat(customDir);
+        assert.equal(dirStat.mode & 0o777, 0o755);
+
+        // 2. Rotated token is honored on outbound focus(); deleted token fails closed.
+        const rotatedToken = "rotated-secret-token-value-123456";
+        yield* fs.writeFileString(customTokenPath, `${rotatedToken}\n`, { mode: 0o600 });
+        yield* fs.chmod(customTokenPath, 0o600);
+        const focusRotated = yield* bridge.focus({ threadId: ThreadId.make("t-rot") });
+        assert.equal(focusRotated.ok, true);
+        assert.equal(seenAuthHeaders.at(-1), `Bearer ${rotatedToken}`);
+
+        yield* fs.remove(customTokenPath);
+        const focusDeleted = yield* bridge.focus({ threadId: ThreadId.make("t-del") });
+        assert.equal(focusDeleted.ok, false);
+        assert.equal(seenAuthHeaders.length, 1);
+
+        // 3. GET requests close their HTTP scope on early returns (e.g. 404 portrait).
+        const notFoundPortrait = yield* bridge.fetchPortrait({
+          provider: "claude",
+          agentId: "missing",
+        });
+        assert.equal(notFoundPortrait.status, "not_found");
+        assert.include(scopeClosedEvents, "/api/portrait");
+
+        // 4. Out-of-order force:true portrait status probes keep the newer assetVersion.
+        const firstProbe = yield* Effect.forkChild(bridge.getPortraitStatus({ force: true }));
+        yield* Deferred.await(slowProbeStarted);
+        const secondResult = yield* bridge.getPortraitStatus({ force: true });
+        assert.equal(secondResult.assetVersion, "v2-new");
+        yield* Deferred.succeed(slowProbeGate, undefined);
+        const firstResult = yield* Fiber.join(firstProbe);
+        assert.equal(firstResult.assetVersion, "v1-old");
+        const cachedStatus = yield* bridge.getPortraitStatus();
+        assert.equal(cachedStatus.assetVersion, "v2-new");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            configTest("hobotnica-bridge-hardening-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "resends the full snapshot when ClaudeVille restarts mid-batch during the initial chunked snapshot",
+    () =>
+      Effect.gen(function* () {
+        const postedSnapshots: Array<{ readonly snapshotId: string; readonly chunkIndex: number }> =
+          [];
+        let chunkCall = 0;
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = new URL(request.url);
+            if (url.pathname === "/api/ingest/hobotnica") {
+              const body = JSON.parse(
+                request.body._tag === "Uint8Array"
+                  ? new TextDecoder().decode(request.body.body)
+                  : "{}",
+              ) as { type?: string; snapshotId?: string; chunkIndex?: number };
+              if (body.type === "snapshot") {
+                chunkCall += 1;
+                postedSnapshots.push({
+                  snapshotId: body.snapshotId ?? "",
+                  chunkIndex: body.chunkIndex ?? 0,
+                });
+                // Chunk 0 sees Boot A; Chunk 1 sees Boot B on the very first snapshot.
+                const claudevilleBootId = chunkCall === 1 ? "boot-A" : "boot-B";
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ ok: true, claudevilleBootId, wsClients: 1 }), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  }),
+                );
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({ ok: true, claudevilleBootId: "boot-B", wsClients: 1 }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }));
+          }),
+        );
+
+        const hub = yield* SubagentActivityHub.make({ bridgeThrottleMs: 50 });
+        const now = DateTime.makeUnsafe("2026-11-28T00:00:00.000Z");
+        for (const index of [1, 2]) {
+          yield* hub.ingestProviderEvent({
+            providerSessionId: ProviderSessionId.make(`ps-boot-${index}`),
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            threadId: ThreadId.make(`th-boot-${index}`),
+            event: {
+              type: "subagent.updated",
+              driver: ProviderDriverKind.make("claudeAgent"),
+              subagent: subagentFixture({
+                id: NodeId.make(`sub-boot-${index}`),
+                threadId: ThreadId.make(`th-boot-${index}`),
+                runId: RunId.make(`run-boot-${index}`),
+                parentNodeId: NodeId.make(`root-boot-${index}`),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("claudeAgent"),
+                providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                childThreadId: ThreadId.make(`th-boot-child-${index}`),
+                prompt: `Prompt ${"p".repeat(120)}`,
+                title: `Worker ${index} ${"w".repeat(80)}`,
+                model: "claude-sonnet-4-5",
+                status: "running",
+                startedAt: now,
+                updatedAt: now,
+              }),
+            },
+          });
+        }
+
+        yield* ClaudeVilleBridge.make({
+          pushEnabled: true,
+          heartbeatIntervalMs: 1_000,
+          maxChunkBytes: 700,
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+          Effect.provideService(SubagentActivityHub.SubagentActivityHub, hub),
+        );
+
+        yield* TestClock.adjust(100);
+        const firstSnapshotIds = new Set(postedSnapshots.map((s) => s.snapshotId));
+        assert.equal(firstSnapshotIds.size, 1);
+        assert.isAtLeast(postedSnapshots.length, 2);
+
+        // Next heartbeat must resend a fresh full snapshot for Boot B because Boot A->B changed mid-batch.
+        yield* TestClock.adjust(1_000);
+        const allSnapshotIds = new Set(postedSnapshots.map((s) => s.snapshotId));
+        assert.equal(allSnapshotIds.size, 2);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            configTest("hobotnica-bridge-boot-split-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),

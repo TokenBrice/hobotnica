@@ -85,3 +85,47 @@ it.effect("preserves accepted text and coalesces pending state while the window 
     ]);
   }),
 );
+
+it.effect("coalesces non-adjacent alternating focus and voiceStateChanged commands", () =>
+  Effect.gen(function* () {
+    const hub = yield* make;
+    const release = yield* Deferred.make<void>();
+    const blocked = yield* Deferred.make<void>();
+    const received: CockpitUiCommand[] = [];
+    const worker = yield* hub.subscribe({ ownerConnection: Symbol() }).pipe(
+      Stream.takeUntil(
+        (command) => command.type === "voiceStateChanged" && command.captureId === "200",
+      ),
+      Stream.runForEach((command) =>
+        Effect.gen(function* () {
+          received.push(command);
+          yield* Deferred.succeed(blocked, undefined);
+          yield* Deferred.await(release);
+        }),
+      ),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(0);
+    const threadId = ThreadId.make("target");
+    yield* hub.dispatchFocus({ type: "focus", threadId, issuedAtMs: 0 });
+    yield* Deferred.await(blocked);
+
+    for (let i = 1; i <= 200; i += 1) {
+      yield* hub.dispatchFocus({ type: "focus", threadId, issuedAtMs: i });
+      yield* hub.dispatchVoiceState({
+        type: "voiceStateChanged",
+        source: "voice_control",
+        phase: "recording",
+        captureId: String(i),
+        targetThreadId: threadId,
+      });
+    }
+
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(worker);
+    // Initial focus + latest coalesced focus + latest coalesced voiceStateChanged = 3 total.
+    expect(received).toHaveLength(3);
+    expect(received[1]).toMatchObject({ type: "focus", issuedAtMs: 200 });
+    expect(received[2]).toMatchObject({ type: "voiceStateChanged", captureId: "200" });
+  }),
+);

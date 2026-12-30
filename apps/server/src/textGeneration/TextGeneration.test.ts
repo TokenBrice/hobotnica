@@ -22,6 +22,7 @@ import { SourceControlProviderRegistry } from "../sourceControl/SourceControlPro
 import { layerNodePlatform, makeStubAdapter } from "../testUtils/layers.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import { TextGenerators } from "./TextGenerators.ts";
+import { TextGeneratorRequestError } from "./textGeneratorDrivers.ts";
 
 const selection = { instanceId: ProviderInstanceId.make("codex"), model: "pinned" };
 const input = {
@@ -186,5 +187,42 @@ it.effect("limits how long branch naming waits for a provider update", () =>
     expect((yield* Fiber.join(blocked)).detail).toBe("Timed out after 20 seconds.");
     yield* Fiber.interrupt(update);
     expect((yield* generate).branch).toBe("named");
+  }).pipe(Effect.provide(layerNodePlatform)),
+);
+
+it.effect("surfaces TextGenerators settings read error when id is not a registered provider", () =>
+  Effect.gen(function* () {
+    const service = yield* TextGeneration.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ProviderInstanceRegistry)({
+            getInstance: () => Effect.undefined,
+            listInstances: Effect.succeed([]),
+          }),
+          Layer.mock(TextGenerators)({
+            runner: () =>
+              Effect.fail(
+                new TextGeneratorRequestError({
+                  detail: "Couldn't read this environment's settings.",
+                }),
+              ),
+          }),
+          Layer.mock(SourceControlProviderRegistry)({ resolveLink: () => Effect.die("unused") }),
+          ProviderInstallationGate.layer,
+          ServerSettings.layerTest(),
+        ),
+      ),
+    );
+    const error = yield* Effect.flip(
+      service.generateBranchName({
+        cwd: "/tmp",
+        message: "hello",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("unknown-generator"),
+          model: "some/model",
+        },
+      }),
+    );
+    expect(error.detail).toBe("Couldn't read this environment's settings.");
   }).pipe(Effect.provide(layerNodePlatform)),
 );

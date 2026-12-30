@@ -1025,4 +1025,63 @@ describe("snapshot innerText evaluation", () => {
     expect(scripts[0]).not.toContain("innerText");
     expect(result.visibleText).toBe("Scoped text");
   });
+
+  it("disposes an acquired iframe ElementHandle when contentFrame() rejects", async () => {
+    const dispose = vi.fn(async () => {});
+    const mainFrame = { parentFrame: () => null };
+    const unreadFrame = {
+      parentFrame: () => mainFrame,
+      evaluate: vi.fn(async () => {
+        throw new Error("frame blocked");
+      }),
+    };
+    const page = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      mainFrame: () => mainFrame,
+      frames: () => [mainFrame, unreadFrame],
+      context: () => ({
+        newCDPSession: vi.fn(async () => {
+          throw new Error("Only this preview tab's page can be attached");
+        }),
+      }),
+      on: () => {},
+      locator: () => ({
+        elementHandle: vi.fn(async () => ({
+          contentFrame: vi.fn(async () => {
+            throw new Error("Execution context was destroyed");
+          }),
+          dispose,
+        })),
+      }),
+      evaluate: async () => ({
+        url: "https://example.test/",
+        title: "Example",
+        loading: false,
+        visibleText: "",
+      }),
+      ariaSnapshot: async () => "- iframe [ref=f1]:\n  - text: child",
+    } as unknown as Page;
+    const cdp = {
+      send: async (method: string) => {
+        if (method === "Page.captureScreenshot") return { data: png1x1 };
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: "main" } } };
+        }
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate") return { result: { value: [] } };
+        throw new Error(`Unexpected command: ${method}`);
+      },
+    } as unknown as CDPSession;
+    await expect(
+      ServerBrowserPage.snapshot({
+        page,
+        cdp,
+        renderScale: 1,
+        consoleEntries: [],
+        networkEntries: [],
+        actionTimeline: [],
+      }),
+    ).rejects.toThrow();
+    expect(dispose).toHaveBeenCalledTimes(2);
+  });
 });

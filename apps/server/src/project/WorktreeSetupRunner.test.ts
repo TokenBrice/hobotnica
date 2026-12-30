@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { ProjectId, type ProjectScript, ThreadId } from "@hobotnica/contracts";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -501,4 +501,162 @@ describe("WorktreeSetupRunner", () => {
       }).pipe(Effect.provide(makeRunnerLayer()));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "an exiting cancelled script does not unregister a replacement script started on the same thread",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "hobotnica-setup-replace-",
+        });
+        const pidFileB = path.join(dir, "replacement.pid");
+
+        yield* Effect.gen(function* () {
+          const runner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+          const threadId = ThreadId.make("thread:setup-replace");
+          const firstReady = yield* Deferred.make<void>();
+          const secondReady = yield* Deferred.make<void>();
+
+          const first = yield* runner.runForThread({
+            threadId,
+            worktreePath: dir,
+            project: {
+              id: ProjectId.make("project:replace"),
+              workspaceRoot: dir,
+              scripts: [
+                {
+                  id: "first",
+                  name: "First",
+                  command: "trap '' TERM; echo first-ready; sleep 30",
+                  icon: "play",
+                  runOnWorktreeCreate: true,
+                  async: true,
+                },
+              ],
+            },
+            observeCompletion: {
+              onOutputLine: (line) =>
+                line.includes("first-ready")
+                  ? Deferred.succeed(firstReady, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+            },
+          });
+          assert.equal(first.status, "started");
+          yield* Deferred.await(firstReady);
+
+          // Cancel A (takes SIGKILL grace to finish), while starting replacement B on the same thread.
+          const cancelFirstFiber = yield* Effect.forkChild(runner.cancel(threadId));
+          yield* Effect.yieldNow;
+
+          const second = yield* runner.runForThread({
+            threadId,
+            worktreePath: dir,
+            project: {
+              id: ProjectId.make("project:replace"),
+              workspaceRoot: dir,
+              scripts: [
+                {
+                  id: "second",
+                  name: "Second",
+                  command: `sleep 30 & echo $! > "${pidFileB}"; echo second-ready; wait`,
+                  icon: "play",
+                  runOnWorktreeCreate: true,
+                  async: true,
+                },
+              ],
+            },
+            observeCompletion: {
+              onOutputLine: (line) =>
+                line.includes("second-ready")
+                  ? Deferred.succeed(secondReady, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+            },
+          });
+          assert.equal(second.status, "started");
+          yield* Deferred.await(secondReady);
+          yield* Fiber.join(cancelFirstFiber);
+
+          // Replacement B must still be tracked as active after A finishes unregistering.
+          assert.isTrue(yield* runner.isActive!(threadId, "setup"));
+          const pidB = Number((yield* fileSystem.readFileString(pidFileB)).trim());
+          assert.isTrue(isPidAlive(pidB));
+
+          yield* runner.cancel(threadId);
+          assert.isFalse(yield* runner.isActive!(threadId));
+          assert.isFalse(isPidAlive(pidB));
+        }).pipe(Effect.provide(makeRunnerLayer()));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "prunes a stopOnSettle handle once its background grandchild exits so isActive never sticks true",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "hobotnica-setup-prune-dead-",
+        });
+        const pidFile = path.join(dir, "grandchild.pid");
+        const stopFile = path.join(dir, "stop-now");
+
+        yield* Effect.gen(function* () {
+          const runner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+          const threadId = ThreadId.make("thread:setup-prune-dead");
+
+          const result = yield* runner.runForThread({
+            threadId,
+            worktreePath: dir,
+            project: {
+              id: ProjectId.make("project:prune-dead"),
+              workspaceRoot: dir,
+              scripts: [
+                {
+                  id: "dev-bg",
+                  name: "Short BG",
+                  command: `sh -c 'while [ ! -f "${stopFile}" ]; do sleep 0.02; done' </dev/null >/dev/null 2>&1 & echo $! > "${pidFile}"; echo parent-done`,
+                  icon: "play",
+                  runOnWorktreeCreate: true,
+                  stopOnSettle: true,
+                  async: true,
+                },
+              ],
+            },
+            observeCompletion: {},
+          });
+
+          assert.equal(result.status, "started");
+          if (result.status !== "started") return;
+          yield* result.completion!;
+
+          const grandchildPid = Number((yield* fileSystem.readFileString(pidFile)).trim());
+          assert.isTrue(isPidAlive(grandchildPid));
+          assert.isTrue(yield* runner.isActive!(threadId, "setup"));
+
+          // Let the grandchild exit cleanly on its own.
+          yield* fileSystem.writeFileString(stopFile, "done");
+          yield* Effect.promise(() =>
+            expect.poll(() => isPidAlive(grandchildPid), { timeout: 2_000 }).toBe(false),
+          );
+
+          assert.isFalse(yield* runner.isActive!(threadId, "setup"));
+          yield* runner.stopOnSettle!(threadId);
+        }).pipe(Effect.provide(makeRunnerLayer()));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it("parses /proc/<pid>/stat with spaces and parentheses in comm", () => {
+    const parsed = WorktreeSetupRunner.parseProcStat(
+      "4242 (my (bg) worker) S 1 4242 4242 0 -1 4194304 10 0 0 0 0 0 0 0 20 0 1 0 987654321 12345 100",
+    );
+    assert.deepEqual(parsed, {
+      state: "S",
+      ppid: 1,
+      pgrp: 4242,
+      startTime: 987654321n,
+    });
+    assert.isNull(WorktreeSetupRunner.parseProcStat("malformed"));
+  });
 });

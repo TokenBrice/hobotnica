@@ -26,9 +26,12 @@ import {
   claudeCliFailureDetail,
   claudeTextGenerationArgs,
   decodeClaudeTextGenerationOutput,
+  isImagesUnsupportedFailure,
   makeClaudeTextGeneration,
   planClaudeTextGeneration,
+  shouldSkipNoImageRetry,
 } from "./ClaudeTextGeneration.ts";
+import { compileClaudeModelSelection } from "../claudeModelOptions.ts";
 import { writeFakeCli } from "@hobotnica/provider-testing/fakeCli";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -594,5 +597,122 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         `Claude CLI command failed: ${structuredOutputError}`,
       );
     }),
+  );
+
+  it.effect(
+    "delegates planClaudeTextGeneration to compileClaudeModelSelection (fastMode: false, custom models, pinnedAlias)",
+    () =>
+      Effect.sync(() => {
+        const catalog = scopeClaudeModelCatalog(SYNTHETIC_CLAUDE_MODEL_CATALOG, [
+          { slug: "opus", name: "Custom Opus" },
+        ]);
+        const fastFalseSelection = createModelSelection(
+          ProviderInstanceId.make("claudeAgent"),
+          SYNTHETIC_CLAUDE_CAPABLE_MODEL,
+          [{ id: "fastMode", value: false }],
+        );
+        const fastFalsePlanned = planClaudeTextGeneration({
+          catalog,
+          modelSelection: fastFalseSelection,
+          launchArgSettings: { fastMode: true } as never,
+        });
+        expect(fastFalsePlanned.settings.fastMode).toBe(false);
+        expect(fastFalsePlanned.apiModelId).toBe(
+          compileClaudeModelSelection(fastFalseSelection, catalog).apiModelId,
+        );
+
+        const customSelection = createModelSelection(
+          ProviderInstanceId.make("claudeAgent"),
+          "custom-gateway-model",
+          [
+            { id: "fastMode", value: true },
+            { id: "thinking", value: false },
+          ],
+        );
+        const customPlanned = planClaudeTextGeneration({
+          catalog,
+          modelSelection: customSelection,
+          launchArgSettings: undefined,
+        });
+        expect(customPlanned.settings).toMatchObject({
+          disableAllHooks: true,
+          fastMode: true,
+          alwaysThinkingEnabled: false,
+        });
+
+        const pinnedSelection = createModelSelection(
+          ProviderInstanceId.make("claudeAgent"),
+          "opus",
+          [],
+        );
+        const pinnedPlanned = planClaudeTextGeneration({
+          catalog,
+          modelSelection: pinnedSelection,
+          launchArgSettings: undefined,
+        });
+        expect(pinnedPlanned.pinnedAlias).toBe("opus");
+      }),
+  );
+
+  it.effect("checks image-unsupported failures in linear time without ReDoS", () =>
+    Effect.sync(() => {
+      const longLine = "image ".repeat(40_000);
+      expect(isImagesUnsupportedFailure(longLine, "")).toBe(false);
+      expect(isImagesUnsupportedFailure("", "Model says image inputs are unsupported here")).toBe(
+        true,
+      );
+      expect(shouldSkipNoImageRetry("", "API Error: 429 Too Many Requests")).toBe(true);
+      expect(shouldSkipNoImageRetry("", "HTTP 401 unauthorized")).toBe(true);
+      expect(shouldSkipNoImageRetry("", "API Error: 503 service unavailable")).toBe(true);
+      expect(shouldSkipNoImageRetry("", "Image inputs are not supported by this model")).toBe(
+        false,
+      );
+    }),
+  );
+
+  it.effect("skips no-image retry on recognized 429/401/5xx failures", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const logDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-skip-retry-" });
+      const imageAttemptLog = path.join(logDir, "image-attempts.log");
+      return yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: { branch: "should-not-retry" } }),
+          imageRejection: "API Error: 429 rate_limit_error",
+          imageAttemptLog,
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+            const attachmentId = "thread-1-claude-429-attachment";
+            const imagePath = path.join(attachmentsDir, `${attachmentId}.png`);
+            yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+            yield* fs.writeFile(imagePath, Buffer.from("hello"));
+            const error = yield* textGeneration
+              .generateBranchName({
+                cwd: process.cwd(),
+                message: "fix this",
+                attachments: [
+                  {
+                    type: "image",
+                    id: attachmentId,
+                    name: "screen.png",
+                    mimeType: "image/png",
+                    sizeBytes: 5,
+                  },
+                ],
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("claudeAgent"),
+                  model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+                },
+              })
+              .pipe(Effect.flip, Effect.ensuring(fs.remove(imagePath).pipe(Effect.ignore)));
+            expect(error.detail).toContain("429");
+            const attempts = yield* fs.readFileString(imageAttemptLog);
+            expect(attempts.trim().split("\n")).toHaveLength(1);
+          }),
+      );
+    }).pipe(Effect.scoped),
   );
 });

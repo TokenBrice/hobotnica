@@ -323,5 +323,32 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath, readonly: true })));
       }),
     );
+
+    it.effect("detects an uncheckpointed WAL during dry-run inspect through a symlink", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-inspect-symlink-wal-" });
+        const targetDir = path.join(dir, "real");
+        yield* fs.makeDirectory(targetDir, { recursive: true });
+        const realDb = path.join(targetDir, "statev2.sqlite");
+        const linkDb = path.join(dir, "linked.sqlite");
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`PRAGMA journal_mode = WAL`;
+          yield* sql`CREATE TABLE probe (value TEXT)`;
+          yield* sql`INSERT INTO probe VALUES ('uncheckpointed')`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: realDb })));
+
+        // Write a non-empty WAL sidecar beside the real target so dry-run inspect must follow the symlink.
+        yield* fs.writeFileString(`${realDb}-wal`, "wal-bytes");
+        yield* fs.symlink(realDb, linkDb);
+
+        const inspection = yield* maintenance.inspect(linkDb, { dryRun: true });
+        assert.isTrue(inspection.hasUninspectedWal);
+      }),
+    );
   },
 );

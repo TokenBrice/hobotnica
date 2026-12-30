@@ -1,15 +1,36 @@
+import { safeDecodeURIComponent } from "@hobotnica/shared/markdownLinks";
 import { constVoid } from "effect/Function";
 import type { CDPSession } from "playwright-core";
 
 const escapeHtml = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-export const isPdfAssetUrl = (url: string) => {
-  const { pathname } = new URL(url);
-  return pathname.startsWith("/api/assets/") && /\.pdf$/i.test(pathname);
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+const isLoopbackOrigin = (url: URL) => {
+  const host = url.hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.has(host)) return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) {
+    return host.split(".").every((octet) => Number(octet) <= 255);
+  }
+  return false;
 };
 
-export async function installPdfDocumentNavigation(cdp: CDPSession) {
+export const isPdfAssetUrl = (url: string, allowedOrigin?: string) => {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const originAllowed =
+    allowedOrigin !== undefined ? parsed.origin === allowedOrigin : isLoopbackOrigin(parsed);
+  if (!originAllowed) return false;
+  return parsed.pathname.startsWith("/api/assets/") && /\.pdf$/i.test(parsed.pathname);
+};
+
+export async function installPdfDocumentNavigation(cdp: CDPSession, allowedOrigin?: string) {
   const nativeViewer = await cdp.send("Runtime.evaluate", {
     expression: "navigator.pdfViewerEnabled",
     returnByValue: true,
@@ -25,7 +46,7 @@ export async function installPdfDocumentNavigation(cdp: CDPSession) {
       if (
         request.method !== "GET" ||
         frameId !== frameTree.frame.id ||
-        !isPdfAssetUrl(request.url)
+        !isPdfAssetUrl(request.url, allowedOrigin)
       ) {
         await proceed();
         return;
@@ -46,7 +67,7 @@ export async function installPdfDocumentNavigation(cdp: CDPSession) {
         return;
       }
       const name = escapeHtml(
-        decodeURIComponent(new URL(request.url).pathname.split("/").at(-1) ?? "PDF"),
+        safeDecodeURIComponent(new URL(request.url).pathname.split("/").at(-1) ?? "PDF"),
       );
       await cdp.send("Fetch.fulfillRequest", {
         requestId,

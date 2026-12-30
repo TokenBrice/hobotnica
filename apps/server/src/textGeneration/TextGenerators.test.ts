@@ -8,6 +8,7 @@ import { expect, vi } from "vite-plus/test";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import { TEXT_GENERATOR_DRIVERS } from "./textGeneratorDrivers.ts";
 
 const ID = ProviderInstanceId.make("router");
 
@@ -96,5 +97,49 @@ it.effect("a turned-off text generator fails instead of calling its API", () =>
     );
     expect(failure.detail).toBe("OpenRouter is off. Turn it on in Settings → Providers.");
     expect(upstream).not.toHaveBeenCalled();
+  }),
+);
+
+it.effect.each(["not-a-valid-url", "file:///etc/passwd", "ftp://api.test/v1"] as const)(
+  "rejects invalid or non-HTTP base URL %s as a typed error instead of a defect",
+  (badBaseUrl) =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>();
+      for (const driver of [
+        TEXT_GENERATOR_DRIVERS.openaiCompatible,
+        TEXT_GENERATOR_DRIVERS.anthropic,
+      ]) {
+        const failure = yield* Effect.flip(
+          driver
+            .generate(
+              { baseUrl: badBaseUrl, apiKey: "secret", label: "CustomAPI" },
+              "some/model",
+              "Hello",
+            )
+            .pipe(
+              Effect.provide(FetchHttpClient.layer),
+              Effect.provideService(FetchHttpClient.Fetch, upstream),
+            ),
+        );
+        expect(failure._tag).toBe("TextGeneratorRequestError");
+      }
+      expect(upstream).not.toHaveBeenCalled();
+    }),
+);
+
+it.effect("surfaces settings read errors instead of returning undefined", () =>
+  Effect.gen(function* () {
+    const failingLayer = Layer.effect(TextGenerators.TextGenerators, TextGenerators.make).pipe(
+      Layer.provide(
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.fail(new Error("disk unreadable") as never),
+        }),
+      ),
+      Layer.provide(FetchHttpClient.layer),
+    );
+    const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(failingLayer));
+    const error = yield* Effect.flip(generators.runner(ID));
+    expect(error._tag).toBe("TextGeneratorRequestError");
+    expect(error.detail).toContain("Couldn't read");
   }),
 );

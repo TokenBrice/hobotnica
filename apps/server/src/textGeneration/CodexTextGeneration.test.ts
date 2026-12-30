@@ -13,6 +13,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -901,4 +902,51 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           : threadDefault,
     ]);
   }),
+);
+
+it.effect(
+  "cleans up the temp directory when Codex text generation is interrupted during setup",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tempBase = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-codex-interrupt-" });
+      const createdDirs: Array<string> = [];
+      const writeStarted = yield* Deferred.make<void>();
+      const wrappedFs: FileSystem.FileSystem = {
+        ...fs,
+        makeTempDirectory: (options) =>
+          fs
+            .makeTempDirectory({ ...options, directory: tempBase })
+            .pipe(Effect.tap((dir) => Effect.sync(() => void createdDirs.push(dir)))),
+        writeFileString: (filePath, data, options) =>
+          Deferred.succeed(writeStarted, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              fs.writeFileString(filePath, data, options).pipe(Effect.ignore),
+            ),
+          ),
+      };
+      const generator = yield* makeCodexTextGeneration(decodeCodexSettings({}), {}).pipe(
+        Effect.provideService(FileSystem.FileSystem, wrappedFs),
+        Effect.provide(
+          ServerConfig.ServerConfig.layerTest(tempBase, { prefix: "codex-int-" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      );
+      const fiber = yield* generator
+        .generateThreadTitle({
+          cwd: tempBase,
+          message: "hello",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.3-codex",
+          },
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(writeStarted);
+      yield* Fiber.interrupt(fiber);
+      expect(createdDirs).toHaveLength(1);
+      expect(yield* fs.exists(createdDirs[0]!)).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

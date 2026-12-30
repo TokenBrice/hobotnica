@@ -942,8 +942,12 @@ const capture = async (
       input.page.locator(`aria-ref=${ref}`).elementHandle({ timeout: 2_000 }),
     );
     if (!iframe) throw pageChanged();
-    const frame = await track("frames", () => iframe.contentFrame());
-    void iframe.dispose().catch(constVoid);
+    let frame: Frame | null;
+    try {
+      frame = await track("frames", () => iframe.contentFrame());
+    } finally {
+      void iframe.dispose().catch(constVoid);
+    }
     if (frame && unread.includes(frame)) throw frameUnanswered();
   }
   const [page, frame] = await pageAndScreenshot;

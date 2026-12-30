@@ -199,35 +199,6 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const serverConfig = yield* Effect.service(ServerConfig.ServerConfig);
   const resolvedEnvironment = environment ?? process.env;
 
-  const removeTempFileDir = (filePath: string): Effect.Effect<void, never> =>
-    fileSystem.remove(path.dirname(filePath), { recursive: true }).pipe(Effect.ignore);
-
-  // Background fibers may inherit closed scopes that immediately reap temp files; write unscoped.
-  const writeTempFile = (
-    operation: string,
-    prefix: string,
-    content: string,
-  ): Effect.Effect<string, TextGenerationError> =>
-    fileSystem
-      .makeTempFile({
-        prefix: `hobotnica-${prefix}-${process.pid}-`,
-      })
-      .pipe(
-        Effect.tap((filePath) =>
-          fileSystem
-            .writeFileString(filePath, content)
-            .pipe(Effect.onError(() => removeTempFileDir(filePath))),
-        ),
-        Effect.mapError(
-          (cause) =>
-            new TextGenerationError({
-              operation,
-              detail: `Failed to write temp file`,
-              cause,
-            }),
-        ),
-      );
-
   const encodeJsonForOperation = (
     operation: TextGenerationOperations.Operation,
     value: unknown,
@@ -347,12 +318,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       operation,
       toJsonSchemaObject(outputSchemaJson),
     );
-    const schemaPath = yield* writeTempFile(operation, "codex-schema", schemaJson);
-    const outputPath = yield* writeTempFile(operation, "codex-output", "").pipe(
-      Effect.onError(() => removeTempFileDir(schemaPath)),
-    );
 
-    const runCodexCommand = Effect.fn("runCodexJson.runCodexCommand")(function* () {
+    const runCodexCommand = Effect.fn("runCodexJson.runCodexCommand")(function* (
+      schemaPath: string,
+      outputPath: string,
+    ) {
       const resolved = resolveRuntime
         ? yield* resolveRuntime.pipe(
             Effect.mapError(
@@ -449,45 +419,71 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       }
     });
 
-    const cleanup = Effect.all([removeTempFileDir(schemaPath), removeTempFileDir(outputPath)], {
-      concurrency: "unbounded",
-    }).pipe(Effect.asVoid);
-
-    return yield* Effect.gen(function* () {
-      yield* runCodexCommand().pipe(
-        Effect.scoped,
-        Effect.timeoutOption(CODEX_TIMEOUT_MS),
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new TextGenerationError({ operation, detail: "Codex CLI request timed out." }),
-              ),
-            onSome: () => Effect.void,
-          }),
+    // Background fibers may inherit closed scopes that immediately reap temp dirs;
+    // acquireUseRelease guarantees cleanup on completion, error, or interruption.
+    return yield* Effect.acquireUseRelease(
+      fileSystem.makeTempDirectory({ prefix: `hobotnica-codex-schema-${process.pid}-` }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: "Failed to write temp file",
+              cause,
+            }),
         ),
-      );
+      ),
+      (tempDir) =>
+        Effect.gen(function* () {
+          const schemaPath = path.join(tempDir, "schema.json");
+          const outputPath = path.join(tempDir, "output.txt");
+          yield* fileSystem.writeFileString(schemaPath, schemaJson).pipe(
+            Effect.andThen(fileSystem.writeFileString(outputPath, "")),
+            Effect.mapError(
+              (cause) =>
+                new TextGenerationError({
+                  operation,
+                  detail: "Failed to write temp file",
+                  cause,
+                }),
+            ),
+          );
 
-      const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
-
-      return yield* collectCliOutput(
-        operation,
-        fileSystem.stream(outputPath, { bytesToRead: MAX_CLI_OUTPUT_BYTES + 1 }),
-        "Codex output file",
-      ).pipe(
-        Effect.flatMap(decodeOutput),
-        Effect.catchTags({
-          SchemaError: (cause) =>
-            Effect.fail(
-              new TextGenerationError({
-                operation,
-                detail: "Codex returned invalid structured output.",
-                cause,
+          yield* runCodexCommand(schemaPath, outputPath).pipe(
+            Effect.scoped,
+            Effect.timeoutOption(CODEX_TIMEOUT_MS),
+            Effect.flatMap(
+              Option.match({
+                onNone: () =>
+                  Effect.fail(
+                    new TextGenerationError({ operation, detail: "Codex CLI request timed out." }),
+                  ),
+                onSome: () => Effect.void,
               }),
             ),
+          );
+
+          const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
+
+          return yield* collectCliOutput(
+            operation,
+            fileSystem.stream(outputPath, { bytesToRead: MAX_CLI_OUTPUT_BYTES + 1 }),
+            "Codex output file",
+          ).pipe(
+            Effect.flatMap(decodeOutput),
+            Effect.catchTags({
+              SchemaError: (cause) =>
+                Effect.fail(
+                  new TextGenerationError({
+                    operation,
+                    detail: "Codex returned invalid structured output.",
+                    cause,
+                  }),
+                ),
+            }),
+          );
         }),
-      );
-    }).pipe(Effect.ensuring(cleanup));
+      (tempDir) => fileSystem.remove(tempDir, { recursive: true }).pipe(Effect.ignore),
+    );
   });
 
   return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson);

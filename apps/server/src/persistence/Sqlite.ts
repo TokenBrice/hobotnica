@@ -70,8 +70,11 @@ export const layerSetup = Layer.effectDiscard(
     // Connections cache stats; reload after deleting them.
     const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
     if (statTables.length > 0) {
-      yield* sql`DELETE FROM sqlite_stat1;`;
-      yield* sql`ANALYZE sqlite_schema;`;
+      const statRows = yield* sql`SELECT 1 FROM sqlite_stat1 LIMIT 1`;
+      if (statRows.length > 0) {
+        yield* sql`DELETE FROM sqlite_stat1;`;
+        yield* sql`ANALYZE sqlite_schema;`;
+      }
     }
   }).pipe(Effect.withSpan("Sqlite.setup")),
 );

@@ -61,9 +61,23 @@ function isMoreRecentlyFocused(
 
 function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): boolean {
   const { pending } = subscriber;
-  if (command.type === "focus" || command.type === "voiceStateChanged") {
-    // Untargeted dictation uses the focus in effect at its position in the queue.
-    if (pending.at(-1)?.type === command.type) pending.pop();
+  if (command.type === "voiceStateChanged") {
+    // Only the latest voice state matters; coalesce even across interleaved focus events.
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      if (pending[i]?.type === "voiceStateChanged") {
+        pending.splice(i, 1);
+      }
+    }
+  } else if (command.type === "focus") {
+    // Untargeted dictation uses the focus in effect at its position in the queue;
+    // any focus after the last untargeted dictation is superseded by the newer focus.
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      const entry = pending[i];
+      if (entry?.type === "insertDictation" && entry.targetThreadId === null) break;
+      if (entry?.type === "focus") {
+        pending.splice(i, 1);
+      }
+    }
   } else {
     if (subscriber.insertions >= 16) return false;
     subscriber.insertions++;

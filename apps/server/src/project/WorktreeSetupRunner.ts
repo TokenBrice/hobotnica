@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - runs non-PTY worktree setup scripts via child_process.spawn with process-group cleanup.
+// @effect-diagnostics nodeBuiltinImport:off -- runs non-PTY worktree setup scripts via child_process.spawn with process-group cleanup and /proc ownership verification.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 
 import { linkOriginIsFenced, ProjectId, type ProjectScript, ThreadId } from "@hobotnica/contracts";
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
@@ -159,6 +160,176 @@ function clampLine(line: string): string {
   return line.slice(splitsSurrogatePair(line, start) ? start + 1 : start);
 }
 
+interface ProcStatInfo {
+  readonly state: string;
+  readonly ppid: number;
+  readonly pgrp: number;
+  readonly startTime: bigint;
+}
+
+/** @internal exported for deterministic unit tests */
+export function parseProcStat(raw: string): ProcStatInfo | null {
+  const closeParen = raw.lastIndexOf(")");
+  if (closeParen < 0) return null;
+  const fields = raw
+    .slice(closeParen + 1)
+    .trim()
+    .split(/\s+/);
+  if (fields.length < 20) return null;
+  const state = fields[0];
+  const ppid = Number(fields[1]);
+  const pgrp = Number(fields[2]);
+  const startTimeRaw = fields[19];
+  if (
+    state === undefined ||
+    !Number.isInteger(ppid) ||
+    !Number.isInteger(pgrp) ||
+    startTimeRaw === undefined ||
+    !/^\d+$/.test(startTimeRaw)
+  ) {
+    return null;
+  }
+  return { state, ppid, pgrp, startTime: BigInt(startTimeRaw) };
+}
+
+function readProcStatSync(pid: number): ProcStatInfo | null {
+  try {
+    return parseProcStat(NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function readProcUidSync(pid: number): number | null {
+  try {
+    return NodeFS.statSync(`/proc/${pid}`).uid;
+  } catch {
+    return null;
+  }
+}
+
+function listOwnedProcessGroupMembersSync(
+  pgid: number,
+  expectedUid: number | undefined,
+): Map<number, ProcStatInfo> {
+  const members = new Map<number, ProcStatInfo>();
+  let entries: ReadonlyArray<string>;
+  try {
+    entries = NodeFS.readdirSync("/proc");
+  } catch {
+    return members;
+  }
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (expectedUid !== undefined && readProcUidSync(pid) !== expectedUid) continue;
+    const stat = readProcStatSync(pid);
+    if (stat === null || stat.pgrp !== pgid || stat.state === "Z") continue;
+    members.set(pid, stat);
+  }
+  return members;
+}
+
+interface ProcessGroupOwnershipTracker {
+  readonly captureAtLeaderExit: () => void;
+  readonly isOwnTreeAlive: () => boolean;
+  readonly canSignalProcessGroup: () => boolean;
+}
+
+function createProcessGroupOwnershipTracker(
+  child: NodeChildProcess.ChildProcess,
+  platform: NodeJS.Platform,
+): ProcessGroupOwnershipTracker {
+  const pgid = child.pid;
+  const ownerUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const leaderStartTime =
+    platform === "linux" && pgid !== undefined ? (readProcStatSync(pgid)?.startTime ?? null) : null;
+  let knownMembers: Map<number, bigint> | null = null;
+  let groupDead = false;
+
+  const isLeaderUnreaped = () => child.exitCode === null && child.signalCode === null;
+
+  const verifyLinuxPostExitMembers = (): boolean => {
+    if (groupDead || pgid === undefined) return false;
+    // Our leader was reaped by libuv on exit; if /proc/<pgid> exists again, the OS recycled the PID.
+    if (readProcStatSync(pgid) !== null) {
+      groupDead = true;
+      return false;
+    }
+    const live = listOwnedProcessGroupMembersSync(pgid, ownerUid);
+    if (live.size === 0) {
+      groupDead = true;
+      return false;
+    }
+    if (knownMembers === null) {
+      // First post-exit snapshot: accept only members started at or after our leader (if known).
+      const captured = new Map<number, bigint>();
+      for (const [pid, info] of live) {
+        if (leaderStartTime !== null && info.startTime < leaderStartTime) continue;
+        captured.set(pid, info.startTime);
+      }
+      if (captured.size === 0) {
+        groupDead = true;
+        return false;
+      }
+      knownMembers = captured;
+      return true;
+    }
+    const matched = new Map<number, bigint>();
+    for (const [pid, info] of live) {
+      if (knownMembers.get(pid) === info.startTime) {
+        matched.set(pid, info.startTime);
+      }
+    }
+    // Include descendants spawned by an already-verified group member.
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const [pid, info] of live) {
+        if (matched.has(pid)) continue;
+        if (matched.has(info.ppid) || knownMembers.has(info.ppid)) {
+          if (leaderStartTime === null || info.startTime >= leaderStartTime) {
+            matched.set(pid, info.startTime);
+            expanded = true;
+          }
+        }
+      }
+    }
+    if (matched.size === 0) {
+      groupDead = true;
+      return false;
+    }
+    knownMembers = matched;
+    return true;
+  };
+
+  const captureAtLeaderExit = () => {
+    if (platform === "linux") {
+      verifyLinuxPostExitMembers();
+    } else if (!isProcessGroupAlive(pgid, platform)) {
+      groupDead = true;
+    }
+  };
+
+  const isOwnTreeAlive = (): boolean => {
+    if (isLeaderUnreaped()) return true;
+    if (groupDead || platform === "win32" || pgid === undefined) return false;
+    if (platform === "linux") return verifyLinuxPostExitMembers();
+    const alive = isProcessGroupAlive(pgid, platform);
+    if (!alive) groupDead = true;
+    return alive;
+  };
+
+  const canSignalProcessGroup = (): boolean => {
+    if (platform === "win32" || pgid === undefined) return false;
+    if (isLeaderUnreaped()) return true;
+    return isOwnTreeAlive();
+  };
+
+  return { captureAtLeaderExit, isOwnTreeAlive, canSignalProcessGroup };
+}
+
 function isProcessGroupAlive(pid: number | undefined, platform: NodeJS.Platform): boolean {
   if (pid === undefined || platform === "win32") return false;
   try {
@@ -169,46 +340,42 @@ function isProcessGroupAlive(pid: number | undefined, platform: NodeJS.Platform)
   }
 }
 
-function isChildTreeAlive(
-  child: NodeChildProcess.ChildProcess,
-  platform: NodeJS.Platform,
-): boolean {
-  const leaderAlive = child.exitCode === null && child.signalCode === null;
-  if (platform !== "win32" && child.pid !== undefined) {
-    return leaderAlive || isProcessGroupAlive(child.pid, platform);
-  }
-  return leaderAlive;
-}
-
 function sendSignalToChildTree(
   child: NodeChildProcess.ChildProcess,
   signal: NodeJS.Signals,
   platform: NodeJS.Platform,
+  ownership: ProcessGroupOwnershipTracker,
 ): void {
   if (platform !== "win32" && child.pid !== undefined) {
+    if (!ownership.canSignalProcessGroup()) {
+      return;
+    }
     try {
       process.kill(-child.pid, signal);
       return;
     } catch {
-      // Fall back to direct child kill when the process group is already gone.
+      // Fall back to direct child kill only when the leader itself has not been reaped.
     }
   }
-  try {
-    child.kill(signal);
-  } catch {
-    // Ignore already-exited children.
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill(signal);
+    } catch {
+      // Ignore already-exited children.
+    }
   }
 }
 
 function terminateChildTreeAsync(
   child: NodeChildProcess.ChildProcess,
   platform: NodeJS.Platform,
+  ownership: ProcessGroupOwnershipTracker,
 ): Promise<void> {
-  if (!isChildTreeAlive(child, platform)) return Promise.resolve();
-  sendSignalToChildTree(child, "SIGTERM", platform);
+  if (!ownership.isOwnTreeAlive()) return Promise.resolve();
+  sendSignalToChildTree(child, "SIGTERM", platform, ownership);
   const waitUntilDead = async (maxMs: number) => {
     const deadlineNs = process.hrtime.bigint() + BigInt(maxMs) * 1_000_000n;
-    while (isChildTreeAlive(child, platform) && process.hrtime.bigint() < deadlineNs) {
+    while (ownership.isOwnTreeAlive() && process.hrtime.bigint() < deadlineNs) {
       await new Promise<void>((resolve) => {
         // @effect-diagnostics-next-line globalTimers:off -- OS process reaping waits on real kernel signal delivery, not TestClock.
         const timer = setTimeout(resolve, KILL_POLL_INTERVAL_MS);
@@ -218,8 +385,8 @@ function terminateChildTreeAsync(
   };
   return (async () => {
     await waitUntilDead(SIGKILL_GRACE_MS);
-    if (isChildTreeAlive(child, platform)) {
-      sendSignalToChildTree(child, "SIGKILL", platform);
+    if (ownership.isOwnTreeAlive()) {
+      sendSignalToChildTree(child, "SIGKILL", platform, ownership);
       await waitUntilDead(SIGKILL_SETTLE_MS);
     }
   })();
@@ -239,6 +406,7 @@ function resolveShellInvocation(
 interface ActiveScriptHandle {
   readonly trigger: "setup" | "settle";
   readonly stopOnSettle: boolean;
+  readonly isAlive: () => boolean;
   readonly stop: () => Effect.Effect<void>;
 }
 
@@ -252,6 +420,20 @@ const make = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const platform = yield* HostProcess.Platform;
   const activeByThread = new Map<string, Set<ActiveScriptHandle>>();
+  const stoppingHandles = new Set<ActiveScriptHandle>();
+
+  const pruneDeadHandles = (threadId: string): Set<ActiveScriptHandle> | undefined => {
+    const handles = activeByThread.get(threadId);
+    if (handles === undefined) return undefined;
+    for (const handle of handles) {
+      if (!handle.isAlive()) handles.delete(handle);
+    }
+    if (handles.size === 0) {
+      activeByThread.delete(threadId);
+      return undefined;
+    }
+    return handles;
+  };
 
   const registerActive = (threadId: string, handle: ActiveScriptHandle) => {
     let handles = activeByThread.get(threadId);
@@ -259,18 +441,36 @@ const make = Effect.gen(function* () {
     handles.add(handle);
     return () => {
       handles.delete(handle);
-      if (handles.size === 0) activeByThread.delete(threadId);
+      if (handles.size === 0 && activeByThread.get(threadId) === handles) {
+        activeByThread.delete(threadId);
+      }
     };
+  };
+
+  const stopHandles = (toStop: ReadonlyArray<ActiveScriptHandle>) => {
+    for (const handle of toStop) stoppingHandles.add(handle);
+    return Effect.forEach(
+      toStop,
+      (handle) =>
+        handle.stop().pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              stoppingHandles.delete(handle);
+            }),
+          ),
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
   };
 
   yield* Effect.addFinalizer(() =>
     Effect.suspend(() => {
-      const allHandles: Array<ActiveScriptHandle> = [];
+      const allHandles = new Set<ActiveScriptHandle>(stoppingHandles);
       for (const handles of activeByThread.values()) {
-        for (const handle of handles) allHandles.push(handle);
+        for (const handle of handles) allHandles.add(handle);
       }
       activeByThread.clear();
-      return Effect.forEach(allHandles, (handle) => handle.stop(), {
+      return Effect.forEach([...allHandles], (handle) => handle.stop(), {
         concurrency: "unbounded",
         discard: true,
       });
@@ -279,30 +479,29 @@ const make = Effect.gen(function* () {
 
   const cancel: WorktreeSetupRunner["Service"]["cancel"] = Effect.fn("WorktreeSetupRunner.cancel")(
     function* (threadId) {
-      const handles = activeByThread.get(threadId);
+      const handles = pruneDeadHandles(threadId);
       if (!handles) return;
       const snapshot = [...handles];
-      activeByThread.delete(threadId);
-      yield* Effect.forEach(snapshot, (handle) => handle.stop(), {
-        concurrency: "unbounded",
-        discard: true,
-      });
+      for (const handle of snapshot) handles.delete(handle);
+      if (handles.size === 0 && activeByThread.get(threadId) === handles) {
+        activeByThread.delete(threadId);
+      }
+      yield* stopHandles(snapshot);
     },
   );
 
   const stopOnSettle: NonNullable<WorktreeSetupRunner["Service"]["stopOnSettle"]> = Effect.fn(
     "WorktreeSetupRunner.stopOnSettle",
   )(function* (threadId) {
-    const handles = activeByThread.get(threadId);
+    const handles = pruneDeadHandles(threadId);
     if (!handles) return;
     const toStop = [...handles].filter((handle) => handle.stopOnSettle);
     if (toStop.length === 0) return;
     for (const handle of toStop) handles.delete(handle);
-    if (handles.size === 0) activeByThread.delete(threadId);
-    yield* Effect.forEach(toStop, (handle) => handle.stop(), {
-      concurrency: "unbounded",
-      discard: true,
-    });
+    if (handles.size === 0 && activeByThread.get(threadId) === handles) {
+      activeByThread.delete(threadId);
+    }
+    yield* stopHandles(toStop);
   });
 
   const runForThread: WorktreeSetupRunner["Service"]["runForThread"] = Effect.fn(
@@ -410,6 +609,7 @@ const make = Effect.gen(function* () {
     const standalone = trigger === "setup" && input.observeCompletion?.standalone === true;
     const onOutputLine = input.observeCompletion?.onOutputLine;
     const shouldStopOnSettle = trigger === "setup" && script.stopOnSettle === true;
+    const ownership = createProcessGroupOwnershipTracker(child, platform);
     const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
     const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
     let settled = false;
@@ -458,7 +658,10 @@ const make = Effect.gen(function* () {
       detachPipes();
       offerText("stdout", stdoutDecoder.decode());
       offerText("stderr", stderrDecoder.decode());
-      if (!shouldStopOnSettle || !isProcessGroupAlive(child.pid, platform)) {
+      if (shouldStopOnSettle) {
+        ownership.captureAtLeaderExit();
+      }
+      if (!shouldStopOnSettle || !ownership.isOwnTreeAlive()) {
         unregister();
       }
       exitResult = {
@@ -471,7 +674,7 @@ const make = Effect.gen(function* () {
     const stopProcess = (): Effect.Effect<void> =>
       Effect.promise(() => {
         if (stopPromise === undefined) {
-          stopPromise = terminateChildTreeAsync(child, platform).finally(() => {
+          stopPromise = terminateChildTreeAsync(child, platform, ownership).finally(() => {
             unregister();
             finalizeExit(null);
           });
@@ -482,6 +685,7 @@ const make = Effect.gen(function* () {
     const unregister = registerActive(input.threadId, {
       trigger,
       stopOnSettle: shouldStopOnSettle,
+      isAlive: () => (shouldStopOnSettle ? ownership.isOwnTreeAlive() : !settled),
       stop: stopProcess,
     });
 
@@ -632,7 +836,7 @@ const make = Effect.gen(function* () {
     stopOnSettle,
     isActive: Effect.fn("WorktreeSetupRunner.isActive")((id, trigger) =>
       Effect.sync(() => {
-        const handles = activeByThread.get(id);
+        const handles = pruneDeadHandles(id);
         if (handles === undefined) return false;
         return trigger === undefined || [...handles].some((handle) => handle.trigger === trigger);
       }),

@@ -101,13 +101,32 @@ const describeStatus = (
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 
-const endpoint = (connection: TextGeneratorConnection, path: string) => {
-  const url = new URL(connection.baseUrl);
-  url.search = "";
-  url.hash = "";
-  url.pathname = url.pathname.replace(/\/+$/, "") + path;
-  return url.toString();
-};
+const endpoint = (
+  connection: TextGeneratorConnection,
+  path: string,
+): Effect.Effect<string, TextGeneratorRequestError> =>
+  Effect.try({
+    try: () => new URL(connection.baseUrl),
+    catch: (cause) =>
+      new TextGeneratorRequestError({
+        detail: `${connection.label} has an invalid base URL.`,
+        cause,
+      }),
+  }).pipe(
+    Effect.flatMap((url) => {
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        return Effect.fail(
+          new TextGeneratorRequestError({
+            detail: `${connection.label} base URL must use http or https.`,
+          }),
+        );
+      }
+      url.search = "";
+      url.hash = "";
+      url.pathname = url.pathname.replace(/\/+$/, "") + path;
+      return Effect.succeed(url.toString());
+    }),
+  );
 
 /** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
 const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
@@ -116,7 +135,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
   schema: S,
 ) {
   const { label } = connection;
-  const http = yield* HttpClient.HttpClient;
+  const http = HttpClient.withScope(yield* HttpClient.HttpClient);
   const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
     // A redirect could carry the key to another origin.
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
@@ -161,7 +180,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
         }),
     ),
   );
-});
+}, Effect.scoped);
 
 const withTimeout =
   (label: string, duration: typeof GENERATE_TIMEOUT) =>
@@ -188,11 +207,17 @@ const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
   generate: (connection, model, prompt) => {
     const { label } = connection;
-    let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
-      HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
-    );
-    if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(connection, request, ChatCompletion).pipe(
+    return endpoint(connection, "/chat/completions").pipe(
+      Effect.flatMap((url) => {
+        let request = HttpClientRequest.post(url).pipe(
+          HttpClientRequest.bodyJsonUnsafe({
+            model,
+            messages: [{ role: "user", content: prompt }],
+          }),
+        );
+        if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
+        return sendJson(connection, request, ChatCompletion);
+      }),
       Effect.flatMap((completion) => {
         const choice = completion.choices[0];
         const text = choice?.message.content?.trim();
@@ -227,17 +252,20 @@ const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
   generate: (connection, model, prompt) => {
     const { label } = connection;
-    const request = anthropicRequest(
-      HttpClientRequest.post(endpoint(connection, "/messages")).pipe(
-        HttpClientRequest.bodyJsonUnsafe({
-          model,
-          max_tokens: 8192,
-          messages: [{ role: "user", content: prompt }],
-        }),
-      ),
-      connection.apiKey,
-    );
-    return sendJson(connection, request, AnthropicMessage).pipe(
+    return endpoint(connection, "/messages").pipe(
+      Effect.flatMap((url) => {
+        const request = anthropicRequest(
+          HttpClientRequest.post(url).pipe(
+            HttpClientRequest.bodyJsonUnsafe({
+              model,
+              max_tokens: 8192,
+              messages: [{ role: "user", content: prompt }],
+            }),
+          ),
+          connection.apiKey,
+        );
+        return sendJson(connection, request, AnthropicMessage);
+      }),
       Effect.flatMap((message) => {
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(

@@ -153,6 +153,7 @@ const BridgeEnvConfig = Config.all({
 
 const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeToken")(function* (
   tokenPath: string,
+  secretsDir: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -162,8 +163,12 @@ const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeT
 
   yield* assertNotStockT3Home(tokenPath).pipe(Effect.orDie);
   const dir = path.dirname(tokenPath);
+  const dirExisted = yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false));
   yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
-  yield* fs.chmod(dir, 0o700).pipe(Effect.ignore);
+  // Only tighten permissions when creating the directory or managing the server's own secrets dir.
+  if (!dirExisted || path.resolve(dir) === path.resolve(secretsDir)) {
+    yield* fs.chmod(dir, 0o700).pipe(Effect.ignore);
+  }
 
   const inspection = yield* Effect.sync(() =>
     inspectPrivateTokenFile(tokenPath, { platform, uid }),
@@ -228,7 +233,9 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     configuredTokenPath.length > 0
       ? configuredTokenPath
       : path.join(config.secretsDir, CLAUDEVILLE_TOKEN_FILENAME);
-  const bridgeToken = yield* loadOrCreateBridgeToken(tokenPath);
+  const servicePlatform = yield* HostProcess.Platform;
+  const serviceUid = yield* HostProcess.UserId;
+  yield* loadOrCreateBridgeToken(tokenPath, config.secretsDir);
 
   const bootId = options.bootId ?? (yield* random.uuidV4().pipe(Effect.orDie));
   const instanceId: string =
@@ -267,6 +274,8 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
   let portraitCheckedAtMs = 0;
   let portraitUnreachableUntilMs = 0;
   let portraitUnreachableBackoffMs = PORTRAIT_UNREACHABLE_MIN_BACKOFF_MS;
+  let portraitStatusSeq = 0;
+  let committedPortraitStatusSeq = 0;
   const portraitCache = new Map<string, CachedPortraitEntry>();
   const inFlightPortraits = new Map<string, Deferred.Deferred<ClaudeVillePortraitResult | null>>();
   let portraitCacheBytes = 0;
@@ -350,6 +359,11 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     );
   };
 
+  const readCurrentBridgeToken = () =>
+    Effect.sync(() =>
+      readValidatedPrivateTokenFile(tokenPath, { platform: servicePlatform, uid: serviceUid }),
+    );
+
   const verifyBridgeToken: ClaudeVilleBridgeShape["verifyBridgeToken"] = Effect.fn(
     "ClaudeVilleBridge.verifyBridgeToken",
   )(function* (candidate: string) {
@@ -401,19 +415,19 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     pathname: string,
     payload: unknown,
     timeoutMs: number,
-    extraHeaders?: Readonly<Record<string, string>>,
+    options?: { readonly includeIngestTokenHeader?: boolean },
   ): Effect.fn.Return<{
     readonly status: number;
     readonly json: Record<string, unknown> | null;
   } | null> {
     return yield* Effect.gen(function* () {
+      const currentToken = yield* readCurrentBridgeToken();
+      if (currentToken === null) return null;
       let request = HttpClientRequest.post(`${baseUrl}${pathname}`).pipe(
-        HttpClientRequest.setHeader("authorization", `Bearer ${bridgeToken}`),
+        HttpClientRequest.setHeader("authorization", `Bearer ${currentToken}`),
       );
-      if (extraHeaders !== undefined) {
-        for (const [name, value] of Object.entries(extraHeaders)) {
-          request = HttpClientRequest.setHeader(request, name, value);
-        }
+      if (options?.includeIngestTokenHeader) {
+        request = HttpClientRequest.setHeader(request, "x-claudeville-ingest-token", currentToken);
       }
       const prepared = yield* HttpClientRequest.bodyJson(request, payload);
       const platform = yield* HostProcess.Platform;
@@ -463,7 +477,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     return yield* Effect.gen(function* () {
       // Portrait status is an unauthenticated loopback GET; never send the bridge token.
       const request = HttpClientRequest.get(`${baseUrl}${pathname}`);
-      const response = yield* httpClient.execute(request);
+      const response = yield* scopedHttpClient.execute(request);
       // Reject every redirect status explicitly in addition to FetchHttpClient redirect:"error".
       if (response.status >= 300 && response.status < 400) {
         return null;
@@ -484,6 +498,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       );
       return { status: response.status, json: body };
     }).pipe(
+      Effect.scoped,
       // Block HTTP redirects so outbound requests never leave loopback.
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       // Timeout covers both the HTTP roundtrip and full response body read.
@@ -546,6 +561,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       }
     }
 
+    const probeSeq = ++portraitStatusSeq;
     const result = yield* getJson(
       "/api/portrait/status",
       portraitTimeoutMs,
@@ -563,15 +579,21 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         typeof result.json?.assetVersion === "string"
           ? sanitizePortraitHeaderValue(result.json.assetVersion)
           : null;
-      recordPortraitAvailable(probeTimeMs, version);
+      if (probeSeq > committedPortraitStatusSeq) {
+        committedPortraitStatusSeq = probeSeq;
+        recordPortraitAvailable(probeTimeMs, version);
+      }
       return {
         available: true,
-        assetVersion: portraitAssetVersion,
+        assetVersion: version,
         bridgeConfigured: pushEnabled,
       };
     }
 
-    recordPortraitUnreachable(probeTimeMs);
+    if (probeSeq > committedPortraitStatusSeq) {
+      committedPortraitStatusSeq = probeSeq;
+      recordPortraitUnreachable(probeTimeMs);
+    }
     return {
       available: false,
       assetVersion: null,
@@ -631,7 +653,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       const outcome: PortraitFetchOutcome = yield* Effect.gen(function* () {
         // Portrait GET is unauthenticated on loopback; never attach the bridge token.
         const request = HttpClientRequest.get(`${baseUrl}/api/portrait?${queryString}`);
-        const response = yield* httpClient.execute(request);
+        const response = yield* scopedHttpClient.execute(request);
         if (response.status >= 300 && response.status < 400) {
           return { _tag: "invalid_response" as const };
         }
@@ -676,6 +698,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
           identity,
         };
       }).pipe(
+        Effect.scoped,
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.timeoutOption(Duration.millis(portraitTimeoutMs)),
         Effect.map((result) =>
@@ -927,7 +950,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
                 subagentId: boundString(entry.subagentId, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
               },
               pushTimeoutMs,
-              { "x-claudeville-ingest-token": bridgeToken },
+              { includeIngestTokenHeader: true },
             );
             // Mark notified only after a 2xx acknowledgement so failed hooks retry after backoff.
             if (response !== null && response.status >= 200 && response.status < 300) {
@@ -964,7 +987,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
               kind: "PostToolUse",
             },
             pushTimeoutMs,
-            { "x-claudeville-ingest-token": bridgeToken },
+            { includeIngestTokenHeader: true },
           );
           if (response !== null && response.status >= 200 && response.status < 300) {
             hookBackoffMs = MIN_BACKOFF_MS;
@@ -999,25 +1022,30 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         });
         seq = startSeq + chunks.length - 1;
         let lastAck: IngestAck = { ok: true };
-        const bootIdBeforeSnapshot = lastBootId;
+        let firstObservedBootId = lastBootId;
+        let bootChangedInBatch = false;
         for (const chunk of chunks) {
           lastAck = yield* postIngest(chunk);
           if (!lastAck.ok) {
             needsSnapshot = true;
             return lastAck;
           }
+          if (lastAck.claudevilleBootId !== undefined) {
+            if (firstObservedBootId === undefined) {
+              firstObservedBootId = lastAck.claudevilleBootId;
+            } else if (lastAck.claudevilleBootId !== firstObservedBootId) {
+              bootChangedInBatch = true;
+            }
+          }
         }
-        const bootChangedMidSnapshot =
-          bootIdBeforeSnapshot !== undefined &&
-          lastBootId !== undefined &&
-          lastBootId !== bootIdBeforeSnapshot &&
-          chunks.length > 1;
-        if (!bootChangedMidSnapshot) {
+        if (!bootChangedInBatch) {
           needsSnapshot = false;
           pushedKeys.clear();
           for (const entry of eligible) {
             pushedKeys.add(entry.key);
           }
+        } else {
+          needsSnapshot = true;
         }
         return lastAck;
       });
@@ -1120,7 +1148,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
             yield* sendHeartbeat(nowMs, allEntries);
           }),
         ),
-        Effect.ignoreCause,
+        Effect.ignoreCause({ log: true }),
       );
     });
 

@@ -445,7 +445,7 @@ export interface ClaudeEffortCapSource {
 }
 
 const CLAUDE_1M_SUFFIX = "[1m]";
-const CLAUDE_CODE_FAMILY_ALIASES: ReadonlySet<string> = new Set([
+export const CLAUDE_CODE_FAMILY_ALIASES: ReadonlySet<string> = new Set([
   "opus",
   "sonnet",
   "haiku",

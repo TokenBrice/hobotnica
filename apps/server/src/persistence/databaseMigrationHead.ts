@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - read synchronously by the preflight subprocess and at startup.
+// @effect-diagnostics nodeBuiltinImport:off -- read synchronously by the preflight subprocess and at startup.
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
@@ -13,7 +13,7 @@ function recordedMigrations(
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
   let db: NodeSqlite.DatabaseSync;
   try {
-    db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+    db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true, timeout: 1000 });
   } catch {
     return NodeFS.existsSync(databasePath) ? null : [];
   }

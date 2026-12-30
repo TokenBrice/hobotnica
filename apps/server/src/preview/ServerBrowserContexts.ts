@@ -105,6 +105,7 @@ const CLOSE_TIMEOUT_MS = 5_000;
 const settleWithin = (work: Promise<unknown>) => {
   const settled = Promise.withResolvers<void>();
   const timer = setTimeout(settled.resolve, CLOSE_TIMEOUT_MS);
+  timer.unref?.();
   void work.then(constVoid, constVoid).then(settled.resolve);
   return settled.promise.finally(() => clearTimeout(timer));
 };
@@ -113,33 +114,55 @@ const FALLBACK_CHROME_VERSION = "136.0.0.0";
 const CHROME_VERSION_PROBE_TIMEOUT_MS = 5_000;
 const CHROME_VERSION_PATTERN = /\b(\d+(?:\.\d+){1,3})\b/;
 
-const chromeVersionCache = new Map<string, Promise<string>>();
+const chromeVersionCache = new Map<string, Promise<string | null>>();
 
 export function parseChromeVersionOutput(output: string): string | null {
   return CHROME_VERSION_PATTERN.exec(output)?.[1] ?? null;
 }
 
-const probeChromeExecutableVersion = (executable: string): Promise<string> => {
-  const cached = chromeVersionCache.get(executable);
-  if (cached) return cached;
-  const pending = new Promise<string>((resolve) => {
+const executableFingerprint = async (executable: string): Promise<string | null> => {
+  try {
+    const info = await NodeFSP.stat(executable);
+    return `${executable}\0${info.mtimeMs}\0${info.size}`;
+  } catch {
+    return null;
+  }
+};
+
+const probeChromeExecutableVersion = async (executable: string): Promise<string> => {
+  const key = await executableFingerprint(executable);
+  if (key !== null) {
+    const cached = chromeVersionCache.get(key);
+    if (cached) {
+      const resolved = await cached;
+      if (resolved !== null) return resolved;
+    }
+  }
+  const pending = new Promise<string | null>((resolve) => {
     NodeChildProcess.execFile(
       executable,
       ["--version"],
       { timeout: CHROME_VERSION_PROBE_TIMEOUT_MS, windowsHide: true },
       (error, stdout, stderr) => {
         if (error) {
-          resolve(FALLBACK_CHROME_VERSION);
+          resolve(null);
           return;
         }
         const parsed =
           parseChromeVersionOutput(String(stdout)) ?? parseChromeVersionOutput(String(stderr));
-        resolve(parsed ?? FALLBACK_CHROME_VERSION);
+        resolve(parsed);
       },
     );
   });
-  chromeVersionCache.set(executable, pending);
-  return pending;
+  if (key !== null) {
+    chromeVersionCache.set(key, pending);
+    void pending.then((resolved) => {
+      if (resolved === null && chromeVersionCache.get(key) === pending) {
+        chromeVersionCache.delete(key);
+      }
+    });
+  }
+  return (await pending) ?? FALLBACK_CHROME_VERSION;
 };
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -283,13 +306,14 @@ export const pagePainting = async (page: Page) => {
 export class ServerBrowserContexts {
   private readonly options: Options;
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
-  private readonly customVersions = new Map<string, Promise<string>>();
+  private readonly customVersions = new Map<string, Promise<string | null>>();
   private browser: Promise<Browser> | undefined;
   private closing: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSharedContexts = 0;
   private readonly profileIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly stopping = new Set<Promise<void>>();
+  private readonly retiringBrowsers = new Set<Promise<void>>();
   private readonly retiringProfiles = new Map<string, Promise<void>>();
   /** Chrome forgets cookies without an expiry when it exits; kept in memory, never on disk. */
   private readonly sessionCookies = new Map<string, ReadonlyArray<Cookie>>();
@@ -298,25 +322,30 @@ export class ServerBrowserContexts {
     this.options = options;
   }
 
-  private resolveChromeVersion(executable: string): Promise<string> {
+  private async resolveChromeVersion(executable: string): Promise<string> {
     if (this.options.chrome.version !== undefined) {
-      return Promise.resolve(this.options.chrome.version);
+      return this.options.chrome.version;
     }
     const resolver = this.options.chrome.resolveVersion;
     if (!resolver) {
       return probeChromeExecutableVersion(executable);
     }
-    const cached = this.customVersions.get(executable);
-    if (cached) return cached;
+    const key = (await executableFingerprint(executable)) ?? executable;
+    const cached = this.customVersions.get(key);
+    if (cached) {
+      const resolved = await cached;
+      if (resolved !== null) return resolved;
+    }
     const pending = resolver(executable)
-      .then((value) =>
-        value
-          ? (parseChromeVersionOutput(value) ?? FALLBACK_CHROME_VERSION)
-          : FALLBACK_CHROME_VERSION,
-      )
-      .catch(() => FALLBACK_CHROME_VERSION);
-    this.customVersions.set(executable, pending);
-    return pending;
+      .then((value) => (value ? parseChromeVersionOutput(value) : null))
+      .catch(() => null);
+    this.customVersions.set(key, pending);
+    void pending.then((resolved) => {
+      if (resolved === null && this.customVersions.get(key) === pending) {
+        this.customVersions.delete(key);
+      }
+    });
+    return (await pending) ?? FALLBACK_CHROME_VERSION;
   }
 
   private async launchOptions() {
@@ -349,11 +378,14 @@ export class ServerBrowserContexts {
   private async launch<A extends Browser | BrowserContext>(
     executable: string,
     start: (executablePath: string) => Promise<A>,
+    onClient?: (client: A) => void,
   ) {
     let launcher: BrowserLauncher | undefined;
     try {
       launcher = await this.options.launcher?.(executable);
       const client = await start(launcher?.path ?? executable);
+      // Attach eviction listeners before `launcher.release()` runs so early disconnects never poison the cache.
+      onClient?.(client);
       if (launcher) {
         const { stop } = launcher;
         const retire = () => {
@@ -381,13 +413,21 @@ export class ServerBrowserContexts {
     if (!this.browser) {
       const launched = this.launchOptions().then(async ({ executable, ...options }) => {
         const { chromium } = loadPlaywright();
-        const browser = await this.launch(executable, (executablePath) =>
-          chromium.launch({ ...options, executablePath }),
-        );
-        stubWorkerBadges(browser);
-        browser.on("disconnected", () => {
+        const evict = () => {
           if (this.browser === launched) this.browser = undefined;
-        });
+        };
+        const browser = await this.launch(
+          executable,
+          (executablePath) => chromium.launch({ ...options, executablePath }),
+          (client) => {
+            client.on("disconnected", evict);
+          },
+        );
+        if (!browser.isConnected()) {
+          evict();
+          throw new Error("The preview browser disconnected during startup.");
+        }
+        stubWorkerBadges(browser);
         return browser;
       });
       this.browser = launched;
@@ -420,13 +460,19 @@ export class ServerBrowserContexts {
     this.idleTimer.unref();
   }
 
-  private async retire(launched: Promise<Browser>) {
-    const browser = await launched.catch(() => undefined);
-    if (!browser || this.browser !== launched || this.pendingSharedContexts > 0) return;
-    if (browser.contexts().length > 0) return;
-    // Cleared first, so a request during the close launches a fresh browser.
-    this.browser = undefined;
-    await browser.close().catch(constVoid);
+  private retire(launched: Promise<Browser>) {
+    const retiring = (async () => {
+      const browser = await launched.catch(() => undefined);
+      if (!browser || this.browser !== launched || this.pendingSharedContexts > 0) return;
+      if (browser.contexts().length > 0) return;
+      // Cleared first, so a request during the close launches a fresh browser.
+      this.browser = undefined;
+      await browser.close().catch(constVoid);
+    })().finally(() => {
+      this.retiringBrowsers.delete(retiring);
+    });
+    this.retiringBrowsers.add(retiring);
+    return retiring;
   }
 
   /** Restarts a profile's idle period. A page still open when it ends restarts it on closing. */
@@ -472,7 +518,9 @@ export class ServerBrowserContexts {
         void cached.then((context) => this.retireProfileWhenIdle(key, context), constVoid);
       return cached;
     }
-    const pending = this.createContext(key, persistent, profileId).then(async (context) => {
+    let attachedClose = false;
+    const pending = this.createContext(key, persistent, profileId, (context) => {
+      attachedClose = true;
       context.on("close", () => {
         if (this.contexts.get(key) === pending) {
           this.contexts.delete(key);
@@ -481,7 +529,26 @@ export class ServerBrowserContexts {
         }
         this.options.onContextClose?.(context);
       });
+    }).then(async (context) => {
+      if (!attachedClose) {
+        context.on("close", () => {
+          if (this.contexts.get(key) === pending) {
+            this.contexts.delete(key);
+            clearTimeout(this.profileIdleTimers.get(key));
+            this.profileIdleTimers.delete(key);
+          }
+          this.options.onContextClose?.(context);
+        });
+      }
       for (const page of context.pages()) await page.close().catch(constVoid);
+      if (typeof context.isClosed === "function" && context.isClosed()) {
+        if (this.contexts.get(key) === pending) {
+          this.contexts.delete(key);
+          clearTimeout(this.profileIdleTimers.get(key));
+          this.profileIdleTimers.delete(key);
+        }
+        throw new Error("The preview browser context closed during startup.");
+      }
       if (this.closing) {
         await context.close().catch(constVoid);
         throw new Error("The preview browser is closed.");
@@ -503,22 +570,33 @@ export class ServerBrowserContexts {
     return pending;
   }
 
-  private async createContext(key: string, persistent: boolean, profileId: string) {
+  private async createContext(
+    key: string,
+    persistent: boolean,
+    profileId: string,
+    onContext?: (context: BrowserContext) => void,
+  ) {
     const contextOptions = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
     if (!persistent) return this.sharedContext(contextOptions);
     // Chrome locks a profile directory until it exits.
     await this.retiringProfiles.get(key);
     const directory = this.profileDirectory(profileId);
-    await NodeFSP.mkdir(directory, { recursive: true });
+    await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
     const { executable, ...options } = await this.launchOptions();
     const { chromium } = loadPlaywright();
-    const context = await this.launch(executable, (executablePath) =>
-      chromium.launchPersistentContext(directory, {
-        ...options,
-        ...contextOptions,
-        executablePath,
-      }),
+    const context = await this.launch(
+      executable,
+      (executablePath) =>
+        chromium.launchPersistentContext(directory, {
+          ...options,
+          ...contextOptions,
+          executablePath,
+        }),
+      onContext,
     );
+    if (typeof context.isClosed === "function" && context.isClosed()) {
+      throw new Error("The preview browser context closed during startup.");
+    }
     stubWorkerBadges(context);
     const cookies = this.sessionCookies.get(key);
     // Losing a sign-in is better than leaking a running Chrome that locks the profile.
@@ -551,6 +629,7 @@ export class ServerBrowserContexts {
       ...this.retiringProfiles.values(),
     ]);
     if (this.browser) await settleWithin(this.browser.then((browser) => browser.close()));
+    if (this.retiringBrowsers.size > 0) await settleWithin(Promise.all(this.retiringBrowsers));
     if (this.stopping.size > 0) await settleWithin(Promise.all(this.stopping));
     this.contexts.clear();
   }

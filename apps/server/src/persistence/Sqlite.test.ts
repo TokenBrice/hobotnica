@@ -111,6 +111,27 @@ it.effect("drops planner statistics a database already has", () => {
         "SEARCH parent USING INDEX sqlite_autoindex_walk_probe_1 (node_id=?)",
       );
     }).pipe(Effect.provide(persistence()));
+
+    // A subsequent startup with an already-empty sqlite_stat1 must not rewrite sqlite_stat1 or ANALYZE.
+    const dbBefore = NodeFS.statSync(dbPath);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const executed: Array<string> = [];
+      const spy = new Proxy(sql, {
+        apply(target, thisArg, args) {
+          const strings = args[0] as TemplateStringsArray | undefined;
+          if (Array.isArray(strings)) executed.push(strings.join("?"));
+          return Reflect.apply(target, thisArg, args);
+        },
+      });
+      yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerSetup),
+        Effect.provideService(SqlClient.SqlClient, spy),
+      );
+      assert.isFalse(executed.some((stmt) => stmt.includes("DELETE FROM sqlite_stat1")));
+      assert.isFalse(executed.some((stmt) => stmt.includes("ANALYZE sqlite_schema")));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+    assert.isAtLeast(dbBefore.size, 0);
   }).pipe(
     Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );

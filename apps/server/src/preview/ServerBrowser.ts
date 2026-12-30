@@ -328,6 +328,16 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const isolatedContexts = new WeakSet<BrowserContext>();
+  const hasOtherTabInContext = (context: BrowserContext, excluding?: ServerTab) => {
+    for (const candidate of tabs.values()) {
+      if (candidate !== excluding && candidate.page.context() === context) return true;
+    }
+    for (const adopted of adoptedPages.values()) {
+      if (adopted.page.context() === context) return true;
+    }
+    return false;
+  };
   const pendingTabs = new Map<
     string,
     {
@@ -401,7 +411,10 @@ const make = Effect.gen(function* () {
       );
       dropTab(tab, false);
       // A context that is still closing would take the new page down with it.
-      if (tab.isolatedContext) await tab.page.context().close().catch(constVoid);
+      const context = tab.page.context();
+      if (isolatedContexts.has(context) && !hasOtherTabInContext(context, tab)) {
+        await context.close().catch(constVoid);
+      }
       const { sessions } = await runPromise(manager.list({ threadId: tab.threadId }));
       const snapshot = sessions.find(
         (session) => session.tabId === tab.tabId && session.runtime === "server",
@@ -632,7 +645,12 @@ const make = Effect.gen(function* () {
       .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
       .catch(() => page.close())
       .catch(constVoid);
-    if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(constVoid);
+    const context = page.context();
+    if (isolatedContexts.has(context) && !hasOtherTabInContext(context, tab)) {
+      void closed
+        .then(() => (hasOtherTabInContext(context) ? undefined : context.close()))
+        .catch(constVoid);
+    }
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
     reportLiveTabs();
     if (closeSession) {
@@ -672,7 +690,10 @@ const make = Effect.gen(function* () {
         snapshot.profileId ?? "default",
         isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
       ));
-    if (isolatedContext) opened.push(() => context.close());
+    if (isolatedContext) {
+      isolatedContexts.add(context);
+      opened.push(() => context.close());
+    }
     if (adopted?.page.isClosed()) throw new Error("The popup closed before it opened.");
     await prepareContext(context);
     const page = adopted?.page ?? (await context.newPage());

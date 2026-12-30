@@ -8,6 +8,7 @@ import {
 
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
+  CLAUDE_CODE_FAMILY_ALIASES,
   getClaudeCatalogModelCapabilities,
   normalizeClaudeCatalogEffort,
   resolveClaudeCatalogApiModelId,
@@ -16,8 +17,6 @@ import {
   resolveClaudeModelSlug,
   type ClaudeModelCatalog,
 } from "./provider/ClaudeModelCatalog.ts";
-
-const CLAUDE_CODE_MODEL_ALIASES = new Set(["opus", "sonnet", "haiku", "fable"]);
 
 export interface CompiledClaudeModelSelection {
   readonly apiModelId: string;
@@ -63,7 +62,7 @@ export function compileClaudeModelSelection(
   const promptEffort = resolvePromptInjectedEffort(capabilities, rawEffort) ?? undefined;
   // An alias the catalog routes a built-in model to is Claude Code's own and is not pinned.
   const pinnedAlias =
-    CLAUDE_CODE_MODEL_ALIASES.has(apiModelId) &&
+    CLAUDE_CODE_FAMILY_ALIASES.has(apiModelId) &&
     resolveClaudeModelSlug(catalog, selection.model) === apiModelId
       ? apiModelId
       : undefined;

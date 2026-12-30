@@ -149,11 +149,15 @@ const make = Effect.gen(function* () {
       let filename = databasePath;
       let hasUninspectedWal = false;
       if (options?.dryRun) {
+        // Resolve symlinks once so immutable reads and the -wal sidecar check inspect the same file.
+        const resolvedPath = yield* fs
+          .realPath(databasePath)
+          .pipe(Effect.orElseSucceed(() => databasePath));
         // A normal read-only connection can create WAL sidecars. Immutable reads use checkpointed pages.
-        const uri = yield* path.toFileUrl(databasePath);
+        const uri = yield* path.toFileUrl(resolvedPath);
         uri.searchParams.set("immutable", "1");
         filename = uri.href;
-        hasUninspectedWal = yield* fs.stat(`${databasePath}-wal`).pipe(
+        hasUninspectedWal = yield* fs.stat(`${resolvedPath}-wal`).pipe(
           Effect.map(({ size }) => size > 0n),
           Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
         );

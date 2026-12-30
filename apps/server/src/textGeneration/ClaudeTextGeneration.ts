@@ -20,19 +20,10 @@ import {
   normalizeCliError,
   toJsonSchemaObject,
 } from "@hobotnica/provider-core/server/textGenerationUtils";
-import {
-  getModelSelectionBooleanOptionValue,
-  getModelSelectionStringOptionValue,
-  getProviderOptionDescriptors,
-} from "@hobotnica/shared/model";
+import { compileClaudeModelSelection } from "../claudeModelOptions.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   type ClaudeModelCatalog,
-  getClaudeCatalogModelCapabilities,
-  normalizeClaudeCatalogEffort,
-  resolveClaudeCatalogApiModelId,
-  resolveClaudeCatalogEffort,
-  resolveClaudeModelSlug,
   scopeClaudeModelCatalog,
 } from "../provider/ClaudeModelCatalog.ts";
 import {
@@ -50,8 +41,20 @@ const NO_SESSION_PERSISTENCE = "--no-session-persistence";
 // Claude Code before 2.0.63 exits with this on stderr; those runs retry without the flag.
 const NO_SESSION_PERSISTENCE_REJECTED = `error: unknown option '${NO_SESSION_PERSISTENCE}'`;
 // Only a rejection of images as such marks a model text-only, not a size or count limit.
-const IMAGES_UNSUPPORTED =
-  /image[^\n]*(?:not support|unsupported)|(?:not support|unsupported)[^\n]*image/i;
+const IMAGE_WORD = /image/i;
+const UNSUPPORTED_WORD = /(?:not support|unsupported)/i;
+const TRANSIENT_OR_AUTH_FAILURE =
+  /\b(?:http\s*|status(?:\s+code)?\s*[:=]?\s*|api\s+error\s*[:=]?\s*|error\s+)(?:401|403|429|500|502|503|504|529)\b|\b(?:authentication_error|permission_error|rate_limit_error|overloaded_error|too many requests|rate limit(?:ed| exceeded)?|invalid x-api-key|invalid api key|unauthorized|service unavailable|internal server error|bad gateway|gateway timeout)\b/i;
+
+export function isImagesUnsupportedFailure(stdout: string, stderr: string): boolean {
+  const detail = `${claudeErrorResult(stdout) ?? diagnosticTail(stdout)}\n${diagnosticTail(stderr)}`;
+  return detail.split(/\r?\n/).some((line) => IMAGE_WORD.test(line) && UNSUPPORTED_WORD.test(line));
+}
+
+export function shouldSkipNoImageRetry(stdout: string, stderr: string): boolean {
+  const detail = `${claudeErrorResult(stdout) ?? diagnosticTail(stdout)}\n${diagnosticTail(stderr)}`;
+  return TRANSIENT_OR_AUTH_FAILURE.test(detail);
+}
 
 const ClaudeOutputEnvelope = Schema.Struct({
   structured_output: Schema.Unknown,
@@ -113,46 +116,18 @@ export const planClaudeTextGeneration = (input: {
   readonly modelSelection: ModelSelection;
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
 }) => {
-  const resolvedModelSelection = {
-    ...input.modelSelection,
-    model: resolveClaudeModelSlug(input.catalog, input.modelSelection.model),
-  };
-  const caps = getClaudeCatalogModelCapabilities(input.catalog, resolvedModelSelection.model);
-  const descriptors = getProviderOptionDescriptors({
-    caps,
-    selections: resolvedModelSelection.options,
-  });
-  const findDescriptor = (id: string) => descriptors.find((descriptor) => descriptor.id === id);
-  const rawEffortSelection = getModelSelectionStringOptionValue(resolvedModelSelection, "effort");
-  const resolvedEffort = resolveClaudeCatalogEffort(
-    input.catalog,
-    resolvedModelSelection.model,
-    rawEffortSelection,
-  );
-  const cliEffort = normalizeClaudeCatalogEffort(
-    input.catalog,
-    resolvedEffort,
-    resolvedModelSelection.model,
-  );
-  const ultracode = findDescriptor("ultracode")?.currentValue;
-  const thinkingDescriptor = findDescriptor("thinking");
-  const fastModeDescriptor = findDescriptor("fastMode");
-  // Only a chosen value; otherwise Claude Code's own default applies, as in chat turns.
-  const thinking =
-    thinkingDescriptor?.type === "boolean"
-      ? getModelSelectionBooleanOptionValue(resolvedModelSelection, "thinking")
-      : undefined;
-  const fastMode =
-    fastModeDescriptor?.type === "boolean" ? fastModeDescriptor.currentValue : undefined;
+  const compiled = compileClaudeModelSelection(input.modelSelection, input.catalog);
   const settings = {
     ...input.launchArgSettings,
     disableAllHooks: true,
-    ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
-    ...(fastMode ? { fastMode: true } : {}),
-    ...(typeof ultracode === "boolean" ? { ultracode } : {}),
+    ...compiled.settings,
   };
-  const apiModelId = resolveClaudeCatalogApiModelId(input.catalog, resolvedModelSelection);
-  return { apiModelId, cliEffort, settings };
+  return {
+    apiModelId: compiled.apiModelId,
+    cliEffort: compiled.effort,
+    settings,
+    pinnedAlias: compiled.pinnedAlias,
+  };
 };
 
 export const claudeTextGenerationArgs = (input: {
@@ -336,11 +311,18 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       workingDirectory,
       launchArgSettings,
     );
-    const { apiModelId, cliEffort, settings } = planClaudeTextGeneration({
+    const { apiModelId, cliEffort, settings, pinnedAlias } = planClaudeTextGeneration({
       catalog,
       modelSelection,
       launchArgSettings,
     });
+    const commandEnvironment: NodeJS.ProcessEnv =
+      pinnedAlias === undefined
+        ? claudeEnvironment
+        : {
+            ...claudeEnvironment,
+            [`ANTHROPIC_DEFAULT_${pinnedAlias.toUpperCase()}_MODEL`]: pinnedAlias,
+          };
     const settingsJson = yield* encodeJsonForOperation(
       operation,
       settings,
@@ -382,7 +364,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         { env: claudeEnvironment },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env: commandEnvironment,
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {
@@ -431,14 +413,20 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
     const rawStdout = yield* runClaudeAttempt(true).pipe(
       // Text-only models (custom models behind Anthropic-compatible endpoints) reject image blocks.
+      // Skip retrying without images on recognized auth, rate-limit, or upstream outage errors.
       Effect.filterOrElse(
-        (result) => result.exitCode === 0 || imageStdin === undefined,
+        (result) =>
+          result.exitCode === 0 ||
+          imageStdin === undefined ||
+          shouldSkipNoImageRetry(result.stdout, result.stderr),
         (imageResult) =>
           runClaudeAttempt(false).pipe(
             Effect.tap((result) =>
               Effect.sync(() => {
-                const imageFailure = `${imageResult.stdout}\n${imageResult.stderr}`;
-                if (result.exitCode === 0 && IMAGES_UNSUPPORTED.test(imageFailure)) {
+                if (
+                  result.exitCode === 0 &&
+                  isImagesUnsupportedFailure(imageResult.stdout, imageResult.stderr)
+                ) {
                   textOnlyModels.add(apiModelId);
                 }
               }),

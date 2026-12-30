@@ -1,6 +1,7 @@
 import type {
   ProviderInteractionMode,
   RepositoryIdentity,
+  ThreadEnvMode,
   VoiceDictionary,
   TeamRoster,
 } from "@hobotnica/contracts";
@@ -32,6 +33,7 @@ const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
   readonly fileDefaultInteractionMode?: ProviderInteractionMode | null;
+  readonly fileDefaultThreadEnvMode?: ThreadEnvMode | null;
   readonly voiceDictionary?: VoiceDictionary;
   readonly repoTeamRosters?: ReadonlyArray<TeamRoster>;
   readonly faviconPath: string | null;
@@ -88,8 +90,13 @@ function isSuccessfullyResolved<A, E>(cached: Option.Option<Exit.Exit<A, E>>): b
   });
 }
 
+interface EnrichmentWorkLaneState {
+  readonly pending: ReadonlyMap<string, number>;
+  readonly rerun: ReadonlySet<string>;
+}
+
 interface EnrichmentWorkLane {
-  readonly pendingRoots: Ref.Ref<ReadonlySet<string>>;
+  readonly state: Ref.Ref<EnrichmentWorkLaneState>;
   readonly queue: Queue.Queue<string>;
 }
 
@@ -105,8 +112,10 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   // Outlives the cache entry so an expired or refreshing identity still reads as its last value.
   const lastRepositoryIdentities = new Map<string, RepositoryIdentity>();
-  // `invalidate` drops a root's in-flight lookup so its late result cannot overwrite a newer one.
+  // `invalidate` drops a root's in-flight lookup and bumps its generation so stale work never publishes.
   const lookupsInFlight = new Map<string, object>();
+  const rootGenerations = new Map<string, number>();
+  const currentGeneration = (workspaceRoot: string) => rootGenerations.get(workspaceRoot) ?? 0;
   const rememberRepositoryIdentity = (
     workspaceRoot: string,
     repositoryIdentity: RepositoryIdentity | null,
@@ -164,11 +173,14 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     timeToLive: () => DEFAULT_SUCCESS_TTL,
   });
   const makeWorkLane = Effect.gen(function* () {
-    const pendingRoots = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const state = yield* Ref.make<EnrichmentWorkLaneState>({
+      pending: new Map(),
+      rerun: new Set(),
+    });
     const queue = yield* Effect.acquireRelease(Queue.dropping<string>(maxPending), (queue) =>
       Queue.shutdown(queue),
     );
-    return { pendingRoots, queue } satisfies EnrichmentWorkLane;
+    return { state, queue } satisfies EnrichmentWorkLane;
   });
   const repositoryIdentityLane = yield* makeWorkLane;
   const faviconLane = yield* makeWorkLane;
@@ -178,22 +190,68 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   );
 
   const removePending = (lane: EnrichmentWorkLane, workspaceRoot: string) =>
-    Ref.update(lane.pendingRoots, (current) => {
-      if (!current.has(workspaceRoot)) return current;
-      const next = new Set(current);
-      next.delete(workspaceRoot);
-      return next;
+    Ref.update(lane.state, (current) => {
+      if (!current.pending.has(workspaceRoot) && !current.rerun.has(workspaceRoot)) return current;
+      const pending = new Map(current.pending);
+      pending.delete(workspaceRoot);
+      const rerun = new Set(current.rerun);
+      rerun.delete(workspaceRoot);
+      return { pending, rerun };
     });
 
   const reservePending = (lane: EnrichmentWorkLane, workspaceRoot: string) =>
-    Ref.modify(lane.pendingRoots, (current) => {
-      if (current.has(workspaceRoot) || current.size >= maxPending) {
+    Ref.modify(lane.state, (current) => {
+      const generation = currentGeneration(workspaceRoot);
+      const activeGeneration = current.pending.get(workspaceRoot);
+      if (activeGeneration !== undefined) {
+        if (activeGeneration === generation || current.rerun.has(workspaceRoot)) {
+          return [false, current] as const;
+        }
+        const rerun = new Set(current.rerun);
+        rerun.add(workspaceRoot);
+        return [false, { pending: current.pending, rerun }] as const;
+      }
+      if (current.pending.size >= maxPending) {
         return [false, current] as const;
       }
-      const next = new Set(current);
-      next.add(workspaceRoot);
-      return [true, next] as const;
+      const pending = new Map(current.pending);
+      pending.set(workspaceRoot, generation);
+      return [true, { pending, rerun: current.rerun }] as const;
     });
+
+  const beginWorkItem = (lane: EnrichmentWorkLane, workspaceRoot: string) =>
+    Ref.modify(lane.state, (current) => {
+      const generation = currentGeneration(workspaceRoot);
+      const pending = new Map(current.pending);
+      pending.set(workspaceRoot, generation);
+      const rerun = new Set(current.rerun);
+      rerun.delete(workspaceRoot);
+      return [generation, { pending, rerun }] as const;
+    });
+
+  const finishWorkItem = (lane: EnrichmentWorkLane, workspaceRoot: string) =>
+    Ref.modify(lane.state, (current) => {
+      if (current.rerun.has(workspaceRoot)) {
+        const pending = new Map(current.pending);
+        pending.set(workspaceRoot, currentGeneration(workspaceRoot));
+        const rerun = new Set(current.rerun);
+        rerun.delete(workspaceRoot);
+        return [true, { pending, rerun }] as const;
+      }
+      const pending = new Map(current.pending);
+      pending.delete(workspaceRoot);
+      return [false, { pending, rerun: current.rerun }] as const;
+    }).pipe(
+      Effect.flatMap((shouldRerun) =>
+        shouldRerun
+          ? Queue.offer(lane.queue, workspaceRoot).pipe(
+              Effect.flatMap((offered) =>
+                offered ? Effect.void : removePending(lane, workspaceRoot),
+              ),
+            )
+          : Effect.void,
+      ),
+    );
 
   const logFailure = <A, E>(
     workspaceRoot: string,
@@ -209,8 +267,11 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       : Effect.void;
 
   const resolveRepositoryIdentity = Effect.fn("ProjectEnrichmentService.resolveRepositoryIdentity")(
-    function* (workspaceRoot: string) {
+    function* (workspaceRoot: string, runGeneration = currentGeneration(workspaceRoot)) {
       const repositoryIdentity = yield* Cache.get(repositoryIdentityCache, workspaceRoot);
+      if (currentGeneration(workspaceRoot) !== runGeneration) {
+        return;
+      }
       yield* logFailure(workspaceRoot, "repositoryIdentity", repositoryIdentity);
       const faviconPath = yield* Cache.getSuccess(faviconCache, workspaceRoot);
       const repositoryIdentityResolved = Exit.isSuccess(repositoryIdentity);
@@ -228,8 +289,12 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const resolveFavicon = Effect.fn("ProjectEnrichmentService.resolveFavicon")(function* (
     workspaceRoot: string,
+    runGeneration = currentGeneration(workspaceRoot),
   ) {
     const faviconPath = yield* Cache.get(faviconCache, workspaceRoot);
+    if (currentGeneration(workspaceRoot) !== runGeneration) {
+      return;
+    }
     const isMissingWorkspaceRoot = Option.exists(
       Exit.findErrorOption(faviconPath),
       ProjectFaviconResolver.isMissingWorkspaceRoot,
@@ -242,11 +307,14 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const startWorkers = (
     lane: EnrichmentWorkLane,
-    resolve: (workspaceRoot: string) => Effect.Effect<void>,
+    resolve: (workspaceRoot: string, runGeneration: number) => Effect.Effect<void>,
   ) => {
     const worker = Queue.take(lane.queue).pipe(
       Effect.flatMap((workspaceRoot) =>
-        resolve(workspaceRoot).pipe(Effect.ensuring(removePending(lane, workspaceRoot))),
+        beginWorkItem(lane, workspaceRoot).pipe(
+          Effect.flatMap((runGeneration) => resolve(workspaceRoot, runGeneration)),
+          Effect.ensuring(finishWorkItem(lane, workspaceRoot)),
+        ),
       ),
       Effect.forever,
     );
@@ -327,6 +395,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       return {
         ...available,
         fileDefaultInteractionMode: file?.defaultInteractionMode ?? null,
+        fileDefaultThreadEnvMode: file?.defaultThreadEnvMode ?? null,
         ...(file?.voiceDictionary?.length ? { voiceDictionary: file.voiceDictionary } : {}),
         ...(file?.teamRosters?.length ? { repoTeamRosters: file.teamRosters } : {}),
       };
@@ -349,6 +418,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
           [
             Cache.invalidate(repositoryIdentityCache, workspaceRoot),
             Effect.sync(() => {
+              rootGenerations.set(workspaceRoot, currentGeneration(workspaceRoot) + 1);
               lookupsInFlight.delete(workspaceRoot);
               lastRepositoryIdentities.delete(workspaceRoot);
             }),

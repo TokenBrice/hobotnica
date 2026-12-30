@@ -2668,6 +2668,44 @@ it.effect("a popup opens in its opener's appearance", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "closing the opener of an isolated-context popup keeps the popup alive until it closes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+        const { broker, tabId } = yield* ready;
+        const openerContext = contexts[0]!;
+        const popupPage = makeContext().page;
+        // Share the opener's isolated BrowserContext as real Chromium does for popups.
+        popupPage.context = () => openerContext;
+        const events = yield* manager.subscribeEvents;
+        openerContext.page.emit("popup", popupPage);
+        let event = yield* PubSub.take(events);
+        while (event.type !== "opened") event = yield* PubSub.take(events);
+        const popupTabId = event.snapshot.tabId;
+
+        yield* manager.close({ threadId: scope.thread.threadId, tabId });
+        yield* Effect.yieldNow;
+        expect(openerContext.close).not.toHaveBeenCalled();
+        expect(popupPage.isClosed()).toBe(false);
+
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId: popupTabId,
+          operation: "status",
+          input: {},
+        });
+        expect(status.tabId).toBe(popupTabId);
+
+        yield* manager.close({ threadId: scope.thread.threadId, tabId: popupTabId });
+        yield* Effect.yieldNow;
+        expect(openerContext.close).toHaveBeenCalledOnce();
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect.each([
   { operation: "navigate" as const, input: { url: "http://localhost:5173/next" } },
   { operation: "evaluate" as const, input: { expression: "queued" } },

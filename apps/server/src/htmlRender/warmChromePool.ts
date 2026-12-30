@@ -18,11 +18,11 @@ const MAX_ALLOCATED_BROWSERS = 3;
 const RSS_SAMPLE_INTERVAL = "10 seconds";
 const MIB = 1024 ** 2;
 
-const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
+export const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
   function* (rootPid: number) {
     const fs = yield* FileSystem.FileSystem;
     const entries = yield* fs.readDirectory("/proc");
-    const processes = yield* Effect.forEach(
+    const maybeProcesses = yield* Effect.forEach(
       entries.filter((entry) => /^\d+$/.test(entry)),
       (entry) =>
         fs.readFileString(`/proc/${entry}/status`).pipe(
@@ -31,14 +31,19 @@ const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
             parent: /^PPid:[ \t]+(\d+)$/m.exec(status)?.[1],
             rss: /^VmRSS:[ \t]+(\d+) kB$/m.exec(status)?.[1],
           })),
+          // Transient processes exit mid-scan and hidepid entries are unreadable; skip per-PID failures.
+          Effect.orElseSucceed(() => undefined),
         ),
       { concurrency: 8 },
     );
+    const processes = maybeProcesses.filter(
+      (entry): entry is NonNullable<typeof entry> => entry !== undefined,
+    );
     const root = processes.find(({ pid }) => pid === rootPid);
-    if (root === undefined) return undefined;
+    if (root === undefined || root.parent === undefined || root.rss === undefined) return undefined;
     const children = new Map<number, typeof processes>();
     for (const process of processes) {
-      if (process.parent === undefined) return undefined;
+      if (process.parent === undefined) continue;
       const parent = Number(process.parent);
       const siblings = children.get(parent);
       if (siblings === undefined) children.set(parent, [process]);
@@ -47,8 +52,10 @@ const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
     const tree = new Set([root]);
     let bytes = 0;
     for (const process of tree) {
-      if (process.rss === undefined) return undefined;
-      bytes += Number(process.rss) * 1024;
+      // Zombie descendants lack VmRSS; count them as 0 bytes rather than disabling the RSS cap.
+      if (process.rss !== undefined) {
+        bytes += Number(process.rss) * 1024;
+      }
       for (const child of children.get(process.pid) ?? []) {
         if (tree.has(child)) return undefined;
         tree.add(child);

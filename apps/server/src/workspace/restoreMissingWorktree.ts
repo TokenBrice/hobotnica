@@ -62,6 +62,7 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
 
 // `git worktree remove` skips pnpm junctions on Windows, leaving these behind without a checkout.
 const LEFTOVER_WORKTREE_ENTRIES = new Set(["node_modules", ".next"]);
+const MAX_RECREATED_ENTRIES = 128;
 
 export interface RecreatedWorktree {
   readonly project: Project;
@@ -195,13 +196,103 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     return null;
   });
 
+  const resolveGitCommonDir = Effect.fnUntraced(function* (cwd: string) {
+    let dir = path.resolve(cwd);
+    for (;;) {
+      const dotGit = path.join(dir, ".git");
+      const info = yield* fileSystem.stat(dotGit).pipe(Effect.option);
+      if (Option.isSome(info)) {
+        if (info.value.type === "Directory") return dotGit;
+        if (info.value.type === "File") {
+          const text = yield* fileSystem
+            .readFileString(dotGit)
+            .pipe(Effect.orElseSucceed(() => ""));
+          const match = /^gitdir:\s*(.+)$/mu.exec(text.trim());
+          if (!match?.[1]) return null;
+          const gitDir = path.resolve(dir, match[1].trim());
+          const commonRef = yield* fileSystem
+            .readFileString(path.join(gitDir, "commondir"))
+            .pipe(Effect.option);
+          if (Option.isSome(commonRef) && commonRef.value.trim().length > 0) {
+            return path.resolve(gitDir, commonRef.value.trim());
+          }
+          return gitDir;
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    const bareRoot = path.resolve(cwd);
+    const hasBareWorktrees =
+      (yield* fileSystem
+        .exists(path.join(bareRoot, "HEAD"))
+        .pipe(Effect.orElseSucceed(() => false))) &&
+      (yield* fileSystem
+        .exists(path.join(bareRoot, "worktrees"))
+        .pipe(Effect.orElseSucceed(() => false)));
+    return hasBareWorktrees ? bareRoot : null;
+  });
+
+  // Remove only the exact stale admin entry for `worktreePath` instead of repo-wide
+  // `git worktree prune`, which would wipe an unrelated concurrent `git worktree add`.
+  const clearStaleWorktreeRegistration = Effect.fn("restoreMissingWorktree.clearStaleRegistration")(
+    function* (cwd: string, worktreePath: string) {
+      if (
+        yield* fileSystem
+          .exists(path.join(worktreePath, ".git"))
+          .pipe(Effect.orElseSucceed(() => false))
+      ) {
+        return;
+      }
+      const commonDir = yield* resolveGitCommonDir(cwd);
+      if (commonDir === null) return;
+      const worktreesAdminDir = path.join(commonDir, "worktrees");
+      const entries = yield* fileSystem
+        .readDirectory(worktreesAdminDir)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+      if (entries.length === 0) return;
+      const targetCanonical = yield* canonicalWorkspacePath(
+        fileSystem,
+        path,
+        path.resolve(worktreePath),
+      );
+      for (const entryName of entries) {
+        const entryDir = path.join(worktreesAdminDir, entryName);
+        if (Option.isSome(yield* fileSystem.readLink(entryDir).pipe(Effect.option))) continue;
+        const entryStat = yield* fileSystem.stat(entryDir).pipe(Effect.option);
+        if (Option.isNone(entryStat) || entryStat.value.type !== "Directory") continue;
+        const gitdirRaw = yield* fileSystem
+          .readFileString(path.join(entryDir, "gitdir"))
+          .pipe(Effect.option);
+        if (Option.isNone(gitdirRaw) || gitdirRaw.value.trim().length === 0) continue;
+        const entryWorktreePath = path.dirname(path.resolve(entryDir, gitdirRaw.value.trim()));
+        const entryCanonical = yield* canonicalWorkspacePath(
+          fileSystem,
+          path,
+          path.resolve(entryWorktreePath),
+        );
+        if (entryCanonical !== targetCanonical) continue;
+        // Preserve locked registrations (fail-closed if the lock probe errors).
+        const isLocked = yield* fileSystem.stat(path.join(entryDir, "locked")).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            error.reason._tag === "NotFound" ? Effect.succeed(false) : Effect.succeed(true),
+          ),
+        );
+        if (isLocked) continue;
+        yield* fileSystem.remove(entryDir, { recursive: true }).pipe(Effect.ignore);
+      }
+    },
+  );
+
   const recreateMissingWorktree = Effect.fn("restoreMissingWorktree.recreate")(function* (input: {
     readonly cwd: string;
     readonly worktreePath: string;
     readonly branch: string;
   }) {
     const { cwd, worktreePath, branch } = input;
-    yield* git.pruneWorktrees({ cwd });
+    yield* clearStaleWorktreeRegistration(cwd, worktreePath);
     const localBranchNames = yield* git.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
       yield* gitManager.createWorktree({ cwd, refName: branch, path: worktreePath });
@@ -381,13 +472,22 @@ export const layerThreadWorktreeRestore = Layer.effect(
     const restore = yield* makeRestoreMissingWorktree;
     // Sends restore before dispatch, so turn start finds the checkout present and runs setup from here.
     const recreated = new Map<ThreadId, RecreatedWorktree>();
+    const rememberRecreated = (threadId: ThreadId, entry: RecreatedWorktree) => {
+      recreated.delete(threadId);
+      recreated.set(threadId, entry);
+      while (recreated.size > MAX_RECREATED_ENTRIES) {
+        const oldest = recreated.keys().next().value;
+        if (oldest === undefined) break;
+        recreated.delete(oldest);
+      }
+    };
     return {
       restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (
         thread: WorktreeThread,
         readLive?: Effect.Effect<WorktreeThread | null, WorktreeRecreateError>,
       ) {
         const result = yield* restore(thread, true, readLive);
-        if (result !== undefined) recreated.set(thread.id, result);
+        if (result !== undefined) rememberRecreated(thread.id, result);
       }),
       takeRecreated: Effect.fn("ThreadWorktreeRestore.takeRecreated")((threadId: ThreadId) =>
         Effect.sync(() => {

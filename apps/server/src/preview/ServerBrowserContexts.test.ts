@@ -271,7 +271,10 @@ describe("ServerBrowserContexts", () => {
     expect(stop).not.toHaveBeenCalled();
     await persistent.close();
     expect(stop).toHaveBeenCalledOnce();
-    expect(launches.mkdir).toHaveBeenCalledWith("/test/profiles/work%2Fteam", { recursive: true });
+    expect(launches.mkdir).toHaveBeenCalledWith("/test/profiles/work%2Fteam", {
+      recursive: true,
+      mode: 0o700,
+    });
     await pool.close();
     expect(human.close).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(2);
@@ -397,5 +400,114 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
     expect(browser.close).toHaveBeenCalledTimes(1);
     expect(browser.created[0]?.close).toHaveBeenCalled();
+  });
+
+  it("retries failed Chrome version probes instead of caching the fallback forever", async () => {
+    const first = makeBrowser();
+    const second = makeBrowser();
+    launches.launch
+      .mockResolvedValueOnce(first as unknown as Browser)
+      .mockResolvedValueOnce(second as unknown as Browser);
+    const resolveVersion = vi
+      .fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error("transient probe timeout"))
+      .mockResolvedValueOnce("Google Chrome 148.0.1.2");
+    const pool = new ServerBrowserContexts({
+      profilesDir: "/test/profiles",
+      executable: vi.fn(async () => "/usr/bin/google-chrome-stable"),
+      env: {},
+      chrome: { platform: "linux", resolveVersion },
+    });
+
+    await pool.contextFor("default", "agent-a");
+    expect(launches.launch.mock.calls[0]?.[0]?.args).toContain(
+      "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+    );
+    await first.close();
+    await pool.contextFor("default", "agent-b");
+    expect(resolveVersion).toHaveBeenCalledTimes(2);
+    expect(launches.launch.mock.calls[1]?.[0]?.args).toContain(
+      "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36",
+    );
+    await pool.close();
+  });
+
+  it("evicts a shared browser that disconnects during launcher.release()", async () => {
+    const dead = makeBrowser();
+    let deadConnected = true;
+    dead.isConnected = () => deadConnected;
+    const fresh = makeBrowser();
+    launches.launch
+      .mockResolvedValueOnce(dead as unknown as Browser)
+      .mockResolvedValueOnce(fresh as unknown as Browser);
+    let releaseCalls = 0;
+    const pool = new ServerBrowserContexts({
+      ...options(),
+      launcher: vi.fn(async (executable: string) => ({
+        path: `${executable}-launcher`,
+        release: async () => {
+          releaseCalls += 1;
+          if (releaseCalls === 1) {
+            deadConnected = false;
+            await dead.close();
+          }
+        },
+        stop: async () => {},
+      })),
+    });
+
+    await expect(pool.contextFor("default", "agent-1")).rejects.toThrow("disconnected");
+    const recovered = await pool.contextFor("default", "agent-2");
+    expect(recovered).toBe(fresh.created[0]);
+    expect(launches.launch).toHaveBeenCalledTimes(2);
+    await pool.close();
+  });
+
+  it("waits for an in-flight idle browser retirement and launcher stop on close()", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = makeBrowser();
+      const closeGate = Promise.withResolvers<void>();
+      const originalClose = browser.close;
+      browser.close = vi.fn(async () => {
+        await closeGate.promise;
+        await originalClose();
+      });
+      launches.launch.mockResolvedValue(browser as unknown as Browser);
+      const stopGate = Promise.withResolvers<void>();
+      const stop = vi.fn(() => stopGate.promise);
+      const pool = new ServerBrowserContexts({
+        ...options(),
+        idleBrowserMs: 10,
+        launcher: vi.fn(async (executable: string) => ({
+          path: `${executable}-launcher`,
+          release: async () => {},
+          stop,
+        })),
+      });
+
+      const ctx = await pool.contextFor("default", "agent");
+      await ctx.close();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(browser.close).toHaveBeenCalledOnce();
+
+      let closed = false;
+      const closing = pool.close().then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closed).toBe(false);
+
+      closeGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(closed).toBe(false);
+
+      stopGate.resolve();
+      await closing;
+      expect(closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

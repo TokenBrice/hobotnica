@@ -77,6 +77,7 @@ it.effect("reads repo rosters and ignores the removed verifyGates key on the pro
         voiceDictionary,
         teamRosters: repoTeamRosters,
         defaultInteractionMode: "plan",
+        defaultThreadEnvMode: "worktree",
         verifyGates: [{ name: "check", command: "vp test run" }],
       }),
     );
@@ -84,6 +85,7 @@ it.effect("reads repo rosters and ignores the removed verifyGates key on the pro
     assert.deepEqual(enrichment.voiceDictionary, voiceDictionary);
     assert.deepEqual(enrichment.repoTeamRosters, repoTeamRosters);
     assert.equal(enrichment.fileDefaultInteractionMode, "plan");
+    assert.equal(enrichment.fileDefaultThreadEnvMode, "worktree");
     assert.notProperty(enrichment, "proposedVerifyGates");
   }).pipe(
     Effect.provide(
@@ -441,4 +443,52 @@ it.effect("keeps a lookup's identity when another root is invalidated mid-flight
       assert.equal(expired.repositoryIdentity?.canonicalKey, "example.test/v1/widgets");
     }).pipe(Effect.provide(layer(layerMetadata)));
   }),
+);
+
+it.effect(
+  "re-runs an invalidated in-flight request without publishing the stale pre-invalidation result",
+  () =>
+    Effect.gen(function* () {
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const resolveCalls = yield* Ref.make(0);
+      const layerMetadata = Layer.merge(
+        Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+          resolve: (workspaceRoot) =>
+            Effect.gen(function* () {
+              const call = yield* Ref.updateAndGet(resolveCalls, (count) => count + 1);
+              if (call === 1) {
+                yield* Deferred.succeed(firstStarted, undefined);
+                yield* Deferred.await(releaseFirst);
+                return null;
+              }
+              return identity(workspaceRoot, call);
+            }),
+        }),
+        Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+          invalidate: () => Effect.void,
+          resolvePath: () => Effect.succeed(null),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+        const changes = yield* service.subscribeChanges;
+
+        yield* service.request("/cloned");
+        yield* Deferred.await(firstStarted);
+
+        yield* service.invalidate(["/cloned"]);
+        yield* service.request("/cloned");
+
+        yield* Deferred.succeed(releaseFirst, undefined);
+        const published = yield* PubSub.take(changes);
+        assert.equal(published.workspaceRoot, "/cloned");
+        assert.equal(
+          published.enrichment.repositoryIdentity?.canonicalKey,
+          "example.test/v2/cloned",
+        );
+        assert.equal(yield* Ref.get(resolveCalls), 2);
+      }).pipe(Effect.provide(layer(layerMetadata, { concurrency: 1 })));
+    }),
 );

@@ -143,7 +143,7 @@ export const make = Effect.gen(function* () {
           if (retentionFibers.get(projectId) === fiber) retentionFibers.delete(projectId);
         }),
       ),
-      Effect.forkDetach,
+      Effect.forkIn(cloneScope),
     );
     retentionFibers.set(projectId, fiber);
   });
@@ -275,92 +275,96 @@ export const make = Effect.gen(function* () {
   const start: ProjectCloneTracker["Service"]["start"] = Effect.fn("ProjectCloneTracker.start")(
     function* (input, hooks) {
       const prepared = yield* repositories.prepareClone(input);
-      const startedAt = yield* nowIso;
-      const snapshot: ProjectCloneSnapshot = {
-        projectId: input.projectId,
-        remoteUrl: prepared.remoteUrl,
-        destinationPath: prepared.destinationPath,
-        repository: prepared.repository,
-        phase: "running",
-        stage: "connecting",
-        percent: null,
-        detail: null,
-        stalled: false,
-        error: null,
-        startedAt,
-        endedAt: null,
-        sequence: ++sequence,
-      };
-      const claim = yield* Ref.modify(clones, (current) => {
-        const overlapping = Array.from(current.values()).filter(
-          (tracked) =>
-            tracked.snapshot.projectId === input.projectId ||
-            tracked.input.destinationPath === prepared.destinationPath,
-        );
-        // Only a running clone owns its destination; a failed or cancelled one
-        // left nothing behind, so a fresh start supersedes it.
-        if (overlapping.some((tracked) => tracked.snapshot.phase === "running")) {
-          return [null, current] as const;
-        }
-        const next = new Map(current);
-        for (const stale of overlapping) next.delete(stale.snapshot.projectId);
-        next.set(input.projectId, {
-          snapshot,
-          fiber: null,
-          hooks,
-          input: {
-            cloneUrl: prepared.cloneUrl,
+      return yield* locked(
+        Effect.gen(function* () {
+          const startedAt = yield* nowIso;
+          const snapshot: ProjectCloneSnapshot = {
+            projectId: input.projectId,
+            remoteUrl: prepared.remoteUrl,
             destinationPath: prepared.destinationPath,
             repository: prepared.repository,
-            protocol: input.protocol ?? "auto",
-          },
-        });
-        return [overlapping.map((stale) => stale.snapshot.projectId), next] as const;
-      });
-      const alreadyInProgress = new SourceControlRepositoryError({
-        operation: "cloneRepository",
-        provider: input.provider ?? SourceControlProviderKind.make("unknown"),
-        detail: "A clone into this destination is already in progress.",
-      });
-      if (claim === null) return yield* alreadyInProgress;
-      // A superseded done entry's pending removal would otherwise delete the new claim.
-      yield* Effect.forEach(claim, clearRetention, { discard: true });
-      // Finish or release the claim despite disconnects; a claim without a fiber cannot be cancelled or retried.
-      const projectId = yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          yield* clearRetention(input.projectId);
-          // Register before creation so racing thread.create and project.delete see the clone.
-          const projectId = yield* hooks
-            .createProject({
-              projectId: input.projectId,
-              title: input.title,
-              workspaceRoot: prepared.destinationPath,
-              createdAt: input.createdAt,
-            })
-            .pipe(
-              Effect.as(input.projectId),
-              // A failed clone's project still owns its empty folder after a restart
-              // forgets the clone; clone for that project instead.
-              Effect.catchTags({
-                ProjectConflictError: (conflict) =>
-                  moveClaim(input.projectId, conflict.conflictingProjectId).pipe(
-                    Effect.flatMap((moved) =>
-                      moved ? Effect.succeed(conflict.conflictingProjectId) : alreadyInProgress,
-                    ),
-                  ),
-              }),
+            phase: "running",
+            stage: "connecting",
+            percent: null,
+            detail: null,
+            stalled: false,
+            error: null,
+            startedAt,
+            endedAt: null,
+            sequence: ++sequence,
+          };
+          const claim = yield* Ref.modify(clones, (current) => {
+            const overlapping = Array.from(current.values()).filter(
+              (tracked) =>
+                tracked.snapshot.projectId === input.projectId ||
+                tracked.input.destinationPath === prepared.destinationPath,
             );
-          yield* publish;
-          yield* launch(projectId);
-          return projectId;
-        }).pipe(Effect.tapError(() => remove(input.projectId))),
+            // Only a running clone owns its destination; a failed or cancelled one
+            // left nothing behind, so a fresh start supersedes it.
+            if (overlapping.some((tracked) => tracked.snapshot.phase === "running")) {
+              return [null, current] as const;
+            }
+            const next = new Map(current);
+            for (const stale of overlapping) next.delete(stale.snapshot.projectId);
+            next.set(input.projectId, {
+              snapshot,
+              fiber: null,
+              hooks,
+              input: {
+                cloneUrl: prepared.cloneUrl,
+                destinationPath: prepared.destinationPath,
+                repository: prepared.repository,
+                protocol: input.protocol ?? "auto",
+              },
+            });
+            return [overlapping.map((stale) => stale.snapshot.projectId), next] as const;
+          });
+          const alreadyInProgress = new SourceControlRepositoryError({
+            operation: "cloneRepository",
+            provider: input.provider ?? SourceControlProviderKind.make("unknown"),
+            detail: "A clone into this destination is already in progress.",
+          });
+          if (claim === null) return yield* alreadyInProgress;
+          // A superseded done entry's pending removal would otherwise delete the new claim.
+          yield* Effect.forEach(claim, clearRetention, { discard: true });
+          // Finish or release the claim despite disconnects; a claim without a fiber cannot be cancelled or retried.
+          const projectId = yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              yield* clearRetention(input.projectId);
+              // Register before creation so racing thread.create and project.delete see the clone.
+              const projectId = yield* hooks
+                .createProject({
+                  projectId: input.projectId,
+                  title: input.title,
+                  workspaceRoot: prepared.destinationPath,
+                  createdAt: input.createdAt,
+                })
+                .pipe(
+                  Effect.as(input.projectId),
+                  // A failed clone's project still owns its empty folder after a restart
+                  // forgets the clone; clone for that project instead.
+                  Effect.catchTags({
+                    ProjectConflictError: (conflict) =>
+                      moveClaim(input.projectId, conflict.conflictingProjectId).pipe(
+                        Effect.flatMap((moved) =>
+                          moved ? Effect.succeed(conflict.conflictingProjectId) : alreadyInProgress,
+                        ),
+                      ),
+                  }),
+                );
+              yield* publish;
+              yield* launch(projectId);
+              return projectId;
+            }).pipe(Effect.tapError(() => remove(input.projectId))),
+          );
+          return {
+            projectId,
+            cwd: prepared.destinationPath,
+            remoteUrl: prepared.remoteUrl,
+            repository: prepared.repository,
+          };
+        }),
       );
-      return {
-        projectId,
-        cwd: prepared.destinationPath,
-        remoteUrl: prepared.remoteUrl,
-        repository: prepared.repository,
-      };
     },
   );
 
@@ -423,11 +427,13 @@ export const make = Effect.gen(function* () {
     const current = yield* Ref.get(clones);
     const tracked = current.get(projectId);
     if (!tracked) return;
+    const wasRunning = tracked.snapshot.phase === "running" && tracked.fiber !== null;
     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
-    // Git may have finished while the interrupt was landing; the project
-    // is going away either way, but a complete checkout is the user's.
+    // Git may have finished while the interrupt was landing; a complete checkout
+    // is the user's. Failed or cancelled entries never wipe disk either, because
+    // the user may have created or cloned a repo in that folder manually.
     const after = yield* get(projectId);
-    if (after?.phase !== "done") {
+    if (wasRunning && after?.phase !== "done") {
       yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
     }
     yield* clearRetention(projectId);
@@ -453,9 +459,7 @@ export const make = Effect.gen(function* () {
 
   // Forwarders retain the underlying operation spans.
   return ProjectCloneTracker.of({
-    start: Effect.fnUntraced(function* (input, hooks) {
-      return yield* locked(start(input, hooks));
-    }),
+    start,
     cancel: Effect.fnUntraced(function* (projectId) {
       return yield* locked(cancel(projectId));
     }),
