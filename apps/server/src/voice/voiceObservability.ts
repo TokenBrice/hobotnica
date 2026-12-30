@@ -24,9 +24,22 @@ export interface VoiceCaptureSettledTelemetry {
   /** Which transcription produced the final text. */
   readonly path: "realtime" | "batch" | null;
   /** Why realtime gave way to batch; `stream_ended` is a clean close without a final transcript. */
-  readonly fallbackCode: VoiceTranscriptionError["code"] | "stream_ended" | null;
-  readonly cleanupOutcome: "cleaned" | "unchanged" | "skipped" | "timeout" | "failed" | null;
-  readonly outcome: "completed" | "cancelled" | "error";
+  readonly fallbackCode:
+    | VoiceTranscriptionError["code"]
+    | "stream_ended"
+    | "defect"
+    | "interrupted"
+    | "stalled"
+    | null;
+  readonly cleanupOutcome:
+    | "cleaned"
+    | "unchanged"
+    | "empty"
+    | "skipped"
+    | "timeout"
+    | "failed"
+    | null;
+  readonly outcome: "completed" | "cancelled" | "error" | "interrupted";
   readonly firstPartialMs: number | null;
   readonly stopToFinalMs: number | null;
   /** Feeds only the batch timer; the settled log omits it. */

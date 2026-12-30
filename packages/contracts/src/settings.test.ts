@@ -436,7 +436,7 @@ describe("voice settings", () => {
         maxDurationMs: 300000,
         local: {
           baseUrl: "http://127.0.0.1:8000",
-          model: "mistralai/Voxtral-Mini-4B-Realtime-2602",
+          model: "large-v3-turbo",
         },
       },
     );

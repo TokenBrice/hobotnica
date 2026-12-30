@@ -37,6 +37,10 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VoiceCapture from "./VoiceCapture.ts";
+import {
+  recordVoiceCaptureSettled,
+  type VoiceCaptureSettledTelemetry,
+} from "./voiceObservability.ts";
 import * as VoiceTranscription from "./VoiceTranscription.ts";
 
 const CLI_VOICE_OWNER = Symbol("voice-control");
@@ -60,31 +64,32 @@ function buildProjectContextHints(
 
 const REALTIME_FINAL_TIMEOUT = "5 seconds";
 
-type FallbackReason =
-  | VoiceTranscriptionError["code"]
-  | "defect"
-  | "interrupted"
-  | "no_final"
-  | "stalled";
+type FallbackReason = Exclude<VoiceCaptureSettledTelemetry["fallbackCode"], null>;
 type RealtimeFinal =
   | { readonly ok: true; readonly text: string }
   | { readonly ok: false; readonly reason: FallbackReason };
-type CleanupOutcome = "off" | "cleaned" | "unchanged" | "empty" | "skipped" | "timeout" | "failed";
+type CleanupOutcome = Exclude<VoiceCaptureSettledTelemetry["cleanupOutcome"], null>;
 
 /** Timings and outcomes only: never add transcripts, audio, prompts, device names or paths. */
 interface CaptureSettlement {
-  readonly captureId: string;
+  readonly source: VoiceCaptureSettledTelemetry["source"];
   readonly startedAtMs: number;
-  outcome: "completed" | "cancelled" | "error" | "interrupted";
-  errorCode: Extract<VoiceCaptureSessionEvent, { type: "error" }>["code"] | null;
+  dialect: VoiceCaptureSettledTelemetry["dialect"];
+  path: VoiceCaptureSettledTelemetry["path"];
+  outcome: VoiceCaptureSettledTelemetry["outcome"];
   firstPartialAtMs: number | null;
   stoppedAtMs: number | null;
+  finalAtMs: number | null;
+  batchMs: number | null;
+  audioMs: number | null;
+  finalChars: number | null;
+  cleanupMs: number | null;
   fallbackReason: FallbackReason | null;
   cleanupOutcome: CleanupOutcome | null;
 }
 
 function realtimeFailureReason(exit: Exit.Exit<unknown, VoiceTranscriptionError>): FallbackReason {
-  if (Exit.isSuccess(exit)) return "no_final";
+  if (Exit.isSuccess(exit)) return "stream_ended";
   if (Cause.hasDies(exit.cause)) return "defect";
   return Option.match(Cause.findErrorOption(exit.cause), {
     onNone: () => "interrupted" as const,
@@ -209,12 +214,18 @@ const make = Effect.gen(function* () {
       maxDurationMs,
     });
     const settlement: CaptureSettlement = {
-      captureId,
+      source: ownerConnection === CLI_VOICE_OWNER ? "voice_control" : "cockpit",
       startedAtMs,
+      dialect: null,
+      path: null,
       outcome: "interrupted",
-      errorCode: null,
       firstPartialAtMs: null,
       stoppedAtMs: null,
+      finalAtMs: null,
+      batchMs: null,
+      audioMs: null,
+      finalChars: null,
+      cleanupMs: null,
       fallbackReason: null,
       cleanupOutcome: null,
     };
@@ -272,6 +283,7 @@ const make = Effect.gen(function* () {
           );
         }
         const { wavBytes, ...timing } = recording;
+        settlement.audioMs = timing.durationMs;
         settlement.stoppedAtMs = startedAtMs + timing.durationMs;
         const transcribing = Stream.succeed<VoiceCaptureSessionEvent>({
           type: "transcribing",
@@ -291,28 +303,40 @@ const make = Effect.gen(function* () {
             if (!streamed.ok) settlement.fallbackReason = streamed.reason;
             const result = streamed.ok
               ? { text: streamed.text }
-              : yield* speech.transcribe({
-                  ...voice.local,
-                  wavBytes,
-                  language,
-                  ...(prompt === undefined ? {} : { prompt }),
+              : yield* Effect.gen(function* () {
+                  const batchStartedAt = yield* Clock.currentTimeMillis;
+                  const batch = yield* speech.transcribe({
+                    ...voice.local,
+                    wavBytes,
+                    language,
+                    ...(prompt === undefined ? {} : { prompt }),
+                  });
+                  settlement.batchMs = Math.max(
+                    0,
+                    (yield* Clock.currentTimeMillis) - batchStartedAt,
+                  );
+                  return batch;
                 });
+            settlement.path = streamed.ok ? "realtime" : "batch";
+            settlement.finalAtMs = yield* Clock.currentTimeMillis;
             const rawText = applyVoiceDictionary(result.text, entries);
-            const complete = (text: string): VoiceCaptureSessionEvent => ({
-              type: "completed",
-              captureId,
-              text,
-              rawText,
-              cleaned: text !== rawText,
-              ...timing,
-            });
+            const complete = (text: string): VoiceCaptureSessionEvent => {
+              settlement.finalChars = text.length;
+              return {
+                type: "completed",
+                captureId,
+                text,
+                rawText,
+                cleaned: text !== rawText,
+                ...timing,
+              };
+            };
             // A user may revoke consent while audio is being transcribed.
             const cleanup = yield* settings.getSettings.pipe(
               Effect.map(({ voice }) => voice.cleanup),
               Effect.orElseSucceed(() => null),
             );
             if (!cleanup?.enabled || !cleanup.consentedAt || !cleanup.modelSelection) {
-              settlement.cleanupOutcome = "off";
               return Stream.succeed(complete(rawText));
             }
             const { modelSelection } = cleanup;
@@ -329,6 +353,7 @@ const make = Effect.gen(function* () {
                 }),
             );
             const keepRaw = (outcome: CleanupOutcome) => ({ text: rawText, outcome });
+            const cleanupStartedAt = yield* Clock.currentTimeMillis;
             const cleaned = Effect.gen(function* () {
               if (yield* Deferred.isDone(skip)) return keepRaw("skipped");
               const { text } = yield* generation.cleanTranscript({
@@ -352,10 +377,13 @@ const make = Effect.gen(function* () {
                 orElse: () => Effect.succeed(keepRaw("timeout")),
               }),
               Effect.orElseSucceed(() => keepRaw("failed")),
-              Effect.map(({ text, outcome }) => {
-                settlement.cleanupOutcome = outcome;
-                return complete(text);
-              }),
+              Effect.flatMap(({ text, outcome }) =>
+                Effect.map(Clock.currentTimeMillis, (now) => {
+                  settlement.cleanupOutcome = outcome;
+                  settlement.cleanupMs = Math.max(0, now - cleanupStartedAt);
+                  return complete(text);
+                }),
+              ),
             );
             return Stream.concat(
               Stream.succeed<VoiceCaptureSessionEvent>({ type: "cleaning", captureId, rawText }),
@@ -396,15 +424,32 @@ const make = Effect.gen(function* () {
             settlement.outcome = event.type;
           } else if (event.type === "error") {
             settlement.outcome = "error";
-            settlement.errorCode = event.code;
           }
         }),
       ),
       Stream.ensuring(
-        Effect.gen(function* () {
-          const settledAtMs = yield* Clock.currentTimeMillis;
-          yield* Effect.logInfo("voice.capture.settled", { ...settlement, settledAtMs });
-        }),
+        Effect.suspend(() =>
+          recordVoiceCaptureSettled({
+            source: settlement.source,
+            dialect: settlement.dialect,
+            path: settlement.path,
+            fallbackCode: settlement.fallbackReason,
+            cleanupOutcome: settlement.cleanupOutcome,
+            outcome: settlement.outcome,
+            firstPartialMs:
+              settlement.firstPartialAtMs === null
+                ? null
+                : Math.max(0, settlement.firstPartialAtMs - settlement.startedAtMs),
+            stopToFinalMs:
+              settlement.stoppedAtMs === null || settlement.finalAtMs === null
+                ? null
+                : Math.max(0, settlement.finalAtMs - settlement.stoppedAtMs),
+            batchMs: settlement.batchMs,
+            audioMs: settlement.audioMs,
+            finalChars: settlement.finalChars,
+            cleanupMs: settlement.cleanupMs,
+          }),
+        ),
       ),
     );
   });
