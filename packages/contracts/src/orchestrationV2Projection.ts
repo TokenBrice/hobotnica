@@ -1,6 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import {
   CommandId,
@@ -107,6 +108,13 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;
+
+/** Server bookkeeping that no client reads: snapshots omit it and live streams skip its events. */
+export const OrchestrationV2ClientThreadProjection = OrchestrationV2ThreadProjection.mapFields(
+  Struct.omit(["nodes", "checkpointScopes", "contextHandoffs", "contextTransfers"]),
+);
+export type OrchestrationV2ClientThreadProjection =
+  typeof OrchestrationV2ClientThreadProjection.Type;
 
 export const OrchestrationV2ShellThreadStatus = Schema.Union([
   Schema.Literal("idle"),

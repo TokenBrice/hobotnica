@@ -9,12 +9,16 @@ import {
   TurnItemId,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { boundedSnapshotProjection } from "@hobotnica/shared/testing/orchestrationV2BoundedSnapshot";
 
 import {
@@ -26,6 +30,9 @@ import {
   THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
 } from "./ThreadStream.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { subscribeOrchestrationV2Thread } from "../ws/WsOrchestrationStreams.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { projectDomainEventForWire } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-09-08T00:00:00.000Z");
@@ -155,7 +162,7 @@ describe("decideThreadResume", () => {
 
   it("builds socket fallback snapshots with a bounded timeline and history cursor", () => {
     const projection = timelineProjection(80);
-    // A delivered side chat digest stays "ready", which bounded snapshots keep.
+    // Handoffs carry private transcripts and stay on the server, even while "ready".
     const sideChatHandoff = {
       id: ContextHandoffId.make("side-chat-handoff"),
       transferId: ContextTransferId.make("side-chat-transfer"),
@@ -178,7 +185,7 @@ describe("decideThreadResume", () => {
       projection: { ...projection, contextHandoffs: [sideChatHandoff] },
     });
 
-    expect(snapshot.projection.contextHandoffs.map((handoff) => handoff.summaryText)).toEqual([""]);
+    expect(snapshot.projection).not.toHaveProperty("contextHandoffs");
     expect(snapshot.kind).toBe("snapshot");
     expect(snapshot.snapshotSequence).toBe(44);
     expect(snapshot.projection.visibleTurnItems).toHaveLength(75);
@@ -242,6 +249,62 @@ describe("decideThreadResume", () => {
         replayEncodedBytes: projectedBytes,
       }),
     ).toEqual({ mode: "replay", afterSequence: 9, throughSequence: 10 });
+  });
+});
+
+describe("thread subscription events", () => {
+  it.effect("skips updates to server-only records in replayed and live events", () => {
+    const stored = (sequence: number, type: OrchestrationV2StoredEvent["event"]["type"]) =>
+      ({
+        sequence,
+        commandId: null,
+        event: {
+          id: EventId.make(`event-${sequence}`),
+          type,
+          threadId: THREAD_ID,
+          occurredAt: NOW,
+          payload: { id: `record-${sequence}` },
+        },
+      }) as unknown as OrchestrationV2StoredEvent;
+    const replayed = [
+      stored(1, "run.updated"),
+      stored(2, "node.updated"),
+      stored(3, "checkpoint-scope.created"),
+      stored(4, "message.updated"),
+      stored(5, "context-handoff.updated"),
+    ];
+    const live = [
+      stored(6, "context-transfer.created"),
+      stored(7, "node.updated"),
+      stored(8, "run.updated"),
+      stored(9, "context-transfer.updated"),
+    ];
+    return Effect.gen(function* () {
+      const stream = yield* subscribeOrchestrationV2Thread({
+        threadId: THREAD_ID,
+        afterSequence: 0,
+        requestCompletionMarker: true,
+      });
+      const items = Array.from(yield* Stream.runCollect(stream));
+      expect(
+        items.map((item) => (item.kind === "event" ? [item.sequence, item.event.type] : item.kind)),
+      ).toEqual([[1, "run.updated"], [4, "message.updated"], "synchronized", [8, "run.updated"]]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            streamStoredEventsFrom: () => Stream.fromIterable(live),
+          }),
+          Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+            latestAgentSequence: () => Effect.succeed(5),
+            prunedThroughSequence: Effect.succeed(0),
+            getAgentReplayStats: () =>
+              Effect.succeed({ eventCount: 5, rawPayloadBytes: 0, hasCreateEvent: false }),
+            readAgentEvents: () => Stream.fromIterable(replayed),
+          }),
+        ),
+      ),
+    );
   });
 });
 

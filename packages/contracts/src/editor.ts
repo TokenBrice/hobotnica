@@ -196,16 +196,6 @@ export const isLocalEditorFileUrl = (url: URL): boolean =>
   url.password.length === 0 &&
   url.pathname.length > 1;
 
-export const RemoteOpenTargetKind = Schema.Literals(["tailscale", "mdns"]);
-export type RemoteOpenTargetKind = typeof RemoteOpenTargetKind.Type;
-
-export const RemoteOpenTarget = Schema.Struct({
-  kind: RemoteOpenTargetKind,
-  host: TrimmedNonEmptyString,
-  username: Schema.optionalKey(TrimmedNonEmptyString),
-});
-export type RemoteOpenTarget = typeof RemoteOpenTarget.Type;
-
 export class ExternalLauncherUnknownEditorError extends Schema.TaggedError<ExternalLauncherUnknownEditorError>()(
   "ExternalLauncherUnknownEditorError",
   {

@@ -2080,7 +2080,6 @@ export interface WireOrchestrationV2ProviderCapabilities {
     readonly supportsQueuedMessages: boolean;
     readonly supportsNativeGoals?: boolean;
     readonly supportsNativeResume?: boolean;
-    readonly activeSteeringInterruptsTools?: boolean;
     readonly activeSteeringAcceptsAttachments?: boolean;
   };
   readonly sessions: {
@@ -2476,7 +2475,6 @@ export interface WireOrchestrationV2ContextHandoff {
       readonly throughOrdinal: number;
     }>;
   };
-  readonly detailInTurnItem?: true;
 }
 
 export type WireOrchestrationV2ContextTransferType =
@@ -3504,16 +3502,12 @@ export interface WireOrchestrationV2ThreadProjection {
   readonly messages: ReadonlyArray<WireOrchestrationV2ConversationMessage>;
   readonly runs: ReadonlyArray<WireOrchestrationV2Run>;
   readonly attempts: ReadonlyArray<WireOrchestrationV2RunAttempt>;
-  readonly nodes: ReadonlyArray<WireOrchestrationV2ExecutionNode>;
   readonly providerSessions: ReadonlyArray<WireOrchestrationV2ProviderSession>;
   readonly providerThreads: ReadonlyArray<WireOrchestrationV2ProviderThread>;
   readonly providerTurns: ReadonlyArray<WireOrchestrationV2ProviderTurn>;
   readonly runtimeRequests: ReadonlyArray<WireOrchestrationV2RuntimeRequest>;
   readonly plans: ReadonlyArray<WireOrchestrationV2PlanArtifact>;
   readonly turnItems: ReadonlyArray<WireOrchestrationV2TurnItem>;
-  readonly checkpointScopes: ReadonlyArray<WireOrchestrationV2CheckpointScope>;
-  readonly contextHandoffs: ReadonlyArray<WireOrchestrationV2ContextHandoff>;
-  readonly contextTransfers: ReadonlyArray<WireOrchestrationV2ContextTransfer>;
   readonly visibleTurnItems: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
   readonly runLedger?: WireRunLedgerRollup;
   readonly waveRunLedgers?: {
@@ -4233,15 +4227,11 @@ export interface WireOrchestrationV2RawThreadSnapshotStreamItem {
       readonly [key: string]: WireRunLedgerRollup;
     };
     readonly attempts: ReadonlyArray<WireOrchestrationV2RunAttempt>;
-    readonly nodes: ReadonlyArray<WireOrchestrationV2ExecutionNode>;
     readonly providerSessions: ReadonlyArray<WireOrchestrationV2ProviderSession>;
     readonly providerThreads: ReadonlyArray<WireOrchestrationV2ProviderThread>;
     readonly providerTurns: ReadonlyArray<WireOrchestrationV2ProviderTurn>;
     readonly runtimeRequests: ReadonlyArray<WireOrchestrationV2RuntimeRequest>;
     readonly plans: ReadonlyArray<WireOrchestrationV2PlanArtifact>;
-    readonly checkpointScopes: ReadonlyArray<WireOrchestrationV2CheckpointScope>;
-    readonly contextHandoffs: ReadonlyArray<WireOrchestrationV2ContextHandoff>;
-    readonly contextTransfers: ReadonlyArray<WireOrchestrationV2ContextTransfer>;
     readonly turnItems: ReadonlyArray<
       | WireOrchestrationV2ApprovalRequestTurnItem
       | WireOrchestrationV2AssistantMessageTurnItem
@@ -4943,7 +4933,6 @@ export interface WireProviderStatus {
   readonly dashboardBalance?: WireServerProviderDashboardBalance;
   readonly compatibilityAdvisory?: WireServerProviderCompatibilityAdvisory;
   readonly catalogDigest?: string;
-  readonly loadedCatalogDigest?: string;
 }
 
 export interface WireProviderStatusDelta {
@@ -5002,7 +4991,6 @@ export interface WireProviderStatusDelta {
   readonly dashboardBalance?: WireServerProviderDashboardBalance;
   readonly compatibilityAdvisory?: WireServerProviderCompatibilityAdvisory;
   readonly catalogDigest?: string;
-  readonly loadedCatalogDigest?: string;
 }
 
 export interface WireServerRefreshProvidersInput {
@@ -5123,28 +5111,6 @@ export interface WireServerEventLoopStall {
   readonly loadAverage?: number;
 }
 
-export interface WireEnvironmentTheme {
-  readonly id: string;
-  readonly name: string;
-  readonly appearance: "dark" | "light";
-  readonly version?: 1;
-  readonly background?: string;
-  readonly canvas?: string;
-  readonly accent?: string;
-  readonly colors?: {
-    readonly [key: string]: string;
-  };
-  readonly variants?: {
-    readonly dark?: {
-      readonly [key: string]: string;
-    };
-    readonly light?: {
-      readonly [key: string]: string;
-    };
-  };
-  readonly css?: string;
-}
-
 export interface WireProviderInstanceEnvironmentVariable {
   readonly name: string;
   readonly valueRedacted?: boolean;
@@ -5216,12 +5182,6 @@ export interface WireStorageCleanupSettings {
   readonly logsAfterDays: number | null;
 }
 
-export interface WireSourceControlWritingStyleSettings {
-  readonly mode: "conventional_commits" | "custom" | "repo_conventions";
-  readonly customInstructions: string;
-  readonly followChangeRequestTemplates: boolean;
-}
-
 export interface WireBackgroundActivityOverrides {
   readonly automaticGitFetchInterval?: number;
   readonly providerHealthRefreshInterval?: number;
@@ -5259,7 +5219,6 @@ export interface WireProjectSettingsOverrides {
   readonly textGenerationModelSelection?: WireModelSelection;
   readonly threadTitleInstructions?: string;
   readonly sourceControlWriterModelSelection?: WireModelSelection | null;
-  readonly sourceControlWritingStyle?: WireSourceControlWritingStyleSettings | string;
   readonly removeAgentCreditsOnMerge?: boolean;
   readonly branchNamingMode?: "custom" | "semantic" | "static";
   readonly branchNamePrefix?: string;
@@ -5528,17 +5487,8 @@ export interface WireServerSettings {
   readonly continueThreadsAfterServerUpdate: boolean;
   readonly keepAwakeWhileAgentsWork: boolean;
   readonly enableAgentBrowserAccess: boolean;
-  readonly projectAgentBrowserAccessOverrides: {
-    readonly [key: string]: boolean;
-  };
   readonly defaultAutoPull: boolean;
   readonly defaultProjectScripts: ReadonlyArray<WireProjectScript>;
-  readonly projectScriptOverrides: {
-    readonly [key: string]: ReadonlyArray<WireProjectScript> | null;
-  };
-  readonly projectAutoPullOverrides: {
-    readonly [key: string]: boolean;
-  };
   readonly defaultModelSelection: WireModelSelection | null;
   readonly defaultRuntimeMode: WireRuntimeMode;
   readonly fallbackModelSelection: WireModelSelection | null;
@@ -5552,7 +5502,6 @@ export interface WireServerSettings {
   readonly textGenerationModelSelection: WireModelSelection;
   readonly threadTitleInstructions: string;
   readonly sourceControlWriterModelSelection: WireModelSelection | null;
-  readonly sourceControlWritingStyle: WireSourceControlWritingStyleSettings | string;
   readonly removeAgentCreditsOnMerge: boolean;
   readonly branchNamingMode: "custom" | "semantic" | "static";
   readonly branchNamePrefix: string;
@@ -5563,7 +5512,6 @@ export interface WireServerSettings {
   readonly providerInstances: {
     readonly [key: string]: WireProviderInstanceConfig;
   };
-  readonly compactIdleThreads: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly idleCompaction?: "off" | WireOrchestrationV2IdleCompaction;
   readonly autoResumeLimitedThreads: boolean;
   readonly backgroundCompactionEnabled?: boolean;
@@ -5571,7 +5519,6 @@ export interface WireServerSettings {
   readonly automaticGitFetchInterval: number;
   readonly providerHealthRefreshInterval: number;
   readonly backgroundActivityProfile: "balanced" | "battery-saver" | "performance";
-  readonly environmentIcon: WireEnvironmentMachineKind | null;
   readonly addProjectBaseDirectory: string;
   readonly observability: {
     readonly otlpTracesUrl: string;
@@ -5587,7 +5534,17 @@ export interface WireServerSettings {
     readonly [key: string]: WireTextGeneratorConfig;
   };
   readonly previousWorktreesDirectories: ReadonlyArray<string>;
+  readonly projectAgentBrowserAccessOverrides: {
+    readonly [key: string]: boolean;
+  };
+  readonly projectScriptOverrides: {
+    readonly [key: string]: ReadonlyArray<WireProjectScript> | null;
+  };
+  readonly projectAutoPullOverrides: {
+    readonly [key: string]: boolean;
+  };
   readonly projectSettingsFolded: boolean;
+  readonly compactIdleThreads: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly voice?: WireVoiceSettings;
   readonly waylandPresence?: boolean;
   readonly desktopNotifications?: "all" | "needs-you" | "off";
@@ -5706,17 +5663,8 @@ export interface WireClientServerSettingsPatch {
   readonly continueThreadsAfterServerUpdate?: boolean;
   readonly keepAwakeWhileAgentsWork?: boolean;
   readonly enableAgentBrowserAccess?: boolean;
-  readonly projectAgentBrowserAccessOverrides?: {
-    readonly [key: string]: boolean | null;
-  };
   readonly defaultAutoPull?: boolean;
   readonly defaultProjectScripts?: ReadonlyArray<WireProjectScript>;
-  readonly projectScriptOverrides?: {
-    readonly [key: string]: ReadonlyArray<WireProjectScript> | null;
-  };
-  readonly projectAutoPullOverrides?: {
-    readonly [key: string]: boolean | null;
-  };
   readonly defaultModelSelection?: WireModelSelection | null;
   readonly defaultRuntimeMode?: WireRuntimeMode;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
@@ -5724,45 +5672,7 @@ export interface WireClientServerSettingsPatch {
   readonly quotaFailoverMode?: "cross-provider" | "manual" | "same-driver";
   readonly quotaFailoverChain?: ReadonlyArray<WireModelSelection>;
   readonly projectSettingsOverrides?: {
-    readonly [key: string]: {
-      readonly worktreeCleanup?:
-        | {
-            readonly mode: "custom";
-            readonly rules: WireWorktreeCleanupRules;
-          }
-        | {
-            readonly mode: "off";
-          }
-        | null;
-      readonly responseStreamingMode?: "paragraph" | "turn";
-      readonly continueThreadsAfterServerUpdate?: boolean;
-      readonly enableAgentBrowserAccess?: boolean;
-      readonly defaultAutoPull?: boolean;
-      readonly defaultProjectScripts?: ReadonlyArray<WireProjectScript>;
-      readonly defaultModelSelection?: WireModelSelection | null;
-      readonly defaultRuntimeMode?: WireRuntimeMode;
-      readonly defaultInteractionMode?: WireProviderInteractionMode;
-      readonly defaultThreadEnvMode?: WireThreadEnvMode;
-      readonly newWorktreesStartFromOrigin?: boolean;
-      readonly worktreeSubmodules?: WireWorktreeSubmodules;
-      readonly textGenerationModelSelection?: WireModelSelection;
-      readonly threadTitleInstructions?: string;
-      readonly sourceControlWriterModelSelection?: WireModelSelection | null;
-      readonly sourceControlWritingStyle?: WireSourceControlWritingStyleSettings;
-      readonly removeAgentCreditsOnMerge?: boolean;
-      readonly branchNamingMode?: "custom" | "semantic" | "static";
-      readonly branchNamePrefix?: string;
-      readonly branchNameInstructions?: string;
-      readonly sidebarAutoSettleOnMerge?: boolean;
-      readonly sidebarAutoSettleAfterDays?: number | null;
-      readonly sidebarAutoSettleKeepPullRequests?: boolean;
-      readonly providerInstances?: {
-        readonly [key: string]: {
-          readonly enabled?: boolean;
-        };
-      };
-      readonly [key: string]: unknown;
-    } | null;
+    readonly [key: string]: WireProjectSettingsOverrides | null;
   };
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -5770,11 +5680,6 @@ export interface WireClientServerSettingsPatch {
   readonly textGenerationModelSelection?: WireModelSelectionPatch;
   readonly threadTitleInstructions?: string;
   readonly sourceControlWriterModelSelection?: WireModelSelection | null;
-  readonly sourceControlWritingStyle?: {
-    readonly mode?: "conventional_commits" | "custom" | "repo_conventions";
-    readonly customInstructions?: string;
-    readonly followChangeRequestTemplates?: boolean;
-  };
   readonly removeAgentCreditsOnMerge?: boolean;
   readonly branchNamingMode?: "custom" | "semantic" | "static";
   readonly branchNamePrefix?: string;
@@ -5785,7 +5690,6 @@ export interface WireClientServerSettingsPatch {
   readonly providerInstances?: {
     readonly [key: string]: WireProviderInstanceConfig;
   };
-  readonly compactIdleThreads?: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly idleCompaction?: "off" | WireOrchestrationV2IdleCompaction;
   readonly autoResumeLimitedThreads?: boolean;
   readonly backgroundCompactionEnabled?: boolean;
@@ -5798,7 +5702,6 @@ export interface WireClientServerSettingsPatch {
   readonly automaticGitFetchInterval?: number;
   readonly providerHealthRefreshInterval?: number;
   readonly backgroundActivityProfile?: "balanced" | "battery-saver" | "performance";
-  readonly environmentIcon?: WireEnvironmentMachineKind | null;
   readonly addProjectBaseDirectory?: string;
   readonly observability?: {
     readonly otlpTracesUrl?: string;
@@ -5876,22 +5779,12 @@ export interface WireServerConfig {
   readonly buildInfo?: WireServerBuildInfo;
   readonly drainState?: WireServerDrainState;
   readonly hostname?: string;
-  readonly remoteOpenTargets?: ReadonlyArray<{
-    readonly kind: "mdns" | "tailscale";
-    readonly host: string;
-    readonly username?: string;
-  }>;
-  readonly directEndpoints?: ReadonlyArray<{
-    readonly kind: "lan" | "tailnet";
-    readonly httpBaseUrl: string;
-  }>;
   readonly shellRevealInFileManager?: boolean;
   readonly shellRevealInFileManagerKind?: "file-explorer" | "files" | "finder";
   readonly scratchWorkspaceRoot?: string;
   readonly newProjectsRoot?: string;
   readonly lastEventLoopStall?: WireServerEventLoopStall;
   readonly serverTime?: string;
-  readonly environmentThemes?: ReadonlyArray<WireEnvironmentTheme>;
   readonly usageLimitSources?: ReadonlyArray<WireUsageLimitSourceSnapshot>;
 }
 
@@ -6188,11 +6081,7 @@ export interface WireOrchestrationV2GetNativeChildWorkResult {
   readonly children: ReadonlyArray<WireOrchestrationV2NativeChildWork>;
 }
 
-export interface WireOrchestrationV2GetTurnItemInput {
-  readonly itemId: string;
-  readonly threadId: string;
-  readonly revision?: string;
-}
+export type WireOrchestrationV2GetTurnItemInput = WireOrchestrationV2SubscribeCommandOutputInput;
 
 export interface WireOrchestrationV2GetTurnItemResult {
   readonly item:
@@ -6931,7 +6820,7 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "orchestration.getTurnItem": {
-    readonly payload: WireOrchestrationV2GetTurnItemInput;
+    readonly payload: WireOrchestrationV2SubscribeCommandOutputInput;
     readonly response: WireOrchestrationV2GetTurnItemResult;
     readonly stream: false;
   };

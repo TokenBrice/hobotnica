@@ -1,6 +1,7 @@
 import type {
   MessageId,
   NodeId,
+  OrchestrationV2ClientThreadProjection,
   OrchestrationV2DomainEvent,
   OrchestrationV2ContextHandoff,
   OrchestrationV2StoredEvent,
@@ -266,7 +267,14 @@ function projectSubagentForWire(subagent: OrchestrationV2Subagent): Orchestratio
 
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
-): OrchestrationV2ThreadProjection {
+): OrchestrationV2ClientThreadProjection {
+  const {
+    nodes: _nodes,
+    checkpointScopes: _checkpointScopes,
+    contextHandoffs: _contextHandoffs,
+    contextTransfers: _contextTransfers,
+    ...client
+  } = projection;
   const projectedById = new Map<string, OrchestrationV2TurnItem>();
   const project = (item: OrchestrationV2TurnItem) => {
     const key = `${item.threadId}:${item.id}`;
@@ -277,8 +285,7 @@ export function projectThreadProjectionForWire(
     return projected;
   };
   return {
-    ...projection,
-    contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
+    ...client,
     subagents: projection.subagents.map(projectSubagentForWire),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
@@ -286,6 +293,19 @@ export function projectThreadProjectionForWire(
       item: project(row.item),
     })),
   };
+}
+
+const SERVER_ONLY_EVENT_TYPES: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
+  "node.updated",
+  "checkpoint-scope.created",
+  "context-handoff.updated",
+  "context-transfer.created",
+  "context-transfer.updated",
+]);
+
+/** False for updates to the records `OrchestrationV2ClientThreadProjection` leaves out. */
+export function isClientThreadEvent({ event }: Pick<OrchestrationV2StoredEvent, "event">): boolean {
+  return !SERVER_ONLY_EVENT_TYPES.has(event.type);
 }
 
 export function projectDomainEventForWire(

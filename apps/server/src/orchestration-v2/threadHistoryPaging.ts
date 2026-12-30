@@ -1,6 +1,6 @@
 import type {
   OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2ThreadProjection,
+  OrchestrationV2ClientThreadProjection,
   OrchestrationV2TurnItem,
   ThreadId,
   TurnItemId,
@@ -95,7 +95,7 @@ export type SelectTimelinePageResult<Row extends HistoryRow = OrchestrationV2Pro
 };
 
 export type BoundedProjectionResult = {
-  readonly projection: OrchestrationV2ThreadProjection;
+  readonly projection: OrchestrationV2ClientThreadProjection;
   readonly historyCursor: string | null;
   readonly hasMoreHistory: boolean;
   readonly latestLocalTurnOrdinal: number | null;
@@ -531,14 +531,14 @@ export function missingInterruptRequests<Row extends HistoryRow>(
 }
 
 function isLocalProjectedRow(
-  projection: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ClientThreadProjection,
   row: OrchestrationV2ProjectedTurnItem,
 ): boolean {
   return row.visibility === "local" || String(row.sourceThreadId) === String(projection.thread.id);
 }
 
 function pendingRequestIdsOf(
-  projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests">,
+  projection: Pick<OrchestrationV2ClientThreadProjection, "runtimeRequests">,
 ): ReadonlySet<string> {
   return new Set(
     projection.runtimeRequests
@@ -562,7 +562,7 @@ function isRetainedDependency(
 
 /** Retain small requests outside the visible window; later result pages still need them for attempt/run reducers. */
 function retainedInterruptRequestTurnItems(
-  projection: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ClientThreadProjection,
   visible: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): OrchestrationV2TurnItem[] {
   const visibleLocalIds = new Set<string>();
@@ -587,16 +587,16 @@ function retainedInterruptRequestTurnItems(
 }
 
 function localTurnItemsForVisibleWindow(
-  projection: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ClientThreadProjection,
   visible: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): OrchestrationV2TurnItem[] {
   return visible.filter((row) => isLocalProjectedRow(projection, row)).map((row) => row.item);
 }
 
 function messagesForBoundedProjection(
-  projection: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ClientThreadProjection,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-): OrchestrationV2ThreadProjection["messages"] {
+): OrchestrationV2ClientThreadProjection["messages"] {
   const retainedMessageIds = new Set<string>();
   for (const item of turnItems) {
     if ("messageId" in item) {
@@ -647,7 +647,7 @@ export function computeLatestLocalTurnOrdinal(
 }
 
 export function buildBoundedThreadProjection(input: {
-  readonly projection: OrchestrationV2ThreadProjection;
+  readonly projection: OrchestrationV2ClientThreadProjection;
   readonly snapshotSequence: number;
   readonly policy?: ThreadHistoryPagePolicy | undefined;
 }): BoundedProjectionResult {
@@ -672,9 +672,6 @@ export function buildBoundedThreadProjection(input: {
     ...input.projection,
     plans: input.projection.plans.filter(
       (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
-    ),
-    contextHandoffs: input.projection.contextHandoffs.filter(
-      (handoff) => handoff.status === "pending" || handoff.status === "ready",
     ),
   };
   const latestLocalTurnOrdinal = computeLatestLocalTurnOrdinal(input.projection.turnItems);
@@ -728,9 +725,6 @@ export function buildBoundedThreadProjection(input: {
       item.type === "proposed_plan" || item.type === "todo_list" ? [String(item.planId)] : [],
     ),
   );
-  const visibleHandoffIds = new Set(
-    turnItems.flatMap((item) => (item.type === "handoff" ? [String(item.contextHandoffId)] : [])),
-  );
   const plans = input.projection.plans
     .filter(
       (plan) =>
@@ -745,23 +739,10 @@ export function buildBoundedThreadProjection(input: {
           ? { ...plan, markdown: "", detailInTurnItem: true as const }
           : { ...plan, explanation: undefined, detailInTurnItem: true as const },
     );
-  const contextHandoffs = input.projection.contextHandoffs
-    .filter(
-      (handoff) =>
-        handoff.status === "pending" ||
-        handoff.status === "ready" ||
-        visibleHandoffIds.has(String(handoff.id)),
-    )
-    .map((handoff) =>
-      handoff.status === "pending" || handoff.status === "ready"
-        ? handoff
-        : { ...handoff, summaryText: "", detailInTurnItem: true as const },
-    );
 
   const projection = {
     ...controlProjection,
     plans,
-    contextHandoffs,
     messages: messagesForBoundedProjection(controlProjection, turnItems),
     turnItems,
     visibleTurnItems,

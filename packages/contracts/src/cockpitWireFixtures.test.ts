@@ -16,7 +16,6 @@ import { format } from "vite-plus/fmt";
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
 import {
-  CheckpointScopeId,
   CommandId,
   ContextHandoffId,
   EnvironmentId,
@@ -40,12 +39,9 @@ import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2AppThread,
-  OrchestrationV2CheckpointScope,
   OrchestrationV2CommandOutputFrame,
-  OrchestrationV2ContextHandoff,
   OrchestrationV2ConversationMessage,
   OrchestrationV2DispatchCommandError,
-  OrchestrationV2ExecutionNode,
   OrchestrationV2GetNativeChildWorkResult,
   OrchestrationV2GetTurnItemResult,
   OrchestrationV2PlanArtifact,
@@ -63,7 +59,7 @@ import {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadHistoryPage,
-  OrchestrationV2ThreadProjection,
+  OrchestrationV2ClientThreadProjection,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadStreamItem,
   OrchestrationV2TurnItem,
@@ -128,7 +124,6 @@ const MSG_USER_2_ID = MessageId.make("msg-user-2");
 const MSG_ASSISTANT_2_ID = MessageId.make("msg-assistant-2");
 const PLAN_TODO_ID = PlanId.make("plan-todo-1");
 const PLAN_PROPOSED_ID = PlanId.make("plan-proposed-1");
-const SCOPE_1_ID = CheckpointScopeId.make("scope-root-1");
 const HANDOFF_1_ID = ContextHandoffId.make("handoff-1");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CODEX_INSTANCE = ProviderInstanceId.make("codex");
@@ -797,7 +792,6 @@ function buildCockpitWireGoldenFixtures() {
       supportsInterrupt: true,
       supportsNativeResume: true,
       supportsActiveSteering: true,
-      activeSteeringInterruptsTools: false,
       activeSteeringAcceptsAttachments: true,
       supportsSteeringByInterruptRestart: true,
       supportsQueuedMessages: true,
@@ -892,24 +886,6 @@ function buildCockpitWireGoldenFixtures() {
     startedAt: T0,
     completedAt: T1,
     startedModes: { runtimeMode: "full-access", interactionMode: "default" },
-  };
-
-  const rootNode1: OrchestrationV2ExecutionNode = {
-    id: ROOT_NODE_1_ID,
-    threadId: THREAD_ID,
-    runId: RUN_1_ID,
-    parentNodeId: null,
-    rootNodeId: ROOT_NODE_1_ID,
-    kind: "root_turn",
-    status: "completed",
-    countsForRun: true,
-    providerThreadId: PROVIDER_THREAD_1_ID,
-    providerTurnId: PROVIDER_TURN_1_ID,
-    nativeItemRef: null,
-    runtimeRequestId: null,
-    checkpointScopeId: SCOPE_1_ID,
-    startedAt: T0,
-    completedAt: T1,
   };
 
   const providerSession1: OrchestrationV2ProviderSession = {
@@ -1079,20 +1055,6 @@ function buildCockpitWireGoldenFixtures() {
     updatedAt: T1,
   };
 
-  const checkpointScope1: OrchestrationV2CheckpointScope = {
-    id: SCOPE_1_ID,
-    threadId: THREAD_ID,
-    runId: RUN_1_ID,
-    nodeId: ROOT_NODE_1_ID,
-    parentScopeId: null,
-    providerThreadId: PROVIDER_THREAD_1_ID,
-    kind: "root_run",
-    ordinalWithinParent: 0,
-    advancesAppRunCount: true,
-    cwd: "/workspace/hobotnica-wt-wire",
-    createdAt: T0,
-  };
-
   const deferredWorkCursor = encodeBase64UrlJson({
     v: 1,
     seq: 100,
@@ -1150,7 +1112,7 @@ function buildCockpitWireGoldenFixtures() {
     pausedCount: 0,
     ackRuns: 0,
   } as const;
-  const fullProjection: OrchestrationV2ThreadProjection = {
+  const fullProjection: OrchestrationV2ClientThreadProjection = {
     runLedger,
     waveRunLedgers: {
       "wave:wire-schema-review": { ...runLedger, pausedCount: 1, usageStatus: "partial" },
@@ -1158,7 +1120,6 @@ function buildCockpitWireGoldenFixtures() {
     thread: baseAppThread,
     runs: [run1],
     attempts: [attempt1],
-    nodes: [rootNode1],
     subagents: [],
     providerSessions: [providerSession1],
     providerThreads: [providerThread1],
@@ -1167,9 +1128,6 @@ function buildCockpitWireGoldenFixtures() {
     messages: [userMessage1, assistantMessage1],
     plans: [],
     turnItems: [userMessageTurnItem, snapshotAssistantTurnItem],
-    checkpointScopes: [checkpointScope1],
-    contextHandoffs: [],
-    contextTransfers: [],
     visibleTurnItems: [
       {
         position: 0,
@@ -1197,7 +1155,7 @@ function buildCockpitWireGoldenFixtures() {
     p: 0,
   });
 
-  const boundedProjection: OrchestrationV2ThreadProjection = {
+  const boundedProjection: OrchestrationV2ClientThreadProjection = {
     ...fullProjection,
     turnItems: [],
   };
@@ -1270,24 +1228,6 @@ function buildCockpitWireGoldenFixtures() {
     startedModes: { runtimeMode: "full-access", interactionMode: "default" },
   };
 
-  const rootNode2: OrchestrationV2ExecutionNode = {
-    id: ROOT_NODE_2_ID,
-    threadId: THREAD_ID,
-    runId: RUN_2_ID,
-    parentNodeId: null,
-    rootNodeId: ROOT_NODE_2_ID,
-    kind: "root_turn",
-    status: "running",
-    countsForRun: true,
-    providerThreadId: PROVIDER_THREAD_2_ID,
-    providerTurnId: PROVIDER_TURN_2_ID,
-    nativeItemRef: null,
-    runtimeRequestId: null,
-    checkpointScopeId: SCOPE_1_ID,
-    startedAt: T2,
-    completedAt: null,
-  };
-
   const providerThread2: OrchestrationV2ProviderThread = {
     id: PROVIDER_THREAD_2_ID,
     driver: CLAUDE_DRIVER,
@@ -1353,23 +1293,6 @@ function buildCockpitWireGoldenFixtures() {
     startedAt: T2,
     completedAt: T5,
     model: "claude-opus-5-5",
-  };
-
-  const contextHandoff1: OrchestrationV2ContextHandoff = {
-    id: HANDOFF_1_ID,
-    transferId: null,
-    threadId: THREAD_ID,
-    targetRunId: RUN_2_ID,
-    fromProviderThreadIds: [PROVIDER_THREAD_1_ID],
-    toProviderThreadId: PROVIDER_THREAD_2_ID,
-    coveredRunOrdinals: { from: 1, to: 1 },
-    strategy: "delta_since_target_last_seen",
-    status: "ready",
-    summaryMessageId: null,
-    summaryText: "Carried forward run 1 snapshot context.",
-    createdByProviderInstanceId: CODEX_INSTANCE,
-    createdAt: T2,
-    updatedAt: T2,
   };
 
   const subagentAppOwned: OrchestrationV2Subagent = {
@@ -2098,31 +2021,6 @@ function buildCockpitWireGoldenFixtures() {
         occurredAt: T2,
         type: "run-attempt.updated",
         payload: attempt2,
-      },
-    },
-    {
-      kind: "event",
-      sequence: 106,
-      event: {
-        id: EventId.make("evt-106"),
-        threadId: THREAD_ID,
-        runId: RUN_2_ID,
-        nodeId: ROOT_NODE_2_ID,
-        occurredAt: T2,
-        type: "node.updated",
-        payload: rootNode2,
-      },
-    },
-    {
-      kind: "event",
-      sequence: 107,
-      event: {
-        id: EventId.make("evt-107"),
-        threadId: THREAD_ID,
-        runId: RUN_2_ID,
-        occurredAt: T2,
-        type: "context-handoff.updated",
-        payload: contextHandoff1,
       },
     },
     {
@@ -3447,7 +3345,6 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
         "run.updated",
         "run.output-submitted",
         "run-attempt.updated",
-        "node.updated",
         "subagent.updated",
         "delegated_task.paused",
         "wave.created",
@@ -3460,7 +3357,6 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
         "message.updated",
         "plan.updated",
         "turn-item.updated",
-        "context-handoff.updated",
       ]),
     );
 

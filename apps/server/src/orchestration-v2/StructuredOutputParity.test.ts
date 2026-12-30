@@ -156,7 +156,6 @@ const GrokCapabilitiesV2: OrchestrationV2ProviderCapabilities = {
   turns: {
     ...AcpProviderCapabilitiesV2.turns,
     supportsActiveSteering: true,
-    activeSteeringInterruptsTools: false,
     supportsSteeringByInterruptRestart: false,
   },
 };

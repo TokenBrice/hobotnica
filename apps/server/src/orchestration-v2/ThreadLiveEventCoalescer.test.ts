@@ -343,7 +343,6 @@ describe("ThreadLiveEventCoalescer", () => {
           },
           runs: [],
           attempts: [],
-          nodes: [],
           subagents: [],
           providerSessions: [],
           providerThreads: [],
@@ -352,9 +351,6 @@ describe("ThreadLiveEventCoalescer", () => {
           messages: [],
           plans: [],
           turnItems: [],
-          checkpointScopes: [],
-          contextHandoffs: [],
-          contextTransfers: [],
           visibleTurnItems: [],
           updatedAt: DateTime.formatIso(now),
         } satisfies WireOrchestrationV2ThreadProjection;

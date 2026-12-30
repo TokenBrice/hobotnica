@@ -987,14 +987,13 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         if (
           Option.isSome(session) &&
           session.value.providerSession.capabilities.turns.supportsActiveSteering &&
-          session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !== true &&
           !(yield* stopReachedRun(command, command.threadId, active.id))
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
       } else if (!drainHeld && pullRequestWatchNotice) {
         // Park a PR watch wake arriving while the run is still starting so it steers as soon as
-        // the provider turn becomes running (if the live session supports non-interrupting steer).
+        // the provider turn becomes running (if the live session supports active steering).
         const starting = projection.runs.find(isLiveRun);
         const startingMessage = projection.messages.find(
           (message) => message.id === starting?.userMessageId,
@@ -1020,9 +1019,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
                   .pipe(Effect.orElseSucceed(() => Option.none()));
           const knownUnsupportable =
             Option.isSome(liveSession) &&
-            (!liveSession.value.providerSession.capabilities.turns.supportsActiveSteering ||
-              liveSession.value.providerSession.capabilities.turns.activeSteeringInterruptsTools ===
-                true);
+            !liveSession.value.providerSession.capabilities.turns.supportsActiveSteering;
           if (!knownUnsupportable) {
             parkedPullRequestSteerRunId = starting.id;
           }

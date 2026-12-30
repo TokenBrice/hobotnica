@@ -1925,7 +1925,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             };
       },
 
-      getTurnItem: async (threadId, itemId, revision) => {
+      getTurnItem: async (threadId, itemId) => {
         const client = ensureRpcClient();
         const findItem = (thread: ActiveThreadState) =>
           thread.projection?.turnItems.find((item) => item.id === itemId) ??
@@ -1956,7 +1956,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const result = await client.callUnary("orchestration.getTurnItem", {
           threadId,
           itemId,
-          ...(revision === undefined ? {} : { revision }),
         });
         const item = result.item;
         if (item === null || runtime.epoch !== epoch) return result;

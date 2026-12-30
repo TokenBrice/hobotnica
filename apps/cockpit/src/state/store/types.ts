@@ -616,7 +616,6 @@ export interface CockpitStoreState {
   readonly getTurnItem: (
     threadId: string,
     itemId: string,
-    revision?: string,
   ) => Promise<WireOrchestrationV2GetTurnItemResult>;
   readonly forceStopThread: (
     threadId: string,

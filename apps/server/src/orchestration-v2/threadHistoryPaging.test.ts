@@ -5,7 +5,9 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2ClientThreadProjection,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -170,7 +172,6 @@ function makeProjection(visibleTurnItems: OrchestrationV2ProjectedTurnItem[]) {
     },
     runs: [{ id: "run-1" }],
     attempts: [{ id: "attempt-1" }],
-    nodes: [],
     subagents: [],
     providerSessions: [],
     providerThreads: [],
@@ -179,13 +180,9 @@ function makeProjection(visibleTurnItems: OrchestrationV2ProjectedTurnItem[]) {
     messages: [],
     plans: [],
     turnItems: visibleTurnItems.map((row) => row.item),
-    checkpointScopes: [],
-    checkpoints: [],
-    contextHandoffs: [],
-    contextTransfers: [],
     visibleTurnItems,
     updatedAt: NOW,
-  } as unknown as Parameters<typeof buildBoundedThreadProjection>[0]["projection"];
+  } as unknown as OrchestrationV2ClientThreadProjection;
 }
 
 describe("threadHistoryPaging", () => {
@@ -828,7 +825,7 @@ describe("threadHistoryPaging", () => {
         createdAt: NOW,
         updatedAt: NOW,
       })),
-    } as unknown as typeof projection;
+    } as unknown as OrchestrationV2ThreadProjection;
 
     const bounded = buildBoundedThreadProjection({
       projection: projectThreadProjectionForWire(populated),
@@ -838,11 +835,45 @@ describe("threadHistoryPaging", () => {
 
     expect(serializedBytes).toBeLessThanOrEqual(THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes);
     expect(bounded.projection.plans).toEqual([]);
-    expect(bounded.projection.contextHandoffs).toEqual([]);
+    expect(bounded.projection).not.toHaveProperty("contextHandoffs");
     expect(populated.plans).toHaveLength(120);
     expect(
       populated.plans[0]?.kind === "proposed_plan" ? populated.plans[0].markdown.length : 0,
     ).toBe(2_097_152);
+  });
+
+  it("spends no snapshot bytes on server-only records, which the server projection keeps", () => {
+    const base = makeProjection(
+      Array.from({ length: 40 }, (_, index) => makeRow(index, { outputBytes: 1_000 })),
+    );
+    const records = (kind: string) =>
+      Array.from({ length: 200 }, (_, index) => ({ id: `${kind}-${index}`, threadId: THREAD }));
+    const server = {
+      ...base,
+      nodes: records("node"),
+      checkpointScopes: records("scope"),
+      contextHandoffs: records("handoff"),
+      contextTransfers: records("transfer"),
+    } as unknown as OrchestrationV2ThreadProjection;
+    const policy = { ...THREAD_HISTORY_PAGE_POLICY, maxEncodedBytes: 48_000 };
+    const bound = (projection: OrchestrationV2ClientThreadProjection) =>
+      buildBoundedThreadProjection({ projection, snapshotSequence: 9, policy });
+
+    const client = bound(projectThreadProjectionForWire(server));
+    const collections = [
+      "nodes",
+      "checkpointScopes",
+      "contextHandoffs",
+      "contextTransfers",
+    ] as const;
+    for (const collection of collections) {
+      expect(client.projection).not.toHaveProperty(collection);
+      expect(server[collection]).toHaveLength(200);
+    }
+    // Counted as control state, the same records would leave less room for history.
+    expect(client.projection.visibleTurnItems.length).toBeGreaterThan(
+      bound(server).projection.visibleTurnItems.length,
+    );
   });
 
   it.each([40_000, 80_000])(

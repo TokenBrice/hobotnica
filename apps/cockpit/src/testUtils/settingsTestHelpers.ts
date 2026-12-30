@@ -82,7 +82,6 @@ export function makeSettings(overrides: Partial<WireServerSettings> = {}): WireS
     automaticGitFetchInterval: 300_000,
     providerHealthRefreshInterval: 300_000,
     backgroundActivityProfile: "balanced",
-    environmentIcon: null,
     defaultThreadEnvMode: "local",
     newWorktreesStartFromOrigin: true,
     worktreeSubmodules: null,
@@ -93,7 +92,6 @@ export function makeSettings(overrides: Partial<WireServerSettings> = {}): WireS
     branchNamePrefix: "",
     branchNameInstructions: "",
     removeAgentCreditsOnMerge: false,
-    sourceControlWritingStyle: "conventional_commits",
     sourceControlWriterModelSelection: null,
     providerInstances: {
       "glm-acp": {

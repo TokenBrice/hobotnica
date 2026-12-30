@@ -176,8 +176,6 @@ export const makeQueuedMessageCommands = (
         (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
         Option.isSome(liveSession) &&
         liveSession.value.providerSession.capabilities.turns.supportsActiveSteering &&
-        liveSession.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !==
-          true &&
         !(yield* stopReachedRun(command, command.threadId, target.id));
       if (!canSteerWithoutInterrupt) {
         const { steerWhenReadyRunId: _, ...unparked } = queuedRun;

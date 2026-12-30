@@ -427,8 +427,6 @@ export function applyOrchestrationV2ProjectionEvent(
       const next = { ...base, attempts: upsertEntity(base.attempts, event.payload) };
       return { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
     }
-    case "node.updated":
-      return { ...base, nodes: upsertEntity(base.nodes, event.payload) };
     case "delegated_task.paused":
     case "subagent.updated":
       return {
@@ -524,13 +522,6 @@ export function applyOrchestrationV2ProjectionEvent(
           : removeVisibleItem(visible.visibleTurnItems, payload.id),
       };
     }
-    case "checkpoint-scope.created":
-      return { ...base, checkpointScopes: upsertEntity(base.checkpointScopes, event.payload) };
-    case "context-handoff.updated":
-      return { ...base, contextHandoffs: upsertEntity(base.contextHandoffs, event.payload) };
-    case "context-transfer.created":
-    case "context-transfer.updated":
-      return { ...base, contextTransfers: upsertEntity(base.contextTransfers, event.payload) };
     default:
       return projection;
   }

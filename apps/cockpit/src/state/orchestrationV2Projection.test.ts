@@ -98,7 +98,6 @@ const emptyProjection: WireOrchestrationV2ThreadProjection = {
   },
   runs: [],
   attempts: [],
-  nodes: [],
   subagents: [],
   providerSessions: [],
   providerThreads: [],
@@ -107,9 +106,6 @@ const emptyProjection: WireOrchestrationV2ThreadProjection = {
   messages: [],
   plans: [],
   turnItems: [],
-  checkpointScopes: [],
-  contextHandoffs: [],
-  contextTransfers: [],
   visibleTurnItems: [],
   updatedAt: now,
 };

@@ -1,5 +1,4 @@
 import type {
-  WireEnvironmentTheme,
   WireExecutionEnvironmentDescriptor,
   WireProviderStatus,
   WireProviderStatusDelta,
@@ -16,7 +15,6 @@ export interface ServerConfigState {
   readonly auth: WireServerAuthDescriptor | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly settings: WireServerSettings | null;
-  readonly environmentThemes: ReadonlyArray<WireEnvironmentTheme>;
   readonly usageLimitSources: ReadonlyArray<WireUsageLimitSourceSnapshot>;
 }
 
@@ -27,7 +25,6 @@ export function createInitialServerConfigState(): ServerConfigState {
     auth: null,
     providers: [],
     settings: null,
-    environmentThemes: [],
     usageLimitSources: [],
   };
 }
@@ -199,7 +196,6 @@ export function applyServerConfigEvent(
         auth: config.auth,
         providers,
         settings: config.settings,
-        environmentThemes: config.environmentThemes ?? [],
         usageLimitSources: config.usageLimitSources ?? [],
       };
     }

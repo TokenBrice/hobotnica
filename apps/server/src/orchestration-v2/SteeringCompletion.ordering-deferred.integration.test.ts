@@ -521,9 +521,8 @@ it.effect(
 );
 
 it.effect.each([
-  "steers when non-interrupting",
+  "steers the active turn",
   "queues without active steering",
-  "queues with interrupting steering",
   "falls back on turn completion",
   "drops stale follow-up after unwatch",
   "cancels pending steer when unwatched before worker delivers",
@@ -541,7 +540,6 @@ it.effect.each([
       turns: {
         ...CodexProviderCapabilitiesV2.turns,
         supportsActiveSteering: mode !== "queues without active steering",
-        activeSteeringInterruptsTools: mode === "queues with interrupting steering",
       },
     };
     const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
@@ -730,7 +728,7 @@ it.effect.each([
         yield* Fiber.join(completed);
       });
 
-      if (mode === "steers when non-interrupting") {
+      if (mode === "steers the active turn") {
         yield* worker.drain();
         assert.equal(steered.length, 1);
         assert.equal(steered[0]?.message.messageId, wakeId);
@@ -748,10 +746,7 @@ it.effect.each([
         return;
       }
 
-      if (
-        mode === "queues without active steering" ||
-        mode === "queues with interrupting steering"
-      ) {
+      if (mode === "queues without active steering") {
         yield* worker.drain();
         assert.equal(steered.length, 0);
         const queuedProj = yield* orchestrator.getThreadProjection(threadId);
@@ -917,7 +912,6 @@ it.effect.each([
       turns: {
         ...CodexProviderCapabilitiesV2.turns,
         supportsActiveSteering: mode !== "stays queued when provider lacks active steering",
-        activeSteeringInterruptsTools: false,
       },
     };
     const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {

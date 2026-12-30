@@ -45,7 +45,7 @@ import {
 import {
   OrchestrationV2OlderSettledCount,
   OrchestrationV2ShellStreamItem,
-  OrchestrationV2ThreadProjection,
+  OrchestrationV2ClientThreadProjection,
   OrchestrationV2ThreadShell,
   RunLedgerRollup,
 } from "./orchestrationV2Projection.ts";
@@ -132,7 +132,7 @@ const launchReceiptFields = {
   sequence: Schema.optionalKey(NonNegativeInt),
 };
 export const OrchestrationV2ThreadLaunchResult = Schema.Union([
-  Schema.Struct({ ...launchReceiptFields, projection: OrchestrationV2ThreadProjection }),
+  Schema.Struct({ ...launchReceiptFields, projection: OrchestrationV2ClientThreadProjection }),
   Schema.Struct({ ...launchReceiptFields, preparing: Schema.Boolean }),
 ]);
 export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaunchResult.Type;
@@ -244,7 +244,7 @@ const IdTableMarker = Schema.optionalKey(Schema.Literal(true));
 
 export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
-  projection: OrchestrationV2ThreadProjection,
+  projection: OrchestrationV2ClientThreadProjection,
   /** With hasMoreHistory/cursor, this projection is a bounded window, not a complete timeline. */
   historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   hasMoreHistory: Schema.optionalKey(Schema.Boolean),
@@ -256,7 +256,7 @@ export type OrchestrationV2ThreadDetailSnapshot = typeof OrchestrationV2ThreadDe
 export const OrchestrationV2ThreadBoundedSnapshot = withRecordIdTable(
   Schema.Struct({
     snapshotSequence: NonNegativeInt,
-    projection: OrchestrationV2ThreadProjection,
+    projection: OrchestrationV2ClientThreadProjection,
     historyCursor: Schema.NullOr(TrimmedNonEmptyString),
     hasMoreHistory: Schema.Boolean,
     latestLocalTurnOrdinal: Schema.NullOr(NonNegativeInt),
@@ -335,7 +335,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
     Schema.Struct({
       kind: Schema.Literal("snapshot"),
       snapshotSequence: NonNegativeInt,
-      projection: OrchestrationV2ThreadProjection,
+      projection: OrchestrationV2ClientThreadProjection,
       historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
       hasMoreHistory: Schema.optionalKey(Schema.Boolean),
       latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
@@ -483,7 +483,6 @@ export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<O
 export const OrchestrationV2GetTurnItemInput = Schema.Struct({
   threadId: ThreadId,
   itemId: TurnItemId,
-  revision: Schema.optional(Schema.String),
 });
 export type OrchestrationV2GetTurnItemInput = typeof OrchestrationV2GetTurnItemInput.Type;
 

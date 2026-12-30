@@ -1569,25 +1569,6 @@
             }
           }
         ],
-        "nodes": [
-          {
-            "id": "node-root-1",
-            "threadId": "thread-main-1",
-            "runId": "run-1",
-            "parentNodeId": null,
-            "rootNodeId": "node-root-1",
-            "kind": "root_turn",
-            "status": "completed",
-            "countsForRun": true,
-            "providerThreadId": "pthread-codex-1",
-            "providerTurnId": "pturn-1",
-            "nativeItemRef": null,
-            "runtimeRequestId": null,
-            "checkpointScopeId": "scope-root-1",
-            "startedAt": "2026-06-20T12:00:00.000Z",
-            "completedAt": "2026-06-20T12:01:00.000Z"
-          }
-        ],
         "subagents": [],
         "providerSessions": [
           {
@@ -1614,7 +1595,6 @@
                 "supportsInterrupt": true,
                 "supportsNativeResume": true,
                 "supportsActiveSteering": true,
-                "activeSteeringInterruptsTools": false,
                 "activeSteeringAcceptsAttachments": true,
                 "supportsSteeringByInterruptRestart": true,
                 "supportsQueuedMessages": true
@@ -1881,23 +1861,6 @@
             "streaming": false
           }
         ],
-        "checkpointScopes": [
-          {
-            "id": "scope-root-1",
-            "threadId": "thread-main-1",
-            "runId": "run-1",
-            "nodeId": "node-root-1",
-            "parentScopeId": null,
-            "providerThreadId": "pthread-codex-1",
-            "kind": "root_run",
-            "ordinalWithinParent": 0,
-            "advancesAppRunCount": true,
-            "cwd": "/workspace/hobotnica-wt-wire",
-            "createdAt": "2026-06-20T12:00:00.000Z"
-          }
-        ],
-        "contextHandoffs": [],
-        "contextTransfers": [],
         "visibleTurnItems": [
           {
             "position": 0,
@@ -2171,25 +2134,6 @@
             }
           }
         ],
-        "nodes": [
-          {
-            "id": "node-root-1",
-            "threadId": "thread-main-1",
-            "runId": "run-1",
-            "parentNodeId": null,
-            "rootNodeId": "node-root-1",
-            "kind": "root_turn",
-            "status": "completed",
-            "countsForRun": true,
-            "providerThreadId": "pthread-codex-1",
-            "providerTurnId": "pturn-1",
-            "nativeItemRef": null,
-            "runtimeRequestId": null,
-            "checkpointScopeId": "scope-root-1",
-            "startedAt": "2026-06-20T12:00:00.000Z",
-            "completedAt": "2026-06-20T12:01:00.000Z"
-          }
-        ],
         "subagents": [],
         "providerSessions": [
           {
@@ -2216,7 +2160,6 @@
                 "supportsInterrupt": true,
                 "supportsNativeResume": true,
                 "supportsActiveSteering": true,
-                "activeSteeringInterruptsTools": false,
                 "activeSteeringAcceptsAttachments": true,
                 "supportsSteeringByInterruptRestart": true,
                 "supportsQueuedMessages": true
@@ -2415,23 +2358,6 @@
         ],
         "plans": [],
         "turnItems": [],
-        "checkpointScopes": [
-          {
-            "id": "scope-root-1",
-            "threadId": "thread-main-1",
-            "runId": "run-1",
-            "nodeId": "node-root-1",
-            "parentScopeId": null,
-            "providerThreadId": "pthread-codex-1",
-            "kind": "root_run",
-            "ordinalWithinParent": 0,
-            "advancesAppRunCount": true,
-            "cwd": "/workspace/hobotnica-wt-wire",
-            "createdAt": "2026-06-20T12:00:00.000Z"
-          }
-        ],
-        "contextHandoffs": [],
-        "contextTransfers": [],
         "visibleTurnItems": [
           {
             "position": 0,
@@ -2709,29 +2635,10 @@
             }
           }
         ],
-        "nodes": [
-          {
-            "id": 6,
-            "threadId": 0,
-            "runId": 4,
-            "parentNodeId": null,
-            "rootNodeId": 6,
-            "kind": "root_turn",
-            "status": "completed",
-            "countsForRun": true,
-            "providerThreadId": 3,
-            "providerTurnId": 9,
-            "nativeItemRef": null,
-            "runtimeRequestId": null,
-            "checkpointScopeId": 10,
-            "startedAt": "2026-06-20T12:00:00.000Z",
-            "completedAt": "2026-06-20T12:01:00.000Z"
-          }
-        ],
         "subagents": [],
         "providerSessions": [
           {
-            "id": 11,
+            "id": 10,
             "driver": "codex",
             "providerInstanceId": 2,
             "status": "ready",
@@ -2754,7 +2661,6 @@
                 "supportsInterrupt": true,
                 "supportsNativeResume": true,
                 "supportsActiveSteering": true,
-                "activeSteeringInterruptsTools": false,
                 "activeSteeringAcceptsAttachments": true,
                 "supportsSteeringByInterruptRestart": true,
                 "supportsQueuedMessages": true
@@ -2794,7 +2700,7 @@
             "id": 3,
             "driver": "codex",
             "providerInstanceId": 2,
-            "providerSessionId": 11,
+            "providerSessionId": 10,
             "appThreadId": 0,
             "ownerNodeId": 6,
             "nativeThreadRef": {
@@ -2914,7 +2820,7 @@
         "runtimeRequests": [],
         "messages": [
           {
-            "suppressedRosterIds": [12],
+            "suppressedRosterIds": [11],
             "createdBy": "user",
             "creationSource": "web",
             "id": 5,
@@ -2939,7 +2845,7 @@
           {
             "createdBy": "agent",
             "creationSource": "provider",
-            "id": 13,
+            "id": 12,
             "threadId": 0,
             "runId": 4,
             "nodeId": 6,
@@ -2953,31 +2859,14 @@
         ],
         "plans": [],
         "turnItems": [],
-        "checkpointScopes": [
-          {
-            "id": 10,
-            "threadId": 0,
-            "runId": 4,
-            "nodeId": 6,
-            "parentScopeId": null,
-            "providerThreadId": 3,
-            "kind": "root_run",
-            "ordinalWithinParent": 0,
-            "advancesAppRunCount": true,
-            "cwd": "/workspace/hobotnica-wt-wire",
-            "createdAt": "2026-06-20T12:00:00.000Z"
-          }
-        ],
-        "contextHandoffs": [],
-        "contextTransfers": [],
         "visibleTurnItems": [
           {
             "position": 0,
             "visibility": "local",
             "sourceThreadId": 0,
-            "sourceItemId": 14,
+            "sourceItemId": 13,
             "item": {
-              "id": 14,
+              "id": 13,
               "threadId": 0,
               "runId": 4,
               "nodeId": 6,
@@ -3022,14 +2911,14 @@
             "position": 1,
             "visibility": "local",
             "sourceThreadId": 0,
-            "sourceItemId": 15,
+            "sourceItemId": 14,
             "item": {
               "deferredWork": {
                 "cursor": "eyJ2IjoxLCJzZXEiOjEwMCwic3QiOiJ0aHJlYWQtbWFpbi0xIiwic2kiOiJpdGVtLXdvcmstYW5jaG9yLWxhc3QiLCJwIjoxMDAwMDA2LCJpbmNsdXNpdmUiOnRydWV9",
                 "itemCount": 4,
                 "lastOrdinal": 1000006
               },
-              "id": 15,
+              "id": 14,
               "threadId": 0,
               "runId": 4,
               "nodeId": 6,
@@ -3045,7 +2934,7 @@
               "updatedAt": "2026-06-20T12:01:00.000Z",
               "type": "assistant_message",
               "phase": "final_answer",
-              "messageId": 13,
+              "messageId": 12,
               "text": "Captured initial snapshot turn items.",
               "streaming": false
             }
@@ -3068,7 +2957,6 @@
         "attempt-1",
         "native-codex-thread-1",
         "pturn-1",
-        "scope-root-1",
         "psession-codex-1",
         "schema-review",
         "msg-assistant-1",
@@ -3400,65 +3288,6 @@
               "runtimeMode": "full-access",
               "interactionMode": "default"
             }
-          }
-        }
-      },
-      {
-        "kind": "event",
-        "sequence": 106,
-        "event": {
-          "id": "evt-106",
-          "threadId": "thread-main-1",
-          "runId": "run-2",
-          "nodeId": "node-root-2",
-          "occurredAt": "2026-06-20T12:02:00.000Z",
-          "type": "node.updated",
-          "payload": {
-            "id": "node-root-2",
-            "threadId": "thread-main-1",
-            "runId": "run-2",
-            "parentNodeId": null,
-            "rootNodeId": "node-root-2",
-            "kind": "root_turn",
-            "status": "running",
-            "countsForRun": true,
-            "providerThreadId": "pthread-claude-2",
-            "providerTurnId": "pturn-2",
-            "nativeItemRef": null,
-            "runtimeRequestId": null,
-            "checkpointScopeId": "scope-root-1",
-            "startedAt": "2026-06-20T12:02:00.000Z",
-            "completedAt": null
-          }
-        }
-      },
-      {
-        "kind": "event",
-        "sequence": 107,
-        "event": {
-          "id": "evt-107",
-          "threadId": "thread-main-1",
-          "runId": "run-2",
-          "occurredAt": "2026-06-20T12:02:00.000Z",
-          "type": "context-handoff.updated",
-          "payload": {
-            "id": "handoff-1",
-            "transferId": null,
-            "threadId": "thread-main-1",
-            "targetRunId": "run-2",
-            "fromProviderThreadIds": ["pthread-codex-1"],
-            "toProviderThreadId": "pthread-claude-2",
-            "coveredRunOrdinals": {
-              "from": 1,
-              "to": 1
-            },
-            "strategy": "delta_since_target_last_seen",
-            "status": "ready",
-            "summaryMessageId": null,
-            "summaryText": "Carried forward run 1 snapshot context.",
-            "createdByProviderInstanceId": "codex",
-            "createdAt": "2026-06-20T12:02:00.000Z",
-            "updatedAt": "2026-06-20T12:02:00.000Z"
           }
         }
       },
@@ -5607,25 +5436,6 @@
               }
             }
           ],
-          "nodes": [
-            {
-              "id": "node-root-1",
-              "threadId": "thread-main-1",
-              "runId": "run-1",
-              "parentNodeId": null,
-              "rootNodeId": "node-root-1",
-              "kind": "root_turn",
-              "status": "completed",
-              "countsForRun": true,
-              "providerThreadId": "pthread-codex-1",
-              "providerTurnId": "pturn-1",
-              "nativeItemRef": null,
-              "runtimeRequestId": null,
-              "checkpointScopeId": "scope-root-1",
-              "startedAt": "2026-06-20T12:00:00.000Z",
-              "completedAt": "2026-06-20T12:01:00.000Z"
-            }
-          ],
           "subagents": [],
           "providerSessions": [
             {
@@ -5652,7 +5462,6 @@
                   "supportsInterrupt": true,
                   "supportsNativeResume": true,
                   "supportsActiveSteering": true,
-                  "activeSteeringInterruptsTools": false,
                   "activeSteeringAcceptsAttachments": true,
                   "supportsSteeringByInterruptRestart": true,
                   "supportsQueuedMessages": true
@@ -5937,23 +5746,6 @@
               "streaming": false
             }
           ],
-          "checkpointScopes": [
-            {
-              "id": "scope-root-1",
-              "threadId": "thread-main-1",
-              "runId": "run-1",
-              "nodeId": "node-root-1",
-              "parentScopeId": null,
-              "providerThreadId": "pthread-codex-1",
-              "kind": "root_run",
-              "ordinalWithinParent": 0,
-              "advancesAppRunCount": true,
-              "cwd": "/workspace/hobotnica-wt-wire",
-              "createdAt": "2026-06-20T12:00:00.000Z"
-            }
-          ],
-          "contextHandoffs": [],
-          "contextTransfers": [],
           "visibleTurnItems": [
             {
               "position": 0,
@@ -6794,7 +6586,6 @@
           "automaticGitFetchInterval": 30000,
           "providerHealthRefreshInterval": 300000,
           "backgroundActivityProfile": "balanced",
-          "environmentIcon": null,
           "newWorktreesStartFromOrigin": true,
           "worktreeSubmodules": null,
           "addProjectBaseDirectory": "",
@@ -6813,11 +6604,6 @@
           "branchNamePrefix": "hobotnica",
           "branchNameInstructions": "",
           "removeAgentCreditsOnMerge": false,
-          "sourceControlWritingStyle": {
-            "mode": "repo_conventions",
-            "customInstructions": "",
-            "followChangeRequestTemplates": true
-          },
           "sourceControlWriterModelSelection": null,
           "providerInstances": {},
           "observability": {
@@ -7022,7 +6808,6 @@
           "automaticGitFetchInterval": 30000,
           "providerHealthRefreshInterval": 300000,
           "backgroundActivityProfile": "balanced",
-          "environmentIcon": null,
           "defaultThreadEnvMode": "worktree",
           "newWorktreesStartFromOrigin": true,
           "worktreeSubmodules": null,
@@ -7042,11 +6827,6 @@
           "branchNamePrefix": "hobotnica",
           "branchNameInstructions": "",
           "removeAgentCreditsOnMerge": false,
-          "sourceControlWritingStyle": {
-            "mode": "repo_conventions",
-            "customInstructions": "",
-            "followChangeRequestTemplates": true
-          },
           "sourceControlWriterModelSelection": null,
           "providerInstances": {},
           "observability": {

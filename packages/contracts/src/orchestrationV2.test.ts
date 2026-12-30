@@ -161,7 +161,6 @@ describe("orchestration V2 contracts", () => {
       },
       runs: [],
       attempts: [],
-      nodes: [],
       subagents: [],
       providerSessions: [],
       providerThreads: [],
@@ -170,9 +169,6 @@ describe("orchestration V2 contracts", () => {
       messages: [],
       plans: [],
       turnItems: [future, known],
-      checkpointScopes: [],
-      contextHandoffs: [],
-      contextTransfers: [],
       visibleTurnItems: [projected(0, future), projected(1, known)],
       updatedAt: DateTime.formatIso(now),
     };

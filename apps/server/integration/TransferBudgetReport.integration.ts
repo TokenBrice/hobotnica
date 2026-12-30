@@ -29,7 +29,7 @@ export interface TimelineHttpMeasurement {
   readonly rows: number;
 }
 
-const STALE_TODO_RECORD_KINDS = ["nodes", "subagents", "plans", "providerTurns"] as const;
+const STALE_TODO_RECORD_KINDS = ["subagents", "plans", "providerTurns"] as const;
 type StaleTodoRecordCounts = Readonly<Record<(typeof STALE_TODO_RECORD_KINDS)[number], number>>;
 
 /** One new socket, read from the subscribe call until the subscription caught up. */
@@ -156,15 +156,13 @@ const FLEET_SHELL_RESUME_BUDGET = {
   rows: 0,
 };
 
-// About 14% above the observed 75 KB. The window holds the working run only: 2 nodes, 2 subagents,
-// 1 plan, 1 provider turn and the last finished turn's checkpoint. When finished runs ride along
-// it holds 82 nodes, 82 subagents, 41 plans, 41 provider turns, 40 checkpoints and 740 KB.
-// The working run's ready handoff ships without its 256 KB history; with it the open is 339 KB.
+// About 14% above the observed 72 KB. The window holds the working run only: 2 subagents, 1 plan
+// and 1 provider turn, where finished runs riding along would make 82, 41 and 41. The working
+// run's ready handoff, with its 256 KB history, stays on the server.
 const STALE_TODO_BUDGET = {
-  decodedBytes: 85_000,
+  decodedBytes: 82_000,
   rows: 75,
   records: {
-    nodes: 4,
     subagents: 4,
     plans: 2,
     providerTurns: 2,

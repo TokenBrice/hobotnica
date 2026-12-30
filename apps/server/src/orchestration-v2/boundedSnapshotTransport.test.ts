@@ -22,7 +22,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ClientThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import { boundedSnapshotProjection } from "@hobotnica/shared/testing/orchestrationV2BoundedSnapshot";
@@ -388,7 +388,7 @@ const firstSnapshot = (input: Parameters<typeof subscribeOrchestrationV2Thread>[
     }),
   );
 
-function itemIds(projection: OrchestrationV2ThreadProjection): string[] {
+function itemIds(projection: OrchestrationV2ClientThreadProjection): string[] {
   return projection.turnItems.map((item) => String(item.id));
 }
 

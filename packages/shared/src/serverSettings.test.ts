@@ -84,13 +84,12 @@ describe("fallbackTextGenerationModelSelection", () => {
 });
 
 describe("serverSettings helpers", () => {
-  it("translates a shipped client's idle compaction switch into a mode", () => {
+  it("keeps the idle compaction switch shipped clients read in step with the mode", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "off" });
     expect([off.idleCompaction, off.compactIdleThreads]).toEqual(["off", false]);
-    // Turning the old switch off keeps "Never" instead of reverting to the default.
-    const stillOff = applyServerSettingsPatch(off, { compactIdleThreads: false });
-    expect(stillOff.idleCompaction).toBe("off");
-    const on = applyServerSettingsPatch(off, { compactIdleThreads: true });
+    const unrelated = applyServerSettingsPatch(off, { defaultAutoPull: true });
+    expect(unrelated.idleCompaction).toBe("off");
+    const on = applyServerSettingsPatch(off, { idleCompaction: "beforeCacheExpires" });
     expect([on.idleCompaction, on.compactIdleThreads]).toEqual(["beforeCacheExpires", true]);
   });
 
@@ -166,7 +165,7 @@ describe("serverSettings helpers", () => {
     expect(resolveProjectScripts(defaults, project)).toEqual([action]);
     expect(resolveProjectScripts(defaults, existing)).toEqual([action]);
     const disabled = applyServerSettingsPatch(defaults, {
-      projectScriptOverrides: { [project.id]: [] },
+      projectSettingsOverrides: { [project.id]: { defaultProjectScripts: [] } },
     });
     expect(resolveProjectScripts(disabled, project)).toEqual([]);
     const changedDefault = applyServerSettingsPatch(disabled, {
@@ -174,7 +173,7 @@ describe("serverSettings helpers", () => {
     });
     expect(resolveProjectScripts(changedDefault, project)).toEqual([]);
     const reset = applyServerSettingsPatch(changedDefault, {
-      projectScriptOverrides: { [project.id]: null },
+      projectSettingsOverrides: { [project.id]: null },
     });
     expect(resolveProjectScripts(reset, existing)).toEqual(changedDefault.defaultProjectScripts);
     expect(
@@ -199,22 +198,22 @@ describe("serverSettings helpers", () => {
     const secondAction = { ...defaultAction, command: "npm run build" };
     const firstUpdate = applyServerSettingsPatch(FOLDED_SERVER_SETTINGS, {
       defaultProjectScripts: [defaultAction],
-      projectScriptOverrides: { [firstProject.id]: [firstAction] },
+      projectSettingsOverrides: { [firstProject.id]: { defaultProjectScripts: [firstAction] } },
     });
     const secondUpdate = applyServerSettingsPatch(firstUpdate, {
-      projectScriptOverrides: { [secondProject.id]: [secondAction] },
+      projectSettingsOverrides: { [secondProject.id]: { defaultProjectScripts: [secondAction] } },
     });
     expect(resolveProjectScripts(secondUpdate, firstProject)).toEqual([firstAction]);
     expect(resolveProjectScripts(secondUpdate, secondProject)).toEqual([secondAction]);
 
     const cleared = applyServerSettingsPatch(secondUpdate, {
-      projectScriptOverrides: { [firstProject.id]: [] },
+      projectSettingsOverrides: { [firstProject.id]: { defaultProjectScripts: [] } },
     });
     expect(resolveProjectScripts(cleared, firstProject)).toEqual([]);
     expect(resolveProjectScripts(cleared, secondProject)).toEqual([secondAction]);
 
     const reset = applyServerSettingsPatch(cleared, {
-      projectScriptOverrides: { [firstProject.id]: null },
+      projectSettingsOverrides: { [firstProject.id]: null },
     });
     expect(resolveProjectScripts(reset, { ...firstProject, scripts: [firstAction] })).toEqual([
       defaultAction,
@@ -228,12 +227,14 @@ describe("serverSettings helpers", () => {
     const secondProjectId = ProjectId.make("second-project");
     const firstUpdate = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       defaultAutoPull: true,
-      projectAutoPullOverrides: { [firstProjectId]: false },
-      projectAgentBrowserAccessOverrides: { [firstProjectId]: false },
+      projectSettingsOverrides: {
+        [firstProjectId]: { defaultAutoPull: false, enableAgentBrowserAccess: false },
+      },
     });
     const secondUpdate = applyServerSettingsPatch(firstUpdate, {
-      projectAutoPullOverrides: { [secondProjectId]: false },
-      projectAgentBrowserAccessOverrides: { [secondProjectId]: false },
+      projectSettingsOverrides: {
+        [secondProjectId]: { defaultAutoPull: false, enableAgentBrowserAccess: false },
+      },
     });
     expect(secondUpdate.projectAutoPullOverrides).toEqual({
       [firstProjectId]: false,
@@ -245,8 +246,7 @@ describe("serverSettings helpers", () => {
     });
 
     const reset = applyServerSettingsPatch(secondUpdate, {
-      projectAutoPullOverrides: { [firstProjectId]: null },
-      projectAgentBrowserAccessOverrides: { [firstProjectId]: null },
+      projectSettingsOverrides: { [firstProjectId]: null },
     });
     expect(reset.projectAutoPullOverrides[firstProjectId]).toBeUndefined();
     expect(reset.projectAgentBrowserAccessOverrides[firstProjectId]).toBeUndefined();

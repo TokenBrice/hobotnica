@@ -82,6 +82,7 @@ import type {
   WireOrchestrationV2ThreadHistoryPage,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2ThreadSnapshotStreamItem,
+  WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadStreamItem,
   WireProjectCloneActionInput,
   WireProjectCloneActionResult,
@@ -107,7 +108,6 @@ import type {
   WireServerSettings,
   WireSourceControlRepositoryInfo,
   WireSourceControlRepositoryLookupInput,
-  WireSourceControlWritingStyleSettings,
   WireTextGeneratorConfig,
   WireWorktreeCleanupRules,
   WireWorktreeSetupEvent,
@@ -257,6 +257,16 @@ type _CheckCompatibilityExclusions = AssertTrue<
 type _CheckTurnItemTags = AssertTrue<
   IsExact<WireOrchestrationV2TurnItem["type"], OrchestrationV2TurnItem["type"]>
 >;
+// The four server-only collections stay out of snapshots; their events stay decodable for skew.
+type _CheckClientProjectionOmitsServerCollections = AssertTrue<
+  IsExact<
+    Extract<
+      keyof WireOrchestrationV2ThreadProjection,
+      "nodes" | "checkpointScopes" | "contextHandoffs" | "contextTransfers"
+    >,
+    never
+  >
+>;
 type _CheckDomainEventTags = AssertTrue<
   IsExact<WireOrchestrationV2DomainEvent["type"], OrchestrationV2DomainEvent["type"]>
 >;
@@ -354,12 +364,6 @@ type _CheckPatchProjectWorktreeCleanupRules = AssertTrue<
     WireWorktreeCleanupRules
   >
 >;
-type _CheckPatchProjectWritingStyle = AssertTrue<
-  IsExact<
-    NonNullable<PatchProjectOverrides["sourceControlWritingStyle"]>,
-    WireSourceControlWritingStyleSettings
-  >
->;
 type _CheckPatchModelPreferences = AssertTrue<
   IsExact<
     NonNullable<WireClientServerSettingsPatch["providerModelPreferences"]>,
@@ -376,11 +380,6 @@ const projectOverridesPatch = {
   projectSettingsOverrides: {
     project: {
       worktreeSubmodules: "top-level",
-      sourceControlWritingStyle: {
-        mode: "custom",
-        customInstructions: "Short titles.",
-        followChangeRequestTemplates: true,
-      },
       worktreeCleanup: {
         mode: "custom",
         rules: {
@@ -401,8 +400,6 @@ const projectOverridesPatch = {
 const invalidPatches: ReadonlyArray<WireClientServerSettingsPatch> = [
   // @ts-expect-error A settings-patch leaf is never `unknown`.
   { projectSettingsOverrides: { project: { worktreeSubmodules: 123 } } },
-  // @ts-expect-error Decoded writing style settings require every field.
-  { projectSettingsOverrides: { project: { sourceControlWritingStyle: { mode: "custom" } } } },
   {
     projectSettingsOverrides: {
       project: {
@@ -601,10 +598,10 @@ type _AllCompileTimeChecks = [
   _CheckProjectMutationCanonicalModel,
   _CheckPatchWorktreeSubmodules,
   _CheckPatchProjectWorktreeCleanupRules,
-  _CheckPatchProjectWritingStyle,
   _CheckPatchModelPreferences,
   _CheckPatchTextGenerators,
   _CheckTurnItemTags,
+  _CheckClientProjectionOmitsServerCollections,
   _CheckDomainEventTags,
   _CheckMountedRpcPayloads,
   _CheckMountedRpcResponses,
@@ -795,7 +792,7 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       project: { worktreeSubmodules: "top-level", settingFromNewerServer: { enabled: true } },
       removed: null,
     });
-    expect(invalidPatches).toHaveLength(5);
+    expect(invalidPatches).toHaveLength(4);
     expect(nonEmptyWireFixture.ids).toHaveLength(1);
     expect(emptyWireFixtures).toHaveLength(2);
   });

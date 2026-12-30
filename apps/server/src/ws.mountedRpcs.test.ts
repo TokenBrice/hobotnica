@@ -65,6 +65,7 @@ import {
   subagentFixture,
   threadFixture,
 } from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { projectThreadProjectionForWire } from "./orchestration-v2/WireProjection.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
@@ -986,7 +987,7 @@ describe("server.refreshProviders", () => {
             const expected =
               selectionSource === "explicit"
                 ? { ...receipt, preparing: true }
-                : { ...receipt, projection };
+                : { ...receipt, projection: projectThreadProjectionForWire(projection) };
             expect(exit).toEqual(Exit.succeed(expected));
           }
           expect(launches.at(-1)).not.toHaveProperty("compactReceipt");

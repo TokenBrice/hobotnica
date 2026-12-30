@@ -101,7 +101,6 @@ const GrokProviderCapabilitiesV2 = {
     ...AcpProviderCapabilitiesV2.turns,
     // `_x.ai/interject` lets the running tool finish; the model reads the message at its next step.
     supportsActiveSteering: true,
-    activeSteeringInterruptsTools: false,
     // Cancelling a Grok prompt kills its running foreground tool.
     supportsSteeringByInterruptRestart: false,
   },

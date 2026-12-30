@@ -558,6 +558,8 @@ it.layer(layerNodePlatform)("server settings", (it) => {
         requireConnectDeviceApproval: false,
         reviewGuidesEnabled: true,
         pullRequestMergeMethod: "squash",
+        environmentIcon: "laptop",
+        sourceControlWritingStyle: { mode: "custom", customInstructions: "Short titles." },
         backgroundActivity: { profile: "custom", overrides: { pauseWhenOnBattery: true } },
       });
       yield* fs.writeFileString(config.settingsPath, legacy);
@@ -566,6 +568,8 @@ it.layer(layerNodePlatform)("server settings", (it) => {
       assert.equal(settings.responseStreamingMode, "turn");
       assert.notProperty(settings, "secretProviders");
       assert.notProperty(settings, "usageHistoryRetentionDays");
+      assert.notProperty(settings, "environmentIcon");
+      assert.notProperty(settings, "sourceControlWritingStyle");
       assert.deepEqual(settings.backgroundActivity.overrides, {});
       // Reading never rewrites the file, so an older build still finds its keys.
       assert.equal(yield* fs.readFileString(config.settingsPath), legacy);
@@ -2679,9 +2683,7 @@ it.layer(layerNodePlatform)("server settings", (it) => {
         const settings = yield* ServerSettingsModule.ServerSettingsService;
         yield* settings.getSettings;
         assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);
-        const failedSave = yield* Effect.flip(
-          settings.updateSettings({ compactIdleThreads: false }),
-        );
+        const failedSave = yield* Effect.flip(settings.updateSettings({ idleCompaction: "off" }));
         assert.equal(failedSave._tag, "ServerSettingsError");
         assert.equal(failedSave.operation, "read-file");
         assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), legacy);

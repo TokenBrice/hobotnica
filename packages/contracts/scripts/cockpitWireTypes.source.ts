@@ -217,7 +217,7 @@ import type {
   OrchestrationV2ThreadLaunchResult,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ThreadOpens,
-  OrchestrationV2ThreadProjection,
+  OrchestrationV2ClientThreadProjection,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadStreamItem,
   OrchestrationV2ThreadVisit,
@@ -319,7 +319,6 @@ import type {
 import type { WsRpcGroup } from "../src/rpc.ts";
 import type { SecretRequestAnswerInput } from "../src/secretRequest.ts";
 import type {
-  EnvironmentTheme,
   ServerBuildInfo,
   ServerConfig,
   ServerConfigStreamEvent,
@@ -348,7 +347,6 @@ import type {
   ProviderModelPreferences,
   ServerSettings,
   ServerSettingsPatch,
-  SourceControlWritingStyleSettings,
   StorageCleanupSettings,
   TeamRoster,
   TeamRosterSeat,
@@ -1045,7 +1043,7 @@ export type WireOrchestrationV2ProjectedTurnItem = JsonEmitted<
 >;
 export type WireRunLedgerRollup = JsonEmitted<typeof RunLedgerRollup>;
 export type WireOrchestrationV2ThreadProjection = JsonEmitted<
-  typeof OrchestrationV2ThreadProjection
+  typeof OrchestrationV2ClientThreadProjection
 >;
 export type WireOrchestrationV2ThreadBoundedSnapshot = JsonEmitted<
   typeof OrchestrationV2ThreadBoundedSnapshot
@@ -1215,7 +1213,6 @@ export type WireExecutionEnvironmentDescriptor = JsonEmitted<typeof ExecutionEnv
 export type WireServerAuthDescriptor = JsonEmitted<typeof ServerAuthDescriptor>;
 export type WireServerObservability = JsonEmitted<typeof ServerObservability>;
 export type WireServerEventLoopStall = JsonEmitted<typeof ServerEventLoopStall>;
-export type WireEnvironmentTheme = JsonEmitted<typeof EnvironmentTheme>;
 export type WireProviderInstanceEnvironmentVariable = PartialKeys<
   ProviderInstanceEnvironmentElement,
   "value" | "sensitive"
@@ -1227,9 +1224,6 @@ export type WireProviderModelPreferences = JsonEmitted<typeof ProviderModelPrefe
 export type WireWorktreeKeepWhen = JsonEmitted<typeof WorktreeKeepWhen>;
 export type WireWorktreeCleanupRules = JsonEmitted<typeof WorktreeCleanupRules>;
 export type WireStorageCleanupSettings = JsonEmitted<typeof StorageCleanupSettings>;
-export type WireSourceControlWritingStyleSettings = JsonEmitted<
-  typeof SourceControlWritingStyleSettings
->;
 export type WireBackgroundActivityOverrides = JsonEmitted<typeof BackgroundActivityOverrides>;
 export type WireBackgroundActivitySettings = NonNullable<
   JsonEmitted<typeof BackgroundActivitySettings>

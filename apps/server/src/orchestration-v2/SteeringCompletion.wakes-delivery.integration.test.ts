@@ -55,7 +55,6 @@ it.effect.each(
       [false, "before dispatch"],
       [true, "after delivery"],
       [true, "without native steering"],
-      [true, "with interrupting native steering"],
       [true, "settled only"],
       [false, "during continuation"],
       ["question", "during delivery"],
@@ -80,7 +79,6 @@ it.effect.each(
       turns: {
         ...CodexProviderCapabilitiesV2.turns,
         supportsActiveSteering: timing !== "without native steering",
-        activeSteeringInterruptsTools: timing === "with interrupting native steering",
       },
     };
     const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
