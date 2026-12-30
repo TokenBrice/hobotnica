@@ -40,7 +40,7 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 
 - Start with `vp test run <file>` from the repo root, `vp run --filter <pkg> test`, `vp run --filter hobotnica typecheck`. Add `-t "<name>"` to filter.
 - Before pushing, run `vp run check:changed`, not repo-wide `vp run -r test`. It covers format, lint, knip, affected typechecks and tests, docs parity, and desktop checks, but not the full server shards: add `--server-suite` for wide server changes and releases.
-- After deleting code, run `vp run knip:check:production --prune`.
+- After deleting code, run `vp run knip:check:production`.
 - Never raise `agentContextBudget.json` or a gzip budget to turn a check green: shrink first, and justify a deliberate raise with measured numbers in the PR.
 - After changing server bundling, cockpit assets, CSS, or auth routes: `vp run build && TMPDIR=/tmp vp run smoke:artifact`. For `apps/desktop`: `vp run desktop:build`, `desktop:test`, `desktop:clippy`, `desktop:fmt:check`.
 - Prove bug fixes with deterministic tests, following [15_testing.md](docs/internals/15_testing.md): `it.effect` on `TestClock`, drain workers or await events; no sleeps, polling, timeouts, or wall-clock assertions.

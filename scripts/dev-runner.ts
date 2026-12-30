@@ -167,27 +167,11 @@ export class DevRunnerHostNotProxiableError extends Schema.TaggedError<DevRunner
   }
 }
 
-const optionalWithFallback = <A>(
-  primary: Config.Config<A>,
-  legacy: Config.Config<A>,
-): Config.Config<A | undefined> =>
-  Config.option(primary).pipe(
-    Config.flatMap(
-      Option.match({
-        onSome: Config.succeed,
-        onNone: () => Config.option(legacy).pipe(Config.map(Option.getOrUndefined)),
-      }),
-    ),
-  );
+const optionalConfig = <A>(config: Config.Config<A>): Config.Config<A | undefined> =>
+  Config.option(config).pipe(Config.map(Option.getOrUndefined));
 const OffsetConfig = Config.all({
-  portOffset: optionalWithFallback(
-    Config.Int("HOBOTNICA_PORT_OFFSET"),
-    Config.Int("T3CODE_PORT_OFFSET"),
-  ),
-  devInstance: optionalWithFallback(
-    Config.String("HOBOTNICA_DEV_INSTANCE"),
-    Config.String("T3CODE_DEV_INSTANCE"),
-  ),
+  portOffset: optionalConfig(Config.Int("HOBOTNICA_PORT_OFFSET")),
+  devInstance: optionalConfig(Config.String("HOBOTNICA_DEV_INSTANCE")),
 });
 
 export function resolveOffset(config: {
@@ -722,21 +706,13 @@ const devRunnerCli = Command.make("dev-runner", {
       "Auto-bootstrap toggle (equivalent to HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD).",
     ),
     Flag.withFallbackConfig(
-      optionalWithFallback(
-        Config.Boolean("HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"),
-        Config.Boolean("T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"),
-      ),
+      optionalConfig(Config.Boolean("HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD")),
     ),
   ),
   logWebSocketEvents: Flag.Boolean("log-websocket-events").pipe(
     Flag.withDescription("WebSocket event logging toggle (equivalent to HOBOTNICA_LOG_WS_EVENTS)."),
     Flag.withAlias("log-ws-events"),
-    Flag.withFallbackConfig(
-      optionalWithFallback(
-        Config.Boolean("HOBOTNICA_LOG_WS_EVENTS"),
-        Config.Boolean("T3CODE_LOG_WS_EVENTS"),
-      ),
-    ),
+    Flag.withFallbackConfig(optionalConfig(Config.Boolean("HOBOTNICA_LOG_WS_EVENTS"))),
   ),
   host: Flag.String("host").pipe(
     Flag.withDescription(
@@ -771,10 +747,7 @@ const devRunnerCli = Command.make("dev-runner", {
       "Stop the dev server when it and its child processes use more than this many GiB of RAM plus swap (equivalent to HOBOTNICA_DEV_MEMORY_LIMIT_GB). Defaults to half of RAM, at most 16. 0 turns it off. Linux only.",
     ),
     Flag.withFallbackConfig(
-      optionalWithFallback(
-        Config.schema(NonNegativeInt, "HOBOTNICA_DEV_MEMORY_LIMIT_GB"),
-        Config.schema(NonNegativeInt, "T3CODE_DEV_MEMORY_LIMIT_GB"),
-      ),
+      optionalConfig(Config.schema(NonNegativeInt, "HOBOTNICA_DEV_MEMORY_LIMIT_GB")),
     ),
   ),
   runArgs: Argument.String("run-arg").pipe(

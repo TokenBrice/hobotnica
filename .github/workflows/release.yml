@@ -1,9 +1,6 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -22,7 +19,7 @@ jobs:
   gate:
     name: Verify Release CI
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -34,6 +31,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Vite+
@@ -60,7 +58,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      - name: Require successful CI on main
+      - name: Require successful CI and desktop coverage on main
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.resolve.outputs.commit }}
@@ -93,7 +91,7 @@ jobs:
     concurrency:
       group: release-publish
       cancel-in-progress: false
-      # The default queue keeps one pending job, so a third tag would cancel the second.
+      # The default queue keeps one pending job, so a third release would cancel the second.
       queue: max
     env:
       TAG: ${{ needs.gate.outputs.tag }}

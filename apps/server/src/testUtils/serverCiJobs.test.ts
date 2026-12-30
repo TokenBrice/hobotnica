@@ -1,6 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
@@ -8,11 +7,7 @@ import { parseSync, Visitor } from "vite-plus";
 import { describe, expect, it } from "vite-plus/test";
 import type { TestSpecification } from "vite-plus/test/node";
 
-import {
-  PARALLEL_SERVER_TESTS,
-  SERIAL_SERVER_TEST_ENTRIES,
-  SERIAL_SERVER_TESTS,
-} from "./parallelServerTests.ts";
+import { ISOLATED_SERVER_TESTS } from "./isolatedServerTests.ts";
 import {
   SERVER_BROWSER_TEST_FILTER,
   SERVER_CI_EXCLUDES,
@@ -60,7 +55,7 @@ const runCommand = (step: string) => {
 
 const shardCommand = runCommand("Test server");
 const shardCommandMatch =
-  /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} --project parallel --project isolated --project serial --maxWorkers=(1|2)$/.exec(
+  /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} --project parallel --project isolated --maxWorkers=(1|2)$/.exec(
     shardCommand,
   );
 const shardWorkers = shardCommandMatch?.[1] ?? "2";
@@ -68,8 +63,9 @@ const files = serverTestFiles();
 const outsideShards = (file: string) =>
   SERVER_CI_EXCLUDES.some((pattern) => NodePath.matchesGlob(file, pattern));
 const ordinaryFiles = files.filter((file) => !outsideShards(file));
+const isolatedServerTests = new Set(ISOLATED_SERVER_TESTS);
+const parallelFiles = ordinaryFiles.filter((file) => !isolatedServerTests.has(file));
 const vitest = NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin"));
-let tempConfigSequence = 0;
 
 interface ListedEntry {
   readonly file: string;
@@ -672,86 +668,18 @@ describe("server CI test jobs", () => {
     expect(chromiumIndex).toBeGreaterThan(transferIndex);
   });
 
-  it("keeps the parallel allowlist sorted, unique, current and disjoint from serial and dedicated jobs", () => {
-    expect(PARALLEL_SERVER_TESTS).toEqual([...new Set(PARALLEL_SERVER_TESTS)].toSorted());
-    expect(PARALLEL_SERVER_TESTS.filter(outsideShards)).toEqual([]);
-    expect(PARALLEL_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
-    expect(PARALLEL_SERVER_TESTS.filter((file) => SERIAL_SERVER_TESTS.includes(file))).toEqual([]);
+  it("keeps the isolated manifest sorted, unique, current and disjoint from dedicated jobs", () => {
+    expect(ISOLATED_SERVER_TESTS).toEqual([...isolatedServerTests].toSorted());
+    expect(ISOLATED_SERVER_TESTS.filter(outsideShards)).toEqual([]);
+    expect(ISOLATED_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
   });
 
-  it("keeps the serial allowlist sorted, unique, current, reasoned and disjoint from parallel and dedicated jobs", () => {
-    expect(SERIAL_SERVER_TESTS).toEqual([...new Set(SERIAL_SERVER_TESTS)].toSorted());
-    expect(SERIAL_SERVER_TEST_ENTRIES.map(({ file }) => file)).toEqual(SERIAL_SERVER_TESTS);
-    expect(SERIAL_SERVER_TESTS.filter(outsideShards)).toEqual([]);
-    expect(SERIAL_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
-    expect(SERIAL_SERVER_TESTS.filter((file) => PARALLEL_SERVER_TESTS.includes(file))).toEqual([]);
-    for (const { file, reason } of SERIAL_SERVER_TEST_ENTRIES) {
-      expect(reason.trim(), file).toBe(reason);
-      expect(reason.length, file).toBeGreaterThan(0);
-    }
-  });
-
-  it("lists the parallel, isolated and serial projects as exact disjoint partitions", () => {
+  it("lists unlisted files as parallel and the manifest as isolated, covering every ordinary file", () => {
     const parallel = listedByProject("parallel");
     const isolated = listedByProject("isolated");
-    const serial = listedByProject("serial");
-    expect(parallel).toEqual([...PARALLEL_SERVER_TESTS].toSorted());
-    expect(serial).toEqual([...SERIAL_SERVER_TESTS].toSorted());
-    expect(isolated).toEqual(
-      ordinaryFiles.filter(
-        (file) => !PARALLEL_SERVER_TESTS.includes(file) && !SERIAL_SERVER_TESTS.includes(file),
-      ),
-    );
-    const listed = [...parallel, ...isolated, ...serial];
-    expect(listed).toHaveLength(ordinaryFiles.length);
-    expect(listed.toSorted()).toEqual(ordinaryFiles);
-  });
-
-  it("lists the serial project as empty when the serial allowlist is empty", () => {
-    if (SERIAL_SERVER_TESTS.length === 0) {
-      expect(listedByProject("serial")).toEqual([]);
-      return;
-    }
-    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-serial-empty-"));
-    const config = NodePath.join(tempDir, `serial-empty-${tempConfigSequence++}.config.ts`);
-    const serverConfigUrl = NodeURL.pathToFileURL(NodePath.join(serverDir, "vite.config.ts")).href;
-    NodeFS.writeFileSync(
-      config,
-      `import config from ${JSON.stringify(serverConfigUrl)};
-
-export default {
-  ...config,
-  test: {
-    ...config.test,
-    projects: config.test.projects.map((project) =>
-      project.test?.name === "serial"
-        ? { test: { ...project.test, include: ["__no_serial_server_tests__"] } }
-        : project,
-    ),
-  },
-};
-`,
-    );
-    try {
-      const json = NodeChildProcess.execFileSync(
-        process.execPath,
-        [
-          vitest,
-          "test",
-          "list",
-          "--filesOnly",
-          "--config",
-          config,
-          "--project",
-          "serial",
-          "--json",
-        ],
-        { cwd: serverDir, encoding: "utf8" },
-      );
-      expect(JSON.parse(json)).toEqual([]);
-    } finally {
-      NodeFS.rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(parallel).toEqual(parallelFiles);
+    expect(isolated).toEqual(ISOLATED_SERVER_TESTS);
+    expect([...parallel, ...isolated].toSorted()).toEqual(ordinaryFiles);
   });
 
   it("covers every ordinary file exactly once across the four actual CI shards", async () => {
@@ -763,8 +691,6 @@ export default {
             "parallel",
             "--project",
             "isolated",
-            "--project",
-            "serial",
             `--maxWorkers=${shardWorkers}`,
             "--shard",
             `${index}/4`,
@@ -794,9 +720,9 @@ export default {
     expect(listedByProject("transfer")).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
   });
 
-  it("keeps parallel-listed tests and their local helpers free of process-global test hooks", () => {
+  it("keeps parallel tests and their local helpers free of process-global test hooks", () => {
     const findings: Array<string> = [];
-    for (const file of PARALLEL_SERVER_TESTS) {
+    for (const file of parallelFiles) {
       const absolute = NodePath.join(serverDir, file);
       findings.push(
         ...scanParallelParsed(getParsedFile(absolute), file, { isImportedHelper: false }),

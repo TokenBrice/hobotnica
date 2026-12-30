@@ -7,16 +7,10 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  PRUNE_COMMAND,
   checkKnipProduction,
-  compareToBaseline,
   findingsFromReport,
-  formatBaseline,
+  knipFailure,
   KnipReport,
-  pruneBaseline,
-  ratchetFailure,
-  unsortedBaselineTypes,
-  type Findings,
 } from "./check-knip-production.ts";
 
 const report = Schema.decodeSync(KnipReport)(
@@ -54,7 +48,7 @@ const report = Schema.decodeSync(KnipReport)(
   }),
 );
 
-const baseline: Findings = {
+const findings = {
   files: ["apps/server/src/a.ts", "apps/server/src/b.ts"],
   dependencies: ["apps/server/package.json:stream-chain", "apps/server/package.json:stream-json"],
   binaries: ["apps/server/src/Scope.ts:systemd-run"],
@@ -66,81 +60,31 @@ const baseline: Findings = {
 };
 
 describe("check-knip-production", () => {
-  it("sorts findings by file and name and excludes test harness exports", () => {
-    expect(findingsFromReport(report)).toEqual(baseline);
+  it("sorts findings by file and name and excludes test harness and *ForTest exports", () => {
+    expect(findingsFromReport(report)).toEqual(findings);
   });
 
-  it("passes when Knip reports exactly the baseline", () => {
-    expect(ratchetFailure(baseline, baseline, 0)).toBeUndefined();
+  it("passes without findings and fails on every finding", () => {
+    const none = { files: [], dependencies: [], binaries: [], exports: [] };
+    expect(knipFailure(none, 0)).toBeUndefined();
+    const failure = knipFailure(findings, 0);
+    for (const line of [
+      "files: apps/server/src/a.ts",
+      "dependencies: apps/server/package.json:stream-json",
+      "binaries: apps/server/src/Scope.ts:systemd-run",
+      "exports: packages/contracts/src/rpc.ts:UnusedRpc",
+    ]) {
+      expect(failure).toContain(line);
+    }
   });
 
-  it("fails on a finding the baseline does not list", () => {
-    const current = {
-      ...baseline,
-      exports: [...baseline.exports, "packages/contracts/src/rpc.ts:NewRpc"],
-    };
-    expect(compareToBaseline(baseline, current).added.exports).toEqual([
-      "packages/contracts/src/rpc.ts:NewRpc",
-    ]);
-    expect(ratchetFailure(baseline, current, 0)).toContain(
-      "exports: packages/contracts/src/rpc.ts:NewRpc",
-    );
-  });
-
-  it("fails on a baseline entry Knip no longer reports and prints the --prune command", () => {
-    const current = { ...baseline, exports: baseline.exports.slice(1) };
-    expect(compareToBaseline(baseline, current).stale.exports).toEqual([
-      "apps/server/src/Scope.ts:Apple",
-    ]);
-    const failure = ratchetFailure(baseline, current, 0);
-    expect(failure).toContain(
-      "no longer reports. Remove them:\n  exports: apps/server/src/Scope.ts:Apple",
-    );
-    expect(failure).toContain(PRUNE_COMMAND);
-  });
-
-  it("prunes stale entries without adding new findings", () => {
-    const current: Findings = {
-      files: ["apps/server/src/b.ts", "apps/server/src/new.ts"],
-      dependencies: ["apps/server/package.json:stream-json"],
-      binaries: [],
-      exports: [
-        "apps/server/src/Scope.ts:Zebra",
-        "packages/contracts/src/rpc.ts:NewRpc",
-        "packages/contracts/src/rpc.ts:UnusedRpc",
-      ],
-    };
-    expect(pruneBaseline(baseline, current)).toEqual({
-      files: ["apps/server/src/b.ts"],
-      dependencies: ["apps/server/package.json:stream-json"],
-      binaries: [],
-      exports: ["apps/server/src/Scope.ts:Zebra", "packages/contracts/src/rpc.ts:UnusedRpc"],
-    });
-  });
-
-  it("fails when Knip exits nonzero on a report matching the baseline", () => {
-    expect(ratchetFailure(baseline, baseline, 2)).toContain("knip exited with 2");
-  });
-
-  it("passes on an empty baseline once every orphan is gone", () => {
-    const empty: Findings = { files: [], dependencies: [], binaries: [], exports: [] };
-    expect(ratchetFailure(empty, empty, 0)).toBeUndefined();
-  });
-
-  it("flags baseline lists that are unsorted or hold duplicates", () => {
-    expect(unsortedBaselineTypes(baseline)).toEqual([]);
-    expect(
-      unsortedBaselineTypes({
-        files: ["b.ts", "a.ts"],
-        dependencies: ["x:y", "x:y"],
-        binaries: [],
-        exports: ["src/z.ts:Zebra", "src/a.ts:Apple", "src/a.ts:Apple"],
-      }),
-    ).toEqual(["files", "dependencies", "exports"]);
+  it("fails when Knip exits nonzero without a finding", () => {
+    const none = { files: [], dependencies: [], binaries: [], exports: [] };
+    expect(knipFailure(none, 2)).toContain("knip exited with 2");
   });
 });
 
-effectIt.live("ratchets production exports and prunes stale entries without adding new ones", () =>
+effectIt.live("fails on unused production exports and passes once they are gone", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -202,6 +146,7 @@ effectIt.live("ratchets production exports and prunes stale entries without addi
         export const UsedInSameFile = "local";
         console.log(${schema}, UsedInSameFile);
         export const UnusedOutsideContracts = Schema.String;
+        export const resetForTest = Schema.String;
       `,
       );
     }
@@ -218,61 +163,27 @@ effectIt.live("ratchets production exports and prunes stale entries without addi
     const repoRoot = path.join(import.meta.dirname, "..");
     yield* fs.symlink(path.join(repoRoot, "knip.jsonc"), path.join(root, "knip.jsonc"));
 
-    const baselinePath = "scripts/knip-production-baseline.json";
-    // Baseline contains one stale entry and misses one real unused export (apps/cockpit).
-    yield* write(
-      baselinePath,
-      formatBaseline({
-        files: [],
-        dependencies: [],
-        binaries: [],
-        exports: [
-          "apps/server/src/bin.ts:StaleExport",
-          "apps/server/src/bin.ts:UnusedOutsideContracts",
-          "packages/contracts/src/index.ts:deadContractHelper",
-          "packages/shared/src/index.ts:UnusedOutsideContracts",
-        ],
-      }),
-    );
-
-    const checkError = yield* Effect.flip(checkKnipProduction(root));
-    expect(checkError.message).toContain("apps/cockpit/src/index.ts:UnusedOutsideContracts");
-    expect(checkError.message).toContain("apps/server/src/bin.ts:StaleExport");
-    expect(checkError.message).toContain(PRUNE_COMMAND);
-    // Exported symbols used inside their own file must not be reported.
-    expect(checkError.message).not.toContain("UsedInSameFile");
-    expect(checkError.message).not.toContain("LocalOnlySchema");
-
-    // --prune removes stale entries on disk, never adds new findings, and still fails on added ones.
-    const pruneWithAddedError = yield* Effect.flip(checkKnipProduction(root, { prune: true }));
-    expect(pruneWithAddedError.message).toContain(
+    const { message } = yield* Effect.flip(checkKnipProduction(root));
+    const unused = [...message.matchAll(/^ {2}exports: (.*)$/gm)].map(([, entry]) => entry);
+    // Exported symbols used inside their own file, test hooks and testkits must not be reported.
+    expect(unused).toEqual([
       "apps/cockpit/src/index.ts:UnusedOutsideContracts",
-    );
-    expect(pruneWithAddedError.message).not.toContain("StaleExport");
-    const afterPartialPrune = yield* fs.readFileString(path.join(root, baselinePath));
-    expect(afterPartialPrune).not.toContain("StaleExport");
-    expect(afterPartialPrune).not.toContain("apps/cockpit/src/index.ts:UnusedOutsideContracts");
+      "apps/server/src/bin.ts:UnusedOutsideContracts",
+      "packages/contracts/src/index.ts:deadContractHelper",
+      "packages/shared/src/index.ts:UnusedOutsideContracts",
+    ]);
 
-    // Once the baseline has only stale entries (no new findings), --prune cleans it and succeeds.
-    yield* write(
-      baselinePath,
-      formatBaseline({
-        files: [],
-        dependencies: [],
-        binaries: [],
-        exports: [
-          "apps/cockpit/src/index.ts:UnusedOutsideContracts",
-          "apps/server/src/bin.ts:StaleExport",
-          "apps/server/src/bin.ts:UnusedOutsideContracts",
-          "packages/contracts/src/index.ts:deadContractHelper",
-          "packages/shared/src/index.ts:UnusedOutsideContracts",
-        ],
-      }),
-    );
-    yield* checkKnipProduction(root, { prune: true });
-    const afterFullPrune = yield* fs.readFileString(path.join(root, baselinePath));
-    expect(afterFullPrune).not.toContain("StaleExport");
-    // A subsequent check passes cleanly against the pruned baseline.
+    for (const entry of unused) {
+      const [file = "", name = ""] = entry!.split(":");
+      const source = yield* fs.readFileString(path.join(root, file));
+      yield* write(
+        file,
+        source
+          .split("\n")
+          .filter((line) => !line.includes(name))
+          .join("\n"),
+      );
+    }
     yield* checkKnipProduction(root);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

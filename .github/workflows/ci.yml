@@ -216,7 +216,7 @@ jobs:
 
       - name: Test server
         working-directory: apps/server
-        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project isolated --project serial --maxWorkers=2
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project isolated --maxWorkers=2
 
   test_server_browser:
     name: Test Server Browser

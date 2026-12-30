@@ -11,7 +11,6 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -1141,9 +1140,8 @@ describe("planChecks test selection", () => {
   it.effect.each([
     "apps/server/src/testUtils/serverCiExcludes.ts",
     "apps/server/src/testUtils/shardWeights.json",
-    "apps/server/src/testUtils/parallelServerTests.json",
-    "apps/server/src/testUtils/parallelServerTests.ts",
-    "apps/server/src/testUtils/serialServerTests.json",
+    "apps/server/src/testUtils/isolatedServerTests.json",
+    "apps/server/src/testUtils/isolatedServerTests.ts",
     "apps/server/vite.config.ts",
     "vite.config.ts",
     "apps/server/src/testUtils/weightedShardSequencer.ts",
@@ -1256,44 +1254,22 @@ describe("planChecks test selection", () => {
     }),
   );
 
-  it.effect.each([1, 2, 8])("separates all four lanes with a %i-slot budget", (concurrency) =>
+  it.effect.each([1, 2, 8])("separates all three lanes with a %i-slot budget", (concurrency) =>
     Effect.gen(function* () {
       const parallel = "apps/server/scripts/syncClientDistAdditive.test.ts";
-      const serial = "apps/server/src/http.test.ts";
       const browser = "apps/server/src/htmlRender/HtmlRender.browser.test.ts";
       const transfer = "apps/server/integration/transferBudgetV2.integration.test.ts";
-      const serialManifestPath = NodePath.join(
-        repoRoot,
-        "apps/server/src/testUtils/serialServerTests.json",
-      );
-      const serialManifestFixture = JSON.stringify([
-        { file: "src/http.test.ts", reason: "lane separation test fixture" },
-      ]);
-      const layerWithSerialFixture = Layer.effect(
-        FileSystem.FileSystem,
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          return {
-            ...fs,
-            readFileString: (filePath: string, encoding?: string) =>
-              NodePath.resolve(filePath) === serialManifestPath
-                ? Effect.succeed(serialManifestFixture)
-                : fs.readFileString(filePath, encoding),
-          };
-        }),
-      ).pipe(Layer.provideMerge(NodeServices.layer));
       const plan = yield* planChecks(
         repoRoot,
-        ["scripts/check-changed.test.ts", parallel, serial, browser, transfer],
+        ["scripts/check-changed.test.ts", parallel, browser, transfer],
         readWorkspace(),
         concurrency,
         discover,
         true,
-      ).pipe(Effect.provide(layerWithSerialFixture));
+      ).pipe(Effect.provide(NodeServices.layer));
       const workers = Math.min(concurrency, 4);
       const lanes = [
         { name: "parallel", weight: workers, files: [parallel, ...broadTests.scripts] },
-        { name: "serial", weight: 1, files: [serial] },
         { name: "browser", weight: 1, files: [browser] },
         { name: "transfer", weight: 1, files: [transfer] },
       ];
@@ -1346,16 +1322,14 @@ describe("planChecks test selection", () => {
     }),
   );
 
-  it.effect.each(["knip.jsonc", "scripts/knip-production-baseline.json"])(
-    "checks knip when %s changes",
-    (file) =>
-      Effect.gen(function* () {
-        const plan = yield* planFor([file]);
-        expect(plan.commands).toContainEqual({
-          name: "knip production",
-          args: ["run", "knip:check:production"],
-        });
-      }),
+  it.effect("checks knip when knip.jsonc changes", () =>
+    Effect.gen(function* () {
+      const plan = yield* planFor(["knip.jsonc"]);
+      expect(plan.commands).toContainEqual({
+        name: "knip production",
+        args: ["run", "knip:check:production"],
+      });
+    }),
   );
 
   it.effect("lints and formats the whole repo when lint rules or the root config change", () =>
@@ -2036,7 +2010,6 @@ it("auto-includes cssAudit and noPhoneHome audit tests when present", () => {
 it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only change", () => {
   using project = launcherFixture([
     ["apps/server/src/security/noPhoneHome.test.ts", "export {};\n"],
-    ["apps/server/src/testUtils/serialServerTests.json", "[]"],
   ]);
   const source = "apps/desktop/src/main.rs";
   project.write(source, "fn main() {}\n");
@@ -2064,7 +2037,7 @@ it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only ch
 });
 
 it("batches by predicted time, isolates an overweight file and leaves a failed middle batch uncached", () => {
-  const serialFiles = ["a", "b", "heavy", "z"].map((file) => `apps/server/src/${file}.test.ts`);
+  const serverFiles = ["a", "b", "heavy", "z"].map((file) => `apps/server/src/${file}.test.ts`);
   using project = launcherFixture([
     [
       "apps/server/src/testUtils/shardWeights.json",
@@ -2076,26 +2049,17 @@ it("batches by predicted time, isolates an overweight file and leaves a failed m
       }),
     ],
     [
-      "apps/server/src/testUtils/serialServerTests.json",
-      JSON.stringify(
-        serialFiles.map((file) => ({
-          file: file.slice("apps/server/".length),
-          reason: "fixture",
-        })),
-      ),
-    ],
-    [
       "packages/example/package.json",
       JSON.stringify({ name: "example", scripts: { test: "vp test run" } }),
     ],
     ["packages/example/unchanged.test.ts", "export {};\n"],
   ]);
-  for (const file of [...serialFiles, "packages/example/changed.test.ts"]) {
+  for (const file of [...serverFiles, "packages/example/changed.test.ts"]) {
     project.write(file, "export {};\n");
   }
   const result = project.run("", {
     args: ["--no-fail-fast"],
-    env: { FAIL_TEST: serialFiles[2]! },
+    env: { FAIL_TEST: serverFiles[2]! },
   });
   expect(result.status, result.stdout + result.stderr).toBe(1);
   const calls = project.calls().map(({ args }) => args);
@@ -2109,25 +2073,27 @@ it("batches by predicted time, isolates an overweight file and leaves a failed m
   ]);
   expect(NodeFS.existsSync(list!.at(-1)!)).toBe(false);
   const runs = calls.filter((args) => args[0] === "test" && args[1] === "run");
-  expect(runs.map((args) => args.slice(3))).toEqual([
+  expect(runs.map((args) => args.slice(3))).toEqual(
     [
-      "--maxWorkers=4",
-      ...["changed", "unchanged"].map((file) =>
-        absoluteTest(project.root, `packages/example/${file}.test.ts`),
-      ),
-    ],
-    ...serialFiles.map((file) => ["--maxWorkers=1", absoluteTest(project.root, file)]),
-  ]);
+      ["apps/server/src/a.test.ts", "apps/server/src/b.test.ts"],
+      ["apps/server/src/heavy.test.ts"],
+      [
+        "apps/server/src/z.test.ts",
+        "packages/example/changed.test.ts",
+        "packages/example/unchanged.test.ts",
+      ],
+    ].map((batch) => ["--maxWorkers=4", ...batch.map((file) => absoluteTest(project.root, file))]),
+  );
   expect(result.stdout).toMatch(
-    /pass  test \(serial, 1 files\).*\n  FAIL  test \(serial, 1 files\).*\n  pass  test \(serial, 1 files\)/,
+    /pass  test \(parallel, 2 files\).*\n  FAIL  test \(parallel, 1 files\).*\n  pass  test \(parallel, 3 files\)/,
   );
   expect(project.cached()).toBe(false);
 
   // By default the FAIL cancels the batch still queued behind it on the Vitest lock.
-  const failFast = project.run("", { env: { FAIL_TEST: serialFiles[2]! } });
+  const failFast = project.run("", { env: { FAIL_TEST: serverFiles[2]! } });
   expect(failFast.status, failFast.stdout + failFast.stderr).toBe(1);
   expect(failFast.stdout).toMatch(
-    /FAIL  test \(serial, 1 files\).*\n  cancelled  test \(serial, 1 files\)  not started after an earlier FAIL\n/,
+    /FAIL  test \(parallel, 1 files\).*\n  cancelled  test \(parallel, 3 files\)  not started after an earlier FAIL\n/,
   );
   expect(failFast.stdout).toContain("pass --no-fail-fast to run every step");
 });

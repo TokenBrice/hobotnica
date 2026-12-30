@@ -25,12 +25,9 @@ dependencies, and exports with `knip:check:static`. It counts tests as entries, 
 reach passes. `knip:check:production`
 ([`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts)) runs `knip --production`,
 where `ignoreExportsUsedInFile: true` skips symbols referenced within their own file and the
-`!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, ratcheting
-unused files, dependencies, binaries, and production exports against
-[`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json), which is empty. Test harness
-exports are excluded. The check fails on new findings and stale baseline entries. Run
-`vp run knip:check:production --prune` to drop stale entries when you delete or use the orphans they
-name.
+`!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling. It fails on any
+unused file, dependency, binary, or production export: delete the code or scope it in `knip.jsonc`.
+Exports of test harness paths and `*ForTest` hooks are left to `knip:check:static`.
 Changes under `apps/desktop/` or to `rust-toolchain.toml` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 Generated files are checked, not trusted. Each generator takes `--check`, which exits non-zero
@@ -56,7 +53,8 @@ each other) and never Effect or a workspace package:
   commit and runs `check-versions.ts` with `install: "false"`.
 - [`.github/scripts/release-gate.mjs`](../../.github/scripts/release-gate.mjs) and
   [`.github/scripts/auto-release.mjs`](../../.github/scripts/auto-release.mjs): the release gate and
-  `auto-release.yml` also run with `install: "false"`.
+  `auto-release.yml` also run with `install: "false"`. Both take the **Test Desktop** decision from
+  `auto-release.mjs`.
 - [`scripts/setup-worktree.ts`](../../scripts/setup-worktree.ts): the `hobotnica.json`
   `runOnWorktreeCreate` script, which runs before `vp i` in a fresh worktree.
 

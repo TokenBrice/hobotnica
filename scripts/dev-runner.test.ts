@@ -358,7 +358,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       assert.notMatch(output, /serverPort=3773 /);
     });
 
-    it("honors HOBOTNICA_PORT_OFFSET and falls back to legacy T3CODE_PORT_OFFSET", () => {
+    it("honors HOBOTNICA_PORT_OFFSET and ignores the retired T3CODE_* toggles", () => {
       const repoRoot = NodePath.resolve(import.meta.dirname, "..");
       const primary = NodeChildProcess.spawnSync(
         process.execPath,
@@ -385,14 +385,20 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           env: {
             ...process.env,
             HOBOTNICA_PORT_OFFSET: undefined,
-            T3CODE_PORT_OFFSET: "201",
+            HOBOTNICA_DEV_INSTANCE: "7",
+            // Reading any of these would fail on its invalid value.
+            T3CODE_PORT_OFFSET: "not-a-number",
+            T3CODE_DEV_INSTANCE: "9",
+            T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "not-a-boolean",
+            T3CODE_LOG_WS_EVENTS: "not-a-boolean",
+            T3CODE_DEV_MEMORY_LIMIT_GB: "not-a-number",
           },
         },
       );
       assert.equal(legacy.status, 0, legacy.stderr);
-      assert.include(`${legacy.stdout}${legacy.stderr}`, "source=HOBOTNICA_PORT_OFFSET=201");
+      assert.include(`${legacy.stdout}${legacy.stderr}`, "source=numeric HOBOTNICA_DEV_INSTANCE=7");
 
-      const invalidOnly = NodeChildProcess.spawnSync(
+      const invalid = NodeChildProcess.spawnSync(
         process.execPath,
         ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
         {
@@ -401,26 +407,10 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           env: {
             ...process.env,
             HOBOTNICA_PORT_OFFSET: "not-a-number",
-            T3CODE_PORT_OFFSET: undefined,
           },
         },
       );
-      assert.notEqual(invalidOnly.status, 0);
-
-      const invalidWithLegacy = NodeChildProcess.spawnSync(
-        process.execPath,
-        ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
-        {
-          cwd: repoRoot,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            HOBOTNICA_PORT_OFFSET: "not-a-number",
-            T3CODE_PORT_OFFSET: "201",
-          },
-        },
-      );
-      assert.notEqual(invalidWithLegacy.status, 0);
+      assert.notEqual(invalid.status, 0);
     });
   });
 
