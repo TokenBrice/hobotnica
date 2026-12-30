@@ -181,6 +181,13 @@ export const MCP_HERMES_SERVER_PATTERN = /^editor_hobotnica_[0-9a-f]{8}$/;
 /** Antigravity permission prompt / tool title for direct MCP calls (`Run mcp_hobotnica_<tool>?`). */
 export const ANTIGRAVITY_MCP_TITLE_PATTERN = /^Run mcp_hobotnica_(?<tool>[A-Za-z0-9_]+)\??$/;
 
+/** Claude-style `mcp__<server>__<tool>` wire name. */
+export const MCP_DOUBLE_UNDERSCORE_CALL_PATTERN = /^mcp__(?<server>.+?)__(?<tool>.+)$/iu;
+
+/** Explicit Hobotnica namespace prefix (`hobotnica.<tool>`, `hobotnica-direct/<tool>`, `@hobotnica/<tool>`, `hobotnica · <tool>`). */
+export const HOBOTNICA_MCP_NAMESPACE_CALL_PATTERN =
+  /^@?hobotnica(?:[-_]direct)?(?:[.:/]|\s*·\s*)(?<tool>.+)$/iu;
+
 /**
  * Prefixed Hobotnica MCP call titles (e.g. `mcp__hobotnica__<tool>`, `mcp_hobotnica_<tool>`,
  * `@hobotnica/<tool>`, `hobotnica-direct.<tool>`, `hobotnica · <tool>`).

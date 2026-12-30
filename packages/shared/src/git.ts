@@ -9,7 +9,9 @@ import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
 import { quoteGitPatchPath } from "./gitPatchPath.ts";
-import { foldLatinDiacritics } from "./path.ts";
+import { canonicalRepositoryPath, foldLatinDiacritics } from "./path.ts";
+
+export { canonicalRepositoryPath };
 
 const diffHeaderUtf8 = new TextEncoder();
 
@@ -91,11 +93,7 @@ export function sanitizeFeatureBranchName(raw: string): string {
   return sanitized.includes("/") ? sanitized : `feature/${sanitized}`;
 }
 
-// A remote name can itself contain slashes; the known remote name beats guessing at the first one.
-function deriveLocalBranchNameFromRemoteRef(branchName: string, remoteName?: string): string {
-  if (remoteName && branchName.startsWith(`${remoteName}/`)) {
-    return branchName.slice(remoteName.length + 1);
-  }
+function deriveLocalBranchNameFromRemoteRef(branchName: string): string {
   const firstSeparatorIndex = branchName.indexOf("/");
   if (firstSeparatorIndex <= 0 || firstSeparatorIndex === branchName.length - 1) {
     return branchName;
@@ -126,23 +124,6 @@ export function isTemporaryWorktreeBranch(refName: string): boolean {
 }
 
 const stripGitSuffix = (path: string) => path.replace(/\.git$/i, "");
-
-function canonicalPathSegment(segment: string): string {
-  try {
-    // Lowercase before encoding: lowercasing the escape `%C3%84` never reaches the `Ä` it names.
-    return encodeURIComponent(decodeURIComponent(segment).toLowerCase()).toLowerCase();
-  } catch {
-    return segment.toLowerCase();
-  }
-}
-
-/**
- * A repository path in one lower-case spelling. Remotes, browsers and agents escape a name
- * differently (`a%20(b)`, `a%20%28b%29`, `a (b)`), and keys built from them are compared as text.
- */
-export function canonicalRepositoryPath(path: string): string {
-  return path.split("/").map(canonicalPathSegment).join("/");
-}
 
 function lowerCaseRemote(value: string, dropSuffix = stripGitSuffix): string {
   return dropSuffix(trimTrailingChars(value.trim(), "/")).toLowerCase();

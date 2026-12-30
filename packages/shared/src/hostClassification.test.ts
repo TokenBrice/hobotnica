@@ -1,4 +1,8 @@
-import { isValidLoopbackSttBaseUrl as contractIsValidLoopbackSttBaseUrl } from "@hobotnica/contracts";
+import {
+  VoiceLocalSttBaseUrl,
+  isValidLoopbackSttBaseUrl as contractIsValidLoopbackSttBaseUrl,
+} from "@hobotnica/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,8 +10,9 @@ import {
   isLocalLoopbackHost,
   isLoopbackHostname,
   isLoopbackIpAddress,
-  isValidLoopbackSttBaseUrlForTest,
+  isValidLoopbackSttBaseUrl,
   isWildcardHost,
+  isWslKernelRelease,
   listensOnLoopback,
   normalizeHostname,
 } from "./hostClassification.ts";
@@ -86,12 +91,23 @@ describe("hostClassification", () => {
       ["not-a-url", false],
     ] as const;
 
+    const isContractVoiceUrl = Schema.is(VoiceLocalSttBaseUrl);
     for (const [url, expected] of cases) {
-      expect(isValidLoopbackSttBaseUrlForTest(url), url).toBe(expected);
-      expect(isValidLoopbackSttBaseUrlForTest(url), `contract parity: ${url}`).toBe(
+      expect(isValidLoopbackSttBaseUrl(url), url).toBe(expected);
+      expect(isValidLoopbackSttBaseUrl(url), `contract parity: ${url}`).toBe(
         contractIsValidLoopbackSttBaseUrl(url),
       );
+      expect(isContractVoiceUrl(url), `VoiceLocalSttBaseUrl parity: ${url}`).toBe(expected);
     }
+  });
+
+  it("classifies WSL kernel release strings purely", () => {
+    expect(isWslKernelRelease("5.15.167.4-microsoft-standard-WSL2")).toBe(true);
+    expect(isWslKernelRelease("4.4.0-19041-Microsoft")).toBe(true);
+    expect(isWslKernelRelease("6.6.36.3-wsl2")).toBe(true);
+    expect(isWslKernelRelease("6.12.10-arch1-1")).toBe(false);
+    expect(isWslKernelRelease("24.3.0")).toBe(false);
+    expect(isWslKernelRelease("")).toBe(false);
   });
 
   it("classifies wildcard hosts and formats IPv6 URL hosts", () => {

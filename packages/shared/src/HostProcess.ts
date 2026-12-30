@@ -1,6 +1,5 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import * as NodeOS from "node:os";
 
 export const Platform = Context.Reference<NodeJS.Platform>(
@@ -60,15 +59,6 @@ export const Arguments = Context.Reference<ReadonlyArray<string>>(
     defaultValue: () => process.argv,
   },
 );
-
-export class HostnameLookupError extends Schema.TaggedError<HostnameLookupError>()(
-  "HostnameLookupError",
-  { hostname: Schema.String, cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return `Could not resolve ${this.hostname}.`;
-  }
-}
 
 export const UserId = Context.Reference<number | undefined>(
   "@hobotnica/shared/HostProcess/UserId",

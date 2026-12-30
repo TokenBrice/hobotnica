@@ -247,21 +247,17 @@ export function threadLinkRefs(
   messageEnvironmentId: EnvironmentId,
 ): ReadonlyArray<ScopedThreadRef> {
   const refs = new Map<string, ScopedThreadRef>();
-  replaceThreadLinks(markdown, (link) => {
+  visitThreadLinks(markdown, (link) => {
     for (const ref of threadLinkCandidates(link, messageEnvironmentId)) {
       refs.set(`${ref.environmentId}/${ref.threadId}`, ref);
     }
-    return undefined;
   });
   return [...refs.values()];
 }
 
-/** Rewrites each link outside code `replace` answers for. `label` is a Markdown link's own text. */
-function replaceThreadLinks(
-  markdown: string,
-  replace: (link: ThreadLink, label: string | undefined) => string | undefined,
-): string {
-  if (!hasThreadLinks(markdown)) return markdown;
+/** Visits each parsed thread link outside fenced, indented, or inline code. */
+function visitThreadLinks(markdown: string, visit: (link: ThreadLink) => void): void {
+  if (!hasThreadLinks(markdown)) return;
   // Hermes' matchAll yields matches without `groups`; exec keeps them.
   const pattern = new RegExp(THREAD_LINK_OUTSIDE_CODE);
   const source = threadLinkSource(markdown);
@@ -269,8 +265,6 @@ function replaceThreadLinks(
     (block) => block.fence === undefined,
   );
   let indentedCodeIndex = 0;
-  let result = "";
-  let cursor = 0;
   let lines: ReturnType<typeof codeSpanLines> | undefined;
   let lineIndex = 0;
   for (let match = pattern.exec(source); match !== null; match = pattern.exec(source)) {
@@ -297,14 +291,6 @@ function replaceThreadLinks(
     const href =
       match.groups?.angleHref ?? match.groups?.href ?? match.groups?.autolink ?? match.groups?.bare;
     const link = href === undefined ? null : parseThreadLinkHref(href);
-    const label = match.groups?.label;
-    const rewritten =
-      link === null
-        ? undefined
-        : replace(link, label && markdown.slice(match.index + 1, match.index + 1 + label.length));
-    if (rewritten === undefined) continue;
-    result += markdown.slice(cursor, match.index) + rewritten;
-    cursor = match.index + match[0].length;
+    if (link !== null) visit(link);
   }
-  return cursor === 0 ? markdown : result + markdown.slice(cursor);
 }

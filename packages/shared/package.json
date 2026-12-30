@@ -41,6 +41,22 @@
       "types": "./src/git.ts",
       "import": "./src/git.ts"
     },
+    "./gitRepositoryEnv": {
+      "types": "./src/gitRepositoryEnv.ts",
+      "import": "./src/gitRepositoryEnv.ts"
+    },
+    "./glmConfig": {
+      "types": "./src/glmConfig.ts",
+      "import": "./src/glmConfig.ts"
+    },
+    "./collectStreamText": {
+      "types": "./src/collectStreamText.ts",
+      "import": "./src/collectStreamText.ts"
+    },
+    "./pathExpansion": {
+      "types": "./src/pathExpansion.ts",
+      "import": "./src/pathExpansion.ts"
+    },
     "./sourceControl": {
       "types": "./src/sourceControl.ts",
       "import": "./src/sourceControl.ts"
@@ -241,17 +257,9 @@
       "types": "./src/testing/git.ts",
       "import": "./src/testing/git.ts"
     },
-    "./testing/htmlRender": {
-      "types": "./src/testing/htmlRender.ts",
-      "import": "./src/testing/htmlRender.ts"
-    },
     "./testing/mcpApp": {
       "types": "./src/testing/mcpApp.ts",
       "import": "./src/testing/mcpApp.ts"
-    },
-    "./testing/model": {
-      "types": "./src/testing/model.ts",
-      "import": "./src/testing/model.ts"
     },
     "./testing/orchestrationV2BoundedSnapshot": {
       "types": "./src/testing/orchestrationV2BoundedSnapshot.ts",
@@ -324,10 +332,6 @@
     "./codexAuthHandoff": {
       "types": "./src/codexAuthHandoff.ts",
       "import": "./src/codexAuthHandoff.ts"
-    },
-    "./oauthCallback": {
-      "types": "./src/oauthCallback.ts",
-      "import": "./src/oauthCallback.ts"
     },
     "./generatedImageMarkdown": {
       "types": "./src/generatedImageMarkdown.ts",

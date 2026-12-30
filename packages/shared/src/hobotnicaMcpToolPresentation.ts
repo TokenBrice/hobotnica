@@ -3,7 +3,10 @@ import type { WireOrchestrationV2TurnItemStatus } from "@hobotnica/contracts/coc
 import {
   ANTIGRAVITY_MCP_TITLE_PATTERN,
   HISTORICAL_MCP_TOOL_NAMES,
+  HOBOTNICA_MCP_NAMESPACE_CALL_PATTERN,
+  HOBOTNICA_MCP_TITLE_CALL_PATTERN,
   KNOWN_HOBOTNICA_TOOLS,
+  MCP_DOUBLE_UNDERSCORE_CALL_PATTERN,
   MCP_SERVER_ALIASES,
 } from "./mcpIdentity.ts";
 
@@ -458,7 +461,7 @@ function parseHobotnicaMcpToolName(value: string): ParsedMcpToolName | null {
   const antigravity = ANTIGRAVITY_MCP_TITLE_PATTERN.exec(label);
   if (antigravity) return prefixedTool(antigravity.groups?.tool);
 
-  const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/iu.exec(label);
+  const mcpMatch = MCP_DOUBLE_UNDERSCORE_CALL_PATTERN.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;
     return server !== undefined && MCP_SERVER_ALIASES.has(server.toLowerCase())
@@ -466,14 +469,10 @@ function parseHobotnicaMcpToolName(value: string): ParsedMcpToolName | null {
       : null;
   }
 
-  const namespaceMatch = /^@?(?:hobotnica[-_]direct|hobotnica)(?:[.:/]|\s*·\s*)(?<tool>.+)$/iu.exec(
-    label,
-  );
+  const namespaceMatch = HOBOTNICA_MCP_NAMESPACE_CALL_PATTERN.exec(label);
   if (namespaceMatch) return prefixedTool(namespaceMatch.groups?.tool);
 
-  const prefixed = /^(?:@|mcp[-_]{1,2})?hobotnica(?:[-_]direct)?(?:__|[-_.:/ ])(?<tool>.+)$/iu.exec(
-    label,
-  );
+  const prefixed = HOBOTNICA_MCP_TITLE_CALL_PATTERN.exec(label);
   const candidate = prefixed?.groups?.tool;
   if (candidate !== undefined && isKnownPresentationTool(candidate)) return prefixedTool(candidate);
 

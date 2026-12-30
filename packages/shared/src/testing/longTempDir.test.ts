@@ -27,13 +27,14 @@ it("loads the global setup files without importing any package", () => {
   );
 
   const testingDir = new URL(".", import.meta.url).href;
+  const srcDir = new URL("..", import.meta.url).href;
   const loaded = (JSON.parse(stdout) as ReadonlyArray<string>).map((url) =>
-    url.replace(testingDir, "./"),
+    url.replace(testingDir, "./").replace(srcDir, "../"),
   );
   expect(loaded).toEqual([
     "./longTempDir.ts",
     "./providerEnv.ts",
     "./gitEnv.ts",
-    "./gitRepositoryEnv.ts",
+    "../gitRepositoryEnv.ts",
   ]);
 });

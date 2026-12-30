@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  canonicalRepositoryPath,
   isAbsolutePath,
+  isPathLikeInput,
   isWindowsAbsolutePath,
   isWslSharePath,
   workspaceRelativeFilePath,
@@ -51,6 +53,22 @@ describe("path helpers", () => {
     expect(newProjectFolderName("Con")).toBe("con-project");
     expect(newProjectFolderName("LPT1")).toBe("lpt1-project");
     expect(newProjectFolderName("console")).toBe("console");
+  });
+
+  it("recognizes path-like inputs across POSIX, home, and Windows drives", () => {
+    for (const input of ["/tmp/repo", "  ~  ", "~/projects", "~\\projects", "C:\\work", "d:/git"]) {
+      expect(isPathLikeInput(input), input).toBe(true);
+    }
+    for (const input of ["", "owner/repo", "https://github.com/o/r", "C:", "~other/repo"]) {
+      expect(isPathLikeInput(input), input).toBe(false);
+    }
+  });
+
+  it("canonicalizes repository paths across URL-escape spellings", () => {
+    expect(canonicalRepositoryPath("Team/Äpp")).toBe(canonicalRepositoryPath("team/%C3%84pp"));
+    expect(canonicalRepositoryPath("Org/a%20(b)")).toBe(canonicalRepositoryPath("org/a (b)"));
+    expect(canonicalRepositoryPath("Org/a%20%28b%29")).toBe(canonicalRepositoryPath("org/a (b)"));
+    expect(canonicalRepositoryPath("Org/bad%ZZ")).toBe("org/bad%zz");
   });
 });
 

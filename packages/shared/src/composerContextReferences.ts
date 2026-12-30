@@ -1,11 +1,12 @@
 import {
   COMPOSER_CONTEXT_LABEL_MAX_CHARS,
-  type ComposerContextId,
-  type ComposerContextKind,
+  ComposerContextId,
+  ComposerContextKind,
   type ComposerContextRecord,
   type ElementContextDetails,
   type KnownComposerContextRecord,
 } from "@hobotnica/contracts";
+import * as Schema from "effect/Schema";
 
 import { markdownCodeBlocks } from "./markdownText.ts";
 
@@ -13,8 +14,8 @@ import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
 
 const CONTEXT_PROTOCOL = "t3-context:";
 const COMPOSER_CONTEXT_HREF_PREFIX = `${CONTEXT_PROTOCOL}//v1/`;
-const CONTEXT_KIND_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
-const CONTEXT_ID_PATTERN = /^[a-z0-9_-]{1,128}$/i;
+const isComposerContextKind = Schema.is(ComposerContextKind);
+const isComposerContextId = Schema.is(ComposerContextId);
 const MAX_LINK_LABEL_LENGTH = 512;
 const CONTEXT_LINK = new RegExp(
   String.raw`(!?)\[([^[\]\n]{0,${MAX_LINK_LABEL_LENGTH}})\]\((${COMPOSER_CONTEXT_HREF_PREFIX}[^\s)]{1,200})\)`,
@@ -29,8 +30,8 @@ export function parseComposerContextHref(
   const parts = rest.split("/");
   if (parts.length !== 2) return null;
   const [kind, contextId] = parts as [string, string];
-  if (!CONTEXT_KIND_PATTERN.test(kind) || !CONTEXT_ID_PATTERN.test(contextId)) return null;
-  return { kind, contextId: contextId as ComposerContextId };
+  if (!isComposerContextKind(kind) || !isComposerContextId(contextId)) return null;
+  return { kind, contextId };
 }
 
 function sanitizeComposerContextLabel(label: string, kind: ComposerContextKind): string {

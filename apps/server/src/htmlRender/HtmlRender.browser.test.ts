@@ -3,7 +3,12 @@ import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { htmlRenderFrameHeight } from "@hobotnica/shared/testing/htmlRender";
+import {
+  clampHtmlRenderHeight,
+  HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_MAX_FIT_HEIGHT,
+  type HtmlRenderReference,
+} from "@hobotnica/shared/htmlRender";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -31,6 +36,36 @@ import {
 } from "./headlessChrome.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import { configTest } from "../testUtils/layers.ts";
+
+function measuredHeight(heights: NonNullable<HtmlRenderReference["heights"]>, width: number) {
+  const above = heights.findIndex(([measuredWidth]) => measuredWidth >= width);
+  const high = above === -1 ? heights.length - 1 : above;
+  const low = heights[high]![0] === width ? high : Math.max(0, high - 1);
+  return Math.max(heights[low]![1], heights[high]![1]);
+}
+
+function htmlRenderFrameHeight(
+  reference: HtmlRenderReference,
+  width: number,
+  contentHeight?: number,
+) {
+  if (contentHeight !== undefined) {
+    return Math.min(
+      HTML_RENDER_MAX_FIT_HEIGHT,
+      Math.max(clampHtmlRenderHeight(0), Math.ceil(contentHeight)),
+    );
+  }
+  const heights = reference.heights;
+  if (heights === undefined || heights.length === 0) {
+    return clampHtmlRenderHeight(reference.height);
+  }
+  const measured = measuredHeight(heights, width);
+  return clampHtmlRenderHeight(
+    measuredHeight(heights, HTML_RENDER_COLUMN_WIDTH) > reference.height
+      ? Math.min(reference.height, measured)
+      : measured,
+  );
+}
 
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
 // The fake-browser cases live in HtmlRender.test.ts.

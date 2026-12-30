@@ -166,3 +166,32 @@ export function workspaceRelativeFilePath(
 export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || isWindowsAbsolutePath(value);
 }
+
+/** Recognizes local filesystem paths typed into quick-open or project inputs. */
+export function isPathLikeInput(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.startsWith("/") ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    /^[A-Za-z]:[\\/]/u.test(trimmed)
+  );
+}
+
+function canonicalPathSegment(segment: string): string {
+  try {
+    // Lowercase before encoding: lowercasing the escape `%C3%84` never reaches the `Ä` it names.
+    return encodeURIComponent(decodeURIComponent(segment).toLowerCase()).toLowerCase();
+  } catch {
+    return segment.toLowerCase();
+  }
+}
+
+/**
+ * A repository path in one lower-case spelling. Remotes, browsers and agents escape a name
+ * differently (`a%20(b)`, `a%20%28b%29`, `a (b)`), and keys built from them are compared as text.
+ */
+export function canonicalRepositoryPath(path: string): string {
+  return path.split("/").map(canonicalPathSegment).join("/");
+}

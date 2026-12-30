@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AcpRegistryOperationError,
+  type CustomModelSetting,
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
   type ServerProvider,
@@ -11,7 +12,7 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
-import { toCustomModelSetting } from "@hobotnica/shared/testing/model";
+import { createModelCapabilities, type CustomModelDefinition } from "@hobotnica/shared/model";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import { AcpRegistrySettings } from "../settings.ts";
@@ -50,6 +51,19 @@ import { withGlmFlavorSnapshot } from "./glmFlavor.ts";
 import { withAcpRegistryLearnedModelOptions } from "./learnedModelOptions.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
+
+function toCustomModelSetting(entry: CustomModelDefinition): CustomModelSetting {
+  const descriptors = entry.capabilities?.optionDescriptors ?? [];
+  const name = entry.name !== entry.slug ? entry.name : undefined;
+  if (!name && descriptors.length === 0) return entry.slug;
+  return {
+    slug: entry.slug,
+    ...(name ? { name } : {}),
+    ...(descriptors.length > 0
+      ? { capabilities: createModelCapabilities({ optionDescriptors: descriptors }) }
+      : {}),
+  };
+}
 const identity = {
   instanceId: ProviderInstanceId.make("acpRegistry_test"),
   displayName: "Test ACP",

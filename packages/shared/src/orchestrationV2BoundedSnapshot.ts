@@ -1,18 +1,30 @@
-import type {
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2ThreadProjection,
-} from "@hobotnica/contracts";
+interface BoundedSnapshotTurnItemRow<Item> {
+  readonly visibility: string;
+  readonly sourceThreadId: string;
+  readonly item: Item;
+}
 
-function isLocalTimelineRow(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread">,
-  row: OrchestrationV2ProjectedTurnItem,
+interface BoundedSnapshotProjection<
+  Item = unknown,
+  Row extends BoundedSnapshotTurnItemRow<Item> = BoundedSnapshotTurnItemRow<Item>,
+> {
+  readonly thread: { readonly id: string };
+  readonly turnItems: ReadonlyArray<Item>;
+  readonly visibleTurnItems: ReadonlyArray<Row>;
+}
+
+function isLocalTimelineRow<Item, Row extends BoundedSnapshotTurnItemRow<Item>>(
+  projection: Pick<BoundedSnapshotProjection<Item, Row>, "thread">,
+  row: Row,
 ): boolean {
   return row.visibility === "local" || row.sourceThreadId === projection.thread.id;
 }
 
-export function omitLocalVisibleTurnItems(
-  projection: OrchestrationV2ThreadProjection,
-): OrchestrationV2ThreadProjection | null {
+export function omitLocalVisibleTurnItems<
+  Item,
+  Row extends BoundedSnapshotTurnItemRow<Item>,
+  Projection extends BoundedSnapshotProjection<Item, Row>,
+>(projection: Projection): Projection | null {
   let omitted = 0;
   for (const row of projection.visibleTurnItems) {
     if (!isLocalTimelineRow(projection, row)) continue;
@@ -25,9 +37,11 @@ export function omitLocalVisibleTurnItems(
 }
 
 /** Restore marked snapshots before reducers or caches see them. */
-export function restoreLocalVisibleTurnItems(
-  projection: OrchestrationV2ThreadProjection,
-): OrchestrationV2ThreadProjection {
+export function restoreLocalVisibleTurnItems<
+  Item,
+  Row extends BoundedSnapshotTurnItemRow<Item>,
+  Projection extends BoundedSnapshotProjection<Item, Row>,
+>(projection: Projection): Projection {
   const local = projection.visibleTurnItems
     .filter((row) => isLocalTimelineRow(projection, row))
     .map((row) => row.item);

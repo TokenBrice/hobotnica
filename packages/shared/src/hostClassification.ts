@@ -57,7 +57,7 @@ export const isLocalLoopbackHost = (host: string): boolean => {
   return isLoopbackIpAddress(normalized);
 };
 
-export function isValidLoopbackSttBaseUrlForTest(value: string): boolean {
+export function isValidLoopbackSttBaseUrl(value: string): boolean {
   try {
     const url = new URL(value);
     if (
@@ -88,3 +88,6 @@ export const listensOnLoopback = (host: string | undefined): boolean =>
 
 export const formatHostForUrl = (host: string): string =>
   host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+
+/** Pure classifier for Linux `/proc/sys/kernel/osrelease` or `os.release()` strings under WSL. */
+export const isWslKernelRelease = (release: string): boolean => /microsoft|wsl/i.test(release);
