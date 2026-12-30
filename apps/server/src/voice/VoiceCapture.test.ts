@@ -2,6 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { VOICE_PCM_MAX_BYTES } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -136,6 +138,107 @@ it.effect("fails cleanly on unexpected EOF", () =>
     expect((yield* Effect.flip(handle.result)).code).toBe("capture_failed");
     expect((yield* capture.getStatus).activeCaptureId).toBeNull();
   }),
+);
+
+const encode = (text: string) => new TextEncoder().encode(text);
+const processError = (method: string) =>
+  PlatformError.systemError({ _tag: "Unknown", module: "ChildProcess", method });
+const withLogs = <A, E, R>(body: (logs: ReadonlyArray<unknown>) => Effect.Effect<A, E, R>) => {
+  const logs: unknown[] = [];
+  const logger = Logger.make(({ message, logLevel }) => {
+    logs.push([logLevel, message]);
+  });
+  return body(logs).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+};
+const stderrWarning = (captureId: string, stderr: string) => [
+  "Warn",
+  ["voice.capture.stderr", { captureId, stderr }],
+];
+
+it.effect("logs a sanitized stderr snippet when the recorder exits unexpectedly", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture, close } = yield* setup({
+        stderr: [
+          encode("\u001b[31merror:\u001b[0m pw_context"),
+          encode("\u202e_connect() failed\n"),
+        ],
+      });
+      const handle = yield* capture.startCapture(input);
+      yield* close;
+      expect((yield* Effect.flip(handle.result)).code).toBe("capture_failed");
+      expect(logs).toEqual([stderrWarning(handle.captureId, "error: pw_context_connect() failed")]);
+    }),
+  ),
+);
+
+it.effect("keeps only the latest 256 bytes of stderr when reading audio fails", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture, close } = yield* setup({
+        stderr: [encode("old".repeat(1000)), encode("é".repeat(200)), encode("last")],
+        stdoutError: processError("stdout"),
+      });
+      const handle = yield* capture.startCapture(input);
+      yield* close;
+      expect(yield* Effect.flip(handle.result)).toMatchObject({
+        code: "capture_failed",
+        detail: "Could not read microphone audio.",
+      });
+      expect(logs).toEqual([stderrWarning(handle.captureId, `${"é".repeat(126)}last`)]);
+    }),
+  ),
+);
+
+it.effect("reports a failure even when stderr never closes", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture, close, signals } = yield* setup({
+        stderr: [encode("stuck")],
+        stderrStaysOpen: true,
+      });
+      const handle = yield* capture.startCapture(input);
+      yield* close;
+      expect(yield* Queue.take(signals)).toBe("SIGTERM");
+      yield* TestClock.adjust("250 millis");
+      expect((yield* Effect.flip(handle.result)).code).toBe("capture_failed");
+      expect(logs).toEqual([stderrWarning(handle.captureId, "stuck")]);
+    }),
+  ),
+);
+
+it.effect("does not log stderr for a stop, a cancel, or a silent failure", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const noisy = yield* setup({ stderr: [encode("harmless warning")] });
+      const stopped = yield* noisy.capture.startCapture(input);
+      yield* noisy.write(Uint8Array.of(0, 0));
+      yield* noisy.capture.stopCapture(ownerConnection);
+      expect(yield* stopped.result).not.toBeNull();
+
+      const cancelling = yield* setup({ stderr: [encode("harmless warning")] });
+      const cancelled = yield* cancelling.capture.startCapture(input);
+      yield* cancelling.capture.cancelCapture(ownerConnection);
+      expect(yield* cancelled.result).toBeNull();
+
+      const silent = yield* setup({ stderr: [encode("\u001b[0m\n")] });
+      const failed = yield* silent.capture.startCapture(input);
+      yield* silent.close;
+      expect((yield* Effect.flip(failed.result)).code).toBe("capture_failed");
+      expect(logs).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("reports a spawn failure and frees the slot", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture } = yield* setup({ spawnError: processError("spawn") });
+      expect((yield* Effect.flip(capture.startCapture(input))).code).toBe("spawn_failed");
+      expect((yield* capture.getStatus).activeCaptureId).toBeNull();
+      expect(logs).toEqual([]);
+    }),
+  ),
 );
 
 it.effect("rejects unsafe targets without spawning", () =>

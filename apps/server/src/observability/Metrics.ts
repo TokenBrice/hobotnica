@@ -125,6 +125,40 @@ export const secretRefsConsumedTotal = Metric.counter("hobotnica_secret_refs_con
   incremental: true,
 });
 
+export const voiceSessionsTotal = Metric.counter("hobotnica_voice_sessions_total", {
+  description: "Voice capture sessions that settled, by source, dialect, path, and outcome.",
+  incremental: true,
+});
+
+export const voiceRealtimeFallbacksTotal = Metric.counter(
+  "hobotnica_voice_realtime_fallbacks_total",
+  {
+    description: "Voice sessions that fell back from realtime to batch transcription, by reason.",
+    incremental: true,
+  },
+);
+
+export const voiceCleanupTotal = Metric.counter("hobotnica_voice_cleanup_total", {
+  description: "Voice transcript cleanups, by how each one ended.",
+  incremental: true,
+});
+
+export const voiceFirstPartialDuration = Metric.timer("hobotnica_voice_first_partial_duration", {
+  description: "Time from the start of a recording to its first live partial transcript.",
+});
+
+export const voiceStopToFinalDuration = Metric.timer("hobotnica_voice_stop_to_final_duration", {
+  description: "Time from the end of a recording to its final transcript.",
+});
+
+export const voiceBatchDuration = Metric.timer("hobotnica_voice_batch_duration", {
+  description: "Batch transcription request duration.",
+});
+
+export const voiceCleanupDuration = Metric.timer("hobotnica_voice_cleanup_duration", {
+  description: "Voice transcript cleanup duration.",
+});
+
 export const metricAttributes = (
   attributes: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<[string, string]> => Object.entries(compactMetricAttributes(attributes));

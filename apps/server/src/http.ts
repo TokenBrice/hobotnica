@@ -895,7 +895,19 @@ export const layerDictationControlRoute = Layer.unwrap(
         isEnabled: bridge.isVoiceControlEnabled,
         receive: (body) =>
           decodeControl(body).pipe(
-            Effect.flatMap(sessions.control),
+            Effect.flatMap((input) =>
+              sessions.control(input).pipe(
+                Effect.tap((result) =>
+                  result.ok
+                    ? Effect.void
+                    : Effect.logWarning("voice.control.rejected", {
+                        action: input.action,
+                        status: result.status,
+                        error: result.error,
+                      }),
+                ),
+              ),
+            ),
             Effect.orElseSucceed(
               () => ({ ok: false, status: 400, error: "invalid_request" }) as const,
             ),

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
@@ -17,6 +18,12 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
     readonly platform?: NodeJS.Platform;
     readonly missing?: boolean;
     readonly slowDevices?: boolean;
+    readonly stderr?: ReadonlyArray<Uint8Array>;
+    /** Keeps stderr open after its chunks, as a descendant holding the pipe would. */
+    readonly stderrStaysOpen?: boolean;
+    readonly spawnError?: PlatformError.PlatformError;
+    /** Fails stdout, instead of ending it, once the audio closes. */
+    readonly stdoutError?: PlatformError.PlatformError;
   } = {},
 ) {
   const commands: ChildProcess.StandardCommand[] = [];
@@ -27,7 +34,7 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
   >();
   const exited = yield* Deferred.make<void>();
   const exitCode = Deferred.await(exited).pipe(Effect.as(ChildProcessSpawner.ExitCode(0)));
-  const stdout = Stream.fromQueue(audio).pipe(
+  const pcm = Stream.fromQueue(audio).pipe(
     Stream.flatMap(({ bytes, consumed }) =>
       Stream.concat(
         Stream.succeed(bytes),
@@ -35,15 +42,19 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
       ),
     ),
   );
+  const stdout = options.stdoutError ? Stream.concat(pcm, Stream.fail(options.stdoutError)) : pcm;
+  const stderrChunks = Stream.fromIterable(options.stderr ?? []);
+  const stderr = options.stderrStaysOpen ? Stream.concat(stderrChunks, Stream.never) : stderrChunks;
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
       if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die("Unexpected pipeline");
       commands.push(command);
       const listing = command.command === "/tools/pactl";
+      if (!listing && options.spawnError) return yield* options.spawnError;
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(7),
         stdin: Sink.drain,
-        stderr: Stream.empty,
+        stderr: listing ? Stream.empty : stderr,
         all: Stream.empty,
         unref: Effect.succeed(Effect.void),
         getInputFd: () => Sink.drain,

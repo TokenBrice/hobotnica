@@ -27,6 +27,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { sanitizeStderrSnippet } from "./voiceObservability.ts";
 import { computePcm16Levels, encodePcm16Wav } from "./wav.ts";
 
 interface CaptureInput {
@@ -79,6 +80,19 @@ const validDevice = (id: string) =>
   id.length <= 256 &&
   !id.trimStart().startsWith("-") &&
   !/\p{Cc}/u.test(id);
+
+const STDERR_TAIL_BYTES = 512;
+const STDERR_LOG_BYTES = 256;
+
+// Copies, so a large chunk is never retained through a view of its end.
+function appendTail(tail: Uint8Array, chunk: Uint8Array): Uint8Array {
+  const recent = chunk.subarray(-STDERR_TAIL_BYTES);
+  const kept = tail.subarray(Math.max(0, tail.length + recent.length - STDERR_TAIL_BYTES));
+  const next = new Uint8Array(kept.length + recent.length);
+  next.set(kept);
+  next.set(recent, kept.length);
+  return next;
+}
 
 const terminate = Effect.fn("VoiceCapture.terminate")(function* (
   child: ChildProcessSpawner.ChildProcessHandle,
@@ -247,7 +261,24 @@ const make = Effect.gen(function* () {
     let size = 0;
     let streamed = 0;
     let lastLevelAt = -Infinity;
-    yield* child.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkScoped);
+    let stderrTail: Uint8Array = new Uint8Array(0);
+    const stderrReader = yield* child.stderr.pipe(
+      Stream.runForEach((bytes) =>
+        Effect.sync(() => {
+          stderrTail = appendTail(stderrTail, bytes);
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    const logStderr = Effect.fn("VoiceCapture.logStderr")(function* () {
+      yield* terminate(child);
+      // stdout can close before the last stderr bytes arrive, and a descendant can hold stderr open.
+      yield* Fiber.join(stderrReader).pipe(Effect.timeoutOption("250 millis"));
+      const stderr = sanitizeStderrSnippet(new TextDecoder().decode(stderrTail), STDERR_LOG_BYTES);
+      if (!stderr) return;
+      yield* Effect.logWarning("voice.capture.stderr", { captureId: slot.captureId, stderr });
+    });
     // Keep reading audio independently of WebSocket acknowledgements.
     const reader = yield* child.stdout.pipe(
       Stream.runForEach((bytes) =>
@@ -301,7 +332,7 @@ const make = Effect.gen(function* () {
       Effect.forkScoped,
     );
     yield* Deferred.succeed(ready, startedAtMs);
-    const reason = yield* Deferred.await(slot.finish);
+    const reason = yield* Deferred.await(slot.finish).pipe(Effect.tapError(logStderr));
     const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
     if (reason === "cancel") return null;
     yield* terminate(child);

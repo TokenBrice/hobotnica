@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
@@ -76,4 +77,42 @@ describe("Metrics", () => {
       }
     });
   });
+
+  it.effect("counts voice metrics by label and ignores decrements", () =>
+    Effect.gen(function* () {
+      const cases = [
+        [
+          Metrics.voiceSessionsTotal,
+          { source: "cockpit", dialect: "vllm", path: "realtime", outcome: "completed" },
+        ],
+        [Metrics.voiceRealtimeFallbacksTotal, { reason: "timeout" }],
+        [Metrics.voiceCleanupTotal, { outcome: "cleaned" }],
+      ] as const;
+      for (const [counter, attributes] of cases) {
+        const labelled = Metric.withAttributes(counter, Metrics.metricAttributes(attributes));
+        yield* Metrics.increment(counter, attributes);
+        yield* Metrics.increment(counter, attributes, 2);
+        assert.strictEqual((yield* Metric.value(labelled)).count, 3, counter.id);
+        yield* Metrics.increment(counter, attributes, -1);
+        assert.strictEqual((yield* Metric.value(labelled)).count, 3, counter.id);
+        assert.strictEqual((yield* Metric.value(counter)).count, 0, `${counter.id} unlabelled`);
+      }
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  );
+
+  it.effect("accumulates voice timers", () =>
+    Effect.gen(function* () {
+      for (const timer of [
+        Metrics.voiceFirstPartialDuration,
+        Metrics.voiceStopToFinalDuration,
+        Metrics.voiceBatchDuration,
+        Metrics.voiceCleanupDuration,
+      ]) {
+        yield* Metric.update(timer, Duration.millis(100));
+        yield* Metric.update(timer, Duration.millis(300));
+        const { count, sum } = yield* Metric.value(timer);
+        assert.deepStrictEqual({ count, sum }, { count: 2, sum: 400 }, timer.id);
+      }
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  );
 });
