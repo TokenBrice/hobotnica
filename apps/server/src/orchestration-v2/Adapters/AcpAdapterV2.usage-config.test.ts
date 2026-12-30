@@ -186,82 +186,86 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
             fileSystem,
           }),
-          assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
         },
       });
-      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-concurrent-prompts"),
-        cwd: directory,
-      });
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      yield* runtime.events.pipe(
-        Stream.runForEach((event) => Queue.offer(events, event)),
-        Effect.forkScoped,
-      );
-      const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+      yield* Effect.scoped(
         Effect.gen(function* () {
-          const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-          while (true) {
-            const event = yield* Queue.take(events);
-            seen.push(event);
-            if (predicate(event)) return seen;
-          }
-        });
-      yield* runtime.startTurn(
-        makeTurnInput({
-          threadId,
-          providerThread,
-          instanceId,
-          runtimePolicy,
-          now: yield* DateTime.now,
-          ordinal: 1,
+          const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-acp-concurrent-prompts"),
+            cwd: directory,
+          });
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          yield* runtime.events.pipe(
+            Stream.runForEach((event) => Queue.offer(events, event)),
+            Effect.forkScoped,
+          );
+          const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+            Effect.gen(function* () {
+              const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+              while (true) {
+                const event = yield* Queue.take(events);
+                seen.push(event);
+                if (predicate(event)) return seen;
+              }
+            });
+          yield* runtime.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              ordinal: 1,
+            }),
+          );
+          const started = yield* until(
+            (event) =>
+              event.type === "provider_thread.updated" &&
+              event.providerThread.nativeMetadata?.title === "before steer",
+          );
+          const running = started.findLast((event) => event.type === "provider_turn.updated");
+          if (running?.type !== "provider_turn.updated") throw new Error("Missing active turn");
+          yield* runtime.steerTurn({
+            threadId,
+            runId: RunId.make(`run:${threadId}:1`),
+            providerThread,
+            providerTurnId: running.providerTurn.id,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("steer-concurrent-prompts"),
+              text: "steer message",
+              attachments: [],
+            },
+          });
+          const terminalEvents = yield* until((event) => event.type === "turn.terminal");
+          const completed = terminalEvents.findLast(
+            (event) =>
+              event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+          );
+          assert.deepEqual(
+            completed?.type === "provider_turn.updated"
+              ? completed.providerTurn.turnTokenUsage
+              : undefined,
+            {
+              usageScope: "main_agent",
+              hasSubagents: false,
+              ...expected,
+            },
+          );
+          const terminal = terminalEvents.at(-1);
+          assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+          assert.isTrue(
+            terminalEvents.some(
+              (event) =>
+                event.type === "message.updated" && event.message.text.includes("after the steer"),
+            ),
+            "the continued turn's output lands before the steer response settles it",
+          );
         }),
       );
-      const started = yield* until(
-        (event) =>
-          event.type === "provider_thread.updated" &&
-          event.providerThread.nativeMetadata?.title === "before steer",
-      );
-      const running = started.findLast((event) => event.type === "provider_turn.updated");
-      if (running?.type !== "provider_turn.updated") throw new Error("Missing active turn");
-      yield* runtime.steerTurn({
-        threadId,
-        runId: RunId.make(`run:${threadId}:1`),
-        providerThread,
-        providerTurnId: running.providerTurn.id,
-        message: {
-          createdBy: "user",
-          creationSource: "web",
-          messageId: MessageId.make("steer-concurrent-prompts"),
-          text: "steer message",
-          attachments: [],
-        },
-      });
-      const terminalEvents = yield* until((event) => event.type === "turn.terminal");
-      const completed = terminalEvents.findLast(
-        (event) =>
-          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
-      );
-      assert.deepEqual(
-        completed?.type === "provider_turn.updated"
-          ? completed.providerTurn.turnTokenUsage
-          : undefined,
-        {
-          usageScope: "main_agent",
-          hasSubagents: false,
-          ...expected,
-        },
-      );
-      const terminal = terminalEvents.at(-1);
-      assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
-      assert.isTrue(
-        terminalEvents.some(
-          (event) =>
-            event.type === "message.updated" && event.message.text.includes("after the steer"),
-        ),
-        "the continued turn's output lands before the steer response settles it",
-      );
+      yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
     }).pipe(Effect.provide(layerTest), Effect.scoped);
 
   it.live.each([

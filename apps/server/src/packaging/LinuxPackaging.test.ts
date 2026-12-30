@@ -1479,4 +1479,190 @@ describe("Linux production cutover packaging", () => {
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "keeps resolve_canonical_path, reject_stock_t3_path, and ACCOUNT_HOME helpers in sync across all three Linux scripts",
+    () =>
+      Effect.gen(function* () {
+        const scripts = [
+          { name: "hobotnica.sh", path: CLI_SCRIPT, rejectFn: "reject_stock_t3_path" },
+          { name: "hobotnica-open.sh", path: OPEN_SCRIPT, rejectFn: "reject_stock_t3_path" },
+          {
+            name: "install-user-service.sh",
+            path: INSTALL_SCRIPT,
+            rejectFn: "reject_t3_path",
+          },
+        ] as const;
+
+        const readSource = (filePath: string) => NodeFS.readFileSync(filePath, "utf8");
+        const extractBlock = (source: string, pattern: RegExp, label: string): string => {
+          const match = pattern.exec(source);
+          expect(match, `missing ${label}`).not.toBeNull();
+          return match![0];
+        };
+
+        const accountHomePattern =
+          /^ACCOUNT_UID="\$\(id -u\)"\nACCOUNT_HOME=[\s\S]*?\n  exit 1\nfi$/m;
+        const resolveCanonicalPattern = /^resolve_canonical_path\(\) \{\n[\s\S]*?\n\}$/m;
+        const t3LoopMatchPattern =
+          /for home in "\$\{HOME:-\}" "\$ACCOUNT_HOME"; do\n\s+\[\[ -n "\$home" \]\] \|\| continue\n\s+raw_stock="\$\{home%\/\}\/\.t3"\n\s+canonical_stock="\$\(resolve_canonical_path "\$raw_stock"\)"(?: \|\| return 0)?\n\s+if \[\[ "\$candidate" == "\$raw_stock" \|\| "\$candidate" == "\$raw_stock\/"\* \\\n\s+\|\| "\$canonical_candidate" == "\$canonical_stock" \|\| "\$canonical_candidate" == "\$\{canonical_stock%\/\}\/"\* \]\]; then/;
+        const extractFunction = (source: string, fnName: string): string =>
+          extractBlock(source, new RegExp(`^${fnName}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m"), fnName);
+
+        const extracted = scripts.map((script) => {
+          const source = readSource(script.path);
+          return {
+            ...script,
+            source,
+            accountHome: extractBlock(source, accountHomePattern, `${script.name} ACCOUNT_HOME`),
+            resolveCanonical: extractBlock(
+              source,
+              resolveCanonicalPattern,
+              `${script.name} resolve_canonical_path`,
+            ),
+            t3Loop: extractBlock(source, t3LoopMatchPattern, `${script.name} stock ~/.t3 loop`),
+          };
+        });
+
+        // 1. Verbatim parity of ACCOUNT_HOME resolution and resolve_canonical_path across all 3 scripts.
+        for (const entry of extracted.slice(1)) {
+          expect(entry.accountHome, `${entry.name} ACCOUNT_HOME drifted from hobotnica.sh`).toBe(
+            extracted[0]!.accountHome,
+          );
+          expect(
+            entry.resolveCanonical,
+            `${entry.name} resolve_canonical_path drifted from hobotnica.sh`,
+          ).toBe(extracted[0]!.resolveCanonical);
+        }
+        // 2. Identical reject_stock_t3_path loop & error formatting across the two launchers.
+        const normalizeLauncherReject = (fnBody: string) =>
+          fnBody.replace(
+            /^reject_stock_t3_path\(\) \{\n[\s\S]*?\n  local home raw_stock canonical_stock$/m,
+            "reject_stock_t3_path() {\n  local home raw_stock canonical_stock",
+          );
+        expect(
+          normalizeLauncherReject(extractFunction(extracted[1]!.source, "reject_stock_t3_path")),
+        ).toBe(
+          normalizeLauncherReject(extractFunction(extracted[0]!.source, "reject_stock_t3_path")),
+        );
+
+        // 3. Behavioral parity across all 3 scripts' extracted helpers.
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "hbt-helper-parity-" }),
+        );
+        const fakeHome = NodePath.join(root, "fake-home");
+        const accountRoot = NodePath.join(root, "account-home");
+        const cleanDir = NodePath.join(root, "clean-data");
+        const linkedDir = NodePath.join(root, "clean-link");
+        const escapeLink = NodePath.join(root, "escape-to-t3");
+        for (const dir of [
+          NodePath.join(fakeHome, ".t3"),
+          NodePath.join(accountRoot, ".t3"),
+          cleanDir,
+        ]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+        }
+        NodeFS.symlinkSync(cleanDir, linkedDir);
+        NodeFS.symlinkSync(NodePath.join(accountRoot, ".t3"), escapeLink);
+
+        const getentDir = NodePath.join(root, "getent-stub");
+        NodeFS.mkdirSync(getentDir, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(getentDir, "getent"),
+          `#!/bin/sh\nprintf 'test:x:1000:1000::%s:/bin/bash\\n' ${JSON.stringify(accountRoot)}\n`,
+          { mode: 0o755 },
+        );
+
+        const pythonOnlyDir = NodePath.join(root, "python-only");
+        const bareDir = NodePath.join(root, "bare-tools");
+        NodeFS.mkdirSync(pythonOnlyDir, { recursive: true });
+        NodeFS.mkdirSync(bareDir, { recursive: true });
+        for (const tool of ["bash", "id", "cut", "awk", "tr"]) {
+          const target = `/usr/bin/${tool}`;
+          if (NodeFS.existsSync(target)) {
+            NodeFS.symlinkSync(target, NodePath.join(pythonOnlyDir, tool));
+            NodeFS.symlinkSync(target, NodePath.join(bareDir, tool));
+          }
+        }
+        const pythonBin = NodeChildProcess.spawnSync("bash", ["-c", "command -v python3"], {
+          encoding: "utf8",
+        }).stdout.trim();
+        if (pythonBin) {
+          NodeFS.symlinkSync(pythonBin, NodePath.join(pythonOnlyDir, "python3"));
+        }
+
+        const runHelper = (entry: (typeof extracted)[number], command: string, pathEnv: string) => {
+          const rejectDefs =
+            entry.name === "install-user-service.sh"
+              ? `${extractFunction(entry.source, "is_forbidden_stock_path")}\n${extractFunction(entry.source, "reject_t3_path")}`
+              : extractFunction(entry.source, "reject_stock_t3_path");
+          const scriptBody = [
+            "set -euo pipefail",
+            entry.accountHome,
+            entry.resolveCanonical,
+            rejectDefs,
+            command,
+          ].join("\n");
+          return NodeChildProcess.spawnSync("bash", ["-c", scriptBody], {
+            cwd: REPO_ROOT,
+            env: { HOME: fakeHome, PATH: pathEnv },
+            encoding: "utf8",
+          });
+        };
+
+        const normalPath = `${getentDir}:/usr/bin:/bin`;
+        const pythonOnlyPath = `${getentDir}:${pythonOnlyDir}`;
+        const barePath = `${getentDir}:${bareDir}`;
+
+        for (const entry of extracted) {
+          const canonical = runHelper(
+            entry,
+            `resolve_canonical_path ${JSON.stringify(linkedDir)}`,
+            normalPath,
+          );
+          expect(canonical.status, `${entry.name} realpath`).toBe(0);
+          expect(canonical.stdout.trim()).toBe(cleanDir);
+
+          if (pythonBin) {
+            const viaPython = runHelper(
+              entry,
+              `resolve_canonical_path ${JSON.stringify(linkedDir)}`,
+              pythonOnlyPath,
+            );
+            expect(viaPython.status, `${entry.name} python3 fallback`).toBe(0);
+            expect(viaPython.stdout.trim()).toBe(cleanDir);
+          }
+
+          const failClosed = runHelper(
+            entry,
+            `resolve_canonical_path ${JSON.stringify(linkedDir)}`,
+            barePath,
+          );
+          expect(failClosed.status, `${entry.name} fail-closed`).not.toBe(0);
+          expect(failClosed.stderr).toContain("without realpath or python3");
+
+          for (const badPath of [
+            NodePath.join(fakeHome, ".t3", "data"),
+            NodePath.join(accountRoot, ".t3", "data"),
+            NodePath.join(escapeLink, "data"),
+          ]) {
+            const rejected = runHelper(
+              entry,
+              `${entry.rejectFn} "TEST_PATH" ${JSON.stringify(badPath)}`,
+              normalPath,
+            );
+            expect(rejected.status, `${entry.name} reject ${badPath}`).toBe(1);
+            expect(rejected.stderr).toContain("refusing TEST_PATH");
+          }
+
+          const allowed = runHelper(
+            entry,
+            `${entry.rejectFn} "TEST_PATH" ${JSON.stringify(cleanDir)}`,
+            normalPath,
+          );
+          expect(allowed.status, `${entry.name} allow clean path: ${allowed.stderr}`).toBe(0);
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

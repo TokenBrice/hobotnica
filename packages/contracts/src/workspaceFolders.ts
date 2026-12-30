@@ -15,31 +15,6 @@ export const WorkspaceFolder = Schema.Struct({
 });
 export type WorkspaceFolder = typeof WorkspaceFolder.Type;
 
-export const WorkspaceScanFoldersInput = Schema.Struct({
-  workspaceRoot: TrimmedNonEmptyString,
-});
-export type WorkspaceScanFoldersInput = typeof WorkspaceScanFoldersInput.Type;
-
-export const WorkspaceScannedFolder = Schema.Struct({
-  /** Absolute path on the environment. */
-  path: TrimmedNonEmptyString,
-  name: TrimmedNonEmptyString,
-  isGitRepository: Schema.Boolean,
-  /** `child` sits one level under the scanned folder; `code-workspace` came from that file. */
-  source: Schema.Literals(["child", "code-workspace"]),
-});
-export type WorkspaceScannedFolder = typeof WorkspaceScannedFolder.Type;
-
-export const WorkspaceScanFoldersResult = Schema.Struct({
-  /** Resolved path of the scanned folder. */
-  workspaceRoot: TrimmedNonEmptyString,
-  isGitRepository: Schema.Boolean,
-  /** The `.code-workspace` file the listed folders came from, when one was read. */
-  codeWorkspaceFile: Schema.NullOr(TrimmedNonEmptyString),
-  folders: Schema.Array(WorkspaceScannedFolder),
-});
-export type WorkspaceScanFoldersResult = typeof WorkspaceScanFoldersResult.Type;
-
 /** A tracked repository's own worktree inside a thread's task folder. */
 export const TaskFolderRepository = Schema.Struct({
   /** The tracked folder's path, as the project stores it. */

@@ -704,7 +704,7 @@ const broadTests = {
   ],
 };
 const SERVER_AUDITS = [
-  "apps/server/src/bridge/LinuxPackaging.test.ts",
+  "apps/server/src/packaging/LinuxPackaging.test.ts",
   "apps/server/src/mcp/mcpIdentityGate.test.ts",
   "apps/server/src/provider/AgentContextBudget.test.ts",
   "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
@@ -938,7 +938,7 @@ describe("planChecks test selection", () => {
     {
       label: "Linux packaging",
       files: ["packaging/linux/hobotnica.service"],
-      tests: [...SERVER_AUDITS, "apps/server/src/bridge/LinuxPackagingUpgrade.test.ts"],
+      tests: [...SERVER_AUDITS, "apps/server/src/packaging/LinuxPackagingUpgrade.test.ts"],
     },
     {
       label: "a cockpit source file",

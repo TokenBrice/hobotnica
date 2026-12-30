@@ -19,7 +19,7 @@ import { resolveSpawnCommand } from "@hobotnica/shared/shell";
 import { collectCliDiagnostic, collectCliOutput, MAX_CLI_OUTPUT_BYTES } from "./cliOutput.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 import {
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
@@ -197,7 +197,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const path = yield* Path.Path;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverConfig = yield* Effect.service(ServerConfig.ServerConfig);
-  const resolvedEnvironment = environment ?? process.env;
+  const resolvedEnvironment = environment ?? (yield* HostProcess.Environment);
 
   const encodeJsonForOperation = (
     operation: TextGenerationOperations.Operation,

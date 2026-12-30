@@ -530,8 +530,8 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
   [
     /^packaging\/linux\//,
     [
-      "apps/server/src/bridge/LinuxPackaging.test.ts",
-      "apps/server/src/bridge/LinuxPackagingUpgrade.test.ts",
+      "apps/server/src/packaging/LinuxPackaging.test.ts",
+      "apps/server/src/packaging/LinuxPackagingUpgrade.test.ts",
     ],
   ],
   [
@@ -682,7 +682,7 @@ export const SERVER_AUDITS = [
   "apps/server/src/provider/AgentContextBudget.test.ts",
   "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
   "apps/server/src/mcp/mcpIdentityGate.test.ts",
-  "apps/server/src/bridge/LinuxPackaging.test.ts",
+  "apps/server/src/packaging/LinuxPackaging.test.ts",
 ];
 export const COCKPIT_AUDITS = [
   "apps/cockpit/src/styles/cssAudit.test.ts",

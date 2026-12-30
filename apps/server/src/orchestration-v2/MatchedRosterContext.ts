@@ -32,7 +32,9 @@ export function matchedRosterContext(
 
 export const makeMatchedRosterContext = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
-  const projectFiles = yield* ProjectFileLoader.make;
+  const projectFiles = yield* Effect.serviceOption(ProjectFileLoader.ProjectFileLoader).pipe(
+    Effect.flatMap(Option.match({ onNone: () => ProjectFileLoader.make, onSome: Effect.succeed })),
+  );
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   return Effect.fn("matchedRosterContext")(function* <E>(
     message: OrchestrationV2ConversationMessage,

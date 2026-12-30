@@ -31,7 +31,7 @@ Single-use headless HTML renders (`html_preview`/`html_render`) are separate and
   leases and fails pending requests immediately.
 - **Shared server host is never evicted.** Action waits add `HOST_RESPONSE_GRACE_MS` (1s) so host
   timeout payloads arrive first. Expired timeouts disconnect unresponsive external hosts, never the
-  shared `ServerBrowser` host or slow metadata reads (`updateCurrentTab: false`)
+  shared `ServerBrowser` host
   ([`PreviewAutomationBroker.test.ts`](../../apps/server/src/mcp/PreviewAutomationBroker.test.ts)).
 
 ## `SessionControl` ownership and dialog fencing

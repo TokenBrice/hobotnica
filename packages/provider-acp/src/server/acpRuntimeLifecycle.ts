@@ -486,7 +486,7 @@ export function closeAcpSession(
   ctx: AcpSessionContext,
   started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
 ) {
-  const { pooled, flavor } = ctx.adapter;
+  const { pooled } = ctx.adapter;
   const {
     continuationPermit,
     continuationClosed,
@@ -554,9 +554,6 @@ export function closeAcpSession(
           }
         }),
       );
-    }
-    if (flavor.assertComplete !== undefined) {
-      yield* flavor.assertComplete.pipe(Effect.orDie);
     }
     if (ctx.cell.runtimeScope !== undefined) {
       yield* Scope.close(ctx.cell.runtimeScope, Exit.void).pipe(Effect.ignore);

@@ -10,8 +10,9 @@ import { fromLenientJson } from "@hobotnica/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@hobotnica/shared/composerInlineTokens";
 import { parse as parseYamlDocument } from "yaml";
 
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 
+import { isWithinRoot } from "../../workspace/pathContainment.ts";
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { quoteColonPlainScalars, quoteSpecialValues } from "./skillFrontmatter.ts";
 
@@ -382,11 +383,6 @@ function syncedPluginDirectoryName(name: string): string {
   return replaced.slice(0, end);
 }
 
-function isInsideDirectory(path: Path.Path, directory: string, candidate: string): boolean {
-  const relative = path.relative(directory, candidate);
-  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
 const readPluginManifest = Effect.fn("readPluginManifest")(function* (pluginPath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -411,7 +407,7 @@ const containedSkillDirectories = Effect.fn("containedSkillDirectories")(functio
   const directories: Array<string> = [];
   for (const relative of declared) {
     const directory = path.resolve(installPath, relative);
-    if (!isInsideDirectory(path, installPath, directory) || canonicalInstallPath === undefined) {
+    if (!isWithinRoot(path, directory, installPath) || canonicalInstallPath === undefined) {
       continue;
     }
     const canonicalDirectory = yield* fileSystem
@@ -419,7 +415,7 @@ const containedSkillDirectories = Effect.fn("containedSkillDirectories")(functio
       .pipe(Effect.orElseSucceed(() => undefined));
     if (
       canonicalDirectory !== undefined &&
-      isInsideDirectory(path, canonicalInstallPath, canonicalDirectory)
+      isWithinRoot(path, canonicalDirectory, canonicalInstallPath)
     ) {
       directories.push(directory);
     }

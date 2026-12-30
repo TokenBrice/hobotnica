@@ -198,7 +198,6 @@ describe("AcpAdapterV2", () => {
                 mark(`checked ${result.stopReason}`).pipe(Effect.as(undefined)),
               ),
             ),
-          assertComplete: mark("session closed"),
           requiresSignIn: (cause) => {
             calls.push("sign-in checked");
             return cause === startupError;
@@ -216,6 +215,8 @@ describe("AcpAdapterV2", () => {
                 ),
               drainEvents: mark("startup drain").pipe(Effect.andThen(runtime.drainEvents)),
               prompt: () => mark("prompt sent").pipe(Effect.as({ stopReason: "end_turn" })),
+              closeSession: () =>
+                mark("session closed").pipe(Effect.andThen(runtime.closeSession())),
             }),
           }),
         },
