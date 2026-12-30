@@ -31,6 +31,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { EVENT_LOG_PRUNED_THROUGH } from "../persistence/OrchestrationEventStore.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -1290,6 +1291,166 @@ it.effect("fails with a typed error when a thread command already used the comma
     assert.equal(error._tag, "EventSinkWriteError");
     assert.deepEqual(Option.getOrThrow(yield* receipts.getByCommandId(commandId)), original);
   }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("refuses to publish events from inside a transaction that could still roll back", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:nested-write");
+    const live = yield* eventSink
+      .stream({ eventType: "thread.created" })
+      .pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }));
+    const write = eventSink.write({
+      events: [
+        testEvents.threadCreated({
+          id: "event:nested-write:created",
+          occurredAt: now,
+          payload: makeThread(threadId, now),
+        }),
+      ],
+    });
+    const error = yield* sql.withTransaction(write).pipe(Effect.flip);
+    assert.equal(error._tag, "EventSinkWriteError");
+    assert.isUndefined(live.pollUnsafe());
+    yield* write;
+    assert.equal(Option.getOrThrow(yield* Fiber.join(live)).event.threadId, threadId);
+  }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
+);
+
+// Publishes the boundary and then deletes, in the order a retention pass does.
+const pruneThrough = Effect.fnUntraced(function* (throughSequence: number) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_metadata (
+      projection_name, schema_version, last_sequence, updated_at
+    ) VALUES (${EVENT_LOG_PRUNED_THROUGH}, 2, ${throughSequence}, '2026-12-30T00:00:00.000Z')
+  `;
+  yield* sql`
+    DELETE FROM orchestration_events
+    WHERE sequence <= ${throughSequence} AND event_type <> 'thread.created'
+  `;
+});
+
+const writeThreadWithMessages = Effect.fnUntraced(function* (threadId: ThreadId, count: number) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  return yield* eventSink.write({
+    events: [
+      testEvents.threadCreated({
+        id: `event:${threadId}:created`,
+        occurredAt: now,
+        payload: makeThread(threadId, now),
+      }),
+      ...Array.from({ length: count }, (_, index) =>
+        testEvents.messageUpdated({
+          id: `event:${threadId}:message:${index}`,
+          threadId,
+          occurredAt: now,
+          payload: messageFixture({
+            id: MessageId.make(`message:${threadId}:${index}`),
+            threadId,
+            role: "assistant",
+            text: `${index}`,
+            createdAt: now,
+          }),
+        }),
+      ),
+    ],
+  });
+});
+
+it.effect.each([false, true])(
+  "a catch-up first read after retention pruned it reports the gap only on request (bounded: %s)",
+  (bounded) =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:pruned-tail");
+      const stored = yield* writeThreadWithMessages(threadId, 4);
+      const afterSequence = stored[0]!.sequence;
+      const tail = eventSink.stream({ threadId, afterSequence, bounded });
+      yield* pruneThrough(stored[2]!.sequence);
+
+      const partial = yield* tail.pipe(Stream.take(2), Stream.runCollect);
+      assert.deepEqual(
+        Array.from(partial, ({ sequence }) => sequence),
+        [stored[3]!.sequence, stored[4]!.sequence],
+      );
+      const error = yield* tail.pipe(
+        Stream.provideService(EventStore.FailOnPrunedCatchUp, true),
+        Stream.runHead,
+        Effect.flip,
+      );
+      assert(error._tag === "EventSinkStreamError");
+      assert.deepInclude(error.cause, {
+        _tag: "PrunedBoundaryCrossed",
+        afterSequence,
+        prunedThroughSequence: stored[2]!.sequence,
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
+);
+
+it.effect("reports retention overtaking a catch-up between two pages", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:pruned-mid-page");
+    const stored = yield* writeThreadWithMessages(threadId, 300);
+    const delivered: Array<number> = [];
+    const error = yield* eventSink
+      .stream({ threadId, afterSequence: stored[0]!.sequence, bounded: true })
+      .pipe(
+        Stream.provideService(EventStore.FailOnPrunedCatchUp, true),
+        Stream.runForEach(({ sequence }) => {
+          delivered.push(sequence);
+          return delivered.length === 1 ? pruneThrough(stored[290]!.sequence) : Effect.void;
+        }),
+        Effect.flip,
+      );
+    assert(error._tag === "EventSinkStreamError");
+    assert.deepInclude(error.cause, { _tag: "PrunedBoundaryCrossed" });
+    // Everything read before the pass is still delivered, gapless, and nothing past the gap is.
+    assert.deepEqual(
+      delivered,
+      stored.slice(1, 1 + delivered.length).map(({ sequence }) => sequence),
+    );
+    assert.isBelow(delivered.length, 290);
+  }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
+);
+
+it.effect("an idle cursor at its stream's head stays live below the retention boundary", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:pruned-idle");
+    const stored = yield* writeThreadWithMessages(threadId, 0);
+    const other = yield* writeThreadWithMessages(ThreadId.make("thread:pruned-busy"), 3);
+    yield* pruneThrough(other[2]!.sequence);
+    const live = yield* eventSink
+      .stream({ threadId, afterSequence: stored[0]!.sequence, bounded: true })
+      .pipe(
+        Stream.provideService(EventStore.FailOnPrunedCatchUp, true),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    const now = yield* DateTime.now;
+    const [next] = yield* eventSink.write({
+      events: [
+        testEvents.messageUpdated({
+          id: "event:pruned-idle:live",
+          threadId,
+          occurredAt: now,
+          payload: messageFixture({
+            id: MessageId.make("message:pruned-idle:live"),
+            threadId,
+            role: "assistant",
+            text: "live",
+            createdAt: now,
+          }),
+        }),
+      ],
+    });
+    assert.equal(Option.getOrThrow(yield* Fiber.join(live)).sequence, next!.sequence);
+  }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
 );
 
 it.effect("keeps an event-type route while any subscriber is left", () =>

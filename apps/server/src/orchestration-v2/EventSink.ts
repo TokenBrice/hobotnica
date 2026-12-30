@@ -537,6 +537,18 @@ const layerBase: Layer.Layer<
             batch === undefined ? withDelegatedHistoryFence(effect) : effect,
           )
         : effect;
+    // An outer transaction could still roll back what subscribers were just told is committed.
+    const refuseAmbientTransaction = Effect.serviceOption(sql.transactionService).pipe(
+      Effect.filterOrFail(
+        Option.isNone,
+        () =>
+          new EventSinkWriteError({
+            eventCount: 0,
+            cause: "Orchestration events cannot be written inside an open transaction.",
+          }),
+      ),
+    );
+
     const commitThenPublishNow = <A, E, R>(
       transaction: Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
@@ -554,14 +566,11 @@ const layerBase: Layer.Layer<
         // Cancellation may roll back the transaction's work. Once it commits,
         // every subscriber must hear about it before this writer can exit.
         // Otherwise a failed child run can leave its parent's task running.
-        return sql
-          .withTransaction(Effect.tap(restore(transaction), () => takeLane))
-          .pipe(
-            Effect.tap(publish),
-            Effect.ensuring(
-              Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
-            ),
-          );
+        return refuseAmbientTransaction.pipe(
+          Effect.andThen(sql.withTransaction(Effect.tap(restore(transaction), () => takeLane))),
+          Effect.tap(publish),
+          Effect.ensuring(Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void))),
+        );
       });
 
     // A user can answer after terminal normalization reads the pending request.
@@ -1453,8 +1462,11 @@ const layerBase: Layer.Layer<
       readonly throughSequence: number;
       readonly threadId?: ThreadId;
       readonly eventType?: OrchestrationV2DomainEvent["type"];
+      readonly failOnPruned: boolean;
     }): Stream.Stream<OrchestrationV2StoredEvent, unknown> => {
       const pageSize = 256;
+      // Pruning keeps each stream's newest row, so a cursor at the high water missed nothing.
+      const checksPruning = input.failOnPruned && input.throughSequence > input.afterSequence;
       const loop = (afterSequence: number): Stream.Stream<OrchestrationV2StoredEvent, unknown> =>
         Stream.unwrap(
           eventStore
@@ -1468,6 +1480,14 @@ const layerBase: Layer.Layer<
             .pipe(
               Stream.runCollect,
               Effect.map((chunk) => Array.from(chunk)),
+              (page) =>
+                checksPruning
+                  ? EventStore.readUnprunedPage({
+                      afterSequence,
+                      page,
+                      prunedThroughSequence: eventStore.prunedThroughSequence,
+                    })
+                  : page,
               Effect.map((events) => {
                 if (events.length === 0) {
                   return Stream.empty;
@@ -1490,8 +1510,9 @@ const layerBase: Layer.Layer<
         (input?.threadId === undefined || stored.event.threadId === input.threadId) &&
         (input?.eventType === undefined || stored.event.type === input.eventType) &&
         (reactor === undefined || reactorReads(reactor, stored));
-      const replay = (throughSequence: number) =>
+      const replay = (throughSequence: number, failOnPruned: boolean) =>
         catchUp({
+          failOnPruned,
           afterSequence,
           throughSequence,
           ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -1500,6 +1521,7 @@ const layerBase: Layer.Layer<
       return Stream.unwrap(
         Effect.gen(function* () {
           const threadId = input?.threadId;
+          const failOnPruned = yield* EventStore.FailOnPrunedCatchUp;
           const subscribe =
             threadId !== undefined
               ? threadRoutes.subscribe(threadId)
@@ -1515,7 +1537,7 @@ const layerBase: Layer.Layer<
               latestSequence,
               afterSequence,
               filter: matches,
-              replay,
+              replay: (throughSequence) => replay(throughSequence, failOnPruned),
               project: projectStoredEventForWire,
             });
           }
@@ -1525,7 +1547,7 @@ const layerBase: Layer.Layer<
             Stream.filter((stored) => stored.sequence > Math.max(highWater, afterSequence)),
             Stream.filter(matches),
           );
-          return Stream.concat(replay(highWater), live);
+          return Stream.concat(replay(highWater, failOnPruned), live);
         }),
       );
     };
@@ -1538,10 +1560,10 @@ const layerBase: Layer.Layer<
     ) =>
       Effect.flatMap(CurrentProviderBatch, (batch) =>
         batch === undefined
-          ? Effect.flatMap(Effect.serviceOption(sql.transactionService), (existing) =>
-              Option.isSome(existing)
-                ? commitThenPublishNow(transaction, publish)
-                : coordinator.barrier(commitThenPublishNow(transaction, publish), threadIds),
+          ? // Checked before the barrier too: a batch it waits for may need the open transaction's lock.
+            Effect.andThen(
+              refuseAmbientTransaction,
+              coordinator.barrier(commitThenPublishNow(transaction, publish), threadIds),
             )
           : transaction.pipe(
               Effect.tap((committed) =>

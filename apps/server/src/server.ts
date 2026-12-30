@@ -133,7 +133,7 @@ import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
-import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
+import { makePersistedServerRuntimeState, publishRuntimeStateLoop } from "./serverRuntimeState.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as NetService from "@hobotnica/shared/Net";
 import * as ServerActivation from "./serverActivation.ts";
@@ -636,28 +636,14 @@ const layerMakeServer = (
             serviceManaged: buildInfo.serviceManaged,
             buildInfo,
           });
-          const publish = (info: typeof buildInfo) =>
-            ownership
-              .publish({ ...state, controlSocketPath, buildInfo: info })
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to persist server runtime state", { cause }),
-                ),
-              );
-          yield* publish(buildInfo);
-          yield* Stream.concat(
-            Stream.succeed(buildInfo),
-            Stream.fromEffect(drain.buildInfo.pipe(Effect.delay("1 second"))).pipe(Stream.forever),
-          ).pipe(
-            Stream.changesWith(
-              (left, right) =>
-                left.stagedArtifactId === right.stagedArtifactId &&
-                left.stagedCommitSha === right.stagedCommitSha,
-            ),
-            Stream.drop(1),
-            Stream.runForEach(publish),
-            Effect.forkScoped({ startImmediately: true }),
-          );
+          yield* publishRuntimeStateLoop({
+            initial: buildInfo,
+            changes: drain.changes.pipe(Stream.map((status) => status.buildInfo)),
+            isSame: (left, right) =>
+              left.stagedArtifactId === right.stagedArtifactId &&
+              left.stagedCommitSha === right.stagedCommitSha,
+            publish: (info) => ownership.publish({ ...state, controlSocketPath, buildInfo: info }),
+          });
         }),
       );
 

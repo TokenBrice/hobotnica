@@ -26,6 +26,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import * as DrainService from "./orchestration-v2/DrainService.ts";
+import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
@@ -659,6 +660,9 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
                 ...(enrichment.fileDefaultInteractionMode === undefined
                   ? {}
                   : { fileDefaultInteractionMode: enrichment.fileDefaultInteractionMode }),
+                ...(enrichment.fileDefaultThreadEnvMode === undefined
+                  ? {}
+                  : { fileDefaultThreadEnvMode: enrichment.fileDefaultThreadEnvMode }),
                 ...(enrichment.voiceDictionary === undefined
                   ? {}
                   : { voiceDictionary: enrichment.voiceDictionary }),
@@ -682,6 +686,7 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
 );
 
 const isPersistenceDecodeError = Schema.is(PersistenceDecodeError);
+const isPrunedBoundaryCrossed = Schema.is(EventStore.PrunedBoundaryCrossed);
 const isProjectionStoreThreadNotFoundError = Schema.is(
   ProjectionStore.ProjectionStoreThreadNotFoundError,
 );
@@ -694,6 +699,10 @@ function findErrorCause<A>(error: unknown, matches: (value: unknown) => value is
   }
   return undefined;
 }
+
+/** Why stored events cannot continue a client's stream, when a fresh snapshot can. */
+const catchUpGap = (cause: unknown) =>
+  findErrorCause(cause, isPersistenceDecodeError) ?? findErrorCause(cause, isPrunedBoundaryCrossed);
 
 const displayShellOptions = { isolateUnreadable: true } as const;
 
@@ -730,7 +739,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           afterSequence,
         })
-        .pipe(Stream.map(threadStreamEventItem), coalesceThreadLiveStream);
+        .pipe(
+          Stream.provideService(EventStore.FailOnPrunedCatchUp, true),
+          Stream.map(threadStreamEventItem),
+          coalesceThreadLiveStream,
+        );
 
     const loadReplayThrough = (afterSequence: number, throughSequence: number) =>
       applicationEvents
@@ -868,8 +881,8 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ? Stream.merge(live, ledgerUpdates(heldLedger))
             : live,
         Stream.catch((cause) => {
-          const decodeError = findErrorCause(cause, isPersistenceDecodeError);
-          if (decodeError === undefined) {
+          const gap = catchUpGap(cause);
+          if (gap === undefined) {
             return Stream.fail(
               new OrchestrationV2GetThreadProjectionError({
                 threadId: input.threadId,
@@ -879,10 +892,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             );
           }
           return Stream.unwrap(
-            Effect.logWarning("Replacing unreadable thread catch-up with a snapshot", {
+            Effect.logWarning("Replacing incomplete thread catch-up with a snapshot", {
               threadId: input.threadId,
               afterSequence,
-              error: decodeError.message,
+              error: gap.message,
             }).pipe(Effect.andThen(snapshotThenLive())),
           );
         }),
@@ -1003,6 +1016,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     return dedupeBodies ? Stream.suspend(() => Stream.map(stream, makeLiveBodyDeduper())) : stream;
   },
 );
+
+// Sequences, not rows: bounds what one shell catch-up read holds in memory.
+const SHELL_CATCH_UP_WINDOW = 500;
 
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: OrchestrationV2SubscribeShellInput) {
@@ -1132,16 +1148,49 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         skipUnchangedThreadShells,
       );
 
-    const readLive = (afterSequence: number) =>
-      bufferShellLiveStream(
-        toShellStream(
-          applicationEvents.streamProjectedApplicationEvents({
-            afterSequence,
-            project: toShellApplicationEvent,
-            filter: filterSubagentTranscript,
-          }),
+    const catchUpThrough = (afterSequence: number, head: number) =>
+      Stream.paginate(afterSequence, (cursor) => {
+        const throughSequence = Math.min(cursor + SHELL_CATCH_UP_WINDOW, head);
+        return EventStore.readUnprunedPage({
+          afterSequence: cursor,
+          page: applicationEvents
+            .readApplicationEvents({ afterSequence: cursor, throughSequence })
+            .pipe(
+              Stream.filter(filterSubagentTranscript),
+              Stream.map(toShellApplicationEvent),
+              Stream.runCollect,
+            ),
+          prunedThroughSequence: applicationEvents.prunedThroughSequence,
+        }).pipe(
+          Effect.map(
+            (events) =>
+              [
+                events,
+                throughSequence >= head ? Option.none() : Option.some(throughSequence),
+              ] as const,
+          ),
+        );
+      });
+    // The event store's own tail does not check for pruning, so it only takes over at the head.
+    const eventsFrom = (
+      afterSequence: number,
+    ): Stream.Stream<ShellApplicationEvent, Stream.Error<ReturnType<typeof catchUpThrough>>> =>
+      Stream.unwrap(
+        Effect.map(applicationEvents.latestApplicationSequence, (head) =>
+          head <= afterSequence
+            ? applicationEvents.streamProjectedApplicationEvents({
+                afterSequence,
+                project: toShellApplicationEvent,
+                filter: filterSubagentTranscript,
+              })
+            : Stream.concat(
+                catchUpThrough(afterSequence, head),
+                Stream.suspend(() => eventsFrom(head)),
+              ),
         ),
       );
+    const readLive = (afterSequence: number) =>
+      bufferShellLiveStream(toShellStream(eventsFrom(afterSequence)));
 
     const enrichmentRefreshes = Stream.fromSubscription(enrichmentChanges).pipe(
       Stream.filter((change) => change.repositoryIdentityResolved),
@@ -1206,12 +1255,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     > =>
       readLive(afterSequence).pipe(
         Stream.catch((cause) => {
-          const decodeError = findErrorCause(cause, isPersistenceDecodeError);
-          if (decodeError === undefined) return Stream.fail(cause);
+          const gap = catchUpGap(cause);
+          if (gap === undefined) return Stream.fail(cause);
           return Stream.unwrap(
-            Effect.logWarning("Replacing unreadable shell catch-up with a snapshot", {
+            Effect.logWarning("Replacing incomplete shell catch-up with a snapshot", {
               afterSequence,
-              error: decodeError.message,
+              error: gap.message,
             }).pipe(
               Effect.andThen(
                 input.httpSnapshotFallback === true
@@ -1349,17 +1398,9 @@ const readReleaseState = (
     })),
   );
 
-// Start one sampler with the first config subscriber and stop it with the last.
-export const shareReleaseUpdates = (read: Effect.Effect<ReleaseState>) =>
-  Stream.fromEffect(read.pipe(Effect.delay("1 second"))).pipe(
-    Stream.forever,
-    Stream.share({ capacity: 1, strategy: "sliding" }),
-  );
-
 export const layerWsRpc = (
   currentSession: LocalAuth.LocalAuthSession,
   settingsClient: ServerSettings.SettingsClient,
-  sharedReleaseUpdates?: Stream.Stream<ReleaseState>,
 ) =>
   ServerWsRpcGroup.toLayer(
     Effect.gen(function* () {
@@ -1367,9 +1408,6 @@ export const layerWsRpc = (
       const drain = Option.getOrUndefined(yield* Effect.serviceOption(DrainService.DrainService));
       const releaseState =
         drain === undefined ? Effect.succeed<ReleaseState>({}) : readReleaseState(drain);
-      const releaseUpdates =
-        sharedReleaseUpdates ??
-        (drain === undefined ? Stream.empty : yield* shareReleaseUpdates(releaseState));
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -2451,7 +2489,7 @@ export const layerWsRpc = (
                         buildInfo: config.buildInfo,
                         drainState: config.drainState,
                       }),
-                      releaseUpdates,
+                      drain.changes,
                     ).pipe(
                       Stream.changesWith(
                         (previous, next) => JSON.stringify(previous) === JSON.stringify(next),
@@ -2493,9 +2531,6 @@ export const layer = Layer.unwrap(
     const pullRequests = yield* PullRequestService.PullRequestService;
     const sql = yield* SqlClient.SqlClient;
     const drain = yield* Effect.serviceOption(DrainService.DrainService);
-    const releaseUpdates = Option.isSome(drain)
-      ? yield* shareReleaseUpdates(readReleaseState(drain.value))
-      : Stream.empty;
     const subagentActivityHub = yield* Effect.serviceOption(
       SubagentActivityHub.SubagentActivityHub,
     );
@@ -2590,7 +2625,7 @@ export const layer = Layer.unwrap(
           return httpEffect;
         }).pipe(
           Effect.provide(
-            layerWsRpc(session, readSettingsClient(url.value), releaseUpdates).pipe(
+            layerWsRpc(session, readSettingsClient(url.value)).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),

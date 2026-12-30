@@ -2895,13 +2895,14 @@ describe("ad hoc wake groups and execution timeouts", () => {
         );
         const writeFirst = Effect.gen(function* () {
           if (first === "claim") yield* claim;
-          else yield* block;
           yield* holdWriter;
         });
         const writeSecond = Effect.gen(function* () {
           if (first === "claim") yield* block;
           else yield* claim;
         });
+        // The event sink publishes on commit, so its write cannot sit inside this transaction.
+        if (first === "blocker") yield* block;
         const winner = yield* sql
           .withTransaction(writeFirst)
           .pipe(Effect.forkScoped({ startImmediately: true }));

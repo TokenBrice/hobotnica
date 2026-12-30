@@ -23,6 +23,7 @@ import {
   type OrchestrationProjectShell,
   type ServerConfig,
   type ServerConfigStreamEvent,
+  type ServerDrainState,
   type ServerProvider,
 } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
@@ -33,10 +34,12 @@ import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { Headers, HttpRouter, HttpServer } from "effect/http";
 import * as Context from "effect/Context";
@@ -91,7 +94,14 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import { ProjectionStoreReadError } from "./orchestration-v2/projection/errors.ts";
+import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
+import * as EventSinkTestkit from "./orchestration-v2/EventSink.testkit.ts";
+import * as EventStoreTestkit from "./orchestration-v2/EventStore.testkit.ts";
+import {
+  events as testEvents,
+  threadFixture,
+} from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { EventStoreReadEventsError } from "./orchestration-v2/EventStore.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -181,28 +191,6 @@ it.effect("publishes live themes in config snapshots without reverting the curre
     assert(updated?.type === "snapshot");
     assert.deepEqual(updated.config.theme, theme);
     assert.equal(updated.config.settings.themePreference, "caelestia");
-  }),
-);
-
-it.effect("shares one release sample across subscribers and stops when idle", () =>
-  Effect.gen(function* () {
-    let reads = 0;
-    const updates = yield* Ws.shareReleaseUpdates(
-      Effect.sync(() => {
-        reads++;
-        return {};
-      }),
-    );
-    yield* TestClock.adjust("2 seconds");
-    assert.equal(reads, 0);
-    const consumers = yield* Effect.all([Stream.runHead(updates), Stream.runHead(updates)], {
-      concurrency: 2,
-    }).pipe(Effect.forkScoped);
-    yield* TestClock.adjust("1 second");
-    yield* Fiber.join(consumers);
-    assert.equal(reads, 1);
-    yield* TestClock.adjust("2 seconds");
-    assert.equal(reads, 1);
   }),
 );
 
@@ -1311,6 +1299,123 @@ it.effect.each([false, true])("buffers config until ACK (overflow: %s)", (overfl
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
+it.effect("config clients hear a staged release and a drain without polling for them", () =>
+  Effect.gen(function* () {
+    const idle: ServerDrainState = {
+      draining: false,
+      requestedAt: null,
+      deadlineAt: null,
+      stagedRelease: null,
+      activeCount: 0,
+      blockers: [],
+      reason: null,
+    };
+    const running = { commitSha: "a".repeat(40), artifactId: "running", serviceManaged: true };
+    const status = yield* SubscriptionRef.make<DrainService.DrainStatus>({
+      buildInfo: running,
+      drainState: idle,
+    });
+    let reads = 0;
+    const read = <Key extends "buildInfo" | "drainState">(key: Key) =>
+      SubscriptionRef.get(status).pipe(
+        Effect.map((current) => {
+          reads++;
+          return current[key]!;
+        }),
+      );
+    const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+    const configRpcServices = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(DrainService.DrainService)({
+        buildInfo: read("buildInfo"),
+        snapshot: read("drainState"),
+        changes: SubscriptionRef.changes(status),
+      }),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([]),
+        subscribeChanges: Effect.succeed(Stream.never),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        scratchRoot: Effect.succeedNone,
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("config-test"),
+          label: "Config test",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      }),
+      Layer.mock(LocalAuth.LocalAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "config-test-session",
+          }),
+      }),
+    );
+    const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(WsSubscribeServerConfigRpc), {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Chunk"
+          ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+              discard: true,
+            })
+          : Effect.void,
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("config-test"),
+            subject: "local-owner",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          { secretReferences: true },
+        ).pipe(Layer.provide(configRpcServices)),
+      ),
+    );
+    const requestId = RpcMessage.RequestId("config");
+    const nextRelease = Effect.gen(function* () {
+      const event = yield* Queue.take(responses);
+      yield* server.write(0, { _tag: "Ack", requestId });
+      if (event.type !== "snapshot") return yield* Effect.die("Expected a config snapshot");
+      return { buildInfo: event.config.buildInfo, drainState: event.config.drainState };
+    });
+    yield* server.write(0, {
+      _tag: "Request",
+      id: requestId,
+      tag: WS_METHODS.subscribeServerConfig,
+      payload: {},
+      headers: Headers.empty,
+    });
+    assert.deepEqual(yield* nextRelease, { buildInfo: running, drainState: idle });
+
+    const initialReads = reads;
+    yield* TestClock.adjust("1 minute");
+    assert.equal(reads, initialReads);
+    assert.equal(yield* Queue.size(responses), 0);
+
+    // The clock never moves again: each change is pushed, not found by a later sample.
+    const staged = { ...running, stagedCommitSha: "b".repeat(40), stagedArtifactId: "staged" };
+    yield* SubscriptionRef.set(status, { buildInfo: staged, drainState: idle });
+    assert.deepEqual(yield* nextRelease, { buildInfo: staged, drainState: idle });
+    const draining = { ...idle, draining: true, requestedAt: "2026-12-30T00:00:00.000Z" };
+    yield* SubscriptionRef.set(status, { buildInfo: staged, drainState: draining });
+    assert.deepEqual(yield* nextRelease, { buildInfo: staged, drainState: draining });
+    assert.equal(reads, initialReads);
+    yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
 it.effect("on-demand clients get provider config without workspace snapshots", () =>
   Effect.gen(function* () {
     const instanceId = ProviderInstanceId.make("claudeAgent");
@@ -2350,4 +2455,189 @@ it.effect.each([
         assert.equal(threadSqlQueries.length, 1);
       }
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+// The tail reads on the client's first pull, which a stalled client can delay past retention.
+it.effect.each([
+  { scope: "thread", httpSnapshotFallback: false },
+  { scope: "shell", httpSnapshotFallback: false },
+  { scope: "shell", httpSnapshotFallback: true },
+] as const)(
+  "$scope tail resyncs when retention pruned what it had yet to read (HTTP fallback: $httpSnapshotFallback)",
+  ({ scope, httpSnapshotFallback }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:pruned-tail");
+      const write = (id: string, title: string) =>
+        eventSink.write({
+          events: [
+            testEvents.threadCreated({
+              id,
+              occurredAt: now,
+              payload: threadFixture({
+                id: threadId,
+                projectId: ProjectId.make("project:pruned-tail"),
+                title,
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+                createdAt: now,
+              }),
+            }),
+          ],
+        });
+      const [created] = yield* write("event:pruned-tail:0", "Before");
+      const subscription = {
+        afterSequence: created!.sequence,
+        requestCompletionMarker: true,
+      } as const;
+      const collect = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
+        Effect.gen(function* () {
+          const [missed] = yield* write("event:pruned-tail:1", "Missed");
+          const [kept] = yield* write("event:pruned-tail:2", "Kept");
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_metadata (
+              projection_name, schema_version, last_sequence, updated_at
+            ) VALUES (
+              ${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${missed!.sequence},
+              ${DateTime.formatIso(now)}
+            )
+          `;
+          yield* sql`DELETE FROM orchestration_events WHERE sequence = ${missed!.sequence}`;
+          const items = yield* stream.pipe(
+            Stream.take(httpSnapshotFallback ? 2 : 3),
+            Stream.runCollect,
+          );
+          return { items: Array.from(items), keptSequence: kept!.sequence };
+        });
+      const { items, keptSequence } = yield* Effect.gen(function* () {
+        return scope === "thread"
+          ? yield* collect(yield* subscribeOrchestrationV2Thread({ threadId, ...subscription }))
+          : yield* collect(
+              yield* subscribeOrchestrationV2Shell({
+                ...subscription,
+                ...(httpSnapshotFallback ? { httpSnapshotFallback } : {}),
+              }),
+            );
+      }).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            listActiveSubagentThreadIds: () => Effect.succeed([]),
+            listActiveShellIndex: () => Effect.succeed([]),
+            readShellSnapshot: (options) =>
+              projections.readShellSnapshot(options).pipe(
+                Effect.map((decode) => decode.pipe(Effect.orDie)),
+                Effect.orDie,
+              ),
+            getThreadSnapshot: (id) => projections.getThreadSnapshot(id).pipe(Effect.orDie),
+            streamStoredEventsFrom: (input) =>
+              eventSink
+                .stream({ ...input, bounded: true })
+                .pipe(
+                  Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
+                ),
+          }),
+        ),
+        Effect.provideService(ProjectStore.ProjectStoreV2, {
+          listShells: () => Effect.succeed([]),
+        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+        Effect.provideService(
+          ProjectService.ProjectService,
+          {} as ProjectService.ProjectService["Service"],
+        ),
+        Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+          subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
+        } as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+      );
+      assert.deepEqual(
+        items.map((item) => item.kind),
+        httpSnapshotFallback
+          ? ["synchronized", "snapshot-required"]
+          : ["synchronized", "snapshot", "synchronized"],
+      );
+      const snapshot = items.find((item) => item.kind === "snapshot");
+      if (snapshot === undefined) return;
+      assert.equal(
+        "snapshot" in snapshot
+          ? snapshot.snapshot.snapshotSequence
+          : "snapshotSequence" in snapshot
+            ? snapshot.snapshotSequence
+            : undefined,
+        keptSequence,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        EventSinkTestkit.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
+              Layer.provideMerge(ReplayTestLayer),
+            ),
+          ),
+        ),
+      ),
+    ),
+);
+
+it.effect("shell snapshots carry the defaults a project's hobotnica.json sets", () =>
+  Effect.gen(function* () {
+    const now = "2026-12-30T00:00:00.000Z";
+    const project = (id: string) =>
+      ({
+        id: ProjectId.make(id),
+        title: id,
+        workspaceRoot: `/tmp/${id}`,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: now,
+        updatedAt: now,
+      }) satisfies OrchestrationProjectShell;
+    const first = yield* subscribeOrchestrationV2Shell({}).pipe(
+      Effect.flatMap(Stream.runHead),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        listActiveShellIndex: () => Effect.succeed([]),
+        readShellSnapshot: () =>
+          Effect.succeed(
+            Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 0,
+              threads: [],
+              archivedThreads: [],
+            }),
+          ),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+      Effect.provideService(ProjectStore.ProjectStoreV2, {
+        listShells: () => Effect.succeed([project("configured"), project("pending")]),
+      } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+      Effect.provideService(
+        ProjectService.ProjectService,
+        {} as ProjectService.ProjectService["Service"],
+      ),
+      Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+        subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
+        getAvailable: (workspaceRoot: string) =>
+          Effect.succeed({
+            repositoryIdentity: null,
+            faviconPath: null,
+            repositoryIdentityResolved: false,
+            ...(workspaceRoot === "/tmp/configured"
+              ? {
+                  fileDefaultInteractionMode: "plan" as const,
+                  fileDefaultThreadEnvMode: "worktree" as const,
+                }
+              : {}),
+          }),
+      } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+    );
+    const item = Option.getOrThrow(first);
+    if (item.kind !== "snapshot") return yield* Effect.die("Expected a shell snapshot");
+    const [configured, pending] = item.snapshot.projects;
+    assert.deepInclude(configured, {
+      fileDefaultInteractionMode: "plan",
+      fileDefaultThreadEnvMode: "worktree",
+    });
+    // Absent until the file was read, so the client can tell "not known yet" from "not set".
+    assert.notProperty(pending, "fileDefaultThreadEnvMode");
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );

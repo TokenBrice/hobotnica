@@ -1,14 +1,17 @@
 import {
   AuthSessionId,
   type AuthEnvironmentScope,
+  CommandId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
+  EventId,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
   OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2TurnItem,
+  ProjectId,
   ThreadId,
 } from "@hobotnica/contracts";
 import { expect, it } from "@effect/vitest";
@@ -149,7 +152,18 @@ const serveOrchestrationHttp = (
               }),
         ),
       ),
-      Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
+      Layer.provide(
+        Layer.mock(ProjectEnrichmentService)({
+          getAvailable: () =>
+            Effect.succeed({
+              repositoryIdentity: null,
+              faviconPath: null,
+              repositoryIdentityResolved: true,
+              fileDefaultInteractionMode: "plan",
+              fileDefaultThreadEnvMode: "worktree",
+            }),
+        }),
+      ),
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
       Layer.provide(NodeServices.layer),
@@ -314,5 +328,55 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
     for (const cursor of [full.snapshotSequence + 1, "x"]) {
       expect((yield* shell(`?omitOlderSettled=1&resumeFrom=${cursor}`)).threads).toHaveLength(26);
     }
+  }),
+);
+
+it.effect("the HTTP shell carries the defaults a project's hobotnica.json sets", () =>
+  Effect.gen(function* () {
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    const projectId = ProjectId.make("source-project");
+    const commandId = CommandId.make("command:create-source-project");
+    const createdAt = DateTime.formatIso(now);
+    yield* eventSink.commitProjectCommand({
+      commandId,
+      projectId,
+      commandType: "project.create",
+      acceptedAt: now,
+      event: {
+        eventId: EventId.make("event:create-source-project"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: createdAt,
+        commandId,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "project.created",
+        payload: {
+          projectId,
+          title: "Source",
+          workspaceRoot: "/tmp/source-project",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt,
+          updatedAt: createdAt,
+        },
+      },
+    });
+    const body = yield* Effect.promise(async () => {
+      const response = await handler(
+        new Request("http://localhost/api/orchestration/shell", {
+          headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+        }),
+      );
+      return (await response.json()) as { readonly projects: ReadonlyArray<object> };
+    });
+    expect(body.projects).toMatchObject([
+      {
+        id: projectId,
+        fileDefaultInteractionMode: "plan",
+        fileDefaultThreadEnvMode: "worktree",
+      },
+    ]);
   }),
 );
