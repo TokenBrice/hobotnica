@@ -199,6 +199,13 @@ function layerExecutorFor(input: {
   );
 }
 
+it("keeps the executor's service key stable for providers built against the original module", () => {
+  assert.equal(
+    EffectWorker.OrchestrationEffectExecutorV2.key,
+    "hobotnica/orchestration-v2/EffectWorker/OrchestrationEffectExecutorV2",
+  );
+});
+
 it.effect.each(["accepted", "declined"] as const)(
   "bounds message, run and settlement reads when a steer is %s",
   (outcome) =>

@@ -789,6 +789,7 @@ export interface PreparedSubagentUpdate {
   readonly parentMeta: CachedThreadMetadata | undefined;
   readonly parentEntry: SubagentTelemetryEntry | undefined;
   readonly base: SubagentTelemetryEntry;
+  readonly waveId: string | null;
   readonly mergedPendingActions: ReadonlyArray<SubagentPendingAction>;
   readonly projectName: string | null;
   readonly projectIdToResolve: ProjectId | undefined;
@@ -908,6 +909,11 @@ export function prepareSubagentUpdate(
         meta: childMeta,
       }),
   );
+  // Opened before the caller yields on a project lookup, so parent text arriving then closes this burst.
+  const waveId =
+    subagent.waveId ??
+    base.waveId ??
+    assignWaveId(state, subagent.threadId, subagent.runId, subagent.id);
 
   const mergedPendingActions =
     priorEntry !== undefined && existingAtTarget !== undefined
@@ -939,6 +945,7 @@ export function prepareSubagentUpdate(
     parentMeta,
     parentEntry,
     base,
+    waveId,
     mergedPendingActions,
     projectName,
     projectIdToResolve,
@@ -972,13 +979,10 @@ export function finishSubagentUpdate(
     parentMeta,
     parentEntry,
     base,
+    waveId,
     mergedPendingActions,
   } = prepared;
 
-  const waveId =
-    subagent.waveId ??
-    base.waveId ??
-    assignWaveId(state, subagent.threadId, subagent.runId, subagent.id);
   const phase = mapSubagentStatusToPhase(
     subagent.status,
     base.phase,

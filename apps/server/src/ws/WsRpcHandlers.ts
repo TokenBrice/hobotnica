@@ -1,8 +1,10 @@
 import * as Cause from "effect/Cause";
+import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as DrainService from "../orchestration-v2/DrainService.ts";
@@ -151,14 +153,51 @@ const THREAD_LAUNCH_FAILURE_OPERATIONS: Partial<Record<string, string>> = {
   ThreadLaunchNotRepositoryError: "validate-branch",
 };
 
-export const layerWsRpc = (
+const optionalService = <I, S>(service: Context.Key<I, S>) =>
+  Effect.map(Effect.serviceOption(service), Option.getOrUndefined);
+
+/** The services the RPC handlers can run without. A new one is added here and nowhere else. */
+export const resolveWsOptionalServices = Effect.all({
+  drain: optionalService(DrainService.DrainService),
+  subagentActivityHub: optionalService(SubagentActivityHub.SubagentActivityHub),
+  projectionStore: optionalService(ProjectionStore.ProjectionStoreV2),
+  claudeVilleBridge: optionalService(ClaudeVilleBridge.ClaudeVilleBridge),
+  themeSync: optionalService(ThemeSyncService.ThemeSyncService),
+  dashboardUsage: optionalService(DashboardUsageCache.DashboardUsageCache),
+  cockpitUiCommandHub: optionalService(CockpitUiCommandHub.CockpitUiCommandHub),
+  repositoryIdentityResolver: optionalService(
+    RepositoryIdentityResolver.RepositoryIdentityResolver,
+  ),
+  sourceControlRepositories: optionalService(
+    SourceControlRepositoryService.SourceControlRepositoryService,
+  ),
+  providerInstanceMutator: optionalService(
+    ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
+  ),
+  providerAuth: optionalService(ProviderAuthService.ProviderAuthService),
+});
+
+export const makeLayerWsRpc = (
   currentSession: LocalAuth.LocalAuthSession,
   settingsClient: ServerSettings.SettingsClient,
+  optionalServices: Effect.Success<typeof resolveWsOptionalServices>,
 ) =>
   ServerWsRpcGroup.toLayer(
     Effect.gen(function* () {
+      const {
+        drain,
+        subagentActivityHub,
+        projectionStore,
+        claudeVilleBridge,
+        themeSync,
+        dashboardUsage,
+        cockpitUiCommandHub,
+        repositoryIdentityResolver,
+        sourceControlRepositories,
+        providerInstanceMutator,
+        providerAuth,
+      } = optionalServices;
       const sql = yield* SqlClient.SqlClient;
-      const drain = Option.getOrUndefined(yield* Effect.serviceOption(DrainService.DrainService));
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -175,24 +214,6 @@ export const layerWsRpc = (
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
-      const subagentActivityHub = Option.getOrUndefined(
-        yield* Effect.serviceOption(SubagentActivityHub.SubagentActivityHub),
-      );
-      const projectionStore = Option.getOrUndefined(
-        yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
-      );
-      const claudeVilleBridge = Option.getOrUndefined(
-        yield* Effect.serviceOption(ClaudeVilleBridge.ClaudeVilleBridge),
-      );
-      const themeSync = Option.getOrUndefined(
-        yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService),
-      );
-      const dashboardUsage = Option.getOrUndefined(
-        yield* Effect.serviceOption(DashboardUsageCache.DashboardUsageCache),
-      );
-      const cockpitUiCommandHub = Option.getOrUndefined(
-        yield* Effect.serviceOption(CockpitUiCommandHub.CockpitUiCommandHub),
-      );
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const secretRequests = yield* SecretRequests.SecretRequests;
@@ -210,26 +231,12 @@ export const layerWsRpc = (
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
       const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
-      const repositoryIdentityResolver = Option.getOrUndefined(
-        yield* Effect.serviceOption(RepositoryIdentityResolver.RepositoryIdentityResolver),
-      );
-      const sourceControlRepositories = Option.getOrUndefined(
-        yield* Effect.serviceOption(SourceControlRepositoryService.SourceControlRepositoryService),
-      );
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
       const git = yield* GitVcsDriver.GitVcsDriver;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-      const providerInstanceMutator = Option.getOrUndefined(
-        yield* Effect.serviceOption(
-          ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-        ),
-      );
-      const providerAuth = Option.getOrUndefined(
-        yield* Effect.serviceOption(ProviderAuthService.ProviderAuthService),
-      );
       const currentSessionId = currentSession.sessionId;
       const voice = yield* VoiceSessionService.VoiceSessionService;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -1018,4 +1025,19 @@ export const layerWsRpc = (
         [WS_METHODS.subscribeServerConfig]: subscribeServerConfig,
       });
     }),
+  );
+
+/**
+ * The handlers for a caller that provides the optional services as layers.
+ *
+ * @public
+ */
+export const layerWsRpc = (
+  currentSession: LocalAuth.LocalAuthSession,
+  settingsClient: ServerSettings.SettingsClient,
+) =>
+  Layer.unwrap(
+    Effect.map(resolveWsOptionalServices, (optionalServices) =>
+      makeLayerWsRpc(currentSession, settingsClient, optionalServices),
+    ),
   );

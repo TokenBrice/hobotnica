@@ -1,17 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as DrainService from "./orchestration-v2/DrainService.ts";
-import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts";
-import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
-import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
-import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
-import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
-import * as DashboardUsageCache from "./provider/DashboardUsageCache.ts";
-import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
-import * as ProviderInstanceRegistryMutator from "./provider/ProviderInstanceRegistryMutator.ts";
-import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
-import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -34,7 +23,7 @@ import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import { rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
 import { failEnvironmentAuthInvalid } from "./security/localAuthHttp.ts";
 import { requestUrl } from "./requestUrl.ts";
-import { ServerWsRpcGroup, layerWsRpc } from "./ws/WsRpcHandlers.ts";
+import { ServerWsRpcGroup, makeLayerWsRpc, resolveWsOptionalServices } from "./ws/WsRpcHandlers.ts";
 
 /** @public */
 export { withLateConfigDiscovery, resolveOpenDiscoveryForConfig } from "./ws/WsConfigStream.ts";
@@ -70,69 +59,7 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const pullRequests = yield* PullRequestService.PullRequestService;
     const sql = yield* SqlClient.SqlClient;
-    const drain = yield* Effect.serviceOption(DrainService.DrainService);
-    const subagentActivityHub = yield* Effect.serviceOption(
-      SubagentActivityHub.SubagentActivityHub,
-    );
-    const projectionStoreV2 = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
-    const claudeVilleBridge = yield* Effect.serviceOption(ClaudeVilleBridge.ClaudeVilleBridge);
-    const themeSync = yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService);
-    const dashboardUsage = yield* Effect.serviceOption(DashboardUsageCache.DashboardUsageCache);
-    const cockpitUiCommandHub = yield* Effect.serviceOption(
-      CockpitUiCommandHub.CockpitUiCommandHub,
-    );
-    const providerAuth = yield* Effect.serviceOption(ProviderAuthService.ProviderAuthService);
-    const providerInstanceMutator = yield* Effect.serviceOption(
-      ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-    );
-    const sourceControlRepositories = yield* Effect.serviceOption(
-      SourceControlRepositoryService.SourceControlRepositoryService,
-    );
-    const repositoryIdentityResolver = yield* Effect.serviceOption(
-      RepositoryIdentityResolver.RepositoryIdentityResolver,
-    );
-    const optionalServicesLayer = Layer.mergeAll(
-      Option.isSome(drain) ? Layer.succeed(DrainService.DrainService, drain.value) : Layer.empty,
-      Option.isSome(subagentActivityHub)
-        ? Layer.succeed(SubagentActivityHub.SubagentActivityHub, subagentActivityHub.value)
-        : Layer.empty,
-      Option.isSome(projectionStoreV2)
-        ? Layer.succeed(ProjectionStore.ProjectionStoreV2, projectionStoreV2.value)
-        : Layer.empty,
-      Option.isSome(themeSync)
-        ? Layer.succeed(ThemeSyncService.ThemeSyncService, themeSync.value)
-        : Layer.empty,
-      Option.isSome(dashboardUsage)
-        ? Layer.succeed(DashboardUsageCache.DashboardUsageCache, dashboardUsage.value)
-        : Layer.empty,
-      Option.isSome(claudeVilleBridge)
-        ? Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, claudeVilleBridge.value)
-        : Layer.empty,
-      Option.isSome(cockpitUiCommandHub)
-        ? Layer.succeed(CockpitUiCommandHub.CockpitUiCommandHub, cockpitUiCommandHub.value)
-        : Layer.empty,
-      Option.isSome(providerAuth)
-        ? Layer.succeed(ProviderAuthService.ProviderAuthService, providerAuth.value)
-        : Layer.empty,
-      Option.isSome(providerInstanceMutator)
-        ? Layer.succeed(
-            ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-            providerInstanceMutator.value,
-          )
-        : Layer.empty,
-      Option.isSome(sourceControlRepositories)
-        ? Layer.succeed(
-            SourceControlRepositoryService.SourceControlRepositoryService,
-            sourceControlRepositories.value,
-          )
-        : Layer.empty,
-      Option.isSome(repositoryIdentityResolver)
-        ? Layer.succeed(
-            RepositoryIdentityResolver.RepositoryIdentityResolver,
-            repositoryIdentityResolver.value,
-          )
-        : Layer.empty,
-    );
+    const optionalServices = yield* resolveWsOptionalServices;
     return HttpRouter.add(
       "GET",
       "/ws",
@@ -165,14 +92,13 @@ export const layer = Layer.unwrap(
           return httpEffect;
         }).pipe(
           Effect.provide(
-            layerWsRpc(session, readSettingsClient(url.value)).pipe(
+            makeLayerWsRpc(session, readSettingsClient(url.value), optionalServices).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
               // Share server-lifetime PR caches across WS handlers and MCP tools.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
-              Layer.provide(optionalServicesLayer),
             ),
           ),
         );

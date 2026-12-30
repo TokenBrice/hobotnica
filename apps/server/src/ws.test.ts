@@ -1096,78 +1096,133 @@ const layerConfigSources = Layer.mergeAll(
   Layer.provideMerge(layerNodePlatform),
 );
 
+type MountedSession = Pick<LocalAuth.LocalAuthSession, "subject" | "method">;
+
+/** A client socket on the mounted `/ws` route, where only `optionalServices` are present. */
+const openMountedSocket = Effect.fnUntraced(function* (
+  session: MountedSession,
+  optionalServices: Layer.Layer<DrainService.DrainService> | Layer.Layer<never> = Layer.empty,
+) {
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    optionalServices,
+    Layer.mock(LocalAuth.LocalAuth)({
+      authenticateWebSocket: () =>
+        Effect.succeed({ sessionId: AuthSessionId.make("mounted-test"), scopes: [], ...session }),
+      awaitSessionInvalidation: () => Effect.never,
+    }),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: process.cwd(),
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(VcsProcess.VcsProcess)({
+      run: (input) =>
+        Effect.fail(
+          new VcsProcessSpawnError({
+            operation: input.operation,
+            command: input.command,
+            cwd: input.cwd,
+            cause: "No VCS commands in the mounted fixture",
+          }),
+        ),
+    }),
+    FetchHttpClient.layer,
+  );
+  const context = yield* Layer.build(
+    HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
+      Layer.provideMerge(
+        NodeHttpServer.layer(NodeHttp.createServer, {
+          host: "127.0.0.1",
+          port: 0,
+          websocket: { perMessageDeflate: true },
+        }),
+      ),
+      Layer.provide(services),
+      Layer.provide(layerConfigSources),
+    ),
+  );
+  const server = Context.get(context, HttpServer.HttpServer);
+  const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+  const socket = yield* Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        new WebSocket(
+          `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
+          {
+            origin: "t3code://app",
+          },
+        ),
+    ),
+    (socket) => Effect.sync(() => socket.terminate()),
+  );
+  yield* Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        socket.once("open", resolve);
+        socket.once("error", reject);
+      }),
+  );
+  return socket;
+});
+
 it.live.each([
   { subject: "local-owner", method: "bearer-access-token" },
   { subject: "local-browser", method: "browser-session-cookie" },
-] as const)("negotiates compression for $subject sessions", ({ subject, method }) =>
+] as const)("negotiates compression for $subject sessions", (session) =>
   Effect.gen(function* () {
-    const services = Layer.mergeAll(
-      layerUnusedConfigRpcServices,
-      Layer.mock(LocalAuth.LocalAuth)({
-        authenticateWebSocket: () =>
-          Effect.succeed({
-            sessionId: AuthSessionId.make("compression-test"),
-            subject,
-            method,
-            scopes: [],
-          }),
-        awaitSessionInvalidation: () => Effect.never,
-      }),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-        namedProjectsRoot: process.cwd(),
-      }),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-      Layer.mock(VcsProcess.VcsProcess)({
-        run: (input) =>
-          Effect.fail(
-            new VcsProcessSpawnError({
-              operation: input.operation,
-              command: input.command,
-              cwd: input.cwd,
-              cause: "No VCS commands in the compression fixture",
-            }),
-          ),
-      }),
-      FetchHttpClient.layer,
-    );
-    const context = yield* Layer.build(
-      HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
-        Layer.provideMerge(
-          NodeHttpServer.layer(NodeHttp.createServer, {
-            host: "127.0.0.1",
-            port: 0,
-            websocket: { perMessageDeflate: true },
-          }),
-        ),
-        Layer.provide(services),
-        Layer.provide(layerConfigSources),
-      ),
-    );
-    const server = Context.get(context, HttpServer.HttpServer);
-    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
-    const socket = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new WebSocket(
-            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
-            {
-              origin: "t3code://app",
-            },
-          ),
-      ),
-      (socket) => Effect.sync(() => socket.terminate()),
-    );
-    yield* Effect.promise(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          socket.once("open", resolve);
-          socket.once("error", reject);
-        }),
-    );
+    const socket = yield* openMountedSocket(session);
     assert.equal(socket.extensions, "permessage-deflate");
   }).pipe(Effect.scoped),
+);
+
+it.live.each([{ present: true }, { present: false }])(
+  "passes an optional service to the mounted handlers (present: $present)",
+  ({ present }) =>
+    Effect.gen(function* () {
+      const cancelled: ServerDrainState = {
+        draining: false,
+        requestedAt: null,
+        deadlineAt: null,
+        stagedRelease: null,
+        activeCount: 0,
+        blockers: [],
+        reason: null,
+      };
+      const socket = yield* openMountedSocket(
+        { subject: "local-owner", method: "browser-session-cookie" },
+        present
+          ? Layer.mock(DrainService.DrainService)({ cancel: Effect.succeed(cancelled) })
+          : Layer.empty,
+      );
+      const exit = yield* Effect.promise(
+        () =>
+          new Promise<unknown>((resolve, reject) => {
+            socket.once("error", reject);
+            socket.on("message", (data) => {
+              const frames = [JSON.parse(String(data))].flat();
+              const reply = frames.find((frame) => frame._tag === "Exit");
+              if (reply !== undefined) resolve(reply.exit);
+            });
+            socket.send(
+              JSON.stringify({
+                _tag: "Request",
+                id: "1",
+                tag: WS_METHODS.systemCancelDrain,
+                payload: {},
+                headers: [],
+              }),
+            );
+          }),
+      );
+      assert.deepNestedInclude(
+        exit,
+        present
+          ? { _tag: "Success", value: cancelled }
+          : { _tag: "Failure", "cause[0].error._tag": "ServerDrainError" },
+      );
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([false, true])("buffers config until ACK (overflow: %s)", (overflow) =>

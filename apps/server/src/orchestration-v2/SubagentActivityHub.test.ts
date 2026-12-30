@@ -23,6 +23,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -346,6 +347,111 @@ describe("SubagentActivityHub", () => {
         assert.equal(overlay.get("sub-w2-a")?.waveId, "run-wave-1:wave-2");
       }).pipe(Effect.scoped),
   );
+
+  it.effect("closes a delegation burst on parent text that lands during a project lookup", () => {
+    const parentId = ThreadId.make("thread-wave-lookup");
+    const runId = RunId.make("run-wave-lookup");
+    const projectId = ProjectId.make("project-wave-lookup");
+    const now = DateTime.makeUnsafe("2026-11-27T00:00:00.000Z");
+    const project = {
+      id: projectId,
+      title: "Lookup Project",
+      workspaceRoot: "/workspace/lookup",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: DateTime.formatIso(now),
+      updatedAt: DateTime.formatIso(now),
+    };
+    return Effect.gen(function* () {
+      const lookupHeld = yield* Deferred.make<void>();
+      const releaseLookup = yield* Deferred.make<void>();
+      let lookups = 0;
+      const hub = yield* SubagentActivityHub.make().pipe(
+        Effect.provide(
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            listShells: () => Effect.succeed([]),
+            getShell: () =>
+              Effect.gen(function* () {
+                lookups += 1;
+                // The first lookup caches the parent without a project name; the second is child A's.
+                if (lookups === 1) return Option.none();
+                if (lookups === 2) {
+                  yield* Deferred.succeed(lookupHeld, undefined);
+                  yield* Deferred.await(releaseLookup);
+                }
+                return Option.some(project);
+              }),
+          }),
+        ),
+      );
+      const delegate = (id: string) =>
+        hub.ingestDomainEvent({
+          id: EventId.make(`evt-${id}`),
+          type: "subagent.updated",
+          threadId: parentId,
+          runId,
+          occurredAt: now,
+          payload: makeSubagentRecord({
+            id: NodeId.make(id),
+            threadId: parentId,
+            runId,
+            origin: "provider_native",
+          }),
+        });
+
+      yield* hub.ingestDomainEvent({
+        id: EventId.make("evt-wave-lookup-parent"),
+        type: "thread.created",
+        threadId: parentId,
+        occurredAt: now,
+        payload: threadFixture({
+          createdBy: "user",
+          creationSource: "web",
+          id: parentId,
+          projectId,
+          title: "Parent",
+          providerInstanceId: CODEX_INSTANCE,
+          modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: now,
+        }),
+      });
+
+      const childA = yield* delegate("child-a").pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.await(lookupHeld);
+      yield* hub.ingestProviderEvent({
+        providerSessionId: SESSION_1,
+        providerInstanceId: CODEX_INSTANCE,
+        threadId: parentId,
+        runId,
+        event: {
+          type: "message.updated",
+          driver: CODEX_DRIVER,
+          message: messageFixture({
+            id: MessageId.make("msg-parent-during-lookup"),
+            threadId: parentId,
+            runId,
+            nodeId: NodeId.make("node-root"),
+            role: "assistant",
+            text: "First delegation is out; starting the next one.",
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: now,
+          }),
+        },
+      });
+      assert.isUndefined(childA.pollUnsafe());
+      yield* Deferred.succeed(releaseLookup, undefined);
+      yield* Fiber.join(childA);
+      yield* delegate("child-b");
+
+      const overlay = yield* hub.getOverlayForThread(parentId);
+      assert.equal(overlay.get("child-a")?.projectName, "Lookup Project");
+      assert.equal(overlay.get("child-a")?.waveId, `${runId}:wave-1`);
+      assert.equal(overlay.get("child-b")?.waveId, `${runId}:wave-2`);
+    }).pipe(Effect.scoped);
+  });
 
   it.effect(
     "enforces bounded capacity without ever evicting active entries or entries with pendingActions",

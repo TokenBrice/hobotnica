@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import { ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
@@ -33,6 +34,7 @@ import * as DrainService from "./DrainService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
+import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { commands } from "./testkit/OrchestrationBuilders.ts";
 import { configTest, makeStubAdapter } from "../testUtils/layers.ts";
@@ -957,4 +959,61 @@ it.live("notices the releases directory appearing and a release staged in it", (
     Effect.scoped,
     Effect.provide(configTest("drain-releases-").pipe(Layer.provideMerge(NodeServices.layer))),
   ),
+);
+
+// The other drains stub the restart, so only this one runs the live layer's import() of the updater.
+it.effect(
+  "loads the release updater to restart and reports its failure as the drain reason",
+  () => {
+    const commandsRun: Array<string> = [];
+    const services = Layer.mergeAll(
+      Layer.mock(Orchestrator.OrchestratorV2)({ resumeQueuedRuns: Effect.succeed(0) }),
+      Layer.mock(RunExecutionService.RunExecutionServiceV2)({
+        liveProviderWork: Effect.succeed([]),
+      }),
+      ServerConfig.layerTest("/nonexistent", "/nonexistent/hobotnica-drain-restart").pipe(
+        Layer.provideMerge(
+          Layer.merge(
+            FileSystem.layerNoop({
+              makeDirectory: () => Effect.void,
+              watch: (_path, options) => {
+                options?.onReady?.();
+                return Stream.never;
+              },
+            }),
+            Path.layer,
+          ),
+        ),
+      ),
+      Layer.mock(ChildProcessSpawner.ChildProcessSpawner)({
+        string: () => Effect.succeed(String(process.pid)),
+        exitCode: (command) =>
+          Effect.sync(() => {
+            if (command._tag === "StandardCommand") {
+              commandsRun.push([command.command, ...command.args].join(" "));
+            }
+            return ChildProcessSpawner.ExitCode(1);
+          }),
+      }),
+    );
+    return Effect.gen(function* () {
+      const service = yield* DrainService.DrainService;
+      yield* service.request({});
+      yield* TestClock.adjust("500 millis");
+      const reason = yield* service.changes.pipe(
+        Stream.map(({ drainState }) => drainState?.reason ?? null),
+        Stream.filter((current) => current !== null && current !== "restart"),
+        Stream.runHead,
+      );
+      // Only the loaded updater resets the unit, and it stops there when systemd refuses.
+      const resetFailed = "systemctl --user reset-failed hobotnica.service";
+      assert.deepEqual(reason, Option.some(`${resetFailed} exited with status 1.`));
+      assert.deepEqual(commandsRun, [resetFailed]);
+    }).pipe(
+      Effect.provide(
+        DrainService.layer.pipe(Layer.provide(services), Layer.provide(Layer.fresh(outbox))),
+      ),
+      Effect.provideService(HostProcess.Environment, { HOBOTNICA_SERVICE_MANAGED: "1" }),
+    );
+  },
 );

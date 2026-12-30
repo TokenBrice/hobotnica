@@ -23,7 +23,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { isActiveRun } from "../CommandPolicy.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
-import type { OrchestratorV2Shape } from "../Orchestrator.ts";
 import { ProjectionStoreThreadNotFoundError } from "../ProjectionStore.ts";
 import { QUOTA_SWITCH_COOLDOWN_MS } from "../QuotaRoutingService.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
@@ -42,27 +41,15 @@ import {
 } from "./helpers.ts";
 import type { MessageDispatch } from "./messageDispatch.ts";
 import type { SubagentFollowup } from "./subagentFollowup.ts";
-import type { ThreadMutationDispatch } from "./threadCommands.ts";
+import type {
+  ThreadMetadataMutation,
+  ThreadMetadataUpdate,
+  ThreadMutationDispatch,
+  ThreadProviderMutation,
+  ThreadQuotaCommands,
+  ThreadRuntimeConfigMutation,
+} from "./threadMutationTypes.ts";
 import { replaceLegacyPullRequestLink } from "./threadPrIssueCommands.ts";
-
-type ThreadMetadataUpdate = Extract<
-  OrchestrationV2ServerCommand,
-  { readonly type: "thread.metadata.update" }
->;
-type ThreadMetadataMutation =
-  | ThreadMetadataUpdate
-  | Extract<OrchestrationV2ServerCommand, { readonly type: "thread.title.regeneration.complete" }>;
-type ThreadProviderMutation = Extract<
-  OrchestrationV2ServerCommand,
-  {
-    readonly type:
-      | "thread.runtime-mode.set"
-      | "thread.interaction-mode.set"
-      | "thread.model-selection.set"
-      | "provider.switch";
-  }
->;
-export type ThreadRuntimeConfigMutation = ThreadMetadataMutation | ThreadProviderMutation;
 
 type ProviderSessions = OrchestrationV2ThreadProjection["providerSessions"];
 
@@ -730,7 +717,7 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
     );
   });
 
-  const getQuotaSwitchOffer: OrchestratorV2Shape["getQuotaSwitchOffer"] = Effect.fn(
+  const getQuotaSwitchOffer: ThreadQuotaCommands["getQuotaSwitchOffer"] = Effect.fn(
     "OrchestratorV2.getQuotaSwitchOffer",
   )(function* (threadId) {
     const context = yield* quotaSwitchCandidates(threadId);
@@ -745,7 +732,7 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
     };
   });
 
-  const switchQuotaAndContinue: OrchestratorV2Shape["switchQuotaAndContinue"] = Effect.fn(
+  const switchQuotaAndContinue: ThreadQuotaCommands["switchQuotaAndContinue"] = Effect.fn(
     "OrchestratorV2.switchQuotaAndContinue",
   )(function* (input) {
     const result = yield* withSubagentParentLock(
@@ -775,7 +762,7 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
     return { status: accepted ? "accepted" : "stale-offer" };
   });
 
-  const autoSwitchLimitRecovery: OrchestratorV2Shape["autoSwitchLimitRecovery"] = Effect.fn(
+  const autoSwitchLimitRecovery: ThreadQuotaCommands["autoSwitchLimitRecovery"] = Effect.fn(
     "OrchestratorV2.autoSwitchLimitRecovery",
   )(function* (thread) {
     if (thread.latestRunId === null || thread.modelSelection === undefined) return false;
@@ -801,7 +788,7 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
     return result.status === "accepted";
   });
 
-  const autoArmLimitRecovery: OrchestratorV2Shape["autoArmLimitRecovery"] = Effect.fn(
+  const autoArmLimitRecovery: ThreadQuotaCommands["autoArmLimitRecovery"] = Effect.fn(
     "OrchestratorV2.autoArmLimitRecovery",
   )(function (input) {
     return withSubagentParentLock(

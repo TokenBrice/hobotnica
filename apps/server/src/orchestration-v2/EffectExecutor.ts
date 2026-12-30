@@ -81,7 +81,10 @@ export interface OrchestrationEffectExecutorV2Shape {
 export class OrchestrationEffectExecutorV2 extends Context.Service<
   OrchestrationEffectExecutorV2,
   OrchestrationEffectExecutorV2Shape
->()("hobotnica/orchestration-v2/EffectExecutor/OrchestrationEffectExecutorV2") {}
+>()(
+  // @effect-diagnostics-next-line deterministicKeys:off -- Preserve the existing service key for callers of the EffectWorker facade.
+  "hobotnica/orchestration-v2/EffectWorker/OrchestrationEffectExecutorV2",
+) {}
 
 export const layerExecutor: Layer.Layer<
   OrchestrationEffectExecutorV2,

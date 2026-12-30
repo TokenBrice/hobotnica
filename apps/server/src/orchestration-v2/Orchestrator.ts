@@ -6,10 +6,6 @@ import {
   MessageId,
   type NodeId,
   OrchestrationV2Command,
-  type OrchestrationV2LimitRecoveryUpdate,
-  type QuotaSwitchInput,
-  type QuotaSwitchOffer,
-  type QuotaSwitchResult,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -40,11 +36,7 @@ import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from 
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
-import {
-  ProjectionStoreV2,
-  ProjectionStoreThreadNotFoundError,
-  type ProjectionLimitRecoveryCandidate,
-} from "./ProjectionStore.ts";
+import { ProjectionStoreV2, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
@@ -64,7 +56,6 @@ import {
 } from "./orchestrator/errors.ts";
 import {
   type DelegationReceiptCommand,
-  type ObservedQuotaFailure,
   type OrchestratorDispatchCommand,
   type OrchestratorV2DispatchResult,
   type RuntimeResponseCommand,
@@ -80,6 +71,7 @@ import { makeQueuedRuns } from "./orchestrator/queuedRuns.ts";
 import { makeRunControl, type RunControl } from "./orchestrator/runControl.ts";
 import { makeMessageDispatch } from "./orchestrator/messageDispatch.ts";
 import { makeThreadCommands } from "./orchestrator/threadCommands.ts";
+import type { ThreadQuotaCommands } from "./orchestrator/threadMutationTypes.ts";
 import { makeOrchestratorReads, type OrchestratorReads } from "./orchestrator/reads.ts";
 import { makeDelegatedTasks } from "./orchestrator/delegatedTasks.ts";
 import { makeDelegatedRecovery } from "./orchestrator/delegatedRecovery.ts";
@@ -157,7 +149,7 @@ function receiptType(command: ReceiptCommand) {
     : command.type;
 }
 
-export interface OrchestratorV2Shape extends OrchestratorReads {
+export interface OrchestratorV2Shape extends OrchestratorReads, ThreadQuotaCommands {
   readonly getStoppingRestart: RunControl["getStoppingRestart"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -215,20 +207,6 @@ export interface OrchestratorV2Shape extends OrchestratorReads {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
-  readonly getQuotaSwitchOffer: (
-    threadId: ThreadId,
-  ) => Effect.Effect<QuotaSwitchOffer, OrchestratorV2Error>;
-  readonly switchQuotaAndContinue: (
-    input: QuotaSwitchInput & ObservedQuotaFailure,
-  ) => Effect.Effect<QuotaSwitchResult, OrchestratorV2Error>;
-  readonly autoSwitchLimitRecovery: (
-    input: ProjectionLimitRecoveryCandidate,
-  ) => Effect.Effect<boolean, OrchestratorV2Error>;
-  readonly autoArmLimitRecovery: (input: {
-    readonly commandId: CommandId;
-    readonly threadId: ThreadId;
-    readonly limitRecovery: OrchestrationV2LimitRecoveryUpdate;
-  }) => Effect.Effect<void, OrchestratorV2Error>;
 }
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {

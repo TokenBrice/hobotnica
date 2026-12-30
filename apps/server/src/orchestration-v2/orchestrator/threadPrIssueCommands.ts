@@ -41,23 +41,7 @@ import {
   withoutChecksAnswer,
 } from "./helpers.ts";
 import type { MessageDispatch } from "./messageDispatch.ts";
-import type { ThreadMutationDispatch } from "./threadCommands.ts";
-
-export type ThreadPrIssueMutation = Extract<
-  OrchestrationV2ServerCommand,
-  {
-    readonly type:
-      | "thread.pull-request.link"
-      | "thread.pull-request.unlink"
-      | "thread.pull-request-link.sync"
-      | "thread.issue.link"
-      | "thread.issue.unlink"
-      | "thread.pull-request.watch"
-      | "thread.pull-request-watch.sync"
-      | "thread.pull-request-watch.checks-reopen"
-      | "thread.pull-request.sync";
-  }
->;
+import type { ThreadMutationDispatch, ThreadPrIssueMutation } from "./threadMutationTypes.ts";
 
 export function replaceLegacyPullRequestLink(
   thread: OrchestrationV2AppThread,

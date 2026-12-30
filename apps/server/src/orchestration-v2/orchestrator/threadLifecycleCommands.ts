@@ -46,23 +46,11 @@ import {
 import type { MessageDispatch } from "./messageDispatch.ts";
 import type { RunControl } from "./runControl.ts";
 import type { RuntimeRequestCommands } from "./runtimeRequestCommands.ts";
-import type { ThreadMutationDispatch } from "./threadCommands.ts";
+import type { ThreadLifecycleMutation, ThreadMutationDispatch } from "./threadMutationTypes.ts";
 import {
   type ThreadRuntimeConfigCommands,
   liveProviderSessions,
 } from "./threadRuntimeConfigCommands.ts";
-
-export type ThreadLifecycleMutation = Extract<
-  OrchestrationV2ServerCommand,
-  {
-    readonly type:
-      | "thread.settle"
-      | "thread.unsettle"
-      | "thread.auto-settle.set"
-      | "thread.active.reorder"
-      | "thread.mark-unread";
-  }
->;
 
 /** How long automatic settlement waits for a queued turn to start. */
 export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;

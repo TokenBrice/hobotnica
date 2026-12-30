@@ -14,35 +14,21 @@ import {
   makeSubagentFollowup,
 } from "./subagentFollowup.ts";
 import {
-  type ThreadLifecycleMutation,
   type ThreadLifecycleCommandsDeps,
   makeThreadLifecycleCommands,
 } from "./threadLifecycleCommands.ts";
+import type { ThreadMutation, ThreadMutationDispatch } from "./threadMutationTypes.ts";
 import {
-  type ThreadPrIssueMutation,
   type ThreadPrIssueCommandsDeps,
   makeThreadPrIssueCommands,
 } from "./threadPrIssueCommands.ts";
 import {
   type ThreadRuntimeConfigCommands,
-  type ThreadRuntimeConfigMutation,
   type ThreadRuntimeConfigCommandsDeps,
   makeThreadRuntimeConfigCommands,
 } from "./threadRuntimeConfigCommands.ts";
 
 export { questionAnswerProblem } from "./runtimeRequestCommands.ts";
-
-type ThreadMutation = ThreadLifecycleMutation | ThreadPrIssueMutation | ThreadRuntimeConfigMutation;
-
-/** The mutation router; module commands that end in a mutation re-enter it. */
-export interface ThreadMutationDispatch {
-  readonly dispatchThreadMutation: (
-    command: ThreadMutation,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-    options?: { readonly pruneQueuedPullRequestWakes?: boolean },
-  ) => Effect.Effect<void, OrchestratorV2Error>;
-}
 
 /** What the root supplies: every module's needs except the ones the modules meet for each other. */
 type ThreadCommandsDeps = SubagentFollowupDeps &
