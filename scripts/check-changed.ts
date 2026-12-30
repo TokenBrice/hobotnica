@@ -515,6 +515,10 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ["scripts/check-changed.test.ts"],
   ],
   [
+    /^(?:\.devcontainer\/devcontainer\.json|\.github\/ISSUE_TEMPLATE\/bug_report\.yml)$/,
+    ["scripts/docs-parity.test.ts"],
+  ],
+  [
     /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json|parallelServerTests\.(?:json|ts)|serialServerTests\.json|weightedShardSequencer\.ts)$/,
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],

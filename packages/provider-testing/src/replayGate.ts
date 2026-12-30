@@ -49,9 +49,15 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
   const finishArmedWaiters: Array<() => void> = [];
   const failure = Promise.withResolvers<never>();
   failure.promise.catch(() => {});
+  let failed = false;
+  let failureError: unknown = undefined;
 
   return {
     fail: (error) => {
+      if (failed) return;
+      failed = true;
+      failureError = error;
+      finishArmedWaiters.splice(0);
       failure.reject(error);
       for (const state of states.values()) state.reject(error);
     },
@@ -60,8 +66,11 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
       for (const wake of finishArmedWaiters.splice(0)) wake();
     },
     finishArmedCount: () => finishArmed.length,
-    waitForFinishArmed: (seen) =>
-      Promise.race([
+    waitForFinishArmed: (seen) => {
+      if (failed) {
+        return Promise.reject(failureError);
+      }
+      return Promise.race([
         failure.promise,
         new Promise<Duration.Input>((resolve) => {
           const check = () => {
@@ -70,8 +79,12 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
           };
           check();
         }),
-      ]),
+      ]);
+    },
     beforeEmit: (label, signal) => {
+      if (failed) {
+        return Promise.reject(failureError);
+      }
       if (label === undefined) {
         return Promise.resolve();
       }
@@ -104,6 +117,9 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
             `Unregistered provider replay gate label ${label} (registered: ${registered}).`,
           ),
         );
+      }
+      if (failed) {
+        return Promise.reject(failureError);
       }
       return Promise.race([failure.promise, state.reachedPromise.then(() => true)]);
     },

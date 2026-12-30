@@ -150,14 +150,34 @@ if (canInstallOffline(projectRoot)) {
 if (installStatus !== 0) installStatus = await runInstall("vp i --frozen-lockfile -- --yes");
 if (installStatus !== 0) process.exit(installStatus || 1);
 
+function isExecutableFile(file: string): boolean {
+  try {
+    if (!NodeFS.statSync(file).isFile()) return false;
+    // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Runs before workspace dependencies exist.
+    if (process.platform !== "win32") NodeFS.accessSync(file, NodeFS.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Linked worktrees inherit core.hooksPath = .vite-hooks/_, whose shims are gitignored.
-// If `vp i` did not materialize them (for example when prepare was skipped), run `vp config`.
-if (
-  NodeFS.existsSync(NodePath.join(worktree, ".vite-hooks", "pre-push")) &&
-  !NodeFS.existsSync(NodePath.join(worktree, ".vite-hooks", "_", "pre-push"))
-) {
-  const hookStatus = await runInstall("vp config --no-agent");
-  if (hookStatus !== 0) process.exit(hookStatus || 1);
+// If `vp i` did not materialize an executable shim (for example when prepare was skipped),
+// run `vp config` and verify the postcondition unless hooks were explicitly disabled.
+const trackedPrePush = NodePath.join(worktree, ".vite-hooks", "pre-push");
+const prePushShim = NodePath.join(worktree, ".vite-hooks", "_", "pre-push");
+if (NodeFS.existsSync(trackedPrePush) && !isExecutableFile(prePushShim)) {
+  if (process.env.VP_GIT_HOOKS === "0") {
+    process.stderr.write("Skipping git hook setup because VP_GIT_HOOKS=0.\n");
+  } else {
+    const hookStatus = await runInstall("vp config --no-agent");
+    if (hookStatus !== 0) process.exit(hookStatus || 1);
+    if (!isExecutableFile(prePushShim)) {
+      throw new Error(
+        `Git pre-push hook shim ${prePushShim} is missing or not executable after \`vp config --no-agent\`. Run \`vp config --no-agent\` in this worktree or set VP_GIT_HOOKS=0 to skip hook setup.`,
+      );
+    }
+  }
 }
 
 // pnpm cannot clone or hardlink across filesystems, so a store on another

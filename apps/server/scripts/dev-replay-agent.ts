@@ -185,6 +185,32 @@ function permissionRejectedToolCallId(request: LogicalFrame, answer: unknown): s
   return rejected ? params.toolCall?.toolCallId : undefined;
 }
 
+export function createReplaySleep(
+  replayDelayOverrideMs: number | undefined,
+  timers: {
+    readonly setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
+    readonly clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
+  } = { setTimeout, clearTimeout },
+) {
+  return (ms: number, signal: AbortSignal): Promise<void> => {
+    // Only an explicit zero override or an already-aborted turn skips the timer yield.
+    // Recorded zero delays still schedule a timer so stdin (e.g. session/cancel) can preempt.
+    if (replayDelayOverrideMs === 0 || signal.aborted) return Promise.resolve();
+    const effectiveMs = replayDelayOverrideMs ?? Math.min(ms, MAX_RECORDED_DELAY_MS);
+    return new Promise<void>((resolve) => {
+      const onAbort = () => {
+        timers.clearTimeout(timer);
+        resolve();
+      };
+      const timer = timers.setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, effectiveMs);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+}
+
 function runAgent(): void {
   const turnsByScenario = new Map<string, ReadonlyArray<ReplayTurn>>();
   const loadTurns = (scenarioId: string) => {
@@ -218,12 +244,7 @@ function runAgent(): void {
         resolve();
       });
     });
-  const replayDelayOverrideMs = parseReplayDelayOverride(process.env.HOBOTNICA_REPLAY_DELAY_MS);
-  const sleep = (ms: number, signal: AbortSignal) => {
-    const effectiveMs = replayDelayOverrideMs ?? Math.min(ms, MAX_RECORDED_DELAY_MS);
-    if (effectiveMs <= 0 || signal.aborted) return Promise.resolve();
-    return untilAbort(new Promise((resolve) => setTimeout(resolve, effectiveMs)), signal);
-  };
+  const sleep = createReplaySleep(parseReplayDelayOverride(process.env.HOBOTNICA_REPLAY_DELAY_MS));
 
   const playTurn = async (
     sessionId: string,

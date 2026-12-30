@@ -18,7 +18,8 @@ function write(path: string, content: string, mode?: number) {
 function fixtureEnv(root: string, baseEnv: NodeJS.ProcessEnv = process.env) {
   const sanitized = Object.fromEntries(
     Object.entries(baseEnv).filter(
-      ([name]) => !/^(?:pnpm|npm)_config_/i.test(name) && name !== "PNPM_HOME",
+      ([name]) =>
+        !/^(?:pnpm|npm)_config_/i.test(name) && name !== "PNPM_HOME" && name !== "VP_GIT_HOOKS",
     ),
   );
   return {
@@ -91,8 +92,12 @@ assert.ok(!fs.existsSync('.hobotnica/setup-done'));
 assert.ok(!fs.existsSync('.hobotnica/setup-failed'));
 fs.appendFileSync('install-calls', args.join(' ') + '\n');
 if (args[0] === 'config' && args.includes('--no-agent')) {
+  if (process.env.FIXTURE_MODE === 'noop-hooks') {
+    process.exit(0);
+  }
   fs.mkdirSync('.vite-hooks/_', { recursive: true });
   fs.writeFileSync('.vite-hooks/_/pre-push', '#!/bin/sh\n', { mode: 0o755 });
+  fs.chmodSync('.vite-hooks/_/pre-push', 0o755);
   process.exit(0);
 }
 if (args.includes('--offline')) {
@@ -128,6 +133,7 @@ process.exitCode = result.status ?? 1;
     run(
       mode: string,
       path = [NodePath.join(root, "bin"), process.env.PATH].join(NodePath.delimiter),
+      extraEnv: NodeJS.ProcessEnv = {},
     ) {
       write(NodePath.join(worktree, ".hobotnica/setup-done"), "stale");
       write(NodePath.join(worktree, ".hobotnica/setup-failed"), "stale");
@@ -137,6 +143,7 @@ process.exitCode = result.status ?? 1;
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...env,
+          ...extraEnv,
           HOBOTNICA_PROJECT_ROOT: parent,
           PATH: path,
           FIXTURE_ORIGINAL_PATH: process.env.PATH,
@@ -305,6 +312,50 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
 
     expect(second.status, second.stderr).toBe(0);
     expect(second.calls).toEqual([offline]);
+  });
+
+  it("reconfigures a non-executable mode-0644 pre-push shim and fails if it stays non-executable", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { worktree, run } = fixture(temp.path);
+    const shim = NodePath.join(worktree, ".vite-hooks/_/pre-push");
+    write(NodePath.join(worktree, ".vite-hooks/pre-push"), "#!/bin/sh\n", 0o755);
+    write(shim, "#!/bin/sh\n", 0o644);
+    NodeFS.chmodSync(shim, 0o644);
+
+    const failed = run("noop-hooks");
+
+    expect(failed.status, failed.stderr).not.toBe(0);
+    expect(failed.calls).toEqual([offline, configHooks]);
+    expect(failed.done).toBe(false);
+    expect(failed.failed).toBe(true);
+    expect(failed.stderr).toContain("missing or not executable after `vp config --no-agent`");
+    expect(
+      NodeFS.readFileSync(NodePath.join(worktree, ".hobotnica/setup-failed"), "utf8"),
+    ).toContain("VP_GIT_HOOKS=0");
+
+    NodeFS.rmSync(NodePath.join(worktree, "install-calls"));
+    const repaired = run("matching lockfile");
+
+    expect(repaired.status, repaired.stderr).toBe(0);
+    expect(repaired.calls).toEqual([offline, configHooks]);
+    expect(repaired.done).toBe(true);
+    expect(repaired.failed).toBe(false);
+    expect(() => NodeFS.accessSync(shim, NodeFS.constants.X_OK)).not.toThrow();
+  });
+
+  it("respects VP_GIT_HOOKS=0 without failing when the pre-push shim is absent", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { worktree, run } = fixture(temp.path);
+    write(NodePath.join(worktree, ".vite-hooks/pre-push"), "#!/bin/sh\n", 0o755);
+
+    const result = run("noop-hooks", undefined, { VP_GIT_HOOKS: "0" });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([offline]);
+    expect(result.done).toBe(true);
+    expect(result.failed).toBe(false);
+    expect(result.stderr).toContain("Skipping git hook setup because VP_GIT_HOOKS=0.");
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".vite-hooks/_/pre-push"))).toBe(false);
   });
 
   it("requires HOBOTNICA_PROJECT_ROOT and ignores legacy T3CODE_PROJECT_ROOT", () => {

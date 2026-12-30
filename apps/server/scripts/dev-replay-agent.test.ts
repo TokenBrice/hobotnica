@@ -5,7 +5,12 @@ import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "@effect/vitest";
 
-import { parseReplayTurns, SCENARIOS, streamChunks } from "./dev-replay-agent.ts";
+import {
+  createReplaySleep,
+  parseReplayTurns,
+  SCENARIOS,
+  streamChunks,
+} from "./dev-replay-agent.ts";
 
 interface AgentMessage {
   readonly id?: number;
@@ -184,5 +189,106 @@ describe("dev replay agent", () => {
     const chunks = streamChunks(text);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join("")).toBe(text);
+  });
+
+  it("yields via a timer on recorded zero delays unless override is 0 or already aborted", async () => {
+    const scheduled: Array<{ readonly ms: number; readonly callback: () => void }> = [];
+    const cleared: Array<number> = [];
+    const fakeTimers = {
+      setTimeout: (callback: () => void, ms: number) => {
+        scheduled.push({ ms, callback });
+        return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (handle: ReturnType<typeof setTimeout>) => {
+        cleared.push(handle as unknown as number);
+      },
+    };
+
+    const defaultSleep = createReplaySleep(undefined, fakeTimers);
+    const controller = new AbortController();
+    let settled = false;
+    const pending = defaultSleep(0, controller.signal).then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]!.ms).toBe(0);
+    expect(settled).toBe(false);
+    controller.abort();
+    await pending;
+    expect(settled).toBe(true);
+    expect(cleared).toEqual([1]);
+
+    // Already-aborted signal and explicit override=0 skip scheduling a timer.
+    await defaultSleep(250, controller.signal);
+    const immediateSleep = createReplaySleep(0, fakeTimers);
+    await immediateSleep(250, new AbortController().signal);
+    expect(scheduled).toHaveLength(1);
+  });
+
+  it("cancels bench-heavy before draining buffered zero-delay updates when override is unset", async () => {
+    const { HOBOTNICA_REPLAY_DELAY_MS: _ignored, ...defaultEnv } = process.env;
+    const agent = NodeChildProcess.spawn(
+      process.execPath,
+      [NodeURL.fileURLToPath(new URL("./dev-replay-agent.ts", import.meta.url))],
+      {
+        stdio: ["pipe", "pipe", "inherit"],
+        env: defaultEnv,
+      },
+    );
+    const lines = NodeReadline.createInterface({ input: agent.stdout })[Symbol.asyncIterator]();
+    const send = (message: object) =>
+      agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    const readUntilResponse = async (id: number) => {
+      for (;;) {
+        const message = JSON.parse((await lines.next()).value as string) as AgentMessage;
+        if (message.id === id && message.method === undefined) return message;
+      }
+    };
+
+    try {
+      send({ id: 1, method: "session/new", params: { cwd: "/tmp" } });
+      const created = await readUntilResponse(1);
+      const sessionId = created.result?.sessionId ?? "";
+      expect(sessionId.length).toBeGreaterThan(0);
+
+      send({ id: 2, method: "session/set_model", params: { sessionId, modelId: "bench-heavy" } });
+      await readUntilResponse(2);
+
+      send({ id: 3, method: "session/prompt", params: { sessionId } });
+      let cancelledAtRead0 = false;
+      const updatesAfterCancel: Array<NonNullable<AgentMessage["params"]>["update"]> = [];
+      let promptResponse: AgentMessage | undefined;
+      for (;;) {
+        const message = JSON.parse((await lines.next()).value as string) as AgentMessage;
+        if (message.id === 3 && message.method === undefined) {
+          promptResponse = message;
+          break;
+        }
+        const update = message.params?.update;
+        if (cancelledAtRead0 && update !== undefined) {
+          updatesAfterCancel.push(update);
+        }
+        if (
+          !cancelledAtRead0 &&
+          update?.sessionUpdate === "tool_call" &&
+          update.toolCallId?.endsWith("-read-0")
+        ) {
+          cancelledAtRead0 = true;
+          send({ method: "session/cancel", params: { sessionId } });
+        }
+      }
+
+      expect(cancelledAtRead0).toBe(true);
+      expect(promptResponse?.result?.stopReason).toBe("cancelled");
+      // Without the timer yield on recorded afterMs: 0 frames, all 27 remaining zero-delay updates
+      // through agent_message_chunk drain before session/cancel is read from stdin.
+      expect(
+        updatesAfterCancel.some((update) => update?.sessionUpdate === "agent_message_chunk"),
+      ).toBe(false);
+      expect(updatesAfterCancel.length).toBeLessThan(20);
+    } finally {
+      agent.kill();
+    }
   });
 });

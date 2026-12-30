@@ -87,6 +87,7 @@ describe("check:changed", () => {
     const packages = readWorkspace();
     for (const file of [
       "docs/user/install.md",
+      ".devcontainer/devcontainer.json",
       ".github/ISSUE_TEMPLATE/bug_report.yml",
       ".github/pull_request_template.md",
       ".github/SECURITY.md",
@@ -987,6 +988,16 @@ describe("planChecks test selection", () => {
       ],
     },
     { label: "the changelog", files: ["CHANGELOG.md"], tests: [...DOCS_AUDITS].sort() },
+    {
+      label: "the devcontainer Node floor config",
+      files: [".devcontainer/devcontainer.json"],
+      tests: ["scripts/docs-parity.test.ts"],
+    },
+    {
+      label: "the bug report template Node floor",
+      files: [".github/ISSUE_TEMPLATE/bug_report.yml"],
+      tests: ["scripts/docs-parity.test.ts"],
+    },
   ])("emits the Vitest filters for $label", ({ files, tests }) =>
     Effect.gen(function* () {
       assert.deepStrictEqual(vitestArgs(yield* planFor(files)).sort(), [...tests].sort());
