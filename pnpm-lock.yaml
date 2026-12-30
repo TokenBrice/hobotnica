@@ -740,9 +740,6 @@ importers:
       '@hobotnica/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@hobotnica/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
       '@hobotnica/shared':
         specifier: workspace:*
         version: link:../shared
