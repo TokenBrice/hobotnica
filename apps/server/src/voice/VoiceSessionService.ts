@@ -2,7 +2,11 @@ import {
   type CockpitUiCommand,
   type CockpitUiVoiceStateCommand,
   type DictationControlInput,
+  type ModelSelection,
   type ProjectId,
+  type ServerProvider,
+  type ServerProviderModel,
+  type ServerSettings as ContractServerSettings,
   type ThreadId,
   type VoiceSkipCleanupResult,
   isValidLoopbackSttBaseUrl,
@@ -35,6 +39,7 @@ import { resolveDraftThread } from "../bridge/draftBridge.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import { ProjectService } from "../project/ProjectService.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -53,13 +58,265 @@ const MAX_FINALIZING_CAPTURES = 2;
 const MIC_TEST_MAX_MS = 15_000;
 const CLI_LEVEL_INTERVAL_MS = 100;
 const TRANSCRIPT_MAX_BYTES = 64 * 1024;
+const STT_PROMPT_MAX_CHARS = 320;
+const MAX_HINT_CHARS = 48;
+const MAX_PROVIDER_HINTS = 32;
+const MAX_CLEANUP_CONTEXT_HINTS = 40;
 /** Requests never arrive this late, so a larger gap means the system clock moved back. */
 const MAX_REORDER_MS = 30_000;
 const GENERIC_BRANCH_NAMES = new Set(["main", "master", "head"]);
+const GENERIC_PROVIDER_NAMES = new Set(["acp registry", "the agent", "replay", "replay (dev)"]);
+const GENERIC_MODEL_TOKENS = new Set([
+  "agent",
+  "alpha",
+  "audio",
+  "auto",
+  "base",
+  "beta",
+  "blue",
+  "build",
+  "chat",
+  "code",
+  "custom",
+  "default",
+  "distil",
+  "exp",
+  "experimental",
+  "extra",
+  "fast",
+  "flash",
+  "free",
+  "gpt",
+  "green",
+  "high",
+  "instant",
+  "instruct",
+  "large",
+  "latest",
+  "legacy",
+  "lite",
+  "low",
+  "max",
+  "medium",
+  "mini",
+  "model",
+  "nano",
+  "new",
+  "old",
+  "open",
+  "plan",
+  "plus",
+  "preview",
+  "pro",
+  "provider",
+  "realtime",
+  "reasoning",
+  "red",
+  "small",
+  "standard",
+  "thinking",
+  "tier",
+  "tiny",
+  "turbo",
+  "ultra",
+  "vision",
+  "xhigh",
+]);
 
 /** Whether a request was issued before one that already arrived. */
 const isOvertaken = (issuedAtMs: number, laterMs: number) =>
   issuedAtMs < laterMs && laterMs - issuedAtMs <= MAX_REORDER_MS;
+
+function cleanHint(raw: string): string | null {
+  const text = raw
+    .replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, "")
+    .trim()
+    .normalize("NFC");
+  if (!text || text.length > MAX_HINT_CHARS) return null;
+  return text;
+}
+
+function mergeUniqueHints(
+  groups: ReadonlyArray<ReadonlyArray<string>>,
+  limit: number,
+): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const group of groups) {
+    for (const raw of group) {
+      const hint = cleanHint(raw);
+      if (!hint) continue;
+      const key = hint.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(hint);
+      if (merged.length >= limit) return merged;
+    }
+  }
+  return merged;
+}
+
+function extractSpokenTokens(source: string): ReadonlyArray<string> {
+  const cleaned = cleanHint(source);
+  if (!cleaned) return [];
+  const allLower = cleaned === cleaned.toLowerCase();
+  const tokens: string[] = [];
+  for (const part of cleaned.split(/[\s/_,()-]+/u)) {
+    const word = /^(\p{L}+)(?:\d+(?:\.\d+)*)?$/u.exec(part)?.[1];
+    if (!word) continue;
+    const lower = word.toLowerCase();
+    if (word.length < 3 || GENERIC_MODEL_TOKENS.has(lower)) continue;
+    tokens.push(allLower ? word.slice(0, 1).toUpperCase() + word.slice(1) : word);
+  }
+  return tokens;
+}
+
+function extractSpokenModelHints(
+  model: Pick<ServerProviderModel, "slug" | "name" | "shortName">,
+): ReadonlyArray<string> {
+  const fromLabels = [
+    ...(model.shortName ? extractSpokenTokens(model.shortName) : []),
+    ...extractSpokenTokens(model.name),
+  ];
+  return fromLabels.length > 0 ? fromLabels : extractSpokenTokens(model.slug);
+}
+
+function buildProviderAndRosterHints(
+  providers: ReadonlyArray<ServerProvider>,
+  settings: Pick<
+    ContractServerSettings,
+    | "teamRosters"
+    | "favorites"
+    | "providerModelPreferences"
+    | "defaultModelSelection"
+    | "fallbackModelSelection"
+    | "projectSettingsOverrides"
+  >,
+  project:
+    | {
+        readonly id: ProjectId;
+        readonly workspaceRoot: string;
+        readonly defaultModelSelection: ModelSelection | null;
+      }
+    | undefined,
+): ReadonlyArray<string> {
+  const projectOverride = project ? settings.projectSettingsOverrides[project.id] : undefined;
+  const enabledProviders = providers.filter(
+    (provider) =>
+      provider.enabled &&
+      provider.status !== "disabled" &&
+      provider.availability !== "unavailable" &&
+      provider.driver !== "replay" &&
+      projectOverride?.providerInstances?.[provider.instanceId]?.enabled !== false,
+  );
+  const providerById = new Map(enabledProviders.map((provider) => [provider.instanceId, provider]));
+  const rawModelsFor = (provider: ServerProvider) =>
+    (project?.workspaceRoot
+      ? provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === project.workspaceRoot)
+          ?.models
+      : undefined) ?? provider.models;
+  const unavailableSubProvidersFor = (provider: ServerProvider) =>
+    new Set(
+      (provider.subProviders ?? [])
+        .filter((sub) => Boolean(sub.unavailableReason))
+        .map((sub) => sub.name),
+    );
+  const modelsFor = (provider: ServerProvider) => {
+    const unavailable = unavailableSubProvidersFor(provider);
+    return rawModelsFor(provider).filter(
+      (model) => !model.subProvider || !unavailable.has(model.subProvider),
+    );
+  };
+  const hiddenFor = (instanceId: ServerProvider["instanceId"]) =>
+    new Set(settings.providerModelPreferences?.[instanceId]?.hiddenModels ?? []);
+
+  const providerNames: string[] = [];
+  for (const provider of enabledProviders) {
+    const label = cleanHint(provider.displayName ?? provider.badgeLabel ?? "");
+    if (label && !GENERIC_PROVIDER_NAMES.has(label.toLowerCase())) {
+      providerNames.push(label);
+    }
+  }
+
+  const priorityModels: string[] = [];
+  const addSelection = (
+    selection:
+      | { readonly instanceId: ServerProvider["instanceId"]; readonly model: string }
+      | null
+      | undefined,
+  ) => {
+    if (!selection) return;
+    const provider = providerById.get(selection.instanceId);
+    if (!provider) return;
+    const hidden = hiddenFor(provider.instanceId);
+    const unavailable = unavailableSubProvidersFor(provider);
+    const matched = rawModelsFor(provider).find(
+      (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+    );
+    if (matched) {
+      if (
+        hidden.has(matched.slug) ||
+        hidden.has(selection.model) ||
+        (matched.subProvider && unavailable.has(matched.subProvider))
+      ) {
+        return;
+      }
+      priorityModels.push(...extractSpokenModelHints(matched));
+      return;
+    }
+    if (!hidden.has(selection.model)) {
+      priorityModels.push(...extractSpokenTokens(selection.model));
+    }
+  };
+  addSelection(projectOverride?.defaultModelSelection ?? project?.defaultModelSelection);
+  addSelection(settings.defaultModelSelection);
+  addSelection(settings.fallbackModelSelection);
+  for (const favorite of settings.favorites ?? []) {
+    addSelection({ instanceId: favorite.provider, model: favorite.model });
+  }
+  for (const provider of enabledProviders) {
+    const hidden = hiddenFor(provider.instanceId);
+    for (const model of modelsFor(provider)) {
+      if (model.isDefault && !hidden.has(model.slug)) {
+        priorityModels.push(...extractSpokenModelHints(model));
+      }
+    }
+  }
+
+  const rosterHints: string[] = [];
+  for (const roster of settings.teamRosters) {
+    rosterHints.push(...roster.keywords, roster.name);
+  }
+
+  const perProviderModels = enabledProviders.map((provider) => {
+    const prefs = settings.providerModelPreferences?.[provider.instanceId];
+    const hidden = new Set(prefs?.hiddenModels ?? []);
+    const visible = modelsFor(provider).filter(
+      (model) => !model.isLegacy && !hidden.has(model.slug),
+    );
+    const order = prefs?.modelOrder ?? [];
+    if (order.length === 0) return visible;
+    const rank = new Map(order.map((slug, index) => [slug, index]));
+    return visible.toSorted(
+      (left, right) =>
+        (rank.get(left.slug) ?? order.length) - (rank.get(right.slug) ?? order.length),
+    );
+  });
+  const remainingModels: string[] = [];
+  const maxModels = perProviderModels.reduce((max, list) => Math.max(max, list.length), 0);
+  // Interleave across providers so one large catalog cannot crowd out another provider's top models.
+  for (let index = 0; index < maxModels; index++) {
+    for (const models of perProviderModels) {
+      const model = models[index];
+      if (model) remainingModels.push(...extractSpokenModelHints(model));
+    }
+  }
+
+  return mergeUniqueHints(
+    [providerNames, priorityModels, rosterHints, remainingModels],
+    MAX_PROVIDER_HINTS,
+  );
+}
 
 function buildProjectContextHints(
   project: { readonly title: string; readonly workspaceRoot: string } | undefined,
@@ -210,6 +467,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService;
   const projections = yield* ProjectionStoreV2;
   const commands = yield* CockpitUiCommandHub;
+  const providerRegistry = yield* ProviderRegistry;
   const generation = yield* TextGeneration;
   const pending = yield* Ref.make(
     new Map<string, { owner: symbol; decision: Deferred.Deferred<CleanupResult> }>(),
@@ -414,7 +672,7 @@ const make = Effect.gen(function* () {
   ) {
     const testMic = input.mode === "test_mic";
     const changes = testMic ? Stream.empty : yield* settings.subscribeChanges;
-    const { voice } = yield* settings.getSettings.pipe(
+    const currentSettings = yield* settings.getSettings.pipe(
       Effect.mapError(
         (cause) =>
           new VoiceCaptureError({
@@ -424,6 +682,7 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+    const { voice } = currentSettings;
     const startRecorder = Effect.gen(function* () {
       const deviceId = input.deviceId === undefined ? voice.deviceId : input.deviceId;
       const maxDurationMs = testMic
@@ -500,9 +759,20 @@ const make = Effect.gen(function* () {
       : null;
     const entries = mergeVoiceDictionaries(voice.customWords, projectShell?.voiceDictionary);
     const dictionary = compileVoiceDictionary(entries);
-    const contextHints = buildProjectContextHints(projectShell, thread?.branch);
+    const projectContextHints = buildProjectContextHints(projectShell, thread?.branch);
+    const providers = yield* providerRegistry.getProviders;
+    const providerHints = buildProviderAndRosterHints(providers, currentSettings, projectShell);
+    const cleanupContextHints = mergeUniqueHints(
+      [projectContextHints, providerHints],
+      MAX_CLEANUP_CONTEXT_HINTS,
+    );
     // The draft goes only to the consented cleanup model, never to the speech service.
-    const prompt = buildVoiceSttPrompt(entries, undefined, contextHints);
+    const prompt = buildVoiceSttPrompt(
+      entries,
+      STT_PROMPT_MAX_CHARS,
+      projectContextHints,
+      providerHints,
+    );
     const language = input.language ?? voice.language;
     const { finalPass, baseUrl, model } = voice.local;
     const { session, captureId, startedAtMs, levels, pcmChunks, result, ready } =
@@ -748,7 +1018,7 @@ const make = Effect.gen(function* () {
                 dictionaryTerms: entries
                   .filter(({ promptOnly }) => !promptOnly)
                   .map(({ term }) => term),
-                contextHints,
+                contextHints: cleanupContextHints,
                 correctionCue: cleanup.correctionCue,
                 responseTimeout: "18 seconds",
                 modelSelection,

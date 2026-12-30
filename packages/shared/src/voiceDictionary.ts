@@ -101,11 +101,12 @@ export function buildVoiceSttPrompt(
   entries: ReadonlyArray<VoiceDictionaryEntry>,
   maxChars = 200,
   contextHints: ReadonlyArray<string> = [],
+  fallbackHints: ReadonlyArray<string> = [],
 ): string | undefined {
   const seen = new Set<string>();
   let prompt = "";
-  // Hints go first so a large dictionary cannot displace the project, repository or branch.
-  for (const raw of [...contextHints, ...entries.map(({ term }) => term)]) {
+  // Project context goes first, then explicit dictionary terms, then low-priority fallback hints.
+  for (const raw of [...contextHints, ...entries.map(({ term }) => term), ...fallbackHints]) {
     const term = normalize(raw);
     const key = term.toLowerCase();
     if (!term || seen.has(key)) continue;

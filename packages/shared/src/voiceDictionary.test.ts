@@ -81,6 +81,21 @@ it("puts context hints first, skips oversized terms and ends the prompt as a sen
   expect(prompt?.length).toBeLessThanOrEqual(200);
 });
 
+it("appends fallback hints after context and dictionary entries without displacing them", () => {
+  expect(
+    buildVoiceSttPrompt(
+      [{ term: "Effect.fn" }],
+      80,
+      ["Hobotnica"],
+      ["hobotnica", "Codex", "Astra", "effect.fn", "Opus"],
+    ),
+  ).toBe("Hobotnica, Effect.fn, Codex, Astra, Opus.");
+  expect(buildVoiceSttPrompt([{ term: "Effect.fn" }], 25, ["Hobotnica"], ["Codex", "Go"])).toBe(
+    "Hobotnica, Effect.fn, Go.",
+  );
+  expect(buildVoiceSttPrompt([], 40, [], ["Claude", "Opus", "Astra"])).toBe("Claude, Opus, Astra.");
+});
+
 it("reuses compiled rules across partials without mutating or re-reading the source", () => {
   const entries = [{ term: "Hobotnica", aliases: ["octopus"] }];
   const compiled = compileVoiceDictionary(entries);

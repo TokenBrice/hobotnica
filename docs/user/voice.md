@@ -117,7 +117,7 @@ To share spellings, check a `voiceDictionary` into the project’s [hobotnica.js
 
 Project spellings take priority over personal ones. Hobotnica combines up to 100 entries and compiles the replacement rules once per recording. The longest matching phrase wins. A rule for `Effect` can fix `effect` in prose without rewriting `--effect`, `src/effect/index.ts` or longer kebab-case names like `my-effect`. Rules apply to live text and to the transcript before optional cleanup.
 
-Recognition hints can include the project name, repository folder, non-default Git branch and dictionary terms. The speech service never receives your draft as a prompt.
+Recognition hints can include the project name, repository folder, non-default Git branch, dictionary terms and, as lower-priority prompt-only hints, enabled provider names, visible model names and team roster keywords. Enabled provider, model and roster hints also reach optional transcript cleanup without adding automatic dictionary replacements. The speech service never receives your draft as a prompt.
 
 ## Transcript cleanup (optional)
 

@@ -6,6 +6,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { CockpitUiCommandHub, layer as hubLayer } from "../bridge/CockpitUiCommandHub.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ProjectService } from "../project/ProjectService.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import type { TranscriptCleanupInput } from "@hobotnica/provider-core/server/textGeneration";
 import {
@@ -15,8 +16,12 @@ import {
   type VoiceSettingsPatch,
   type VoiceFinalPassSettings,
   type OrchestrationV2AppThread,
+  type ServerProvider,
+  type ServerProviderModel,
+  type ServerSettings as ContractServerSettings,
   ProjectId,
   ThreadId,
+  ProviderDriverKind,
   ProviderInstanceId,
   TextGenerationError,
 } from "@hobotnica/contracts";
@@ -41,6 +46,18 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   status = 200,
   options: {
     voice?: VoiceSettingsPatch;
+    serverSettings?: Partial<
+      Pick<
+        ContractServerSettings,
+        | "teamRosters"
+        | "favorites"
+        | "providerModelPreferences"
+        | "defaultModelSelection"
+        | "fallbackModelSelection"
+        | "projectSettingsOverrides"
+      >
+    >;
+    providers?: ReadonlyArray<ServerProvider>;
     clean?: TextGeneration["Service"]["cleanTranscript"];
     branch?: string | null;
     transcribe?: VoiceTranscription.VoiceTranscription["Service"]["transcribe"];
@@ -72,6 +89,7 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   const settings = yield* Effect.service(ServerSettings.ServerSettingsService).pipe(
     Effect.provide(
       ServerSettings.layerTest({
+        ...options.serverSettings,
         voice: {
           enabled,
           deviceId: "mic",
@@ -115,6 +133,9 @@ const setup = Effect.fn("VoiceTest.session")(function* (
                 updatedAt: "",
                 voiceDictionary: [{ term: "Хоботница", aliases: ["hello"] }],
               }),
+          }),
+          Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed(options.providers ?? []),
           }),
           Layer.mock(TextGeneration)({
             cleanTranscript: (input) =>
@@ -2014,4 +2035,224 @@ it.effect("replaces only retired voice values when loading saved settings", () =
       ),
     ),
   ),
+);
+
+const makeModel = (
+  slug: string,
+  name: string,
+  extra: Partial<ServerProviderModel> = {},
+): ServerProviderModel => ({
+  slug,
+  name,
+  isCustom: false,
+  capabilities: null,
+  ...extra,
+});
+
+const makeProvider = (
+  instanceId: string,
+  driver: string,
+  displayName: string,
+  models: ReadonlyArray<ServerProviderModel>,
+  extra: Partial<ServerProvider> = {},
+): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(instanceId),
+  driver: ProviderDriverKind.make(driver),
+  displayName,
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-12-30T00:00:00.000Z",
+  models,
+  slashCommands: [],
+  skills: [],
+  ...extra,
+});
+
+it.effect(
+  "includes enabled providers, visible models and team rosters in STT and cleanup hints without rewriting raw text",
+  () =>
+    Effect.gen(function* () {
+      const capturedPrompts: Array<string | undefined> = [];
+      const providers: ReadonlyArray<ServerProvider> = [
+        makeProvider("codex", "codex", "Codex", [
+          makeModel("gpt-6.3-astra", "GPT-6.3 Astra"),
+          makeModel("gpt-6.2-sol", "GPT-6.2 Sol"),
+          makeModel("gpt-6-luna", "GPT-6 Luna"),
+          makeModel("gpt-5.6-terra", "GPT-5.6 Terra", { isLegacy: true }),
+        ]),
+        makeProvider("claudeAgent", "claudeAgent", "Claude", [
+          makeModel("claude-opus-5-6", "Claude Opus 5.6", { isDefault: true }),
+          makeModel("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+          makeModel("claude-haiku-5-5", "Claude Haiku 5.5"),
+        ]),
+        makeProvider("antigravity", "antigravity", "Antigravity", [
+          makeModel("gemini-4-neon", "Gemini 4 Neon"),
+          makeModel("gemini-4-carbon", "Gemini 4 Carbon"),
+          makeModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", { isLegacy: true }),
+        ]),
+        makeProvider(
+          "acp-glm",
+          "acpRegistry",
+          "GLM",
+          [
+            makeModel("glm-5.4", "GLM-5.4"),
+            makeModel("qwen-3.8", "Qwen3.8-Max", { subProvider: "Ready" }),
+            makeModel("secret-model", "SecretBackend", { subProvider: "SignedOut" }),
+          ],
+          {
+            subProviders: [{ name: "Ready" }, { name: "SignedOut", unavailableReason: "Sign in" }],
+          },
+        ),
+        makeProvider("grok", "grok", "Grok", [makeModel("grok-4.7", "Grok 4.7")], {
+          enabled: false,
+          status: "disabled",
+        }),
+        makeProvider("replay", "replay", "Replay (dev)", [makeModel("replay", "ReplayModel")]),
+      ];
+      const { session, owner, write, requests, calls } = yield* setup(true, 200, {
+        text: "use sol and carbon with council",
+        voice: {
+          cleanup,
+          customWords: [{ term: "WhisperLiveKit" }],
+        },
+        providers,
+        serverSettings: {
+          favorites: [{ provider: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" }],
+          providerModelPreferences: {
+            [ProviderInstanceId.make("codex")]: { hiddenModels: ["gpt-6-luna"], modelOrder: [] },
+          },
+          teamRosters: [
+            {
+              id: "council",
+              name: "Review Council",
+              keywords: ["council"],
+              seats: [{ id: "seat-1" }],
+            },
+          ],
+        },
+        streamTranscribe: (input) => {
+          capturedPrompts.push(input.prompt);
+          return Stream.fail(
+            new VoiceTranscriptionError({ code: "network_error", detail: "offline" }),
+          );
+        },
+        clean: ({ transcript }) => Effect.succeed({ text: transcript + "." }),
+      });
+
+      const events = yield* Queue.unbounded<VoiceCaptureSessionEvent>();
+      const worker = yield* Effect.forkChild(
+        session
+          .captureSession(owner, {
+            deviceId: null,
+            projectId: ProjectId.make("project"),
+            threadId: ThreadId.make("target"),
+          })
+          .pipe(
+            Stream.tap((event) => Queue.offer(events, event)),
+            Stream.runCollect,
+          ),
+      );
+      yield* Queue.take(events);
+      yield* write(new Uint8Array([1, 2]));
+      yield* session.stopCapture(owner);
+      const collected = yield* Fiber.join(worker);
+
+      // Provider, model and roster hints must stay prompt/cleanup-only and never auto-rewrite prose.
+      expect(collected).toContainEqual(
+        expect.objectContaining({
+          type: "completed",
+          text: "use sol and carbon with council",
+          rawText: "use sol and carbon with council",
+        }),
+      );
+      const expectedPrompt =
+        "test, repo, Хоботница, WhisperLiveKit, Codex, Claude, Antigravity, GLM, Gemini, Neon, Opus, council, Review Council, Astra, Sol, Sonnet, Carbon, Qwen, Haiku.";
+      expect(capturedPrompts).toEqual([expectedPrompt]);
+      const body = requests[0]?.body;
+      if (!body || body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
+      expect(body.formData.get("prompt")).toBe(expectedPrompt);
+      expect(calls[0]).toMatchObject({
+        dictionaryTerms: ["Хоботница", "WhisperLiveKit"],
+        contextHints: [
+          "test",
+          "repo",
+          "Codex",
+          "Claude",
+          "Antigravity",
+          "GLM",
+          "Gemini",
+          "Neon",
+          "Opus",
+          "council",
+          "Review Council",
+          "Astra",
+          "Sol",
+          "Sonnet",
+          "Carbon",
+          "Qwen",
+          "Haiku",
+        ],
+      });
+      for (const excluded of ["Grok", "Luna", "Terra", "Hydrogen", "SecretBackend", "Replay"]) {
+        expect(expectedPrompt).not.toContain(excluded);
+        expect(calls[0]?.contextHints).not.toContain(excluded);
+      }
+    }),
+);
+
+it.effect(
+  "keeps explicit dictionary terms ahead of provider hints and honors project overrides",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project");
+      const longTerms = Array.from({ length: 18 }, (_, index) => ({
+        term: `CustomTerm${String(index).padStart(2, "0")}`,
+      }));
+      const providers: ReadonlyArray<ServerProvider> = [
+        makeProvider("codex", "codex", "Codex", [makeModel("gpt-6.3-astra", "GPT-6.3 Astra")]),
+        makeProvider("claudeAgent", "claudeAgent", "Claude", [
+          makeModel("claude-opus-5-6", "Claude Opus 5.6", { isDefault: true }),
+        ]),
+      ];
+      const { session, owner, requests, calls } = yield* setup(true, 200, {
+        voice: { cleanup, customWords: longTerms },
+        providers,
+        serverSettings: {
+          projectSettingsOverrides: {
+            [projectId]: {
+              providerInstances: {
+                [ProviderInstanceId.make("codex")]: { enabled: false },
+              },
+            },
+          },
+        },
+        clean: ({ transcript }) => Effect.succeed({ text: transcript + "." }),
+      });
+
+      const events = yield* Queue.unbounded<VoiceCaptureSessionEvent>();
+      const worker = yield* Effect.forkChild(
+        session.captureSession(owner, { deviceId: null, projectId }).pipe(
+          Stream.tap((event) => Queue.offer(events, event)),
+          Stream.runCollect,
+        ),
+      );
+      yield* Queue.take(events);
+      yield* session.stopCapture(owner);
+      yield* Fiber.join(worker);
+
+      const body = requests[0]?.body;
+      if (!body || body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
+      const prompt = String(body.formData.get("prompt") ?? "");
+      expect(prompt.length).toBeLessThanOrEqual(320);
+      expect(prompt.startsWith("test, repo, Хоботница, CustomTerm00, ")).toBe(true);
+      expect(prompt).toContain("CustomTerm17");
+      expect(prompt).toContain("Claude");
+      expect(prompt).toContain("Opus");
+      expect(prompt).not.toContain("Codex");
+      expect(prompt).not.toContain("Astra");
+      expect(calls[0]?.contextHints).toEqual(["test", "repo", "Claude", "Opus"]);
+    }),
 );
