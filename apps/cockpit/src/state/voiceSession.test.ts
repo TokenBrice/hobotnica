@@ -969,14 +969,11 @@ describe("voice session", () => {
       expect(draft()).toBe("Ћ old! And more");
     });
 
-    it("lets Undo restore edits made inside the raw words after using the offer", () => {
+    it("suppresses the offer after edits inside the raw words", () => {
       const { handlers } = deliverRaw();
       type("Ћ um hello brave world!");
       handlers.onValue(applied);
-      expect(draft()).toBe("Ћ um hello brave world!");
-      expect(original.useCleanedDictationTranscript("thread-a")).toBe(true);
-      expect(draft()).toBe("Ћ Hello, world!");
-      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(original.useCleanedDictationTranscript("thread-a")).toBe(false);
       expect(draft()).toBe("Ћ um hello brave world!");
     });
 
@@ -1070,6 +1067,75 @@ describe("voice session", () => {
       });
     const cleaning = { ...remote, phase: "cleaning" } as const;
     const ended = { ...remote, phase: "idle" } as const;
+
+    it("abandons cleanup and a queued send when Undo restores identical text", async () => {
+      type("hello");
+      const field = mountField("thread-a");
+      field.focus();
+      field.select();
+      const submit = vi.fn();
+      const skipVoiceCleanup = vi.fn().mockResolvedValue({ skipped: true });
+      useCockpitStore.setState({ skipVoiceCleanup });
+      notifyRemoteVoiceState(remote, "thread-a");
+      remoteRaw("r1", "hello");
+      expect(draft()).toBe("hello");
+      queueSubmitAfterVoice("thread-a", "send", submit);
+      expect(getVoiceSnapshot().queuedSubmitIntent).toBe("send");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "idle", queuedSubmitIntent: null });
+      expect(skipVoiceCleanup).toHaveBeenCalledExactlyOnceWith({ captureId: "r1" });
+      remoteCleaned("r1", "Hello!", "hello");
+      await Promise.resolve();
+      expect(submit).not.toHaveBeenCalled();
+      expect(draft()).toBe("hello");
+      expect(undo()).toBeNull();
+    });
+
+    it("offers only the raw span after edits on both sides and disarms Send", async () => {
+      const submit = vi.fn();
+      notifyRemoteVoiceState(remote, "thread-a");
+      remoteRaw("r1", "um one");
+      queueSubmitAfterVoice("thread-a", "send", submit);
+      type("before um one after");
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "cleaning", queuedSubmitIntent: null });
+      remoteCleaned("r1", "One.", "um one");
+      await Promise.resolve();
+      expect(submit).not.toHaveBeenCalled();
+      expect(draft()).toBe("before um one after");
+      expect(original.useCleanedDictationTranscript("thread-a")).toBe(true);
+      expect(draft()).toBe("before One. after");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("before um one after");
+    });
+
+    it.each(["before after", "before um one um one after", "um one um one"])(
+      "suppresses the offer when the raw span is missing or ambiguous in %s",
+      (edited) => {
+        notifyRemoteVoiceState(remote, "thread-a");
+        remoteRaw("r1", "um one");
+        type(edited);
+        remoteCleaned("r1", "One.", "um one");
+        expect(original.useCleanedDictationTranscript("thread-a")).toBe(false);
+        expect(draft()).toBe(edited);
+      },
+    );
+
+    it("keeps a cancelled peer out of Undo and both transcript versions", () => {
+      type("Base.");
+      notifyRemoteVoiceState(remote, "thread-a");
+      remoteRaw("r1", "um one");
+      notifyRemoteVoiceState({ ...second, partialText: "cancel me" }, "thread-a");
+      remoteCleaned("r1", "One.", "um one");
+      expect(draft()).toBe("Base. One. cancel me");
+      expect(cancelRecording()).toBe(true);
+      expect(draft()).toBe("Base. One.");
+      expect(original.useRawDictationTranscript("thread-a")).toBe(true);
+      expect(draft()).toBe("Base. um one");
+      expect(original.useCleanedDictationTranscript("thread-a")).toBe(true);
+      expect(draft()).toBe("Base. One.");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("Base.");
+    });
 
     it("swaps CLI text once and ignores repeated or unknown replacements", () => {
       type("Base.");

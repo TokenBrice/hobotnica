@@ -67,7 +67,13 @@ interface ActiveSession {
   stopping: boolean;
   stopOnReady?: boolean;
   /** Set while the delivered raw text waits for its cleaned version. `liveAnchor` then spans that text. */
-  cleanup?: { readonly rawText: string; rawDraftText: string } | undefined;
+  cleanup?:
+    | {
+        readonly rawText: string;
+        rawDraftText: string;
+        readonly expectedUndo: CockpitStoreState["lastDictationUndo"];
+      }
+    | undefined;
   submit?: ((intent: ComposerSendIntent) => void) | undefined;
   hotkey?: { mode: "auto" | "hold"; pressedAtMs: number } | undefined;
 }
@@ -310,10 +316,6 @@ function finalizeDictation(
     cleaned && rawText && rawText !== text
       ? applyLiveVoiceTranscript(liveAnchor, currentText, rawText, undefined, followed).text
       : undefined;
-  if (cleanupPending) {
-    session.liveAnchor = merged.nextAnchor;
-    session.cleanup = { rawText: rawText ?? text, rawDraftText: merged.text };
-  }
   writeAndRestoreCaret(session, merged, () =>
     apply({
       draftKey,
@@ -326,6 +328,14 @@ function finalizeDictation(
       rawDraftText,
     }),
   );
+  if (cleanupPending) {
+    session.liveAnchor = merged.nextAnchor;
+    session.cleanup = {
+      rawText: rawText ?? text,
+      rawDraftText: merged.text,
+      expectedUndo: useCockpitStore.getState().lastDictationUndo,
+    };
+  }
 }
 
 function showCleaning(session: ActiveSession) {
@@ -352,39 +362,55 @@ function applyCleanedTranscript(
   // From here on the draft writes are ours, not edits that would disarm a queued send.
   session.cleanup = undefined;
   const currentText = draftText(draftKey);
-  const followed = draftPeers(session).some((other) => other.order > session.order);
+  const peers = draftPeers(session);
+  const followed = peers.some((other) => other.order > session.order);
+  // The visible draft includes live partials. Undo and transcript toggles must survive their cancellation.
+  let committed = currentText;
+  for (const peer of peers.sort((a, b) => b.order - a.order)) {
+    if (!peer.cleanup) committed = restoreLiveVoiceDraft(peer.liveAnchor, committed) ?? committed;
+  }
   const swapIn = (draft: string) =>
     applyLiveVoiceTranscript(liveAnchor, draft, text, rawText, followed);
   const unedited = currentText === rawDraftText;
   if (unedited && !isSubmitting(draftKey) && !isComposing(paneTextarea(draftKey))) {
     const merged = swapIn(currentText);
     if (merged.text === currentText) return;
+    const saved = committed === currentText ? merged : swapIn(committed);
     writeAndRestoreCaret(session, merged, () =>
       apply({
         draftKey,
         text: merged.text,
         mode: "replace",
-        previousText: merged.previousText,
+        previousText: saved.previousText,
         insertedText: text,
         rawText,
         cleaned: true,
-        rawDraftText: currentText,
+        rawDraftText: committed,
+        cleanedDraftText: saved.text,
       }),
     );
     return;
   }
   if (session === active) clearQueuedSubmit();
-  const { liveStart, liveEnd } = reconcileAnchor(liveAnchor, currentText);
-  // Edits inside the raw words cannot be merged, so the offer replaces them and Undo restores them.
-  const intact = liveEnd - liveStart === liveAnchor.liveEnd - liveAnchor.liveStart;
-  const offer = swapIn(intact ? currentText : rawDraftText);
-  if (offer.text === currentText) return;
+  const start = committed.indexOf(rawText);
+  if (!rawText || start < 0 || start !== committed.lastIndexOf(rawText)) return;
+  const { liveStart, liveEnd } = reconcileAnchor(liveAnchor, committed);
+  // Edits on both sides can invalidate the anchor even when the raw words are still intact.
+  const offer =
+    liveStart === start && liveEnd === start + rawText.length
+      ? swapIn(committed)
+      : {
+          text: committed.slice(0, start) + text + committed.slice(start + rawText.length),
+          previousText: committed,
+        };
+  if (offer.text === committed) return;
   apply({
     draftKey,
     text: currentText,
     mode: "replace",
-    previousText: intact ? offer.previousText : currentText,
+    previousText: offer.previousText,
     insertedText: rawText,
+    rawDraftText: committed,
     cleanedDraftText: offer.text,
   });
 }
@@ -872,8 +898,14 @@ useCockpitStore.subscribe((state, previous) => {
   for (const session of sessions()) {
     if (!session.cleanup) continue;
     const text = draftText(session.draftKey);
-    if (text === session.cleanup.rawDraftText) continue;
-    if (!text.trim() || text === session.liveAnchor.baselineText) abandonCleanup(session);
+    const { expectedUndo, rawDraftText } = session.cleanup;
+    // Undo can restore exactly the selected text that was just dictated.
+    const undone =
+      previous.lastDictationUndo === expectedUndo &&
+      state.lastDictationUndo === null &&
+      text === expectedUndo?.previousText;
+    if (!undone && text === rawDraftText) continue;
+    if (undone || !text.trim() || text === session.liveAnchor.baselineText) abandonCleanup(session);
     else if (session === active) clearQueuedSubmit();
   }
 });

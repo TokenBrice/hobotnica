@@ -246,12 +246,12 @@ export function createDraftsSlice(ctx: StoreContext) {
             rawText !== insertedText && {
               cleaned: true,
               rawDraftText: rawDraftText ?? merge(rawText),
-              cleanedDraftText: nextText,
+              cleanedDraftText: cleanedDraftText ?? nextText,
             }),
           ...(!cleaned &&
             cleanedDraftText !== undefined && {
               cleaned: false,
-              rawDraftText: nextText,
+              rawDraftText: rawDraftText ?? nextText,
               cleanedDraftText,
             }),
         },

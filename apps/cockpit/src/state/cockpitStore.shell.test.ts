@@ -1433,6 +1433,34 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
     store.getState().reset();
   });
 
+  it.each([true, false])(
+    "keeps live text out of saved transcript versions (cleaned: %s)",
+    async (cleaned) => {
+      const { store } = await connectedStore();
+      const { applyExternalDictation, useRawDictationTranscript, useCleanedDictationTranscript } =
+        store.getState();
+      const text = () => store.getState().draftsByThreadId.one?.text;
+      const visible = cleaned ? "Hi. live" : "um hi live";
+      applyExternalDictation({
+        draftKey: "one",
+        text: visible,
+        mode: "replace",
+        insertedText: cleaned ? "Hi." : "um hi",
+        rawText: "um hi",
+        cleaned,
+        rawDraftText: "um hi",
+        cleanedDraftText: "Hi.",
+      });
+      expect(text()).toBe(visible);
+      if (cleaned) expect(useRawDictationTranscript("one")).toBe(true);
+      expect(useCleanedDictationTranscript("one")).toBe(true);
+      expect(text()).toBe("Hi.");
+      expect(useRawDictationTranscript("one")).toBe(true);
+      expect(text()).toBe("um hi");
+      store.getState().reset();
+    },
+  );
+
   it("reports the active thread and project once per change while connected", async () => {
     const { store, ws } = await connectedStore();
     const reported = () =>
