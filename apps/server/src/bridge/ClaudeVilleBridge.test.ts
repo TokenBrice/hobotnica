@@ -25,10 +25,10 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -734,39 +734,77 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         assert.isTrue(yield* bridge.verifyBridgeToken(diskToken));
         assert.isFalse(yield* bridge.verifyBridgeToken("wrong-token"));
 
-        // Startup must refuse unsafe pre-existing token files (symlink, 0644 permissions, directory).
+        // Startup must degrade only the optional bridge to disabled mode (with a logged error)
+        // when pre-existing token files are unsafe (0644 permissions, symlink, directory).
         const unsafeBase = NodePath.join(config.secretsDir, "unsafe-token-cases");
         NodeFS.mkdirSync(unsafeBase, { recursive: true });
         const looseTokenPath = NodePath.join(unsafeBase, "loose-token");
         NodeFS.writeFileSync(looseTokenPath, "secret-token-loose\n", { mode: 0o644 });
         NodeFS.chmodSync(looseTokenPath, 0o644);
-        const looseStartup = yield* Effect.exit(
-          ClaudeVilleBridge.make({ tokenPath: looseTokenPath, pushEnabled: false }).pipe(
-            Effect.provideService(HttpClient.HttpClient, mockHttpClient),
-          ),
-        );
-        assert.isTrue(Exit.isFailure(looseStartup));
 
         const symlinkTargetPath = NodePath.join(unsafeBase, "symlink-target");
         NodeFS.writeFileSync(symlinkTargetPath, "secret-token-target\n", { mode: 0o600 });
         NodeFS.chmodSync(symlinkTargetPath, 0o600);
         const symlinkTokenPath = NodePath.join(unsafeBase, "symlink-token");
         NodeFS.symlinkSync(symlinkTargetPath, symlinkTokenPath);
-        const symlinkStartup = yield* Effect.exit(
-          ClaudeVilleBridge.make({ tokenPath: symlinkTokenPath, pushEnabled: false }).pipe(
-            Effect.provideService(HttpClient.HttpClient, mockHttpClient),
-          ),
-        );
-        assert.isTrue(Exit.isFailure(symlinkStartup));
 
         const dirTokenPath = NodePath.join(unsafeBase, "dir-token");
         NodeFS.mkdirSync(dirTokenPath, { mode: 0o700 });
-        const dirStartup = yield* Effect.exit(
-          ClaudeVilleBridge.make({ tokenPath: dirTokenPath, pushEnabled: false }).pipe(
+
+        for (const unsafeCase of [
+          {
+            tokenPath: looseTokenPath,
+            candidateToken: "secret-token-loose",
+            expectedReason: "0600",
+          },
+          {
+            tokenPath: symlinkTokenPath,
+            candidateToken: "secret-token-target",
+            expectedReason: "symlink",
+          },
+          {
+            tokenPath: dirTokenPath,
+            candidateToken: "secret-token-dir",
+            expectedReason: "regular file",
+          },
+        ]) {
+          const loggedErrors: Array<string> = [];
+          const captureLogger = Logger.make(({ logLevel, message }) => {
+            if (logLevel === "Error") {
+              loggedErrors.push(
+                Array.isArray(message) ? message.map(String).join(" ") : String(message),
+              );
+            }
+          });
+          const requestCountBefore = focusRequests.length;
+          const disabledBridge = yield* ClaudeVilleBridge.make({
+            tokenPath: unsafeCase.tokenPath,
+            pushEnabled: true,
+          }).pipe(
             Effect.provideService(HttpClient.HttpClient, mockHttpClient),
-          ),
-        );
-        assert.isTrue(Exit.isFailure(dirStartup));
+            Effect.provide(Logger.layer([captureLogger], { mergeWithExisting: false })),
+          );
+          assert.equal(disabledBridge.mode, "disabled");
+          assert.isTrue(
+            loggedErrors.some(
+              (entry) =>
+                entry.includes(unsafeCase.tokenPath) && entry.includes(unsafeCase.expectedReason),
+            ),
+          );
+          assert.isFalse(yield* disabledBridge.verifyBridgeToken(unsafeCase.candidateToken));
+          const disabledFocus = yield* disabledBridge.focus({ threadId: ThreadId.make("t-1") });
+          assert.equal(disabledFocus.ok, false);
+          assert.equal(disabledFocus.status, "unreachable");
+          assert.deepStrictEqual(yield* disabledBridge.getPortraitStatus({ force: true }), {
+            available: false,
+            assetVersion: null,
+            bridgeConfigured: false,
+          });
+          assert.deepStrictEqual(yield* disabledBridge.fetchPortrait({ provider: "claude" }), {
+            status: "unreachable",
+          });
+          assert.equal(focusRequests.length, requestCountBefore);
+        }
 
         // claudeville.focus -> 200 focused (normalized provider), 200 focused:false -> unreachable, 404 rejected, 307 unreachable, network error unreachable
         const okRes = yield* bridge.focus({

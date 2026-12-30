@@ -2953,3 +2953,209 @@ it.effect("a tab that never applies its viewport does not hold up other tabs", (
     }),
   ).pipe(Effect.provide(layer)),
 );
+
+it.effect(
+  "enforces the global download disk quota via LRU eviction across tabs and rejects single downloads exceeding the cap",
+  () => {
+    const cappedLayer = ServerBrowser.makeLayerForTest({ maxTotalDownloadBytes: 100 }).pipe(
+      Layer.provideMerge(dependencies),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const manager = yield* Manager.PreviewManager;
+        const fs = yield* FileSystem.FileSystem;
+        yield* Effect.yieldNow;
+
+        const openA = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const openB = yield* broker.invoke<PreviewAutomationStatus>({
+          scope: asSession("agent-b"),
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const tabA = PreviewTabId.make(openA.tabId!);
+        const tabB = PreviewTabId.make(openB.tabId!);
+        const pageA = contexts[0]!.page;
+        const pageB = contexts[1]!.page;
+        const stagingDir = yield* fs.makeTempDirectoryScoped();
+        let downloadSequence = 0;
+
+        const emitDownload = (
+          page: ReturnType<typeof makeContext>["page"],
+          fileName: string,
+          sizeBytes: number,
+        ) =>
+          Effect.gen(function* () {
+            const original = `${stagingDir}/${++downloadSequence}-${fileName}`;
+            yield* fs.writeFileString(original, "x".repeat(sizeBytes));
+            const deleted = Promise.withResolvers<void>();
+            page.emit("download", {
+              failure: async () => null,
+              path: async () => original,
+              delete: async () => {
+                await NodeFSP.rm(original, { force: true });
+                deleted.resolve();
+              },
+              saveAs: (dest: string) => NodeFSP.copyFile(original, dest),
+              suggestedFilename: () => fileName,
+              url: () => `https://example.test/${fileName}`,
+            });
+            yield* Effect.promise(() => deleted.promise);
+          });
+
+        const getDownloads = (session: typeof scope, tabId: PreviewTabId) =>
+          broker
+            .invoke<PreviewAutomationStatus>({
+              scope: session,
+              tabId,
+              operation: "status",
+              input: {},
+            })
+            .pipe(Effect.map((status) => status.downloads ?? []));
+
+        // 45 + 45 = 90 bytes <= 100-byte global cap: both survive.
+        yield* emitDownload(pageA, "a1.bin", 45);
+        yield* emitDownload(pageB, "b1.bin", 45);
+        const a1Path = (yield* getDownloads(scope, tabA))[0]!.path;
+        const b1Path = (yield* getDownloads(asSession("agent-b"), tabB))[0]!.path;
+        expect(yield* fs.exists(a1Path)).toBe(true);
+        expect(yield* fs.exists(b1Path)).toBe(true);
+
+        // Adding 30 bytes on tab A (120 > 100) evicts oldest global download a1.bin (remaining 75 <= 100).
+        yield* emitDownload(pageA, "a2.bin", 30);
+        expect(yield* fs.exists(a1Path)).toBe(false);
+        expect(yield* fs.exists(b1Path)).toBe(true);
+        const downloadsAfterA2 = yield* getDownloads(scope, tabA);
+        expect(downloadsAfterA2.map((item) => item.fileName)).toEqual(["a2.bin"]);
+        const a2Path = downloadsAfterA2[0]!.path;
+        expect(yield* fs.exists(a2Path)).toBe(true);
+
+        // Single download > 100 bytes fails cleanly without evicting existing downloads.
+        yield* emitDownload(pageB, "too-big.bin", 101);
+        expect(yield* fs.exists(b1Path)).toBe(true);
+        expect(yield* fs.exists(a2Path)).toBe(true);
+        expect((yield* getDownloads(asSession("agent-b"), tabB)).map((d) => d.fileName)).toEqual([
+          "b1.bin",
+        ]);
+
+        // Adding 40 bytes on tab B (45 + 30 + 40 = 115 > 100) evicts next oldest b1.bin (remaining 70 <= 100).
+        yield* emitDownload(pageB, "b2.bin", 40);
+        expect(yield* fs.exists(b1Path)).toBe(false);
+        expect(yield* fs.exists(a2Path)).toBe(true);
+        expect((yield* getDownloads(asSession("agent-b"), tabB)).map((d) => d.fileName)).toEqual([
+          "b2.bin",
+        ]);
+
+        // Closing tab B frees its 40 bytes from global quota so tab A can save 65 bytes (30 + 65 = 95 <= 100) without evicting a2.bin.
+        yield* manager.close({ threadId: scope.thread.threadId, tabId: tabB });
+        yield* Effect.yieldNow;
+        yield* emitDownload(pageA, "a3.bin", 65);
+        expect(yield* fs.exists(a2Path)).toBe(true);
+        expect((yield* getDownloads(scope, tabA)).map((d) => d.fileName)).toEqual([
+          "a2.bin",
+          "a3.bin",
+        ]);
+      }),
+    ).pipe(Effect.provide(cappedLayer));
+  },
+);
+
+it.effect.each([
+  "http://169.254.169.254/latest/meta-data/",
+  "https://169.254.170.2/v2/credentials",
+  "http://0xa9fea9fe/latest/meta-data/",
+  "http://2852039166/latest/meta-data/",
+  "http://[fe80::1]/",
+  "http://[febf:ffff::1]/",
+  "http://[::ffff:169.254.169.254]/",
+  "http://[::ffff:a9fe:a9fe]/",
+])("blocks link-local metadata URL %s on open, navigate, and download", (blockedUrl) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const fs = yield* FileSystem.FileSystem;
+
+      // preview_open rejects before creating any new browser context or navigating.
+      const openError = yield* broker
+        .invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: blockedUrl, reuseExistingTab: false, show: false },
+        })
+        .pipe(Effect.flip);
+      expect(openError._tag).toBe("PreviewAutomationExecutionError");
+      expect(openError.message).toMatch(/link-local metadata/i);
+      expect(contexts).toHaveLength(1);
+
+      // preview_navigate rejects without calling page.goto.
+      const navError = yield* broker
+        .invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "navigate",
+          input: { url: blockedUrl },
+        })
+        .pipe(Effect.flip);
+      expect(navError._tag).toBe("PreviewAutomationExecutionError");
+      expect(navError.message).toMatch(/link-local metadata/i);
+      expect(contexts[0]!.page.goto).not.toHaveBeenCalled();
+
+      // Downloads originating from link-local metadata URLs are dropped and cleaned up.
+      const original = `${yield* fs.makeTempDirectoryScoped()}/meta-download`;
+      yield* fs.writeFileString(original, "secret-token");
+      let saved = false;
+      const deleted = Promise.withResolvers<void>();
+      contexts[0]!.page.emit("download", {
+        failure: async () => null,
+        path: async () => original,
+        delete: async () => {
+          await NodeFSP.rm(original, { force: true });
+          deleted.resolve();
+        },
+        saveAs: async () => {
+          saved = true;
+        },
+        suggestedFilename: () => "creds.json",
+        url: () => blockedUrl,
+      });
+      yield* Effect.promise(() => deleted.promise);
+      expect(saved).toBe(false);
+      expect(yield* fs.exists(original)).toBe(false);
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      expect(status.downloads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("still allows loopback and non-link-local URLs after metadata IP blocking", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      for (const allowedUrl of [
+        "http://127.0.0.1:5173/",
+        "http://localhost:5173/",
+        "http://[::1]:5173/",
+        "https://example.test/",
+        "http://169.253.169.254/",
+        "http://[fe7f::1]/",
+      ]) {
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "navigate",
+          input: { url: allowedUrl },
+        });
+        expect(status.url).toBe(allowedUrl);
+      }
+    }),
+  ).pipe(Effect.provide(layer)),
+);

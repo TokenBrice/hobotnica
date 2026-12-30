@@ -72,7 +72,100 @@ const SERVER_SCRIPT_EXTENSIONS = new Set([".ts"]);
 const TEST_FILE_PATTERN = /\.(?:test|testkit)\.[^.]+$/u;
 const WEB_SOURCE_FILE = /\.(?:css|html)$/i;
 const WEB_URL = /(?:https?:\/\/|(?<=[\s"'(=])\/\/)([^/\s"'<>\x60)]+)/gi;
+const EXTERNAL_URL = /https?:\/\/(\[[^\]]+\]|[^/\s"'`<>(),;\\]+)(?:\/[^\s"'`<>(),;\\]*)?/gi;
 const LOOPBACK_AUTHORITY = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])$/i;
+
+/**
+ * Explicit allowlist of external HTTP(S) hosts permitted in scanned non-test production source files.
+ * Adding any new external host requires documenting why it is requested or non-networked here.
+ */
+const ALLOWED_EXTERNAL_HOSTS: ReadonlySet<string> = new Set([
+  // Provider APIs & OAuth (explicitly requested by configured providers / user actions)
+  "accounts.google.com",
+  "antigravity.google",
+  "api.anthropic.com",
+  "api.openai.com",
+  "api.z.ai",
+  "auth.openai.com",
+  "chatgpt.com",
+  // GitHub & source-control integrations
+  "api.github.com",
+  "cli.github.com",
+  "dev.azure.com",
+  "github.com",
+  // Protocol, XML namespace, schema URIs & documentation comments (never fetched)
+  "agent-plugins.org",
+  "agentclientprotocol.com",
+  "developers.openai.com",
+  "fetch.spec.whatwg.org",
+  "platform.claude.com",
+  "purl.oclc.org",
+  "schema.tauri.app",
+  "schemas.openxmlformats.org",
+  "www.w3.org",
+  // Synthetic local / RFC 2606 placeholder origins & Rust inline #[cfg(test)] fixtures
+  "127.0.0.2",
+  "app.hobotnica.local",
+  "cockpit.example",
+  "evil.example",
+  "example.com",
+  "example.invalid",
+  "example.test",
+  "hobotnica-page.localhost",
+  "hobotnica.invalid",
+  "hobotnica.local",
+  "media.invalid",
+  "tauri.localhost",
+]);
+
+/** Fixture-only hosts permitted solely inside their owning test-corpus / mock script files. */
+const FILE_SCOPED_FIXTURE_HOSTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["packages/shared/src/testing/markdownTextCorpus.ts", new Set(["a.com", "b.com", "x", "x.com"])],
+  ["apps/server/scripts/acp-mock-agent.ts", new Set(["vertexaisearch.cloud.google.com"])],
+]);
+
+function extractStaticExternalHost(rawAuthority: string): string | null {
+  const authority = rawAuthority.split(/[?#]/, 1)[0] ?? "";
+  const atIndex = authority.lastIndexOf("@");
+  let hostAndPort = atIndex === -1 ? authority : authority.slice(atIndex + 1);
+  // Skip JS/shell (`${...}`, `[${...}]`) and Rust format (`{...}`) dynamic host interpolations.
+  if (
+    hostAndPort.startsWith("${") ||
+    hostAndPort.startsWith("[${") ||
+    /^\{[^}]+\}(?::|$)/.test(hostAndPort)
+  ) {
+    return null;
+  }
+  const templateIndex = hostAndPort.indexOf("${");
+  if (templateIndex !== -1) {
+    const staticPrefix = hostAndPort.slice(0, templateIndex);
+    // Dynamic subdomains such as `https://api.${host}` carry no static target host.
+    if (staticPrefix.length === 0 || staticPrefix.endsWith(".")) return null;
+    hostAndPort = staticPrefix;
+  }
+  const host = hostAndPort.startsWith("[")
+    ? (/^\[[^\]]+\]/.exec(hostAndPort)?.[0] ?? "")
+    : (hostAndPort.split(":", 1)[0] ?? "");
+  const normalized = host.toLowerCase().replace(/\.+$/u, "");
+  return normalized.length > 0 ? normalized : null;
+}
+
+function findUnlistedExternalHosts(
+  line: string,
+  relativePath?: string,
+): ReadonlyArray<{ readonly url: string; readonly host: string }> {
+  const unlisted: Array<{ readonly url: string; readonly host: string }> = [];
+  const fileScoped =
+    relativePath === undefined ? undefined : FILE_SCOPED_FIXTURE_HOSTS.get(relativePath);
+  for (const [url, rawAuthority] of line.matchAll(EXTERNAL_URL)) {
+    const host = extractStaticExternalHost(rawAuthority!);
+    if (host === null || LOOPBACK_HOST.test(host)) continue;
+    if (ALLOWED_EXTERNAL_HOSTS.has(host) || fileScoped?.has(host)) continue;
+    unlisted.push({ url, host });
+  }
+  return unlisted;
+}
 
 function walkMatchingFiles(
   rootDir: string,
@@ -163,10 +256,58 @@ describe("zero-phone-home audit", () => {
             violations.push(`${relativePath}:${index + 1} [${label}]: ${line.trim()}`);
           }
         }
+        for (const { url, host } of findUnlistedExternalHosts(line, relativePath)) {
+          violations.push(`${relativePath}:${index + 1} [unlisted host: ${host}]: ${url}`);
+        }
       });
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it("catches unlisted external host URLs via the allowlist helper", () => {
+    expect(
+      findUnlistedExternalHosts(
+        'await fetch("https://unexpected-telemetry.example.net/ping");',
+        "apps/server/src/server.ts",
+      ),
+    ).toEqual([
+      {
+        url: "https://unexpected-telemetry.example.net/ping",
+        host: "unexpected-telemetry.example.net",
+      },
+    ]);
+
+    expect(
+      findUnlistedExternalHosts(
+        'const urls = ["http://evil-beacon.example.org:8443/report", "https://user:pass@rogue.example.net/data", "https://[2001:db8::1]/ping", `https://rogue.example.net${path}`];',
+        "apps/server/src/server.ts",
+      ).map(({ host }) => host),
+    ).toEqual([
+      "evil-beacon.example.org",
+      "rogue.example.net",
+      "[2001:db8::1]",
+      "rogue.example.net",
+    ]);
+
+    // File-scoped fixture hosts must still be caught outside their owning fixture file.
+    expect(
+      findUnlistedExternalHosts('const u = "https://x.com/ping";', "apps/server/src/server.ts"),
+    ).toEqual([{ url: "https://x.com/ping", host: "x.com" }]);
+    expect(
+      findUnlistedExternalHosts(
+        'const u = "https://x.com/ping";',
+        "packages/shared/src/testing/markdownTextCorpus.ts",
+      ),
+    ).toEqual([]);
+
+    // Allowlisted hosts, loopback URLs, and dynamic host templates pass.
+    expect(
+      findUnlistedExternalHosts(
+        'const ok = ["https://api.github.com/repos/org/repo", "http://127.0.0.1:3873/api", "http://localhost:5833", "http://[::1]:3873", `https://${host}/path`, `https://api.${host}/graphql`];',
+        "apps/server/src/server.ts",
+      ),
+    ).toEqual([]);
   });
 
   it.effect(

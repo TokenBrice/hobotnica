@@ -117,7 +117,7 @@ export interface ClaudeVilleBridgeShape {
   readonly tokenPath: string;
   readonly instanceId: string;
   readonly bootId: string;
-  readonly mode: ClaudeVilleBridgeMode;
+  readonly mode: ClaudeVilleBridgeMode | "disabled";
   readonly verifyBridgeToken: (candidate: string) => Effect.Effect<boolean>;
   readonly focus: (input: ClaudeVilleFocusInput) => Effect.Effect<ClaudeVilleFocusResult>;
   readonly getPortraitStatus: (options?: {
@@ -152,6 +152,10 @@ const BridgeEnvConfig = Config.all({
   ),
 });
 
+type BridgeTokenLoadResult =
+  | { readonly status: "ready"; readonly token: string }
+  | { readonly status: "unsafe"; readonly reason: string };
+
 const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeToken")(function* (
   tokenPath: string,
   secretsDir: string,
@@ -168,18 +172,27 @@ const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeT
     inspectPrivateTokenFile(tokenPath, { platform, uid }),
   );
   if (inspection.status === "valid") {
-    return inspection.token;
+    return { status: "ready", token: inspection.token } satisfies BridgeTokenLoadResult;
   }
   if (inspection.status === "unsafe") {
-    return yield* Effect.die(
-      new Error(`Refusing unsafe ClaudeVille bridge token at ${tokenPath}: ${inspection.reason}`),
-    );
+    return { status: "unsafe", reason: inspection.reason } satisfies BridgeTokenLoadResult;
   }
 
   const generated = base64UrlEncode(yield* random.randomBytes(TOKEN_BYTES).pipe(Effect.orDie));
   return yield* createPrivateTokenFile(tokenPath, generated, {
     tightenDirectory: secretsDir,
-  }).pipe(Effect.orDie);
+  }).pipe(
+    Effect.map((token): BridgeTokenLoadResult => ({ status: "ready", token })),
+    Effect.catch((error) =>
+      Effect.sync(() => inspectPrivateTokenFile(tokenPath, { platform, uid })).pipe(
+        Effect.flatMap((after) =>
+          after.status === "unsafe"
+            ? Effect.succeed<BridgeTokenLoadResult>({ status: "unsafe", reason: after.reason })
+            : Effect.die(error),
+        ),
+      ),
+    ),
+  );
 });
 
 interface IngestAck {
@@ -223,7 +236,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       : path.join(config.secretsDir, CLAUDEVILLE_TOKEN_FILENAME);
   const servicePlatform = yield* HostProcess.Platform;
   const serviceUid = yield* HostProcess.UserId;
-  yield* loadOrCreateBridgeToken(tokenPath, config.secretsDir);
+  const tokenLoad = yield* loadOrCreateBridgeToken(tokenPath, config.secretsDir);
 
   const bootId = options.bootId ?? (yield* random.uuidV4().pipe(Effect.orDie));
   const instanceId: string =
@@ -235,11 +248,45 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
           Effect.map((trimmed) => (trimmed.length > 0 ? trimmed : bootId)),
           Effect.orElseSucceed(() => bootId),
         ));
+  const baseUrl = resolveLoopbackClaudeVilleUrl(options.baseUrl ?? env.baseUrl);
+  if (tokenLoad.status === "unsafe") {
+    yield* Effect.logError(
+      `Disabling ClaudeVille bridge due to unsafe token file at ${tokenPath}: ${tokenLoad.reason}`,
+      { tokenPath, reason: tokenLoad.reason },
+    );
+    return ClaudeVilleBridge.of({
+      baseUrl,
+      tokenPath,
+      instanceId,
+      bootId,
+      mode: "disabled",
+      verifyBridgeToken: Effect.fn("ClaudeVilleBridge.verifyBridgeToken")(() =>
+        Effect.succeed(false),
+      ),
+      focus: Effect.fn("ClaudeVilleBridge.focus")(() =>
+        Effect.succeed({
+          ok: false,
+          status: "unreachable" as const,
+          detail: `ClaudeVille bridge is disabled due to an unsafe token file at ${tokenPath}.`,
+        }),
+      ),
+      getPortraitStatus: Effect.fn("ClaudeVilleBridge.getPortraitStatus")(() =>
+        Effect.succeed({
+          available: false,
+          assetVersion: null,
+          bridgeConfigured: false,
+        }),
+      ),
+      fetchPortrait: Effect.fn("ClaudeVilleBridge.fetchPortrait")(() =>
+        Effect.succeed({ status: "unreachable" as const }),
+      ),
+    });
+  }
+
   const mode: ClaudeVilleBridgeMode =
     options.mode ??
     (config.devUrl !== undefined || ServerConfig.telemetryChannel === "dev" ? "dev" : "prod");
 
-  const baseUrl = resolveLoopbackClaudeVilleUrl(options.baseUrl ?? env.baseUrl);
   const pushEnabled = options.pushEnabled ?? resolveDefaultPushEnabled(env);
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
   const maxChunkBytes = options.maxChunkBytes ?? CLAUDEVILLE_SNAPSHOT_MAX_BYTES;

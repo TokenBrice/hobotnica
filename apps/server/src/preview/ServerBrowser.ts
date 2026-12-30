@@ -67,8 +67,10 @@ import { readPreviewUploads } from "./PreviewUpload.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import {
+  assertAllowedServerBrowserUrl,
   clearStartupDirectories,
   createServerBrowserDownloads,
+  isBlockedLinkLocalUrl,
   type AbortedNavigationState,
   type ServerDownload,
   type ServerFileChooser,
@@ -284,7 +286,11 @@ const titleChange = (reported: string) => `new Promise((resolve) => {
   observe();
 })`;
 
-const make = Effect.gen(function* () {
+interface ServerBrowserOptions {
+  readonly maxTotalDownloadBytes?: number;
+}
+
+const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOptions = {}) {
   const config = yield* ServerConfig.ServerConfig;
   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
@@ -520,6 +526,9 @@ const make = Effect.gen(function* () {
   yield* clearStartupDirectories([downloadsRoot, launchersDir]);
   const downloads = createServerBrowserDownloads<ServerTab>({
     downloadsRoot,
+    ...(options.maxTotalDownloadBytes === undefined
+      ? {}
+      : { maxTotalBytes: options.maxTotalDownloadBytes }),
     report,
     reportLoaded,
     readUploads: (threadId, paths) => runPromise(readPreviewUploads(threadId, paths)),
@@ -915,19 +924,33 @@ const make = Effect.gen(function* () {
       snapshot.navStatus._tag === "Loading" &&
       (!adopted || isPdfAssetUrl(snapshot.navStatus.url))
     ) {
-      tab.loading = true;
-      const timeout = navigationTimeoutMs(pendingTabs.get(key)?.deadlineMs);
-      const options = { waitUntil: "commit", timeout } as const;
-      tab.initialNavigation = (
-        adopted && page.url() === snapshot.navStatus.url
-          ? page.reload(options)
-          : page.goto(snapshot.navStatus.url, options)
-      ).then(constVoid, (cause: unknown) => {
-        throw ServerBrowserPage.toOperationError(cause, timeout);
-      });
+      if (isBlockedLinkLocalUrl(snapshot.navStatus.url)) {
+        const blockedUrl = ServerBrowserPage.withoutDataPayload(snapshot.navStatus.url).slice(
+          0,
+          2048,
+        );
+        const failure = {
+          url: blockedUrl,
+          code: -20,
+          description: "ERR_BLOCKED_BY_CLIENT",
+        };
+        tab.loadError = failure;
+        report(tab, { _tag: "LoadFailed", title: "", ...failure });
+      } else {
+        tab.loading = true;
+        const timeout = navigationTimeoutMs(pendingTabs.get(key)?.deadlineMs);
+        const options = { waitUntil: "commit", timeout } as const;
+        tab.initialNavigation = (
+          adopted && page.url() === snapshot.navStatus.url
+            ? page.reload(options)
+            : page.goto(snapshot.navStatus.url, options)
+        ).then(constVoid, (cause: unknown) => {
+          throw ServerBrowserPage.toOperationError(cause, timeout);
+        });
 
-      if (tab.control.agentId !== null) tab.control.track(tab.initialNavigation);
-      else void tab.initialNavigation.catch(constVoid);
+        if (tab.control.agentId !== null) tab.control.track(tab.initialNavigation);
+        else void tab.initialNavigation.catch(constVoid);
+      }
     }
     return tab;
   };
@@ -940,11 +963,11 @@ const make = Effect.gen(function* () {
   };
 
   const adoptPopup = async (opener: ServerTab, popup: Page) => {
-    if (opener.closing) {
+    const url = popup.url();
+    if (opener.closing || isBlockedLinkLocalUrl(url)) {
       await popup.close().catch(constVoid);
       return;
     }
-    const url = popup.url();
     adoptingPopups.add(popup);
     let adoptedKey: string | undefined;
 
@@ -1318,12 +1341,20 @@ const make = Effect.gen(function* () {
   };
 
   const resolveNavigationUrl = (input: Pick<PreviewAutomationNavigateInput, "url" | "target">) => {
-    if (input.url !== undefined) return normalizePreviewUrl(input.url);
-    const target = input.target!;
-    if (target.kind === "url") return normalizePreviewUrl(target.url);
-
-    const path = target.path ?? "";
-    return `${target.protocol ?? "http"}://localhost:${target.port}${path.startsWith("/") || path === "" ? path : `/${path}`}`;
+    let resolved: string;
+    if (input.url !== undefined) {
+      resolved = normalizePreviewUrl(input.url);
+    } else {
+      const target = input.target!;
+      if (target.kind === "url") {
+        resolved = normalizePreviewUrl(target.url);
+      } else {
+        const path = target.path ?? "";
+        resolved = `${target.protocol ?? "http"}://localhost:${target.port}${path.startsWith("/") || path === "" ? path : `/${path}`}`;
+      }
+    }
+    assertAllowedServerBrowserUrl(resolved);
+    return resolved;
   };
 
   /** A pending dialog also leaves the probe unanswered, but its script is waiting, not stuck. */
@@ -1338,6 +1369,7 @@ const make = Effect.gen(function* () {
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
   ) => {
+    assertAllowedServerBrowserUrl(url);
     const startedAt = performance.now();
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
     await leaveBusyPage(tab, tab.cdp, timeout / 2);
@@ -2099,4 +2131,6 @@ const make = Effect.gen(function* () {
   return ServerBrowser.of({});
 });
 
-export const layer = Layer.effect(ServerBrowser, make);
+export const layer = Layer.effect(ServerBrowser, make());
+export const makeLayerForTest = (options: ServerBrowserOptions = {}) =>
+  Layer.effect(ServerBrowser, make(options));
