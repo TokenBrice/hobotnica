@@ -1,3 +1,7 @@
+import {
+  MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+} from "@hobotnica/shared/wireConstants";
 import { Archive, Check, FolderGit2, FolderRoot, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n/index.ts";
@@ -145,7 +149,12 @@ export function ProjectsSection({
       return;
     }
     const parsed = Number.parseInt(trimmed, 10);
-    if (!/^\d+$/u.test(trimmed) || !Number.isFinite(parsed) || parsed <= 0 || parsed > 90) {
+    if (
+      !/^\d+$/u.test(trimmed) ||
+      !Number.isFinite(parsed) ||
+      parsed < MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS ||
+      parsed > MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS
+    ) {
       setAutoSettleError(AUTO_SETTLE_INVALID);
       return;
     }
@@ -309,8 +318,8 @@ export function ProjectsSection({
               <input
                 id="settings-auto-settle-days"
                 type="number"
-                min={1}
-                max={90}
+                min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+                max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
                 step={1}
                 value={autoSettleDaysValue}
                 aria-invalid={autoSettleError !== null || undefined}

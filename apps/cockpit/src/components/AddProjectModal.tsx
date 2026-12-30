@@ -4,7 +4,7 @@ import type {
   WireSourceControlCloneProtocol,
   WireSourceControlLookupRepositoryResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { WINDOWS_RESERVED_NAME } from "@hobotnica/shared/wireConstants";
+import { isPathLikeInput, newProjectFolderName } from "@hobotnica/shared/path";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -64,7 +64,6 @@ interface SourceOption {
 
 const GITHUB_SHORTHAND_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+(?:\.git)?$/u;
 const GIT_URL_PATTERN = /^(?:https?:\/\/|ssh:\/\/|git:\/\/|git@[^\s:]+:)/i;
-const WINDOWS_DRIVE_PATTERN = /^[A-Za-z]:[\\/]/u;
 const HOME_ROOT_PATTERN = /^(\/(?:home|Users)\/[^/]+)(?:\/(.*))?$/u;
 
 const CLONE_PROTOCOL_OPTIONS: ReadonlyArray<{
@@ -82,13 +81,7 @@ export function detectAddProjectInput(
 ): SmartSourceMatch | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
-  if (
-    trimmed.startsWith("/") ||
-    trimmed === "~" ||
-    trimmed.startsWith("~/") ||
-    trimmed.startsWith("~\\") ||
-    WINDOWS_DRIVE_PATTERN.test(trimmed)
-  ) {
+  if (isPathLikeInput(trimmed)) {
     return { view: "local", value: trimmed, label: t("Local folder") };
   }
   if (GIT_URL_PATTERN.test(trimmed)) {
@@ -98,17 +91,6 @@ export function detectAddProjectInput(
     return { view: "github", value: trimmed, label: t("GitHub repository") };
   }
   return null;
-}
-
-function isPathLikeInput(value: string): boolean {
-  const trimmed = value.trim();
-  return (
-    trimmed.startsWith("/") ||
-    trimmed === "~" ||
-    trimmed.startsWith("~/") ||
-    trimmed.startsWith("~\\") ||
-    WINDOWS_DRIVE_PATTERN.test(trimmed)
-  );
 }
 
 function ensureTrailingSlash(dirPath: string): string {
@@ -215,19 +197,6 @@ function buildPathBreadcrumbs(dirPath: string): ReadonlyArray<PathBreadcrumbSegm
   return segments;
 }
 
-function deriveNewProjectSlug(name: string): string {
-  const slug = name
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/gu, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+/u, "")
-    .slice(0, 64)
-    .replace(/-+$/u, "");
-  if (slug.length === 0) return "project";
-  return WINDOWS_RESERVED_NAME.test(slug) ? `${slug}-project` : slug;
-}
-
 function joinPathDisplay(parent: string, child: string): string {
   const base = stripTrailingSlashes(parent);
   if (base.length === 0) return child;
@@ -260,32 +229,24 @@ function cloneStageLabel(stage: WireProjectCloneSnapshot["stage"], t: Translator
   }
 }
 
-function clonePhaseLabel(phase: WireProjectCloneSnapshot["phase"] | string, t: Translator): string {
+function clonePhaseLabel(phase: WireProjectCloneSnapshot["phase"], t: Translator): string {
   switch (phase) {
     case "running":
       return t("running");
     case "done":
       return t("done");
-    case "completed":
-      return t("completed");
     case "failed":
       return t("failed");
     case "cancelled":
       return t("cancelled");
-    default:
-      return phase;
   }
 }
 
-function isCloneDonePhase(phase: WireProjectCloneSnapshot["phase"] | string): boolean {
-  return phase === "done" || phase === "completed";
-}
-
-function clonePhaseBadgeClass(phase: WireProjectCloneSnapshot["phase"] | string): string {
+function clonePhaseBadgeClass(phase: WireProjectCloneSnapshot["phase"]): string {
   if (phase === "running") {
     return "bg-[var(--status-working-surface)] text-[var(--status-working)]";
   }
-  if (isCloneDonePhase(phase)) {
+  if (phase === "done") {
     return "bg-[var(--status-success-surface)] text-[var(--status-success)]";
   }
   if (phase === "failed") {
@@ -744,7 +705,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   useEffect(() => {
     if (activeCloneSnapshot === null) return;
     if (
-      isCloneDonePhase(activeCloneSnapshot.phase) &&
+      activeCloneSnapshot.phase === "done" &&
       activeCloneSnapshot.projectId &&
       completedCloneHandledRef.current !== activeCloneSnapshot.projectId
     ) {
@@ -896,7 +857,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     }
   };
 
-  const newProjectSlug = deriveNewProjectSlug(newProjectName.trim() || "my-new-app");
+  const newProjectSlug = newProjectFolderName(newProjectName.trim() || "my-new-app");
   const effectiveNewParentPreview = shortenHomePath(
     newProjectParent.trim() || defaultNewParent || "~/Projects",
   );

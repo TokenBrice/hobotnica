@@ -11,7 +11,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -46,6 +45,7 @@ import {
 import { modelPickerDigit, placeModelPickerPanel } from "./modelPickerLayout.ts";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
+import { supportsTopLayerPopover, useTopLayerPopover } from "./useTopLayerPopover.ts";
 import "../styles/kbd.css";
 import "../styles/model-picker.css";
 
@@ -59,9 +59,6 @@ const CANONICAL_RAIL_ORDER: ReadonlyArray<CanonicalProviderKey> = [
   "grok",
   "deepseek",
 ];
-
-const supportsPopover = () =>
-  typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
 
 export interface ModelPickerPopoverProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
@@ -366,25 +363,24 @@ export function ModelPickerPopover({
   const [legacyExpandedOverride, setLegacyExpandedOverride] = useState<boolean | null>(null);
   const [draftSplitSlot, setDraftSplitSlot] = useState<1 | 2 | 3 | undefined>(undefined);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- promotes the dialog to the top layer and pins it to the trigger while panes scroll, the window resizes or the content changes size
-  useLayoutEffect(() => {
-    const panel = popoverRef.current;
-    const anchor = panel?.parentElement;
-    if (!panel || !anchor) return;
-    if (destination === undefined) {
-      const splitDraft = panel.closest<HTMLElement>('[data-chat-pane="draft"][data-split]');
-      setDraftSplitSlot(parsePaneSlot(splitDraft?.dataset.paneNumber));
-    } else {
-      setDraftSplitSlot(undefined);
-    }
-    if (panel.hasAttribute("popover")) {
-      try {
-        panel.showPopover();
-      } catch {
-        // Already shown, or detached mid-transition; fixed positioning still applies.
+  useTopLayerPopover({
+    open: true,
+    panelRef: popoverRef,
+    lifecycleKey: `${placement}:${align}:${destination === undefined ? "auto" : "explicit"}`,
+    mode: "attribute",
+    setup: (panel) => {
+      if (!panel.parentElement) return null;
+      if (destination === undefined) {
+        const splitDraft = panel.closest<HTMLElement>('[data-chat-pane="draft"][data-split]');
+        setDraftSplitSlot(parsePaneSlot(splitDraft?.dataset.paneNumber));
+      } else {
+        setDraftSplitSlot(undefined);
       }
-    }
-    const place = () => {
+      return [panel];
+    },
+    place: (panel) => {
+      const anchor = panel.parentElement;
+      if (!anchor) return;
       const viewport = {
         width: globalThis.window?.innerWidth ?? 0,
         height: globalThis.window?.innerHeight ?? 0,
@@ -407,31 +403,8 @@ export function ModelPickerPopover({
       panel.style.maxHeight = next.maxHeight === null ? "" : `${next.maxHeight}px`;
       panel.style.setProperty("--mp-tether-x", `${next.tetherX}px`);
       panel.dataset.side = next.side;
-    };
-    place();
-    const handleScroll = (event: Event) => {
-      if (!(event.target instanceof Node) || !panel.contains(event.target)) place();
-    };
-    const observer =
-      typeof globalThis.ResizeObserver !== "undefined"
-        ? new globalThis.ResizeObserver(place)
-        : null;
-    observer?.observe(panel);
-    globalThis.window?.addEventListener("resize", place);
-    globalThis.document?.addEventListener("scroll", handleScroll, true);
-    return () => {
-      observer?.disconnect();
-      if (panel.isConnected && panel.hasAttribute("popover")) {
-        try {
-          panel.hidePopover?.();
-        } catch {
-          // Detach or `<Activity mode="hidden">` can close the top-layer popover before cleanup.
-        }
-      }
-      globalThis.window?.removeEventListener("resize", place);
-      globalThis.document?.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [align, destination, placement]);
+    },
+  });
 
   const favoriteKeySet = useMemo(() => {
     const set = new Set<string>();
@@ -1223,7 +1196,7 @@ export function ModelPickerPopover({
       ref={popoverRef}
       role="dialog"
       aria-label={t("Model and execution settings")}
-      popover={supportsPopover() ? "manual" : undefined}
+      popover={supportsTopLayerPopover() ? "manual" : undefined}
       data-model-picker-popover="true"
       data-pane-number={destinationSlot}
       data-align={align}

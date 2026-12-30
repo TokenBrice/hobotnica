@@ -76,45 +76,53 @@ export const PROVIDER_SECTIONS: ReadonlyArray<SettingsSectionSpec<ProvidersSecti
   },
 ];
 
-interface SettingsTabMeta {
+export interface SettingsNavTabSpec {
+  readonly id: SettingsModalTab;
+  readonly label: string;
   readonly icon: LucideIcon;
   readonly blurb: string;
   readonly description: string;
 }
 
-const TAB_META: Partial<Record<SettingsModalTab, SettingsTabMeta>> = {
-  providers: {
+export const NAV_TABS: ReadonlyArray<SettingsNavTabSpec> = [
+  {
+    id: "providers",
+    label: "Providers & Auth",
     icon: ServerCog,
     blurb: "Sign-in, binaries, limits",
     description: "Provider connections, sign-in, and quota routing.",
   },
-  general: {
+  {
+    id: "general",
+    label: "General",
     icon: SlidersHorizontal,
     blurb: "Interface, defaults, projects",
     description: "How the cockpit looks and how new work starts.",
   },
-  teams: {
+  {
+    id: "teams",
+    label: "Teams & Rosters",
     icon: Users,
     blurb: "Rosters and delegation",
     description:
       "Named agent rosters the orchestrator can delegate across, and the guidance it reads.",
   },
-  voice: {
+  {
+    id: "voice",
+    label: "Voice",
     icon: Mic,
     blurb: "PipeWire capture, local STT",
     description:
       "Local microphone capture, speech-to-text endpoint, and external dictation bridge.",
   },
-  keybindings: {
+  {
+    id: "keybindings",
+    label: "Keybindings",
     icon: Keyboard,
     blurb: "Shortcut reference",
     description: "Every cockpit shortcut, read-only.",
   },
-};
-
-export function settingsTabMeta(tab: SettingsModalTab): SettingsTabMeta | null {
-  return TAB_META[tab] ?? null;
-}
+];
 
 function settingsSectionTabId(id: string): string {
   return `settings-section-tab-${id}`;

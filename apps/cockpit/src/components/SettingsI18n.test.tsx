@@ -18,7 +18,7 @@ import {
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
-import { NAV_TABS } from "./settings/KeybindingsTab.tsx";
+import { NAV_TABS } from "./settings/settingsNav.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 
 async function switchLanguage(next: "en" | "sr-Cyrl") {

@@ -3,8 +3,8 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import { BUILTIN_SLASH_COMMANDS } from "../state/providerOptions.ts";
-import { KEYBINDING_REFERENCE_ROWS, NAV_TABS } from "./settings/KeybindingsTab.tsx";
-import { GENERAL_SECTIONS, PROVIDER_SECTIONS } from "./settings/settingsNav.tsx";
+import { KEYBINDING_REFERENCE_ROWS } from "./settings/KeybindingsTab.tsx";
+import { GENERAL_SECTIONS, NAV_TABS, PROVIDER_SECTIONS } from "./settings/settingsNav.tsx";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");
 const USER_DOCS = NodePath.join(REPO_ROOT, "docs/user");

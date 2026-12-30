@@ -5,6 +5,7 @@ import type {
   WireServerSettings,
   WireWsUnaryRpcMap,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { MAX_FAILOVER_CHAIN_LAYERS } from "@hobotnica/shared/wireConstants";
 import { Gauge, ShieldAlert, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../../i18n/index.ts";
@@ -15,8 +16,6 @@ import { reasoningDescriptorFor } from "../../state/teamRosters.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { QuotaMicroBars } from "../QuotaMicroBars.tsx";
 import { SettingsGroup, SettingsRow, SettingsStamp, SettingsSwitchRow } from "./shared.tsx";
-
-const MAX_FAILOVER_CHAIN_LAYERS = 3;
 
 const FAILOVER_MODE_HINTS: Readonly<Record<string, string>> = {
   manual: "A limited thread waits for you to choose how it continues.",

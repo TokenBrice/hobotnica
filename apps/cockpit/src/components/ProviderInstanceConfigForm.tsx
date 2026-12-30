@@ -4,7 +4,16 @@ import type {
   WireProviderInstanceMutation,
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { AGY_CLI_IMPORT_METHOD_ID, GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
+import {
+  GLM_API_KEY_NAMES,
+  GLM_REGISTRY_AGENT_ID,
+  isGlmAcpConfig,
+} from "@hobotnica/shared/glmConfig";
+import { isLocalLoopbackHost } from "@hobotnica/shared/hostClassification";
+import {
+  AGY_CLI_IMPORT_METHOD_ID,
+  MAX_CONCURRENT_DELEGATED_SESSIONS,
+} from "@hobotnica/shared/wireConstants";
 import { CheckCircle2, ExternalLink, KeyRound, LogOut } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
@@ -12,7 +21,7 @@ import { useT, type Translator } from "../i18n/index.ts";
 import { renderWithSlot, renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { useSettingsDraft } from "./settings/shared.tsx";
-import { isGlmConfig, type CanonicalProviderKey } from "../state/providerOptions.ts";
+import type { CanonicalProviderKey } from "../state/providerOptions.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
 
 export function providerInstanceWriteOperation(existing: WireProviderInstanceConfig | undefined) {
@@ -248,8 +257,7 @@ const DEEPSEEK_DEFAULT_MAX_SESSIONS = 32;
 
 const REDACTED_SECRET_MARKER = /^\u2022+$/u;
 
-const GLM_API_KEY_ENV = "Z_AI_API_KEY";
-const GLM_API_KEY_ALIAS_ENV = "ZAI_API_KEY";
+const [GLM_API_KEY_ENV, GLM_API_KEY_ALIAS_ENV] = GLM_API_KEY_NAMES;
 const GLM_MAX_TOKENS_ENV = "ACP_GLM_MAX_TOKENS";
 const GLM_MAX_TURNS_ENV = "ACP_GLM_MAX_TURNS";
 
@@ -493,14 +501,8 @@ function parseCommandArgsInput(raw: string): string[] {
 }
 
 function isLoopbackHost(): boolean {
-  const hostname = globalThis.window?.location?.hostname?.toLowerCase() ?? "";
-  return (
-    hostname === "" ||
-    hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname === "::1" ||
-    hostname === "[::1]"
-  );
+  const hostname = globalThis.window?.location?.hostname ?? "";
+  return hostname === "" || isLocalLoopbackHost(hostname);
 }
 
 export function readProviderConfig(config: unknown): Readonly<Record<string, unknown>> {
@@ -976,7 +978,7 @@ export function GlmConfigControls({
     if (maxTurnsDraft !== null && maxTurns === undefined) {
       return fail("maxTurns", (translate) => translate("Max turns must be a whole number 1-1000."));
     }
-    const concurrency = parseBoundedInteger(concurrencyValue, 1, 64);
+    const concurrency = parseBoundedInteger(concurrencyValue, 1, MAX_CONCURRENT_DELEGATED_SESSIONS);
     if (concurrencyDraft !== null && concurrency === undefined) {
       return fail("concurrency", (translate) =>
         translate("Max concurrent subagents must be a whole number 1-64."),
@@ -1008,7 +1010,7 @@ export function GlmConfigControls({
       else delete config.maxConcurrentDelegatedSessions;
     }
 
-    if (!isGlmConfig(config)) {
+    if (!isGlmAcpConfig(config)) {
       return fail("path", (translate) =>
         apiKey || hasSavedKey
           ? translate("Use glm or glm-acp-agent as the executable when saving a GLM API key.")

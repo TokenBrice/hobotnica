@@ -12,7 +12,6 @@ import {
 } from "react";
 import { useT } from "../i18n/index.ts";
 import { isUnclaimedEscape } from "../state/escapeLayers.ts";
-import { findProviderForCanonicalKey } from "../state/providerOptions.ts";
 import { type SettingsModalTab, useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
@@ -27,20 +26,20 @@ import {
   subscribeProviderSettingsTarget,
 } from "./providerSettingsTarget.ts";
 import { GeneralTab } from "./settings/GeneralTab.tsx";
-import { KeybindingsTab, NAV_TABS } from "./settings/KeybindingsTab.tsx";
+import { KeybindingsTab } from "./settings/KeybindingsTab.tsx";
 import { ProvidersTab } from "./settings/ProvidersTab.tsx";
 import {
   GENERAL_SECTIONS,
   type GeneralSectionId,
+  NAV_TABS,
   PROVIDER_SECTIONS,
   type ProvidersSectionId,
   type SettingsSubnavBadge,
   SettingsSubnav,
-  settingsTabMeta,
 } from "./settings/settingsNav.tsx";
 import {
   SettingsDrafts,
-  CANONICAL_SETTINGS_PROVIDERS,
+  partitionSettingsProviders,
   type SettingsTone,
 } from "./settings/shared.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
@@ -208,20 +207,8 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   }, [open, requestClose]);
 
   const providerCounts = useMemo(() => {
-    const canonicalProviders = CANONICAL_SETTINGS_PROVIDERS.map((spec) =>
-      findProviderForCanonicalKey(providers, spec.key, instances),
-    );
-    const matchedIds = new Set(
-      canonicalProviders
-        .map((provider) => provider?.instanceId)
-        .filter((id): id is string => typeof id === "string"),
-    );
-    const extraProviders = providers.filter((provider) => !matchedIds.has(provider.instanceId));
-    const total = CANONICAL_SETTINGS_PROVIDERS.length + extraProviders.length;
-    const ready = [...canonicalProviders, ...extraProviders].filter(
-      (provider) => provider !== null && provider.enabled && provider.status === "ready",
-    ).length;
-    return { ready, total };
+    const { readyCount, totalCount } = partitionSettingsProviders(providers, instances);
+    return { ready: readyCount, total: totalCount };
   }, [providers, instances]);
 
   const projectCount = useMemo(
@@ -246,7 +233,6 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   const activeTab = tab === "bridge" ? "general" : tab;
   const activeNav = NAV_TABS.find((item) => item.id === activeTab) ?? NAV_TABS[0]!;
-  const activeMeta = settingsTabMeta(activeNav.id);
   // The legacy "bridge" deep link always lands on Integrations until another section is picked.
   const activeGeneralSection = tab === "bridge" ? "integrations" : generalSection;
   const readyTone = readinessTone(providerCounts.ready, providerCounts.total);
@@ -263,7 +249,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       : activeNav.id === "providers"
         ? PROVIDER_SECTIONS.find((section) => section.id === providersSection)
         : undefined;
-  const HeaderIcon = activeSection?.icon ?? activeMeta?.icon ?? null;
+  const HeaderIcon = activeSection?.icon ?? activeNav.icon;
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
     if (useCockpitStore.getState().settingsProjectRemoval?.pending === true) return;
@@ -343,8 +329,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         >
           {NAV_TABS.map((item, index) => {
             const selected = activeTab === item.id;
-            const meta = settingsTabMeta(item.id);
-            const Icon = meta?.icon ?? null;
+            const Icon = item.icon;
             return (
               <button
                 key={item.id}
@@ -363,15 +348,13 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 className="stg-tab"
               >
                 <span className="stg-socket" aria-hidden="true">
-                  {Icon ? <Icon className="h-4 w-4" /> : item.icon}
+                  <Icon className="h-4 w-4" />
                 </span>
                 <span className="stg-tab-text">
                   <span className="stg-tab-label">{t(item.label)}</span>
-                  {meta ? (
-                    <span className="stg-tab-blurb" aria-hidden="true">
-                      {t(meta.blurb)}
-                    </span>
-                  ) : null}
+                  <span className="stg-tab-blurb" aria-hidden="true">
+                    {t(item.blurb)}
+                  </span>
                 </span>
                 {renderTabBadge(item.id, selected)}
               </button>
@@ -389,22 +372,16 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
       <div className="stg-main">
         <header className="stg-head">
-          {HeaderIcon ? (
-            <span className="stg-head-icon" aria-hidden="true">
-              <HeaderIcon className="h-5 w-5" />
-            </span>
-          ) : null}
+          <span className="stg-head-icon" aria-hidden="true">
+            <HeaderIcon className="h-5 w-5" />
+          </span>
           <div className="min-w-0 flex-1">
             <p className="stg-kicker m-0">{t(activeSection ? activeNav.label : "Settings")}</p>
             <h2 className="stg-head-title truncate">
               {t(activeSection?.label ?? activeNav.label)}
             </h2>
             <p className="stg-head-desc">
-              {activeSection
-                ? t(activeSection.description)
-                : activeMeta
-                  ? t(activeMeta.description)
-                  : null}
+              {t(activeSection ? activeSection.description : activeNav.description)}
             </p>
           </div>
           <div className="stg-head-actions">

@@ -1,4 +1,8 @@
-import type { WireModelSelection } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireModelSelection,
+  WireProviderInstanceConfig,
+  WireProviderStatus,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import {
   createContext,
   useCallback,
@@ -11,7 +15,11 @@ import {
 } from "react";
 import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import { CANONICAL_PROVIDER_META, type CanonicalProviderKey } from "../../state/providerOptions.ts";
+import {
+  CANONICAL_PROVIDER_META,
+  findProviderForCanonicalKey,
+  type CanonicalProviderKey,
+} from "../../state/providerOptions.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 
 interface CanonicalProviderCardSpec {
@@ -32,6 +40,43 @@ export const CANONICAL_SETTINGS_PROVIDERS: ReadonlyArray<CanonicalProviderCardSp
   { key: "grok", defaultLabel: "Grok", loginCommand: CANONICAL_PROVIDER_META.grok.loginCommand },
   { key: "deepseek", defaultLabel: "DeepSeek", loginCommand: "" },
 ];
+
+export interface CanonicalSettingsProviderRow {
+  readonly spec: CanonicalProviderCardSpec;
+  readonly provider: WireProviderStatus | null;
+}
+
+export interface PartitionedSettingsProviders {
+  readonly canonicalRows: ReadonlyArray<CanonicalSettingsProviderRow>;
+  readonly customProviders: ReadonlyArray<WireProviderStatus>;
+  readonly readyCount: number;
+  readonly totalCount: number;
+}
+
+export function partitionSettingsProviders(
+  providers: ReadonlyArray<WireProviderStatus>,
+  instances?: Readonly<Record<string, WireProviderInstanceConfig>>,
+): PartitionedSettingsProviders {
+  const canonicalRows = CANONICAL_SETTINGS_PROVIDERS.map((spec) => ({
+    spec,
+    provider: findProviderForCanonicalKey(providers, spec.key, instances),
+  }));
+  const matchedIds = new Set(
+    canonicalRows
+      .map((row) => row.provider?.instanceId)
+      .filter((id): id is string => typeof id === "string"),
+  );
+  const customProviders = providers.filter((provider) => !matchedIds.has(provider.instanceId));
+  const totalCount = canonicalRows.length + customProviders.length;
+  let readyCount = 0;
+  for (const { provider } of canonicalRows) {
+    if (provider !== null && provider.enabled && provider.status === "ready") readyCount += 1;
+  }
+  for (const provider of customProviders) {
+    if (provider.enabled && provider.status === "ready") readyCount += 1;
+  }
+  return { canonicalRows, customProviders, readyCount, totalCount };
+}
 
 /** Status voice shared by stamps, notes, and stripes in the settings console stylesheet. */
 export type SettingsTone = "ready" | "warn" | "fail" | "muted" | "info" | "brand";

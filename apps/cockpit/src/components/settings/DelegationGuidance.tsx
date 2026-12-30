@@ -1,10 +1,9 @@
+import { MAX_DELEGATION_GUIDANCE_LENGTH } from "@hobotnica/shared/wireConstants";
 import { ScrollText } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useT } from "../../i18n/index.ts";
 import { SettingsGroup, settingsGroupTitleId } from "./shared.tsx";
 
-// Mirrors MAX_DELEGATION_GUIDANCE_LENGTH in @hobotnica/contracts (cockpit imports contracts as types only).
-const MAX_DELEGATION_GUIDANCE_LENGTH = 1000;
 const GROUP_ID = "settings-group-delegation-guidance";
 
 interface DelegationGuidanceProps {

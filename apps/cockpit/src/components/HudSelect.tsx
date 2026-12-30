@@ -1,6 +1,5 @@
 import { Check, ChevronDown } from "lucide-react";
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -22,6 +21,11 @@ import {
   type HudSelectMove,
   type HudSelectTypeahead,
 } from "./hudSelectModel.ts";
+import {
+  supportsTopLayerPopover,
+  usePopoverDismiss,
+  useTopLayerPopover,
+} from "./useTopLayerPopover.ts";
 import "../styles/hud-select.css";
 
 type NativeSelectProps = Omit<
@@ -51,9 +55,6 @@ const MOVE_KEYS: ReadonlyMap<string, HudSelectMove> = new Map([
   ["PageDown", "pageDown"],
   ["PageUp", "pageUp"],
 ]);
-
-const supportsPopover = () =>
-  typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
 
 /**
  * Drop-in for a controlled `<select>`: the listbox opens in the top layer so dialogs cannot clip it,
@@ -166,30 +167,23 @@ export function HudSelect({
     }
   };
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handlePointerDown = (event: Event) => {
-      if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) {
-        setActiveValue(null);
-      }
-    };
-    globalThis.document?.addEventListener("pointerdown", handlePointerDown, true);
-    return () => globalThis.document?.removeEventListener("pointerdown", handlePointerDown, true);
-  }, [isOpen]);
+  usePopoverDismiss({
+    open: isOpen,
+    event: "pointerdown",
+    capture: true,
+    isInside: (target) => target instanceof Node && Boolean(rootRef.current?.contains(target)),
+    onOutsideDismiss: () => setActiveValue(null),
+  });
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- promotes the listbox to the top layer and pins it to the trigger while ancestors scroll or the window resizes
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    const trigger = triggerRef.current;
-    if (!isOpen || panel === null || trigger === null) return;
-    if (panel.hasAttribute("popover")) {
-      try {
-        panel.showPopover();
-      } catch {
-        panel.removeAttribute("popover");
-      }
-    }
-    const place = () => {
+  useTopLayerPopover({
+    open: isOpen,
+    panelRef,
+    mode: "attribute",
+    removeAttributeOnShowError: true,
+    setup: () => (triggerRef.current === null ? null : []),
+    place: (panel) => {
+      const trigger = triggerRef.current;
+      if (trigger === null) return;
       const anchor = trigger.getBoundingClientRect();
       const viewport = {
         width: globalThis.window?.innerWidth ?? 0,
@@ -204,28 +198,13 @@ export function HudSelect({
       panel.style.left = `${placement.left}px`;
       panel.style.maxHeight = `${placement.maxHeight}px`;
       panel.dataset.side = placement.side;
-    };
-    place();
-    const handleScroll = (event: Event) => {
-      if (event.target !== panel) place();
-    };
-    globalThis.window?.addEventListener("resize", place);
-    globalThis.document?.addEventListener("scroll", handleScroll, true);
-    return () => {
+    },
+    onCleanup: () => {
       // Activity preserves the component when switching lenses, but the open menu belongs to this visit.
-      if (panel.isConnected) {
-        try {
-          panel.hidePopover?.();
-        } catch {
-          // Detach or `<Activity mode="hidden">` can close the top-layer popover before cleanup.
-        }
-      }
       setActiveValue(null);
       typeaheadRef.current = null;
-      globalThis.window?.removeEventListener("resize", place);
-      globalThis.document?.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [isOpen, typeaheadRef]);
+    },
+  });
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps the active option inside the scrolled listbox without scrolling any ancestor
   useLayoutEffect(() => {
@@ -341,7 +320,7 @@ export function HudSelect({
           role="listbox"
           aria-label={ariaLabel}
           aria-labelledby={ariaLabel === undefined ? ariaLabelledBy : undefined}
-          popover={supportsPopover() ? "manual" : undefined}
+          popover={supportsTopLayerPopover() ? "manual" : undefined}
           className="hud-select-panel"
           onMouseDown={(event) => event.preventDefault()}
           // Cancels label activation when the select sits inside a <label>.

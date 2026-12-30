@@ -48,7 +48,7 @@ import { useShallow } from "zustand/react/shallow";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
 import { useT, type Translator } from "../i18n/index.ts";
-import { pushEscapeLayer } from "../state/escapeLayers.ts";
+import { usePopoverDismiss, useTopLayerPopover } from "./useTopLayerPopover.ts";
 import {
   beginDraftSubmission,
   endDraftSubmission,
@@ -922,21 +922,20 @@ function useComposerPopup(
   anchorRef: RefObject<HTMLElement | null>,
   kind: "permissions" | "slash" | "roster" | "seats" | null,
 ) {
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs the native popover and its fixed bounds with the composer while it is open
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    const anchor = anchorRef.current;
-    if (kind === null || !menu || !anchor || typeof menu.showPopover !== "function") return;
-    const shell = anchor.closest<HTMLElement>("[data-composer-shell]");
-    if (!shell) return;
-    menu.setAttribute("popover", "manual");
-    try {
-      menu.showPopover();
-    } catch {
-      menu.removeAttribute("popover");
-      return;
-    }
-    const place = () => {
+  useTopLayerPopover({
+    open: kind !== null,
+    panelRef: menuRef,
+    lifecycleKey: kind,
+    mode: "imperative",
+    setup: () => {
+      const anchor = anchorRef.current;
+      const shell = anchor?.closest<HTMLElement>("[data-composer-shell]") ?? null;
+      return anchor && shell ? [shell, anchor] : null;
+    },
+    place: (menu) => {
+      const anchor = anchorRef.current;
+      const shell = anchor?.closest<HTMLElement>("[data-composer-shell]") ?? null;
+      if (!anchor || !shell) return;
       const box = anchor.getBoundingClientRect();
       const frame = shell.getBoundingClientRect();
       const edge = 8;
@@ -958,31 +957,8 @@ function useComposerPopup(
       menu.style.bottom = opensBelow ? "auto" : window.innerHeight - top + edge + "px";
       menu.style.maxHeight =
         Math.max(0, Math.min(isPermission ? 460 : 224, opensBelow ? below : above)) + "px";
-    };
-    place();
-    const onScroll = (event: Event) => {
-      if (event.target instanceof Node && !menu.contains(event.target)) place();
-    };
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
-    observer?.observe(shell);
-    observer?.observe(anchor);
-    window.addEventListener("resize", place);
-    document.addEventListener("scroll", onScroll, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", place);
-      document.removeEventListener("scroll", onScroll, true);
-      if (menu.isConnected) {
-        try {
-          menu.hidePopover();
-        } catch {
-          // Detach or `<Activity mode="hidden">` can close the top-layer popover before cleanup.
-        }
-      }
-      menu.removeAttribute("popover");
-      menu.removeAttribute("style");
-    };
-  }, [anchorRef, kind, menuRef]);
+    },
+  });
 }
 
 function PermissionsPill({
@@ -1035,26 +1011,18 @@ function PermissionsPill({
     optionRefs.current[focusedIndex]?.focus();
   }, [focusedIndex, menuOpen]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handleMouseDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const popEscapeLayer = pushEscapeLayer(() => {
+  usePopoverDismiss({
+    open: menuOpen,
+    isInside: (target) =>
+      !containerRef.current || (target instanceof Node && containerRef.current.contains(target)),
+    onOutsideDismiss: () => setMenuOpen(false),
+    onEscape: () => {
       if (containerRef.current?.closest("[inert]")) return false;
       setMenuOpen(false);
       triggerRef.current?.focus();
       return true;
-    });
-    globalThis.document?.addEventListener("mousedown", handleMouseDown);
-    return () => {
-      globalThis.document?.removeEventListener("mousedown", handleMouseDown);
-      popEscapeLayer();
-    };
-  }, [menuOpen]);
+    },
+  });
 
   if (!onChangeRuntimeMode) {
     return (
@@ -1496,28 +1464,19 @@ export const Composer = memo(function Composer({
   const inspectedRoster = matchedRosters.find((roster) => roster.id === inspectedRosterId) ?? null;
   const rosterPopoverOpen = inspectedRoster !== null;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the roster seat popover with the shared Escape layer stack and closes it on outside presses
-  useEffect(() => {
-    if (!rosterPopoverOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (rosterPopoverRef.current?.contains(target) || target.closest("[data-matched-roster]")) {
-        return;
-      }
-      setInspectedRosterId(null);
-    };
-    const popEscapeLayer = pushEscapeLayer(() => {
+  usePopoverDismiss({
+    open: rosterPopoverOpen,
+    isInside: (target) =>
+      !(target instanceof Element) ||
+      Boolean(rosterPopoverRef.current?.contains(target)) ||
+      Boolean(target.closest("[data-matched-roster]")),
+    onOutsideDismiss: () => setInspectedRosterId(null),
+    onEscape: () => {
       if (shellRef.current?.closest("[inert]")) return false;
       setInspectedRosterId(null);
       return true;
-    });
-    document.addEventListener("mousedown", handlePointerDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      popEscapeLayer();
-    };
-  }, [rosterPopoverOpen]);
+    },
+  });
 
   const rosterMention = slashQuery === null ? /(?:^|\s)@([^\s@]*)$/u.exec(storedDraft.text) : null;
   const rosterQuery = rosterMention?.[1]?.toLowerCase() ?? null;
@@ -1545,26 +1504,19 @@ export const Composer = memo(function Composer({
   );
   const menuOpen = showSlashMenu || showRosterMenu;
   // A manual popover has no light dismiss.
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers open slash/roster popups with the shared Escape layer stack and closes them on outside presses
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!(event.target instanceof Node)) return;
-      if (slashMenuRef.current?.contains(event.target)) return;
-      if (textareaRef.current?.contains(event.target)) return;
-      setDismissedSlash(true);
-    };
-    const popEscapeLayer = pushEscapeLayer(() => {
+  usePopoverDismiss({
+    open: menuOpen,
+    isInside: (target) =>
+      !(target instanceof Node) ||
+      Boolean(slashMenuRef.current?.contains(target)) ||
+      Boolean(textareaRef.current?.contains(target)),
+    onOutsideDismiss: () => setDismissedSlash(true),
+    onEscape: () => {
       if (shellRef.current?.closest("[inert]")) return false;
       setDismissedSlash(true);
       return true;
-    });
-    document.addEventListener("mousedown", handlePointerDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      popEscapeLayer();
-    };
-  }, [menuOpen, textareaRef]);
+    },
+  });
 
   const menuLength = showSlashMenu ? slashCommands.length : rosterOptions.length;
   const clampedSlashIndex = Math.min(slashIndex, Math.max(0, menuLength - 1));

@@ -26,7 +26,6 @@ import {
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   type RefObject,
   useRef,
   useState,
@@ -42,6 +41,7 @@ import {
   stateLabel,
   stateTextColor,
 } from "./PullRequestPill.tsx";
+import { useTopLayerPopover } from "./useTopLayerPopover.ts";
 
 export interface PullRequestPrimarySnapshotUpdate {
   readonly prKey: string;
@@ -203,32 +203,27 @@ export function PullRequestPopover({
       ? `${projectId}:${selectedLink.host}:${selectedLink.repository}:${selectedLink.number}`
       : null;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- align the portaled PR panel to the originating pane's trigger after layout and viewport changes
-  useLayoutEffect(() => {
-    const panel = popoverRef.current;
-    const trigger = triggerRef.current;
-    if (!panel || !trigger) return;
-    const place = () => {
+  useTopLayerPopover({
+    open: true,
+    panelRef: popoverRef,
+    mode: "none",
+    scrollTarget: "window",
+    setup: () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return null;
+      return [trigger, trigger.closest(".night-identity,header,[data-fused-stream-header]")];
+    },
+    place: (panel) => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
       const anchor = trigger.getBoundingClientRect();
       const left = Math.max(8, Math.min(anchor.left, window.innerWidth - panel.offsetWidth - 8));
       const top = anchor.bottom + 6;
       panel.style.left = left + "px";
       panel.style.top = top + "px";
       panel.style.maxHeight = Math.max(0, window.innerHeight - top - 8) + "px";
-    };
-    place();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
-    observer?.observe(trigger);
-    const header = trigger.closest(".night-identity,header,[data-fused-stream-header]");
-    if (header) observer?.observe(header);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [triggerRef, popoverRef]);
+    },
+  });
 
   const verifiedSummary =
     loadedSummary !== null &&

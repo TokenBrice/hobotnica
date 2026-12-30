@@ -2,6 +2,7 @@ import type {
   WireProviderInstanceConfig,
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { isGlmAcpConfig } from "@hobotnica/shared/glmConfig";
 import {
   Check,
   ChevronRight,
@@ -28,8 +29,6 @@ import {
 import { useT, type Translator } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
-  findProviderForCanonicalKey,
-  isGlmConfig,
   resolveProviderIdentityMeta,
   type CanonicalProviderKey,
 } from "../../state/providerOptions.ts";
@@ -49,6 +48,7 @@ import { QuotasAndFailover } from "./QuotasAndFailover.tsx";
 import { type ProvidersSectionId, SettingsSectionPanel } from "./settingsNav.tsx";
 import {
   CANONICAL_SETTINGS_PROVIDERS,
+  partitionSettingsProviders,
   type SettingsTone,
   SettingsStamp,
   SettingsSwitchRow,
@@ -287,28 +287,9 @@ export function ProvidersTab({
     ),
   );
 
-  const canonicalRows = useMemo(
-    () =>
-      CANONICAL_SETTINGS_PROVIDERS.map((spec) => ({
-        spec,
-        provider: findProviderForCanonicalKey(providers, spec.key, instances),
-      })),
+  const { canonicalRows, customProviders } = useMemo(
+    () => partitionSettingsProviders(providers, instances),
     [providers, instances],
-  );
-
-  const matchedIds = useMemo(
-    () =>
-      new Set(
-        canonicalRows
-          .map((row) => row.provider?.instanceId)
-          .filter((id): id is string => typeof id === "string"),
-      ),
-    [canonicalRows],
-  );
-
-  const customProviders = useMemo(
-    () => providers.filter((provider) => !matchedIds.has(provider.instanceId)),
-    [matchedIds, providers],
   );
 
   const sharedDrivers = useMemo(() => {
@@ -470,7 +451,7 @@ export function ProvidersTab({
     const verifiedGlm =
       driver === "acpRegistry" &&
       existingInstance?.driver === driver &&
-      isGlmConfig(existingInstance.config);
+      isGlmAcpConfig(existingInstance.config);
     const isGlm = canonicalKey === "glm" || verifiedGlm;
     const owner =
       existingInstance ?? provider ?? providers.find((row) => row.instanceId === instanceId);

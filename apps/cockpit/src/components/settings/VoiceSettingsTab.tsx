@@ -5,6 +5,13 @@ import type {
   WireModelSelection,
   WireVoiceTestEndpointResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { isValidLoopbackSttBaseUrl } from "@hobotnica/shared/hostClassification";
+import {
+  DEFAULT_VOICE_SHORTCUT,
+  VOICE_DICTIONARY_MAX_ALIASES,
+  VOICE_DICTIONARY_MAX_ENTRIES,
+  VOICE_DICTIONARY_MAX_TERM_LENGTH,
+} from "@hobotnica/shared/wireConstants";
 import { Cable, Mic, AudioLines, Keyboard, BookOpen, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n/index.ts";
@@ -24,19 +31,6 @@ import {
   useSettingsDraft,
   useSettingsPatch,
 } from "./shared.tsx";
-
-// Match the wire validator, including its rejection of normalized shorthand or octal IPv4.
-function isLoopback(value: string) {
-  const host = /^https?:\/\/(\[::1\]|localhost|127(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i.exec(
-    value,
-  )?.[1];
-  if (!host || /[?#\\\p{Cc}]/u.test(value)) return false;
-  try {
-    return new URL(value).hostname === host.toLowerCase();
-  } catch {
-    return false;
-  }
-}
 
 function useVoiceStatus() {
   const [status, setStatus] = useState<WireVoiceStatusResult | null>(null);
@@ -103,7 +97,7 @@ export function VoiceSettingsTab({
   useSettingsDraft(changed);
   if (!voice) return <span role="status">{t("Loading...")}</span>;
   const { local } = voice;
-  const validUrl = isLoopback(baseUrl);
+  const validUrl = isValidLoopbackSttBaseUrl(baseUrl);
   const valid = validUrl && model.length > 0;
   const test = async () => {
     const { getVoiceRuntime, testVoiceEndpoint } = useCockpitStore.getState();
@@ -395,15 +389,6 @@ interface VoiceGroupProps {
   readonly runPatch: ReturnType<typeof useSettingsPatch>["runPatch"];
 }
 
-const defaultShortcut: WireVoiceShortcutBinding = {
-  code: "KeyV",
-  key: "v",
-  altKey: true,
-  ctrlKey: false,
-  shiftKey: false,
-  metaKey: false,
-};
-
 function formatShortcut(binding: WireVoiceShortcutBinding) {
   const { ctrlKey, altKey, shiftKey, metaKey, key, code } = binding;
   const label = key.length === 1 && key.trim() ? key.toUpperCase() : code;
@@ -503,7 +488,9 @@ function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
               type="button"
               className="stg-btn"
               disabled={saving || recording || !!pending}
-              onClick={() => void runPatch("voice", { voice: { shortcut: defaultShortcut } })}
+              onClick={() =>
+                void runPatch("voice", { voice: { shortcut: DEFAULT_VOICE_SHORTCUT } })
+              }
             >
               {t("Reset")}
             </button>
@@ -598,19 +585,30 @@ function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceG
     .split(",")
     .map((alias) => alias.trim().normalize("NFC"))
     .filter(Boolean);
-  const full = customWords.length >= 100;
-  const invalid = aliases.length > 8 || aliases.some((alias) => alias.length > 128);
+  const full = customWords.length >= VOICE_DICTIONARY_MAX_ENTRIES;
+  const invalid =
+    aliases.length > VOICE_DICTIONARY_MAX_ALIASES ||
+    aliases.some((alias) => alias.length > VOICE_DICTIONARY_MAX_TERM_LENGTH);
   const duplicate = customWords.some(
     (entry) => entry.term.normalize("NFC").toLowerCase() === term.toLowerCase(),
   );
   const canAdd =
-    !saving && !full && !invalid && !duplicate && term.length > 0 && term.length <= 128;
+    !saving &&
+    !full &&
+    !invalid &&
+    !duplicate &&
+    term.length > 0 &&
+    term.length <= VOICE_DICTIONARY_MAX_TERM_LENGTH;
   return (
     <SettingsGroup
       id="settings-group-voice-dictionary"
       icon={<BookOpen size={16} />}
       title={t("Dictionary")}
-      meta={<span className="stg-stamp">{customWords.length}/100</span>}
+      meta={
+        <span className="stg-stamp">
+          {customWords.length}/{VOICE_DICTIONARY_MAX_ENTRIES}
+        </span>
+      }
     >
       <SettingsRow
         stacked
@@ -642,7 +640,7 @@ function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceG
               disabled={saving || full}
               aria-label={t("Term")}
               placeholder={t("Term")}
-              maxLength={128}
+              maxLength={VOICE_DICTIONARY_MAX_TERM_LENGTH}
               value={word}
               onChange={(event) => setWord(event.target.value)}
             />

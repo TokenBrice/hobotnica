@@ -2082,4 +2082,34 @@ describe("AddProjectModal", () => {
     await flushMicrotasks();
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
+
+  it("previews extended Latin, reserved Windows, and long New project slugs identically to shared newProjectFolderName", () => {
+    act(() => {
+      root.render(<AddProjectModal open onClose={vi.fn()} />);
+    });
+
+    const newOption = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).find((btn) => btn.textContent?.includes("New project"))!;
+    act(() => {
+      newOption.click();
+    });
+
+    const nameInput = container.querySelector<HTMLInputElement>("#add-project-new-name")!;
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["Đorđe App", "~/projects/dorde-app"],
+      ["Straße Tool", "~/projects/strasse-tool"],
+      ["Łódź", "~/projects/lodz"],
+      ["Æther", "~/projects/aether"],
+      ["Søren", "~/projects/soren"],
+      ["CON", "~/projects/con-project"],
+      ["a".repeat(70), `~/projects/${"a".repeat(64)}`],
+    ];
+    for (const [name, expectedPath] of cases) {
+      act(() => {
+        setInputValue(nameInput, name);
+      });
+      expect(container.textContent).toContain(expectedPath);
+    }
+  });
 });
