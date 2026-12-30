@@ -522,7 +522,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ),
               );
               // An in-place resume cannot change compaction on a loaded thread.
-              if (!state.loadedBackgroundCompaction.has(nativeThreadId)) {
+              const loadedCompaction = state.loadedBackgroundCompaction.get(nativeThreadId);
+              if (loadedCompaction === undefined || loadedCompaction === "unloaded") {
                 state.loadedBackgroundCompaction.set(nativeThreadId, enabled);
               }
               const resumed = {
@@ -559,9 +560,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
+              yield* ops.rejectIfRetired;
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
               const admitted = yield* Deferred.make<ActiveCodexTurnContext | undefined>();
-              const pending = { turnInput, admitted };
+              const pending = { turnInput, admitted, earlyEvents: [] };
               yield* Effect.acquireUseRelease(
                 ops.reservePendingRootTurn(threadId, pending),
                 () =>
@@ -597,6 +599,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
           injectHistory: Effect.fn("CodexAdapterV2.injectHistory")(
             function* (input) {
+              yield* ops.rejectIfRetired;
               const threadId = yield* getNativeThreadId(input.providerThread);
               return yield* client
                 .request("thread/inject_items", {
@@ -666,6 +669,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
+              yield* ops.rejectIfRetired;
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
               const latestTurnId = ops.latestRunTurnId(turnInput.providerTurnId);
               const held = ops.heldGoalTurn(turnInput.providerThread, latestTurnId);
@@ -695,7 +699,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
               const unsentNotes = (turnInput.appContext ?? []).filter(
-                (entry) => sentContext?.[entry.key]?.value !== entry.text,
+                (entry) =>
+                  sentContext?.[entry.key]?.value !== entry.text ||
+                  sentContext?.[entry.key]?.updatedAt !== entry.updatedAt,
               );
               const messageId = turnInput.message.messageId;
               const pendingSteers =
@@ -722,7 +728,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   input: [
                     ...unsentNotes.map((entry) => ({
                       type: "text" as const,
-                      text: `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
+                      text: ProviderAdapter.formatExternalAppContextBlock(entry),
                     })),
                     ...codexInput,
                   ],
@@ -746,7 +752,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...Object.fromEntries(
                       unsentNotes.map((entry) => [
                         entry.key,
-                        { kind: "untrusted" as const, value: entry.text },
+                        {
+                          kind: "untrusted" as const,
+                          value: entry.text,
+                          ...(entry.updatedAt === undefined ? {} : { updatedAt: entry.updatedAt }),
+                        },
                       ]),
                     ),
                   });
@@ -785,15 +795,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           // shut the native thread (and its MCP servers) down once it is idle.
           unloadThread: Effect.fn("CodexAdapterV2.unloadThread")(
             function* (unloadInput) {
+              yield* ops.rejectIfRetired;
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
               sessionApprovals.delete(nativeThreadId);
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
-                yield* client.request("thread/archive", { threadId: nativeThreadId });
+                yield* client
+                  .request("thread/archive", { threadId: nativeThreadId })
+                  .pipe(ops.withAppServerDeadline("thread/archive"));
                 state.loadedBackgroundCompaction.delete(nativeThreadId);
-                state.deferredThreadNames.delete(nativeThreadId);
-                state.appliedThreadNames.delete(nativeThreadId);
+                yield* ops.evictNativeThreadState(nativeThreadId);
               } else {
                 yield* ops.unsubscribeNativeThread(nativeThreadId);
               }
@@ -832,6 +844,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           respondToRuntimeRequest: ops.respondToRuntimeRequest,
           forkThread: Effect.fn("CodexAdapterV2.forkThread")(
             function* (threadInput) {
+              yield* ops.rejectIfRetired;
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const enabled = yield* backgroundCompaction;

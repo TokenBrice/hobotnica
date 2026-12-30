@@ -272,6 +272,15 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
     return resolved;
   });
 
+  const allowsFullAccessAutoAccept = (
+    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ): boolean =>
+    policy.runtimeMode === "full-access" &&
+    policy.interactionMode !== "plan" &&
+    policy.approvalPolicy === undefined &&
+    policy.sandboxPolicy === undefined &&
+    policy.workspaceAccess !== "read_only";
+
   const onCommandApproval: CodexOps["onCommandApproval"] = (payload) =>
     Effect.gen(function* () {
       const context = yield* ops.awaitActiveTurn(payload.turnId);
@@ -284,9 +293,7 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
       // T3's Full access policy is granular, under which Codex still asks before commands it
       // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
       if (
-        context.input.runtimePolicy.runtimeMode === "full-access" &&
-        context.input.runtimePolicy.approvalPolicy === undefined &&
-        context.input.runtimePolicy.sandboxPolicy === undefined &&
+        allowsFullAccessAutoAccept(context.input.runtimePolicy) &&
         payload.networkApprovalContext == null &&
         (payload.proposedNetworkPolicyAmendments ?? []).length === 0
       ) {
@@ -412,12 +419,19 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
         : undefined;
       // Hobotnica asks only when a person has to answer, so its own request is never
       // answered here: a turn's runtime mode alone does not say the thread is in Full access.
-      if (ownRequest === undefined && context.input.runtimePolicy.runtimeMode === "full-access") {
+      if (ownRequest === undefined && allowsFullAccessAutoAccept(context.input.runtimePolicy)) {
         return acceptance;
       }
 
-      const nativeRequestId =
-        payload.mode === "url" ? payload.elicitationId : `mcp-elicitation:${payload.serverName}`;
+      let nativeRequestId: string;
+      if (payload.mode === "url") {
+        nativeRequestId = payload.elicitationId;
+      } else {
+        const { owner } = approvalOwnerCodexTurn(context);
+        const sequence = (owner.mcpElicitationSequence ?? 0) + 1;
+        owner.mcpElicitationSequence = sequence;
+        nativeRequestId = `mcp-elicitation:${payload.serverName}:${sequence}`;
+      }
       const described = describeMcpElicitation(payload);
       const resolved = yield* requestApproval({
         context,

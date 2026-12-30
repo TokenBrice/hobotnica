@@ -188,4 +188,38 @@ describe("Codex MCP elicitation approvals", () => {
       { decision: "accept", label: "Approve" },
     ]);
   });
+
+  it("refuses unseen JSON Schema defaults instead of silently granting them", () => {
+    const requiredDefaultRequest = {
+      ...request,
+      requestedSchema: {
+        type: "object",
+        properties: {
+          grantWrite: { type: "boolean", default: true },
+        },
+        required: ["grantWrite"],
+      },
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+
+    NodeAssert.deepStrictEqual(toMcpElicitationResponse(requiredDefaultRequest, "accept"), {
+      action: "cancel",
+    });
+
+    const optionalDefaultRequest = {
+      ...request,
+      requestedSchema: {
+        type: "object",
+        properties: {
+          approval: { type: "string", enum: ["once", "always"] },
+          grantWrite: { type: "boolean", default: true },
+        },
+        required: ["approval"],
+      },
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+
+    NodeAssert.deepStrictEqual(toMcpElicitationResponse(optionalDefaultRequest, "accept"), {
+      action: "accept",
+      content: { approval: "once" },
+    });
+  });
 });

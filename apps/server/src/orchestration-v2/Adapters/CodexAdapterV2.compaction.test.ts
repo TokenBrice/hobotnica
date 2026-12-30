@@ -723,4 +723,232 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
     }).pipe(Effect.scoped, provideAdapterTestServices),
   );
+
+  it.effect("resumes an unsubscribed thread on the next turn after compaction reload fails", () =>
+    Effect.gen(function* () {
+      let enabled = false;
+      const nativeThreadId = "reload-retry";
+      const nativeTurnId = "turn-reload-retry";
+      const entries = withConfigReadBeforeTurnStart(
+        codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt: "work",
+          cliVersion: "0.180.0",
+          effort: "high",
+        }),
+      );
+      const start = entries.findIndex(
+        (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
+      );
+      const preamble = entries.slice(0, start);
+      const resumeParams = {
+        threadId: nativeThreadId,
+        excludeTurns: true,
+        config: {
+          ...CODEX_THREAD_CONFIG,
+          model_reasoning_effort: "high",
+          "features.async_compaction": {
+            enabled: true,
+            model_async_compact_threshold_percent: 85,
+          },
+          suppress_unstable_features_warning: true,
+        },
+      };
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "reload-resume-failure-retry",
+          entries: [
+            ...preamble,
+            {
+              type: "expect_outbound",
+              frame: { id: 6, method: "thread/unsubscribe", params: { threadId: nativeThreadId } },
+            },
+            { type: "emit_inbound", frame: { id: 6, result: { status: "unsubscribed" } } },
+            {
+              type: "emit_inbound",
+              frame: { method: "thread/closed", params: { threadId: nativeThreadId } },
+            },
+            {
+              type: "expect_outbound",
+              frame: { id: 7, method: "thread/resume", params: resumeParams },
+            },
+            {
+              type: "emit_inbound",
+              frame: { id: 7, error: { code: -32000, message: "transient resume failure" } },
+            },
+            // Second attempt re-applies the evicted thread name, reads config, and retries thread/resume without a second unsubscribe.
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 8,
+                method: "thread/name/set",
+                params: { threadId: nativeThreadId, name: "Codex continuation test" },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 8, result: {} } },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 9,
+                method: "config/read",
+                params: { cwd: "/workspace", includeLayers: false },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 9, result: { config: {}, origins: {} } } },
+            {
+              type: "expect_outbound",
+              frame: { id: 10, method: "thread/resume", params: resumeParams },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 10,
+                result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+              },
+            },
+            withReplayRequestId(entries[start]!, 11),
+            withReplayRequestId(entries[start + 1]!, 11),
+            ...entries.slice(start + 2),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { backgroundCompaction: Effect.sync(() => enabled), explicitConfigReads: true },
+      );
+      enabled = true;
+      const turnInput = {
+        ...makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("reload-attempt-1"),
+          text: "work",
+        }),
+        modelSelection: {
+          ...CODEX_TEST_MODEL_SELECTION,
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      };
+      const firstExit = yield* harness.runtime.startTurn(turnInput).pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(firstExit));
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        attemptId: RunAttemptId.make("reload-attempt-2"),
+      });
+      yield* harness.firstTerminal;
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("preserves updated_at when restoring external app context after compaction", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "restore-updated-at-thread";
+      const nativeTurnId = "restore-updated-at-turn";
+      const updatedAt = "2026-12-30T01:02:03.000Z";
+      const appContext = [{ key: "mcp_app_item-1", text: "Pressed: green", updatedAt }];
+      const params = yield* buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: "work" }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        appContext,
+      });
+      const entries = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId,
+        prompt: "work",
+        cliVersion: "0.170.0",
+      });
+      const restored = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "restore-context-updated-at",
+          entries: [
+            ...entries.slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "context turn",
+              frame: { id: 3, method: "turn/start", params },
+            },
+            ...entries.slice(6),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "contextCompaction", id: "compact-1" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 4,
+                method: "thread/inject_items",
+                params: {
+                  threadId: nativeThreadId,
+                  items: [
+                    {
+                      type: "message",
+                      role: "user",
+                      content: [
+                        {
+                          type: "input_text",
+                          text: `<external_mcp_app_item-1 updated_at="${updatedAt}">Pressed: green</external_mcp_app_item-1>`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 4, result: {} } },
+          ],
+        }),
+        undefined,
+        (method) =>
+          method === "thread/inject_items" ? Deferred.succeed(restored, undefined) : Effect.void,
+      );
+      yield* harness.runtime.startTurn({
+        ...makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("restore-updated-at"),
+          text: "work",
+        }),
+        appContext,
+      });
+      yield* harness.firstTerminal;
+      yield* Deferred.await(restored);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
 });

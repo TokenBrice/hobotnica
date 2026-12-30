@@ -6,6 +6,7 @@ import { mergeCodexRateLimits } from "../../provider/codexUsageLimits.ts";
 import * as Cause from "effect/Cause";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import type { ActiveCodexTurnContext } from "./CodexAdapterV2.types.ts";
@@ -79,6 +80,9 @@ export const makeCodexUsage = (ctx: CodexSessionContext) => {
     });
     if (providerRetry === undefined) {
       return;
+    }
+    if (providerRetry.expiryWatch !== undefined) {
+      yield* Fiber.interrupt(providerRetry.expiryWatch);
     }
     context.recoveredProviderRetries = (context.recoveredProviderRetries ?? 0) + 1;
     yield* ops

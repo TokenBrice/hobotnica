@@ -93,6 +93,17 @@ export function codexExhaustionHttpStatus(
     : null;
 }
 
+export function codexErrorHttpStatus(errorInfo: CodexErrorInfo | null | undefined): number | null {
+  const detail =
+    typeof errorInfo === "object" && errorInfo !== null ? Object.values(errorInfo)[0] : undefined;
+  return typeof detail === "object" &&
+    detail !== null &&
+    "httpStatusCode" in detail &&
+    typeof detail.httpStatusCode === "number"
+    ? detail.httpStatusCode
+    : null;
+}
+
 export function codexUsageLimitError(
   code: string | null,
   errorInfo: CodexErrorInfo | null | undefined,
@@ -108,7 +119,9 @@ export function codexTerminalFailureClass(
   errorInfo: CodexErrorInfo | null | undefined,
   code: string | null,
 ) {
-  if (codexUsageLimitError(code, errorInfo)) return "usage_limit";
+  if (codexUsageLimitError(code, errorInfo) || codexErrorHttpStatus(errorInfo) === 429) {
+    return "usage_limit";
+  }
   if (typeof errorInfo === "object" && errorInfo !== null) {
     const transport =
       "responseStreamDisconnected" in errorInfo

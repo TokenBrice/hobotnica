@@ -14,6 +14,7 @@ import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts"
 
 // Plan flushes store three copies; use the client's assistant-text cadence.
 const CODEX_PLAN_DELTA_FLUSH_INTERVAL_MS = 400;
+const MAX_TRACKED_PLAN_IDS = 2_048;
 
 export function* makeCodexPlans(ctx: CodexSessionContext) {
   const { adapterOptions } = ctx.adapter;
@@ -36,6 +37,11 @@ export function* makeCodexPlans(ctx: CodexSessionContext) {
       yield* Ref.update(planIds, (current) => {
         const updated = new Map(current);
         updated.set(planKey, planId);
+        while (updated.size > MAX_TRACKED_PLAN_IDS) {
+          const oldest = updated.keys().next().value;
+          if (oldest === undefined) break;
+          updated.delete(oldest);
+        }
         return updated;
       });
       return planId;

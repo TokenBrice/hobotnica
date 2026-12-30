@@ -129,7 +129,7 @@ export function codexCyberAccess(
 export function providerSession(input: {
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   readonly providerInstanceId: ProviderInstanceId;
-  readonly cwd: string | null;
+  readonly cwd: string;
   readonly model: string;
   readonly now: DateTime.Utc;
 }): OrchestrationV2ProviderSession {
@@ -137,7 +137,7 @@ export function providerSession(input: {
     ...input,
     driver: CODEX_PROVIDER,
     capabilities: CodexProviderCapabilitiesV2,
-    cwd: input.cwd ?? process.cwd(),
+    cwd: input.cwd,
   });
 }
 
@@ -189,6 +189,7 @@ export const decodeCodexChildThread = Schema.decodeUnknownEffect(
 export const makeCodexThreads = (ctx: CodexSessionContext) => {
   const { client, adapterOptions, scope } = ctx.adapter;
   const { appliedThreadNames, deferredThreadNames, threadClosings, activeTurns } = ctx.state;
+  const { ops } = ctx;
   // Codex queues turn/start behind thread/name/set, which waits for all native resumes.
   let nativeResumesInFlight = 0;
 
@@ -215,10 +216,21 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
     // A resume can already be waiting on this entry.
     const closing = threadClosings.get(threadId) ?? (yield* Deferred.make<void>());
     threadClosings.set(threadId, closing);
-    const response = yield* client.request("thread/unsubscribe", { threadId });
+    const response = yield* client.request("thread/unsubscribe", { threadId }).pipe(
+      ops.withAppServerDeadline("thread/unsubscribe"),
+      Effect.onError(() =>
+        Effect.suspend(() => {
+          if (threadClosings.get(threadId) !== closing) return Effect.void;
+          threadClosings.delete(threadId);
+          return Deferred.succeed(closing, undefined).pipe(Effect.asVoid);
+        }),
+      ),
+    );
     if (response.status !== "unsubscribed" && threadClosings.get(threadId) === closing) {
       threadClosings.delete(threadId);
-      ctx.state.loadedBackgroundCompaction.delete(threadId);
+      if (ctx.state.loadedBackgroundCompaction.get(threadId) !== "unloaded") {
+        ctx.state.loadedBackgroundCompaction.delete(threadId);
+      }
       yield* Deferred.succeed(closing, undefined);
     }
   });

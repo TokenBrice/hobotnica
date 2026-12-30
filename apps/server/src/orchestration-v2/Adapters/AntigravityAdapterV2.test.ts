@@ -4831,3 +4831,344 @@ describe("AntigravityAdapterV2 forwarded child tools", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapterV2 extraRoots and steer read repair", () => {
+  it.effect(
+    "allows fs/read_text_file inside runtimePolicy.workspace.extraRoots and denies paths outside allowed roots",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "antigravity-extra-roots-cwd-",
+        });
+        const extraRoot = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "antigravity-extra-roots-extra-",
+        });
+        const outsideRoot = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "antigravity-extra-roots-outside-",
+        });
+        const extraFile = path.join(extraRoot, "shared.ts");
+        const outsideFile = path.join(outsideRoot, "secret.txt");
+        yield* fileSystem.writeFileString(extraFile, "export const fromExtra = true;\n");
+        yield* fileSystem.writeFileString(outsideFile, "top-secret\n");
+
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let readTextFile: Parameters<RuntimeService["handleReadTextFile"]>[0] | undefined;
+        const instanceId = ProviderInstanceId.make("antigravity-extra-roots-test");
+        const threadId = ThreadId.make("thread-antigravity-extra-roots");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: toMockAgentEnv({ antigravity: true }),
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.map((runtime): RuntimeService => ({
+                ...runtime,
+                handleReadTextFile: (handler) =>
+                  Effect.sync(() => {
+                    readTextFile = handler;
+                  }).pipe(Effect.andThen(runtime.handleReadTextFile(handler))),
+              })),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+          workspace: {
+            folders: [{ name: "extra", path: extraRoot, isGitRepository: false }],
+            extraRoots: [extraRoot],
+          },
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-extra-roots"),
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.isDefined(readTextFile);
+        if (readTextFile === undefined) return;
+        const fromExtra = yield* readTextFile(
+          { sessionId: "mock-session-1", path: extraFile },
+          { requestId: "read-extra", method: "fs/read_text_file" },
+        );
+        assert.equal(fromExtra.content, "export const fromExtra = true;\n");
+        const fromOutside = yield* readTextFile(
+          { sessionId: "mock-session-1", path: outsideFile },
+          { requestId: "read-outside", method: "fs/read_text_file" },
+        ).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(fromOutside));
+      }).pipe(Effect.scoped, Effect.provide(layerSession)),
+  );
+
+  it.effect("preserves read-repair state across a mid-turn steer and resets it on a new turn", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "antigravity-steer-read-repair-",
+      });
+      const target = path.join(workspace, "notes.md");
+      yield* fileSystem.writeFileString(target, "hello\n");
+
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      let readTextFile: Parameters<RuntimeService["handleReadTextFile"]>[0] | undefined;
+      const firstPromptReady = yield* Deferred.make<void>();
+      const releaseFirstPrompt = yield* Deferred.make<void>();
+      let promptCall = 0;
+      const instanceId = ProviderInstanceId.make("antigravity-steer-read-repair-test");
+      const threadId = ThreadId.make("thread-antigravity-steer-read-repair");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: toMockAgentEnv({ antigravity: true, agentVersion: "1.5.11" }),
+            },
+          }).pipe(
+            Effect.provideService(SecureRandom.SecureRandom, crypto),
+            Effect.map((runtime): RuntimeService => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  sessionUpdate = handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+              handleReadTextFile: (handler) =>
+                Effect.sync(() => {
+                  readTextFile = handler;
+                }).pipe(Effect.andThen(runtime.handleReadTextFile(handler))),
+              prompt: (_payload, promptOptions) =>
+                Effect.gen(function* () {
+                  const call = ++promptCall;
+                  if (promptOptions?.dispatched !== undefined) {
+                    yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                  }
+                  if (sessionUpdate === undefined || readTextFile === undefined) {
+                    return yield* Effect.die("missing handlers");
+                  }
+                  const send = sessionUpdate;
+                  const handleRead = readTextFile;
+                  const emitUpdate = (update: EffectAcpSchema.SessionUpdate) =>
+                    send(
+                      normalizeAntigravitySessionUpdate({ sessionId: "mock-session-1", update }),
+                    );
+                  if (call === 1) {
+                    // Turn 1 announces client_view_file and serves it, then waits for a steer.
+                    yield* emitUpdate({
+                      sessionUpdate: "tool_call",
+                      toolCallId: "call_steered_read",
+                      title: "Running client_view_file",
+                      kind: "read",
+                      status: "in_progress",
+                      rawInput: { absolute_path: target },
+                      locations: [{ path: target }],
+                    });
+                    yield* handleRead(
+                      { sessionId: "mock-session-1", path: target },
+                      { requestId: "read-1", method: "fs/read_text_file" },
+                    );
+                    yield* Deferred.succeed(firstPromptReady, undefined);
+                    yield* Deferred.await(releaseFirstPrompt);
+                    return { stopReason: "end_turn" as const };
+                  }
+                  if (call === 2) {
+                    // Steer prompt arrives; then an unrelated step error fails call_steered_read.
+                    // Repair must keep call_steered_read completed instead of letting it fail.
+                    yield* Deferred.succeed(releaseFirstPrompt, undefined);
+                    yield* emitUpdate({
+                      sessionUpdate: "tool_call_update",
+                      toolCallId: "call_steered_read",
+                      status: "failed",
+                      rawOutput: { error: "unrelated step error" },
+                    });
+                    // Also leave an unconsumed served read to prove Turn 2 resets credit.
+                    yield* handleRead(
+                      { sessionId: "mock-session-1", path: target },
+                      { requestId: "read-leftover", method: "fs/read_text_file" },
+                    );
+                    return { stopReason: "end_turn" as const };
+                  }
+                  // Turn 2: a fresh client_view_file without a new read must NOT inherit Turn 1's credit.
+                  yield* emitUpdate({
+                    sessionUpdate: "tool_call",
+                    toolCallId: "call_turn2_unserved",
+                    title: "Running client_view_file",
+                    kind: "read",
+                    status: "in_progress",
+                    rawInput: { absolute_path: target },
+                    locations: [{ path: target }],
+                  });
+                  yield* emitUpdate({
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: "call_turn2_unserved",
+                    status: "failed",
+                    rawOutput: { error: "turn 2 error" },
+                  });
+                  return { stopReason: "end_turn" as const };
+                }),
+            })),
+          ),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-antigravity-steer-repair"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const terminal1 = yield* Deferred.make<void>();
+      const terminal2 = yield* Deferred.make<void>();
+      let terminalCount = 0;
+      const collector = yield* session.events.pipe(
+        Stream.runForEach((event) =>
+          Effect.gen(function* () {
+            events.push(event);
+            if (event.type === "turn.terminal") {
+              terminalCount += 1;
+              if (terminalCount === 1) yield* Deferred.succeed(terminal1, undefined);
+              if (terminalCount === 2) yield* Deferred.succeed(terminal2, undefined);
+            }
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      const appThread = threadFixture({
+        id: threadId,
+        projectId: ProjectId.make("project-antigravity-steer-repair"),
+        title: "Antigravity steer read repair",
+        providerInstanceId: instanceId,
+        modelSelection,
+        worktreePath: workspace,
+        activeProviderThreadId: providerThread.id,
+        createdAt: now,
+      });
+      yield* session.startTurn({
+        appThread,
+        threadId,
+        runId: RunId.make("run-steer-repair-1"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("attempt-steer-repair-1"),
+        rootNodeId: NodeId.make("node-steer-repair-1"),
+        providerThread,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("message-steer-repair-1"),
+          text: "first turn",
+          attachments: [],
+        },
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* Deferred.await(firstPromptReady);
+      const turn1Id = events.find((event) => event.type === "provider_turn.updated");
+      assert.isDefined(turn1Id);
+      if (turn1Id?.type !== "provider_turn.updated") return;
+      assert.isDefined(session.steerTurn);
+      if (session.steerTurn === undefined) return;
+      yield* session.steerTurn({
+        threadId,
+        runId: RunId.make("run-steer-repair-1"),
+        providerThread,
+        providerTurnId: turn1Id.providerTurn.id,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("message-steer-repair-steer"),
+          text: "mid-turn steer",
+          attachments: [],
+        },
+        modelSelection,
+      });
+      yield* TestClock.adjust("3 seconds");
+      yield* Deferred.await(terminal1);
+
+      const steeredStatuses = events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === "call_steered_read"
+          ? [event.turnItem.status]
+          : [],
+      );
+      assert.isTrue(steeredStatuses.length > 0);
+      assert.equal(steeredStatuses.at(-1), "completed");
+      assert.isFalse(steeredStatuses.includes("failed"));
+
+      yield* session.startTurn({
+        appThread,
+        threadId,
+        runId: RunId.make("run-steer-repair-2"),
+        runOrdinal: 2,
+        providerTurnOrdinal: 2,
+        attemptId: RunAttemptId.make("attempt-steer-repair-2"),
+        rootNodeId: NodeId.make("node-steer-repair-2"),
+        providerThread,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("message-steer-repair-2"),
+          text: "second turn",
+          attachments: [],
+        },
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* TestClock.adjust("3 seconds");
+      yield* Deferred.await(terminal2);
+      yield* Fiber.interrupt(collector);
+
+      const turn2Statuses = events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === "call_turn2_unserved"
+          ? [event.turnItem.status]
+          : [],
+      );
+      assert.equal(turn2Statuses.at(-1), "failed");
+    }).pipe(Effect.scoped, Effect.provide(layerSession)),
+  );
+});

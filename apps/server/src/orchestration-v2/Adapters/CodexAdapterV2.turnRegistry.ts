@@ -11,6 +11,8 @@ import type { ActiveCodexTurnContext, PendingCodexRootTurn } from "./CodexAdapte
 import { codexTimestamp } from "./CodexAdapterV2.threads.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
+const MAX_PENDING_EARLY_TURN_EVENTS = 256;
+
 export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
   const { adapterOptions } = ctx.adapter;
   const { idAllocator } = adapterOptions;
@@ -25,6 +27,7 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
     terminalizedNonCompletedNativeTurns,
     nextProviderTurnOrdinals,
     pendingRootTurns,
+    pendingSubagentTurns,
   } = ctx.state;
   const { ops } = ctx;
 
@@ -134,17 +137,73 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
       );
     });
 
-  // Native events can arrive before their turn registers, so lookups retry briefly.
+  const bufferEarlyTurnEvent = Effect.fnUntraced(function* (
+    nativeThreadId: string,
+    nativeTurnId: string,
+    replay: () => Effect.Effect<void>,
+  ) {
+    const pendingRoot = (yield* Ref.get(pendingRootTurns)).get(nativeThreadId);
+    if (pendingRoot !== undefined) {
+      if (
+        pendingRoot.earlyEvents !== undefined &&
+        pendingRoot.earlyEvents.length < MAX_PENDING_EARLY_TURN_EVENTS
+      ) {
+        pendingRoot.earlyEvents.push({ nativeTurnId, replay });
+      }
+      return true;
+    }
+    const pendingSubagent = (yield* Ref.get(pendingSubagentTurns))
+      .get(nativeThreadId)
+      ?.find((start) => start.nativeTurnId === nativeTurnId);
+    if (pendingSubagent !== undefined) {
+      if (
+        pendingSubagent.earlyEvents !== undefined &&
+        pendingSubagent.earlyEvents.length < MAX_PENDING_EARLY_TURN_EVENTS
+      ) {
+        pendingSubagent.earlyEvents.push({ nativeTurnId, replay });
+      }
+      return true;
+    }
+    return false;
+  });
+
+  // Forked server requests and coalescers can arrive while a turn is still admitting.
+  // When no start is pending, return immediately instead of spinning on the shared session.
   const awaitRegisteredTurn = Effect.fnUntraced(function* (
     lookup: Effect.Effect<ActiveCodexTurnContext | undefined>,
-    attemptsRemaining = 1_000,
   ): Effect.fn.Return<ActiveCodexTurnContext | undefined> {
     const context = yield* lookup;
-    if (context !== undefined || attemptsRemaining <= 0) {
+    if (context !== undefined) {
       return context;
     }
-    yield* Effect.yieldNow;
-    return yield* awaitRegisteredTurn(lookup, attemptsRemaining - 1);
+    while (true) {
+      const pendingRoots = Array.from((yield* Ref.get(pendingRootTurns)).values());
+      const pendingDeferreds: Array<Deferred.Deferred<ActiveCodexTurnContext | undefined>> = [];
+      for (const pending of pendingRoots) {
+        if (!(yield* Deferred.isDone(pending.admitted))) {
+          pendingDeferreds.push(pending.admitted);
+        }
+      }
+      if (pendingDeferreds.length === 0) break;
+      yield* Effect.raceAll(pendingDeferreds.map((deferred) => Deferred.await(deferred)));
+      const resolved = yield* lookup;
+      if (resolved !== undefined) {
+        return resolved;
+      }
+    }
+    if ((yield* Ref.get(pendingSubagentTurns)).size > 0) {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        yield* Effect.yieldNow;
+        const resolved = yield* lookup;
+        if (resolved !== undefined) {
+          return resolved;
+        }
+        if ((yield* Ref.get(pendingSubagentTurns)).size === 0) {
+          return undefined;
+        }
+      }
+    }
+    return yield* lookup;
   });
 
   const resolveItemEventContext =
@@ -242,13 +301,43 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
       waitForNativeStart,
     });
     yield* clearPendingRootTurn(threadId, pending);
+    const earlyEvents = pending.earlyEvents?.splice(0) ?? [];
+    for (const entry of earlyEvents) {
+      if (entry.nativeTurnId === turn.id) {
+        yield* entry.replay();
+      }
+    }
     yield* Deferred.succeed(pending.admitted, context);
+    if (pending.terminal !== undefined && pending.terminal.nativeTurnId === turn.id) {
+      const pendingTerminal = pending.terminal;
+      pending.terminal = undefined;
+      const promptDropped =
+        pendingTerminal.promptDroppedCandidate && context.promptPending === true;
+      const terminal = {
+        context,
+        nativeTurnId: turn.id,
+        status: pendingTerminal.status,
+        completedAt: pendingTerminal.completedAt,
+        ...(pendingTerminal.failureMessage === undefined
+          ? {}
+          : { failureMessage: pendingTerminal.failureMessage }),
+        ...(pendingTerminal.failureErrorInfo === undefined
+          ? {}
+          : { failureErrorInfo: pendingTerminal.failureErrorInfo }),
+        ...(promptDropped ? { promptDropped: true as const } : {}),
+        holdingPermit: true as const,
+      };
+      if (!(yield* ops.retryCapacityFailure(terminal, true))) {
+        yield* ops.finalizeCodexTurn(terminal);
+      }
+    }
   });
 
   return {
     registerRootTurn,
     findActiveTurnByNativeThreadId,
     awaitRegisteredTurn,
+    bufferEarlyTurnEvent,
     awaitActiveTurn,
     resolveItemEventContext,
     resolveItemPosition,
@@ -262,6 +351,7 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
     | "registerRootTurn"
     | "findActiveTurnByNativeThreadId"
     | "awaitRegisteredTurn"
+    | "bufferEarlyTurnEvent"
     | "awaitActiveTurn"
     | "resolveItemEventContext"
     | "resolveItemPosition"

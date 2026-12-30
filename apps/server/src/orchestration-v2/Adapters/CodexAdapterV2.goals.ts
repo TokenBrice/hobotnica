@@ -197,6 +197,7 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
       if (activation !== undefined) activation.stopped = true;
       if (goalsByNativeThread.get(goalThreadId)?.status === "active") {
         yield* client.request("thread/goal/set", { threadId: goalThreadId, status: "paused" }).pipe(
+          ops.withAppServerDeadline("thread/goal/set"),
           Effect.tap(({ goal }) =>
             Effect.sync(() => goalsByNativeThread.set(goalThreadId, providerGoalFromCodex(goal))),
           ),
@@ -251,16 +252,20 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
       yield* ops.applyThreadName(threadId, turnInput.appThread.title);
       yield* ops.startNativeTurn(turnInput, yield* codexInput);
       if (activation.stopped) return;
-      const { goal } = yield* client.request("thread/goal/set", {
-        threadId,
-        status: "active",
-      });
+      const { goal } = yield* client
+        .request("thread/goal/set", {
+          threadId,
+          status: "active",
+        })
+        .pipe(ops.withAppServerDeadline("thread/goal/set"));
       goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
       if (activation.stopped) {
-        const paused = yield* client.request("thread/goal/set", {
-          threadId,
-          status: "paused",
-        });
+        const paused = yield* client
+          .request("thread/goal/set", {
+            threadId,
+            status: "paused",
+          })
+          .pipe(ops.withAppServerDeadline("thread/goal/set"));
         goalsByNativeThread.set(threadId, providerGoalFromCodex(paused.goal));
       }
     }).pipe(
@@ -293,13 +298,12 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
       if (command.type === "set") yield* validateCodexGoalObjective(command.objective);
       const threadId = yield* getNativeThreadId(turnInput.providerThread);
       rootProviderThreads.set(threadId, turnInput.providerThread);
-      const readGoal = client
-        .request("thread/goal/get", { threadId })
-        .pipe(
-          Effect.map((response) =>
-            response.goal == null ? null : providerGoalFromCodex(response.goal),
-          ),
-        );
+      const readGoal = client.request("thread/goal/get", { threadId }).pipe(
+        ops.withAppServerDeadline("thread/goal/get"),
+        Effect.map((response) =>
+          response.goal == null ? null : providerGoalFromCodex(response.goal),
+        ),
+      );
       const current = yield* readGoal;
       goalsByNativeThread.set(threadId, current);
       if (command.type === "show") {
@@ -310,7 +314,9 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
       }
       goalsPausedForWake.delete(threadId);
       if (command.type === "clear") {
-        const { cleared } = yield* client.request("thread/goal/clear", { threadId });
+        const { cleared } = yield* client
+          .request("thread/goal/clear", { threadId })
+          .pipe(ops.withAppServerDeadline("thread/goal/clear"));
         goalsByNativeThread.set(threadId, null);
         return yield* completeGoalCommandTurn(turnInput, cleared ? null : "No goal is set.");
       }
@@ -318,22 +324,30 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
         return yield* completeGoalCommandTurn(turnInput, "No goal is set.");
       }
       if (command.type === "pause") {
-        const { goal } = yield* client.request("thread/goal/set", {
-          threadId,
-          status: "paused",
-        });
+        const { goal } = yield* client
+          .request("thread/goal/set", {
+            threadId,
+            status: "paused",
+          })
+          .pipe(ops.withAppServerDeadline("thread/goal/set"));
         goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
         return yield* completeGoalCommandTurn(turnInput, null);
       }
       if (command.type === "set") {
         goalUpdatesHeld.add(threadId);
-        if (current !== null) yield* client.request("thread/goal/clear", { threadId });
+        if (current !== null) {
+          yield* client
+            .request("thread/goal/clear", { threadId })
+            .pipe(ops.withAppServerDeadline("thread/goal/clear"));
+        }
         // Keep paused until our turn starts so Codex cannot start one first.
-        const { goal } = yield* client.request("thread/goal/set", {
-          threadId,
-          objective: command.objective,
-          status: "paused",
-        });
+        const { goal } = yield* client
+          .request("thread/goal/set", {
+            threadId,
+            objective: command.objective,
+            status: "paused",
+          })
+          .pipe(ops.withAppServerDeadline("thread/goal/set"));
         goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
       }
       // A bare objective gets echoed back, and "start this goal" gets a

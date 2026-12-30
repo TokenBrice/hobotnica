@@ -573,4 +573,77 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ]);
       }).pipe(provideAdapterTestServices),
   );
+
+  it.effect("preserves updated_at on external app context sent in turn/steer", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "steer-updated-at-thread";
+      const nativeTurnId = "steer-updated-at-turn";
+      const updatedAt = "2026-12-30T02:03:04.000Z";
+      const note = `<external_mcp_app_item-1 updated_at="${updatedAt}">Pressed: red</external_mcp_app_item-1>`;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "steer-app-context-updated-at",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
+            {
+              type: "expect_outbound",
+              label: "turn/steer",
+              frame: {
+                id: 4,
+                method: "turn/steer",
+                params: {
+                  threadId: nativeThreadId,
+                  clientUserMessageId: "message-steer-updated-at",
+                  expectedTurnId: nativeTurnId,
+                  input: [
+                    { type: "text", text: note },
+                    { type: "text", text: "Check now" },
+                  ],
+                },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 4, result: { turnId: nativeTurnId } } },
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("steer-updated-at"),
+        text: "Work.",
+      });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+        ),
+      );
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0];
+      assert.isDefined(providerTurnId);
+      if (providerTurnId === undefined) return;
+      yield* harness.runtime.steerTurn({
+        ...turnInput,
+        providerTurnId,
+        appContext: [{ key: "mcp_app_item-1", text: "Pressed: red", updatedAt }],
+        message: { ...turnInput.message, text: "Check now" },
+      });
+      yield* harness.firstTerminal;
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
 });

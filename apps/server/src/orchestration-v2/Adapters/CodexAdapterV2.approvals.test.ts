@@ -1274,5 +1274,261 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
       }).pipe(Effect.scoped, provideAdapterTestServices),
     );
+
+    it.effect.each([
+      {
+        name: "plan mode",
+        policy: { interactionMode: "plan" as const },
+      },
+      {
+        name: "explicit approvalPolicy",
+        policy: { approvalPolicy: "on-request" as const },
+      },
+      {
+        name: "explicit readOnly sandboxPolicy",
+        policy: { sandboxPolicy: { type: "readOnly" as const } },
+      },
+      {
+        name: "read_only workspaceAccess",
+        policy: { workspaceAccess: "read_only" as const },
+      },
+    ])(
+      "presents an approval card for external MCP elicitations in full-access when constrained by $name",
+      ({ name, policy }) =>
+        Effect.gen(function* () {
+          const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+          const turnPolicy = {
+            ...(policy.approvalPolicy === undefined
+              ? {}
+              : { approvalPolicy: policy.approvalPolicy }),
+            ...(policy.sandboxPolicy === undefined ? {} : { sandboxPolicy: policy.sandboxPolicy }),
+          };
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({
+              scenario: `mcp-elicitation-constrained-${name.replace(/\s+/g, "-")}`,
+              entries: [
+                ...codexReplayPreamble({
+                  nativeThreadId,
+                  nativeTurnId,
+                  prompt: "Call external MCP",
+                  ...(policy.interactionMode === "plan" ? { interactionMode: "plan" } : {}),
+                  ...(Object.keys(turnPolicy).length > 0 ? { turnPolicy } : {}),
+                }),
+                {
+                  type: "emit_inbound",
+                  frame: {
+                    id: 0,
+                    method: "mcpServer/elicitation/request",
+                    params: {
+                      threadId: nativeThreadId,
+                      turnId: nativeTurnId,
+                      serverName: "external-db",
+                      mode: "form",
+                      message: "Allow external-db to run query?",
+                      requestedSchema: {
+                        type: "object",
+                        properties: { approval: { type: "string", enum: ["once", "always"] } },
+                        required: ["approval"],
+                      },
+                    },
+                  },
+                },
+                {
+                  type: "expect_outbound",
+                  frame: { id: 0, result: { action: "decline" } },
+                },
+                turnCompleted(nativeTurnId),
+              ],
+            }),
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+                ? Queue.offer(pending, event.runtimeRequest)
+                : Effect.void,
+          );
+          const turnInput = makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`mcp-constrained-${name.replace(/\s+/g, "-")}`),
+            text: "Call external MCP",
+          });
+          yield* harness.runtime.startTurn({
+            ...turnInput,
+            runtimePolicy: {
+              ...turnInput.runtimePolicy,
+              runtimeMode: "full-access",
+              ...policy,
+            },
+          });
+          const request = yield* Effect.raceFirst(
+            Queue.take(pending),
+            harness.firstTerminal.pipe(
+              Effect.andThen(Effect.die(`MCP elicitation auto-accepted under ${name}`)),
+            ),
+          );
+          assert.equal(request.kind, "mcp-elicitation");
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: request.id,
+            decision: "decline",
+          });
+          yield* harness.firstTerminal;
+        }).pipe(Effect.scoped, provideAdapterTestServices),
+    );
+
+    it.effect("presents an approval card for command approvals in full-access plan mode", () =>
+      Effect.gen(function* () {
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "command-approval-full-access-plan",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt: "Plan a change",
+                interactionMode: "plan",
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 0,
+                  method: "item/commandExecution/requestApproval",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    itemId: "cmd-plan-1",
+                    command: "rm -rf /tmp/plan-check",
+                    cwd: "/w/app",
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 0, result: { decision: "decline" } },
+              },
+              turnCompleted(nativeTurnId),
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("cmd-plan-attempt"),
+          text: "Plan a change",
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: {
+            ...turnInput.runtimePolicy,
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+          },
+        });
+        const request = yield* Effect.raceFirst(
+          Queue.take(pending),
+          harness.firstTerminal.pipe(
+            Effect.andThen(Effect.die("Command approval auto-accepted in plan mode")),
+          ),
+        );
+        assert.equal(request.kind, "command");
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: request.id,
+          decision: "decline",
+        });
+        yield* harness.firstTerminal;
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+    );
+
+    it.effect(
+      "assigns distinct request ids, turn item ids, and monotonic ordinals to repeated form elicitations from one server",
+      () =>
+        Effect.gen(function* () {
+          const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+          const elicitation = (id: number, message: string) => [
+            {
+              type: "emit_inbound" as const,
+              frame: {
+                id,
+                method: "mcpServer/elicitation/request",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  serverName: "server-a",
+                  mode: "form",
+                  message,
+                  requestedSchema: {
+                    type: "object",
+                    properties: { approval: { type: "string", enum: ["once"] } },
+                    required: ["approval"],
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound" as const,
+              frame: { id, result: { action: "accept", content: { approval: "once" } } },
+            },
+          ];
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({
+              scenario: "repeated-form-elicitation-same-server",
+              entries: [
+                ...codexReplayPreamble({
+                  nativeThreadId,
+                  nativeTurnId,
+                  prompt: "Run two server-a calls",
+                  turnPolicy: {
+                    approvalPolicy: "on-request",
+                    sandboxPolicy: { type: "workspaceWrite" },
+                  },
+                }),
+                ...elicitation(0, "Allow server-a step 1?"),
+                ...elicitation(1, "Allow server-a step 2?"),
+                turnCompleted(nativeTurnId),
+              ],
+            }),
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+                ? Queue.offer(pending, event.runtimeRequest)
+                : Effect.void,
+          );
+          const turnInput = makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("repeated-form-elicitation"),
+            text: "Run two server-a calls",
+          });
+          yield* harness.runtime.startTurn({
+            ...turnInput,
+            runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "auto-accept-edits" },
+          });
+          const first = yield* Queue.take(pending);
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: first.id,
+            decision: "accept",
+          });
+          const second = yield* Queue.take(pending);
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: second.id,
+            decision: "accept",
+          });
+          yield* harness.firstTerminal;
+
+          assert.notEqual(first.id, second.id);
+          assert.notEqual(first.nativeRequestRef?.nativeId, second.nativeRequestRef?.nativeId);
+          const firstItem = approvalItem(harness.events, first);
+          const secondItem = approvalItem(harness.events, second);
+          assert.isDefined(firstItem);
+          assert.isDefined(secondItem);
+          assert.notEqual(firstItem?.id, secondItem?.id);
+          assert.isBelow(firstItem?.ordinal ?? 0, secondItem?.ordinal ?? 0);
+        }).pipe(Effect.scoped, provideAdapterTestServices),
+    );
   });
 });

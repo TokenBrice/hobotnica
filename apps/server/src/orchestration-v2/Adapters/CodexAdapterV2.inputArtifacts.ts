@@ -36,7 +36,11 @@ export const makeCodexInputArtifacts = (ctx: CodexSessionContext) => {
                 content: [
                   {
                     type: "input_text",
-                    text: `<external_${key}>${entry.value}</external_${key}>`,
+                    text: ProviderAdapter.formatExternalAppContextBlock({
+                      key,
+                      text: entry.value,
+                      ...(entry.updatedAt === undefined ? {} : { updatedAt: entry.updatedAt }),
+                    }),
                   },
                 ],
               }

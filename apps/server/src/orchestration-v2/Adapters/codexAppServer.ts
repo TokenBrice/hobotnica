@@ -101,6 +101,19 @@ function readCodexProtocolPath(value: unknown, ...path: ReadonlyArray<string>): 
 
 const CODEX_THREAD_ENV_CONFIG_KEY = `shell_environment_policy.set.${THREAD_ID_ENV}`;
 
+const MAX_ROUTED_THREADS = 2_048;
+const MAX_ROUTED_REQUESTS = 4_096;
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 /**
  * One app-server serves every Codex thread on an instance, so each frame is routed to the
  * T3 thread it belongs to. Frames tied to no thread, such as `initialize`, go to the global log.
@@ -122,7 +135,7 @@ function makeCodexProtocolThreadRouter() {
       threadIdsByRequest.delete(requestKey);
       const nativeThreadId = readCodexProtocolPath(frame, "result", "thread", "id");
       if (threadId !== undefined && typeof nativeThreadId === "string") {
-        threadIdsByNativeId.set(nativeThreadId, threadId);
+        setBoundedMap(threadIdsByNativeId, nativeThreadId, threadId, MAX_ROUTED_THREADS);
       }
       return threadId ?? null;
     }
@@ -150,10 +163,18 @@ function makeCodexProtocolThreadRouter() {
         typeof parentNativeThreadId === "string"
           ? threadIdsByNativeId.get(parentNativeThreadId)
           : undefined;
-      if (threadId !== undefined) threadIdsByNativeId.set(nativeThreadId, threadId);
+      if (threadId !== undefined) {
+        setBoundedMap(threadIdsByNativeId, nativeThreadId, threadId, MAX_ROUTED_THREADS);
+      }
     }
     if (threadId !== undefined && requestKey !== undefined) {
-      threadIdsByRequest.set(requestKey, threadId);
+      setBoundedMap(threadIdsByRequest, requestKey, threadId, MAX_ROUTED_REQUESTS);
+    }
+    if (
+      typeof nativeThreadId === "string" &&
+      (method === "thread/closed" || method === "thread/archive")
+    ) {
+      threadIdsByNativeId.delete(nativeThreadId);
     }
     return threadId ?? null;
   };

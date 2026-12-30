@@ -22,6 +22,7 @@ import type {
   RuntimeMode,
   ProviderSetupError,
 } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import type * as Cause from "effect/Cause";
@@ -41,7 +42,7 @@ import type { CodexWebSearchItem, CodexDynamicToolItem } from "./codexItemProjec
 import type { CodexErrorInfo } from "./codexTurnOutcome.ts";
 import type {
   CodexAdapterV2Options,
-  CodexTurnStartParams,
+  StoredCodexAdditionalContext,
   ActiveCodexTurnContext,
   CodexMcpStartupFailure,
   PendingCodexRootTurn,
@@ -91,6 +92,7 @@ type CodexFinalizeInput = {
   readonly failureErrorInfo?: CodexErrorInfo;
   readonly continueRun?: boolean;
   readonly replayingChild?: true;
+  readonly holdingPermit?: true;
   readonly stalledRetry?: {
     readonly state: ActiveCodexProviderRetry;
     readonly failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>;
@@ -130,8 +132,12 @@ export interface CodexOps {
   ) => Effect.Effect<ActiveCodexTurnContext | undefined>;
   readonly awaitRegisteredTurn: (
     lookup: Effect.Effect<ActiveCodexTurnContext | undefined>,
-    attemptsRemaining?: number,
   ) => Effect.Effect<ActiveCodexTurnContext | undefined>;
+  readonly bufferEarlyTurnEvent: (
+    nativeThreadId: string,
+    nativeTurnId: string,
+    replay: () => Effect.Effect<void>,
+  ) => Effect.Effect<boolean>;
   readonly awaitActiveTurn: (
     nativeTurnId: string,
   ) => Effect.Effect<ActiveCodexTurnContext | undefined>;
@@ -186,7 +192,8 @@ export interface CodexOps {
   readonly applyThreadName: (threadId: string, name: string) => Effect.Effect<void>;
   readonly unsubscribeNativeThread: (
     threadId: string,
-  ) => Effect.Effect<void, CodexErrors.CodexAppServerError>;
+  ) => Effect.Effect<void, CodexErrors.CodexAppServerError | CodexAppServerUnresponsiveError>;
+  readonly evictNativeThreadState: (nativeThreadId: string) => Effect.Effect<void>;
   readonly requestThreadResume: CodexOps["resumeNativeThread"];
   readonly resumeNativeThread: (
     threadId: string,
@@ -467,7 +474,10 @@ export interface CodexOps {
     state: ActiveCodexProviderRetry,
     errorInfo: CodexSchema.ServerNotification__CodexErrorInfo | null | undefined,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
-  readonly retryCapacityFailure: (terminal: CodexFinalizeInput) => Effect.Effect<boolean>;
+  readonly retryCapacityFailure: (
+    terminal: CodexFinalizeInput,
+    holdingPermit?: boolean,
+  ) => Effect.Effect<boolean>;
 
   readonly heldGoalTurn: (
     providerThread: OrchestrationV2ProviderThread,
@@ -620,7 +630,7 @@ export function makeCodexStartupContext(
   };
   return Effect.gen(function* () {
     const additionalContextByThread = yield* Ref.make(
-      new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
+      new Map<string, StoredCodexAdditionalContext>(),
     );
     const threadsAwaitingContextRestore = yield* Ref.make(new Set<string>());
     const events = yield* Queue.unbounded<
@@ -662,10 +672,11 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
   } = ctx;
   return Effect.gen(function* () {
     const now = yield* DateTime.now;
+    const cwd = input.runtimePolicy.cwd ?? (yield* HostProcess.WorkingDirectory);
     const session = providerSession({
       providerSessionId: input.providerSessionId,
       providerInstanceId: adapterOptions.instanceId,
-      cwd: input.runtimePolicy.cwd,
+      cwd,
       model: input.modelSelection.model,
       now,
     });
@@ -772,7 +783,7 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
       planIds,
       pendingRuntimeRequests,
       threadClosings,
-      loadedBackgroundCompaction: new Map<string, boolean>(),
+      loadedBackgroundCompaction: new Map<string, boolean | "unloaded">(),
       sessionApprovals,
       appliedThreadNames,
       deferredThreadNames,

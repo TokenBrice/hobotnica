@@ -84,15 +84,16 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
     // Only a fresh load changes async compaction. Keep the current MCP overrides if config/read failed.
     // While background work is live, `loaded` keeps the old setting so a later turn reloads.
     if (
-      config !== undefined &&
-      loaded !== undefined &&
-      loaded !== enabled &&
+      (loaded === "unloaded" ||
+        (config !== undefined && loaded !== undefined && loaded !== enabled)) &&
       !(yield* nativeThreadHasLiveWork(threadId))
     ) {
-      yield* ops
-        .unsubscribeNativeThread(threadId)
-        .pipe(ops.withAppServerDeadline("thread/unsubscribe"));
-      ctx.state.loadedBackgroundCompaction.delete(threadId);
+      if (loaded !== "unloaded") {
+        yield* ops
+          .unsubscribeNativeThread(threadId)
+          .pipe(ops.withAppServerDeadline("thread/unsubscribe"));
+        ctx.state.loadedBackgroundCompaction.set(threadId, "unloaded");
+      }
       yield* ops
         .resumeNativeThread(threadId, {
           excludeTurns: true,
@@ -108,7 +109,15 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
             supportsCompactionThreshold: ctx.cell.supportsCompactionThreshold,
           }),
         })
-        .pipe(ops.withAppServerDeadline("thread/resume"));
+        .pipe(
+          ops.withAppServerDeadline("thread/resume"),
+          // Keep the sentinel so a failed reload still resumes before the next turn/start.
+          Effect.onError(() =>
+            Effect.sync(() => {
+              ctx.state.loadedBackgroundCompaction.set(threadId, "unloaded");
+            }),
+          ),
+        );
       ctx.state.loadedBackgroundCompaction.set(threadId, enabled);
     }
     const turnStartParams = yield* buildCodexTurnStartParams({
@@ -126,8 +135,18 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
       ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
       ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
     });
+    const appContextUpdatedAt = new Map(
+      (turnInput.appContext ?? [])
+        .filter((entry) => entry.updatedAt !== undefined)
+        .map((entry) => [entry.key, entry.updatedAt!] as const),
+    );
     const admitted = yield* Deferred.make<ActiveCodexTurnContext | undefined>();
-    const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, admitted };
+    const pendingTurn = {
+      turnInput,
+      hasPrompt: codexInput.length > 0,
+      admitted,
+      earlyEvents: [],
+    };
     // The caller can leave while Codex still owns the in-flight start.
     yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -135,9 +154,23 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
         const request = yield* Effect.gen(function* () {
           yield* Ref.update(additionalContextByThread, (current) => {
             const next = new Map(current);
-            if (turnStartParams.additionalContext)
-              next.set(threadId, turnStartParams.additionalContext);
-            else next.delete(threadId);
+            if (turnStartParams.additionalContext) {
+              next.set(
+                threadId,
+                Object.fromEntries(
+                  Object.entries(turnStartParams.additionalContext).map(([key, entry]) => {
+                    const updatedAt =
+                      entry.kind === "untrusted" ? appContextUpdatedAt.get(key) : undefined;
+                    return [
+                      key,
+                      updatedAt === undefined ? entry : { ...entry, updatedAt },
+                    ] as const;
+                  }),
+                ),
+              );
+            } else {
+              next.delete(threadId);
+            }
             return next;
           });
           // Completion can remove the old context while turn/start is in flight.

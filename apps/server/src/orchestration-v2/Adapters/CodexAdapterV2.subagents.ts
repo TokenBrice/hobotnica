@@ -273,6 +273,12 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
           completedAt: null,
         },
       });
+      const earlyEvents = turn.earlyEvents?.splice(0) ?? [];
+      for (const entry of earlyEvents) {
+        if (entry.nativeTurnId === turn.nativeTurnId) {
+          yield* entry.replay();
+        }
+      }
       if (turn.terminal !== undefined) {
         yield* ops.finalizeCodexTurn({
           ...turn.terminal,
@@ -299,7 +305,7 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
         const updated = new Map(current);
         updated.set(input.nativeThreadId, [
           ...(updated.get(input.nativeThreadId) ?? []),
-          { nativeTurnId: input.nativeTurnId, startedAt: input.startedAt },
+          { nativeTurnId: input.nativeTurnId, startedAt: input.startedAt, earlyEvents: [] },
         ]);
         return updated;
       });

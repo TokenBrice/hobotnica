@@ -5,7 +5,11 @@ import * as Schema from "effect/Schema";
 import { makeProviderRetryTurnItem } from "@hobotnica/provider-core/server/failure";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
-import { type CodexErrorInfo, codexExhaustionHttpStatus } from "./codexTurnOutcome.ts";
+import {
+  type CodexErrorInfo,
+  codexErrorHttpStatus,
+  codexExhaustionHttpStatus,
+} from "./codexTurnOutcome.ts";
 import type { ActiveCodexTurnContext, ActiveCodexProviderRetry } from "./CodexAdapterV2.types.ts";
 
 export const CODEX_THREAD_IN_USE_MESSAGE =
@@ -62,16 +66,7 @@ export function codexErrorInfoCode(value: unknown): string | null {
   return Object.keys(value)[0] ?? null;
 }
 
-export function codexErrorHttpStatus(errorInfo: CodexErrorInfo | null | undefined): number | null {
-  const detail =
-    typeof errorInfo === "object" && errorInfo !== null ? Object.values(errorInfo)[0] : undefined;
-  return typeof detail === "object" &&
-    detail !== null &&
-    "httpStatusCode" in detail &&
-    typeof detail.httpStatusCode === "number"
-    ? detail.httpStatusCode
-    : null;
-}
+export { codexErrorHttpStatus };
 
 export function codexTerminalErrorNeedsEvidence(
   errorInfo: CodexErrorInfo | null | undefined,

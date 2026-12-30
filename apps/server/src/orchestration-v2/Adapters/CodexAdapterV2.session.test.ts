@@ -43,6 +43,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { applyUsageLimitsUpdate } from "@hobotnica/provider-core/server/usageLimits";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as EffectWorker from "../EffectWorker.ts";
@@ -3612,5 +3613,445 @@ describe("CodexAdapterV2 maxConcurrentDelegatedSessions", () => {
       assert.equal((yield* makeAdapter()).maxConcurrentDelegatedSessions, 32);
       assert.equal((yield* makeAdapter(64)).maxConcurrentDelegatedSessions, 64);
     }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+});
+
+describe("CodexAdapterV2 quota updates, retry budgets, deadlines and eviction", () => {
+  it.effect(
+    "passes merged quota snapshots and removedWindowIds cleanly across clears, Free/Go sparse ticks, and non-codex limits",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "quota-updates-thread";
+        const nativeTurnId = "quota-updates-turn";
+        const updates: Array<
+          Parameters<NonNullable<CodexAdapterV2Options["onUsageLimits"]>>[0] & {
+            readonly removedWindowIds?: ReadonlyArray<string>;
+          }
+        > = [];
+        let published: ReturnType<typeof applyUsageLimitsUpdate> = undefined;
+        const readPublished = () => published;
+        const rateLimit = (rateLimits: Record<string, unknown>) => ({
+          type: "emit_inbound" as const,
+          frame: {
+            method: "account/rateLimits/updated",
+            params: { rateLimits },
+          },
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "codex-quota-updates-merged-and-cleared",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "check limits" }),
+              // 1. Exhausted primary + 11% secondary on Free plan (monthly primary)
+              rateLimit({
+                limitId: "codex",
+                planType: "free",
+                primary: { usedPercent: 100 },
+                secondary: { usedPercent: 11 },
+              }),
+              // 2. Sparse tick omitting planType with unchanged primary -> must NOT overwrite 43200m with 300m
+              rateLimit({
+                primary: { usedPercent: 100 },
+              }),
+              // 3. Non-codex limitId -> ignored completely
+              rateLimit({
+                limitId: "codex_bengalfox",
+                primary: null,
+                secondary: { usedPercent: 99 },
+              }),
+              // 4. Clear exhausted primary + bump secondary -> removes primary & updates secondary
+              rateLimit({
+                primary: null,
+                secondary: { usedPercent: 12 },
+              }),
+              // 5. Clear lone remaining secondary -> still emits removedWindowIds
+              rateLimit({
+                secondary: null,
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          (update) =>
+            Effect.sync(() => {
+              updates.push(update);
+              published = applyUsageLimitsUpdate({
+                previous: published,
+                update,
+                checkedAt: update.checkedAt,
+              });
+            }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("quota-updates-attempt"),
+            text: "check limits",
+          }),
+        );
+        yield* harness.firstTerminal;
+
+        // Exactly 3 updates: initial (1), clear primary + bump secondary (4), clear secondary (5).
+        assert.equal(updates.length, 3);
+        const firstPrimary = updates[0]?.windows.find((window) => window.id === "primary");
+        assert.equal(firstPrimary?.kind, "monthly");
+        assert.equal(firstPrimary?.windowDurationMins, 43_200);
+        assert.deepEqual(updates[1]?.removedWindowIds, ["primary"]);
+        assert.deepEqual(
+          updates[1]?.windows.map((window) => [window.id, window.usedPercent]),
+          [["secondary", 12]],
+        );
+        assert.deepEqual(updates[2]?.removedWindowIds, ["secondary"]);
+        assert.deepEqual(updates[2]?.windows, []);
+        assert.deepEqual(readPublished()?.windows, []);
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect(
+    "cancels retry budget watch fibers on replacement and recovery without firing after completion",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "retry-fiber-cleanup-thread";
+        const nativeTurnId = "retry-fiber-cleanup-turn";
+        const retryNotices = Array.from({ length: 20 }, (_, index) => ({
+          type: "emit_inbound" as const,
+          frame: {
+            method: "error",
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              willRetry: true,
+              error: {
+                message: `Reconnecting... ${index + 1}/20`,
+                codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+              },
+            },
+          },
+        }));
+        const interrupts: Array<string> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "retry-fiber-cleanup",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "recover" }),
+              ...retryNotices,
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/agentMessage/delta",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    itemId: "msg-recovered",
+                    delta: "Recovered.",
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    completedAtMs: 1_782_622_445_000,
+                    item: {
+                      type: "agentMessage",
+                      id: "msg-recovered",
+                      text: "Recovered.",
+                      phase: "final_answer",
+                      memoryCitation: null,
+                    },
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          (method) =>
+            method === "turn/interrupt"
+              ? Effect.sync(() => void interrupts.push(method))
+              : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("retry-fiber-cleanup"),
+            text: "recover",
+          }),
+        );
+        yield* harness.firstTerminal;
+        yield* TestClock.adjust("15 minutes");
+        assert.deepEqual(interrupts, []);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect.each([
+    {
+      name: "responseStreamDisconnected 429",
+      errorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+      expectedClass: "usage_limit",
+    },
+    {
+      name: "responseStreamConnectionFailed 429",
+      errorInfo: { responseStreamConnectionFailed: { httpStatusCode: 429 } },
+      expectedClass: "usage_limit",
+    },
+    {
+      name: "httpConnectionFailed 429",
+      errorInfo: { httpConnectionFailed: { httpStatusCode: 429 } },
+      expectedClass: "usage_limit",
+    },
+  ] as const)(
+    "classifies terminal HTTP 429 transport errors as usage_limit ($name)",
+    ({ name, errorInfo, expectedClass }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = `terminal-429-${name.replace(/\s+/g, "-")}`;
+        const nativeTurnId = `turn-429-${name.replace(/\s+/g, "-")}`;
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: nativeThreadId,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "fail 429" }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "error",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    willRetry: false,
+                    error: {
+                      message: "Too Many Requests",
+                      codexErrorInfo: errorInfo,
+                    },
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: {
+                      ...makeCodexReplayTurn({
+                        id: nativeTurnId,
+                        status: "failed",
+                      }),
+                      error: {
+                        message: "Too Many Requests",
+                        codexErrorInfo: errorInfo,
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(nativeThreadId),
+            text: "fail 429",
+          }),
+        );
+        yield* harness.firstTerminal;
+        const terminal = harness.terminalEvents()[0];
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status === "failed") {
+          assert.equal(terminal.failure.class, expectedClass);
+        }
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("applies app-server deadline to hung thread/archive", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "archive-deadline-thread";
+      const archiveSent = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "archive-deadline",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "unused",
+            }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              frame: { id: 3, method: "thread/archive", params: { threadId: nativeThreadId } },
+            },
+          ],
+        }),
+        undefined,
+        (method) =>
+          method === "thread/archive" ? Deferred.succeed(archiveSent, undefined) : Effect.void,
+      );
+      const fiber = yield* harness.runtime.unloadThread!({
+        providerThread: harness.providerThread,
+        archive: true,
+      }).pipe(Effect.exit, Effect.forkScoped);
+      yield* Deferred.await(archiveSent);
+      yield* TestClock.adjust("2 minutes");
+      const exit = yield* Fiber.join(fiber);
+      assert.isTrue(Exit.isFailure(exit));
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("evicts protocol thread routing on thread/closed", () =>
+    Effect.gen(function* () {
+      const routed: Array<ThreadId | null> = [];
+      const logger = makeCodexAppServerProtocolLogger({
+        nativeEventLogger: {
+          filePath: "/tmp/codex-route-evict.ndjson",
+          write: (_entry, threadId) => Effect.sync(() => void routed.push(threadId ?? null)),
+          close: () => Effect.void,
+        },
+        providerSessionId: ProviderSessionId.make("session-route-evict"),
+      });
+      assert.isDefined(logger);
+      if (logger === undefined) return;
+      const appThread = ThreadId.make("thread-route-evict");
+      yield* logger({
+        stage: "decoded",
+        direction: "outgoing",
+        payload: {
+          id: 1,
+          method: "thread/start",
+          params: { config: { "shell_environment_policy.set.HOBOTNICA_THREAD_ID": appThread } },
+        },
+      });
+      yield* logger({
+        stage: "decoded",
+        direction: "incoming",
+        payload: { id: 1, result: { thread: { id: "native-evict-1" } } },
+      });
+      yield* logger({
+        stage: "decoded",
+        direction: "incoming",
+        payload: { method: "thread/closed", params: { threadId: "native-evict-1" } },
+      });
+      yield* logger({
+        stage: "decoded",
+        direction: "incoming",
+        payload: { method: "turn/started", params: { threadId: "native-evict-1" } },
+      });
+      assert.deepEqual(routed, [appThread, appThread, appThread, null]);
+    }),
+  );
+
+  it.effect(
+    "rejects compactThread, injectHistory, steerTurn, unloadThread, and forkThread when retired",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "retired-fast-fail-thread";
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "retired-fast-fail",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId: "unused",
+                prompt: "unused",
+              }).slice(0, 5),
+              {
+                type: "expect_outbound",
+                frame: { id: 3, method: "thread/archive", params: { threadId: nativeThreadId } },
+              },
+            ],
+          }),
+        );
+        // Trigger retirement via an unresponsive thread/archive deadline.
+        const archiveFiber = yield* harness.runtime.unloadThread!({
+          providerThread: harness.providerThread,
+          archive: true,
+        }).pipe(Effect.exit, Effect.forkScoped);
+        yield* TestClock.adjust("2 minutes");
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(archiveFiber)));
+
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("retired-attempt"),
+          text: "after retire",
+        });
+        assert.isTrue(
+          Exit.isFailure(yield* harness.runtime.compactThread!(turnInput).pipe(Effect.exit)),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* harness.runtime.injectHistory!({
+              providerThread: harness.providerThread,
+              messages: [],
+              context: "Retired",
+            }).pipe(Effect.exit),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* harness.runtime
+              .steerTurn({
+                ...turnInput,
+                providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+                  driver: CODEX_DRIVER_KIND,
+                  nativeTurnId: "unused",
+                }),
+              })
+              .pipe(Effect.exit),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread }).pipe(
+              Effect.exit,
+            ),
+          ),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* harness.runtime
+              .forkThread({
+                sourceProviderThread: harness.providerThread,
+                targetThreadId: ThreadId.make("fork-after-retire"),
+              })
+              .pipe(Effect.exit),
+          ),
+        );
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

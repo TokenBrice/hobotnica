@@ -23,6 +23,7 @@ import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
@@ -1429,5 +1430,77 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.equal(forkedProviderThread.nativeThreadRef?.nativeId, forkThreadId);
       assert.equal(forkedProviderThread.forkedFrom?.providerTurnId, firstTurn.id);
     }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect(
+    "clears threadClosings when thread/unsubscribe fails so a later closing-error resume retries without stalling",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "failed-unsubscribe-thread";
+        const params = {
+          threadId: nativeThreadId,
+          excludeTurns: true,
+          model: CODEX_TEST_MODEL_SELECTION.model,
+          config: CODEX_THREAD_CONFIG,
+        };
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "failed-unsubscribe-clears-closings",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId: "unused-turn",
+                prompt: "unused-prompt",
+              }).slice(0, 5),
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: 3,
+                  method: "thread/unsubscribe",
+                  params: { threadId: nativeThreadId },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: { id: 3, error: { code: -32000, message: "unsubscribe failed" } },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 4, method: "thread/resume", params },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 4,
+                  error: { code: -32600, message: `thread ${nativeThreadId} is closing` },
+                },
+              },
+              // Without a stale uncompleted Deferred in threadClosings, resume retries immediately.
+              {
+                type: "expect_outbound",
+                frame: { id: 5, method: "thread/resume", params },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 5,
+                  result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+                },
+              },
+            ],
+          }),
+        );
+        const unloadExit = yield* harness.runtime.unloadThread!({
+          providerThread: harness.providerThread,
+        }).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(unloadExit));
+        // Must complete without advancing TestClock by 10 seconds.
+        const resumed = yield* harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        assert.equal(resumed.nativeThreadRef?.nativeId, nativeThreadId);
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

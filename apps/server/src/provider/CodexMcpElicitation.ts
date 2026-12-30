@@ -213,9 +213,8 @@ export function toMcpElicitationResponse(
       content[key] = chosenOption.value;
     } else if (field.type === "boolean" && isMcpElicitationPersistenceField(key, field)) {
       content[key] = decision === "acceptAlways";
-    } else if (field.default !== undefined && field.default !== null) {
-      content[key] = field.default;
     }
+    // Never auto-fill unseen JSON Schema `default` values: the card collects consent only.
   }
 
   if (form?.required?.some((key) => !Object.hasOwn(content, key))) {

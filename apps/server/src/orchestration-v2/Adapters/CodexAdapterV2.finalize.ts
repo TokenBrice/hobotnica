@@ -4,6 +4,7 @@ import type { OrchestrationV2ProviderTurn } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Function from "effect/Function";
 import * as Ref from "effect/Ref";
 import { backgroundWorkNotification } from "@hobotnica/provider-core/server/notification";
@@ -24,6 +25,7 @@ import { codexNativeSubagentDetail, codexNativeSubagentLabel } from "./CodexAdap
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
 const CODEX_CAPACITY_MAX_RETRIES = 5;
+const MAX_TERMINALIZED_NON_COMPLETED_TURNS = 4_096;
 
 export const makeCodexFinalize = (ctx: CodexSessionContext) => {
   const { scope, client, adapterOptions } = ctx.adapter;
@@ -60,13 +62,14 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
     readonly failureErrorInfo?: CodexErrorInfo;
     readonly continueRun?: boolean;
     readonly replayingChild?: true;
+    readonly holdingPermit?: true;
     readonly stalledRetry?: {
       readonly state: ActiveCodexProviderRetry;
       readonly failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>;
     };
   }) =>
-    // Capacity continuation and child registration already hold the permit.
-    (input.continueRun || input.replayingChild
+    // Capacity continuation, child registration, and pending-root admission already hold the permit.
+    (input.continueRun || input.replayingChild || input.holdingPermit
       ? Function.identity
       : turnTerminalizationPermit.withPermits(1))(
       Effect.gen(function* () {
@@ -95,6 +98,12 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
           return [retry, updated] as const;
         });
         if (
+          providerRetry?.expiryWatch !== undefined &&
+          input.stalledRetry?.state !== providerRetry
+        ) {
+          yield* Fiber.interrupt(providerRetry.expiryWatch);
+        }
+        if (
           providerRetry !== undefined &&
           !input.continueRun &&
           (providerRetry.context !== undefined ||
@@ -119,8 +128,15 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
         if (input.status !== "completed" && !input.continueRun) {
           yield* Ref.update(terminalizedNonCompletedNativeTurns, (current) => {
             const updated = new Set(current);
-            for (const turn of continuedRuns.get(input.context.providerTurnId) ?? [input.context])
+            for (const turn of continuedRuns.get(input.context.providerTurnId) ?? [input.context]) {
+              updated.delete(turn.nativeTurnId);
               updated.add(turn.nativeTurnId);
+            }
+            while (updated.size > MAX_TERMINALIZED_NON_COMPLETED_TURNS) {
+              const oldest = updated.values().next().value;
+              if (oldest === undefined) break;
+              updated.delete(oldest);
+            }
             return updated;
           });
         }
@@ -438,6 +454,7 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
   // persisted history with empty input instead of resending the user message.
   const retryCapacityFailure = Effect.fn("CodexAdapterV2.retryCapacityFailure")(function* (
     terminal: Parameters<typeof finalizeCodexTurn>[0],
+    holdingPermit = false,
   ) {
     const context = terminal.context;
     const code =
@@ -454,7 +471,7 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
     )
       return false;
 
-    return yield* turnTerminalizationPermit.withPermits(1)(
+    return yield* (holdingPermit ? Function.identity : turnTerminalizationPermit.withPermits(1))(
       Effect.gen(function* () {
         if ((yield* Ref.get(activeTurns)).get(terminal.nativeTurnId) !== context) return true;
         if (context.capacityRetryPending !== undefined) return true;
@@ -471,6 +488,9 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
         const retryDelayMs = Math.min(2_000 * 2 ** (attempt - 1), 30_000);
         const now = yield* DateTime.now;
         const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
+        if (previous?.expiryWatch !== undefined) {
+          yield* Fiber.interrupt(previous.expiryWatch);
+        }
         const state: ActiveCodexProviderRetry = {
           context: previous?.context ?? context,
           nativeMessage:

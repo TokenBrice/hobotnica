@@ -2176,5 +2176,45 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ]);
         }).pipe(Effect.scoped, provideAdapterTestServices),
     );
+
+    it.effect("applies app-server deadline to hung thread/goal/get requests", () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "goal-deadline-thread";
+        const goalGetSent = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "goal-get-deadline",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId: "unused",
+                prompt: "unused",
+              }).slice(0, 5),
+              {
+                type: "expect_outbound",
+                frame: { id: 3, method: "thread/goal/get", params: { threadId: nativeThreadId } },
+              },
+            ],
+          }),
+          undefined,
+          (method) =>
+            method === "thread/goal/get" ? Deferred.succeed(goalGetSent, undefined) : Effect.void,
+        );
+        const fiber = yield* harness.runtime
+          .startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("goal-deadline-attempt"),
+              text: "/goal status",
+            }),
+          )
+          .pipe(Effect.exit, Effect.forkScoped);
+        yield* Deferred.await(goalGetSent);
+        yield* TestClock.adjust("2 minutes");
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(fiber)));
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+    );
   });
 });

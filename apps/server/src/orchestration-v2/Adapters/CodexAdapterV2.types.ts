@@ -44,6 +44,17 @@ import type { CodexErrorInfo } from "./codexTurnOutcome.ts";
 
 export type CodexTurnStartParams = typeof CodexClient.V2TurnStartParams.Type;
 
+export type StoredCodexAdditionalContext = Readonly<
+  Record<
+    string,
+    {
+      readonly kind: "application" | "untrusted";
+      readonly value: string;
+      readonly updatedAt?: string;
+    }
+  >
+>;
+
 export interface CodexMcpStartupFailure {
   readonly message: string;
 }
@@ -63,6 +74,7 @@ export interface ActiveCodexTurnContext {
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
   recoveredProviderRetries?: number;
+  mcpElicitationSequence?: number;
   latestProviderFailure?: {
     readonly nativeMessage: string;
     readonly nativeCode: string | null;
@@ -107,6 +119,7 @@ export interface ActiveCodexProviderRetry {
   readonly startedAt: DateTime.Utc;
   readonly itemOrdinal: number;
   readonly id: TurnItemId | undefined;
+  expiryWatch?: Fiber.Fiber<void, ProviderAdapter.ProviderAdapterProtocolError>;
 }
 
 export interface LateCommandRoute {
@@ -157,7 +170,22 @@ export interface CodexSubagentThreadContext {
   task: OrchestrationV2Subagent;
 }
 
+export interface PendingCodexEarlyTurnEvent {
+  readonly nativeTurnId: string;
+  readonly replay: () => Effect.Effect<void>;
+}
+
+export interface PendingCodexRootTurnTerminal {
+  readonly nativeTurnId: string;
+  readonly status: OrchestrationV2ProviderTurn["status"];
+  readonly completedAt: DateTime.Utc;
+  readonly promptDroppedCandidate: boolean;
+  readonly failureMessage?: string;
+  readonly failureErrorInfo?: CodexErrorInfo;
+}
+
 export interface PendingCodexSubagentTurnStarted {
+  readonly earlyEvents?: Array<PendingCodexEarlyTurnEvent>;
   readonly terminal?: {
     readonly status: OrchestrationV2ProviderTurn["status"];
     readonly completedAt: DateTime.Utc;
@@ -186,6 +214,8 @@ export interface PendingCodexRootTurn {
   readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly hasPrompt?: boolean;
   readonly admitted: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
+  readonly earlyEvents?: Array<PendingCodexEarlyTurnEvent>;
+  terminal?: PendingCodexRootTurnTerminal | undefined;
   requestRuntimeRestart?: boolean;
   stop?: Fiber.Fiber<void, ProviderAdapter.ProviderAdapterV2Error>;
 }
