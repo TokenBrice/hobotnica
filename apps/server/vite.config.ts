@@ -131,7 +131,6 @@ export default mergeConfig(
       globalSetup: [
         "./src/testUtils/globalSetupAcpAgents.ts",
         "./src/testUtils/globalSetupSqliteTemplate.ts",
-        "../../packages/provider-testing/src/globalSetupTemplateGitRepo.ts",
       ],
       hookTimeout: 120_000,
       testTimeout: 120_000,
