@@ -6,7 +6,9 @@ import type {
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import type { DispatchModes } from "./DispatchModeLimit.ts";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+import { delegatedTasksStopEffect } from "./orchestrator/helpers.ts";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 
 export interface ThreadDeletionPlan {
@@ -21,6 +23,8 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     "thread" | "runs" | "attempts" | "nodes" | "runtimeRequests" | "subagents" | "providerSessions"
   >;
   readonly attachmentIds: ReadonlyArray<string>;
+  /** The deleting agent's modes, which its cascaded child stops must not exceed. */
+  readonly modeLimit?: DispatchModes | undefined;
   readonly now: DateTime.Utc;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
 }): Effect.fn.Return<ThreadDeletionPlan, IdAllocator.IdAllocatorV2Error> {
@@ -208,6 +212,27 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
         revokeMcpCredential: true,
       },
     });
+  }
+  // Queued before the purge, which clears the task rows the stop walk reads. Stops run as effects
+  // because dispatching to a child here would take its lock under the deletion lock.
+  if (
+    projection.subagents.some((task) => task.origin === "app_owned" && task.childThreadId !== null)
+  ) {
+    effects.push(
+      delegatedTasksStopEffect({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        reason: "The parent thread was deleted.",
+        ...(input.modeLimit === undefined
+          ? {}
+          : {
+              modeLimit: {
+                runtimeMode: input.modeLimit.runtimeMode,
+                interactionMode: input.modeLimit.interactionMode,
+              },
+            }),
+      }),
+    );
   }
   effects.push({
     id: `effect:${command.commandId}:preview.cleanup`,

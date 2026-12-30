@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { recordThreadOpen } from "../../lib/paletteSearch.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
+import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import { planThreadDeletion } from "../ThreadDeletion.ts";
@@ -628,6 +629,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     sideChatIds: ReadonlyArray<ThreadId>,
   ) {
     const now = yield* DateTime.now;
+    const modeLimit = yield* DispatchModeLimit;
     const planDeletion = Effect.fn("Orchestrator.planDeletion")(function* (
       deletion: typeof command,
     ) {
@@ -652,6 +654,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
           attachmentIds: yield* projectionStore
             .getThreadAttachmentIds(deletion.threadId)
             .pipe(mapDispatchError(command)),
+          modeLimit,
           now,
           idAllocator,
         }),

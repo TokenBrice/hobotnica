@@ -234,7 +234,7 @@ describe("dev replay agent", () => {
     expect(scheduled).toHaveLength(1);
   });
 
-  it("cancels bench-heavy before draining buffered zero-delay updates when override is unset", async () => {
+  it("stops a turn mid-stream on session/cancel when the delay override is unset", async () => {
     const { HOBOTNICA_REPLAY_DELAY_MS: _ignored, ...defaultEnv } = process.env;
     const agent = NodeChildProcess.spawn(
       process.execPath,
@@ -260,11 +260,11 @@ describe("dev replay agent", () => {
       const sessionId = created.result?.sessionId ?? "";
       expect(sessionId.length).toBeGreaterThan(0);
 
-      send({ id: 2, method: "session/set_model", params: { sessionId, modelId: "bench-heavy" } });
+      send({ id: 2, method: "session/set_model", params: { sessionId, modelId: "todo-list" } });
       await readUntilResponse(2);
 
       send({ id: 3, method: "session/prompt", params: { sessionId } });
-      let cancelledAtRead0 = false;
+      let cancelSent = false;
       const updatesAfterCancel: Array<NonNullable<AgentMessage["params"]>["update"]> = [];
       let promptResponse: AgentMessage | undefined;
       for (;;) {
@@ -274,27 +274,24 @@ describe("dev replay agent", () => {
           break;
         }
         const update = message.params?.update;
-        if (cancelledAtRead0 && update !== undefined) {
+        if (cancelSent && update !== undefined) {
           updatesAfterCancel.push(update);
         }
-        if (
-          !cancelledAtRead0 &&
-          update?.sessionUpdate === "tool_call" &&
-          update.toolCallId?.endsWith("-read-0")
-        ) {
-          cancelledAtRead0 = true;
+        if (!cancelSent && update?.sessionUpdate === "tool_call") {
+          cancelSent = true;
           send({ method: "session/cancel", params: { sessionId } });
         }
       }
 
-      expect(cancelledAtRead0).toBe(true);
+      expect(cancelSent).toBe(true);
       expect(promptResponse?.result?.stopReason).toBe("cancelled");
-      // Without the timer yield on recorded afterMs: 0 frames, all 27 remaining zero-delay updates
-      // through agent_message_chunk drain before session/cancel is read from stdin.
+      // The recording ends with a plan update and a reply that must never be sent.
       expect(
-        updatesAfterCancel.some((update) => update?.sessionUpdate === "agent_message_chunk"),
-      ).toBe(false);
-      expect(updatesAfterCancel.length).toBeLessThan(20);
+        updatesAfterCancel.filter(
+          (update) =>
+            update?.sessionUpdate === "plan" || update?.sessionUpdate === "agent_message_chunk",
+        ),
+      ).toEqual([]);
     } finally {
       agent.kill();
     }

@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
+  type ModelSelection,
   type OrchestrationV2Command,
   ProviderInstanceId,
   type ProviderReplayTranscript,
@@ -22,6 +23,10 @@ import {
   THREAD_FORK_NATIVE_SOURCE_PROMPT,
   THREAD_FORK_NATIVE_TARGET_PROMPT,
 } from "./fixtures/shared.ts";
+import type {
+  OrchestratorV2ScenarioResult,
+  OrchestratorV2ScenarioStep,
+} from "./OrchestratorScenario.ts";
 import { runOrchestratorV2ProviderReplayScenario } from "./ProviderReplayHarness.ts";
 import {
   decodeProviderReplayNdjson,
@@ -37,7 +42,8 @@ const CLAUDE_MODEL_SELECTION = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
   model: "claude-sonnet-4-6",
 } as const;
-const PRIOR_TURN_TRANSCRIPT_PATH = `${import.meta.dirname}/fixtures/thread_fork_native_prior_turn/codex_transcript.ndjson`;
+const CODEX_PRIOR_TURN_TRANSCRIPT_PATH = `${import.meta.dirname}/fixtures/thread_fork_native_prior_turn/codex_transcript.ndjson`;
+const CLAUDE_PRIOR_TURN_TRANSCRIPT_PATH = `${import.meta.dirname}/fixtures/thread_fork_native_prior_turn/claude_transcript.ndjson`;
 const CLAUDE_TRANSCRIPT_PATH = `${import.meta.dirname}/fixtures/thread_fork_native/claude_transcript.ndjson`;
 const CODEX_READ_ONLY_NEVER_POLICY = {
   approvalPolicy: "never",
@@ -62,6 +68,167 @@ function metadataString(transcript: ProviderReplayTranscript, key: string): stri
     throw new Error(`Transcript ${transcript.scenario} is missing metadata string ${key}.`);
   }
   return value;
+}
+
+/** A two-turn source thread, forked after its first turn and asked to repeat what it can see. */
+const priorTurnForkScenario = (modelSelection: ModelSelection) =>
+  Effect.gen(function* () {
+    const ids = yield* IdAllocator.IdAllocatorV2;
+    const projectId = yield* ids.allocate.project({
+      fixtureName: "thread-fork-native-prior-turn",
+    });
+    const sourceThreadId = yield* ids.allocate.thread({
+      fixtureName: "thread-fork-native-prior-turn-source",
+      projectId,
+    });
+    const targetThreadId = ThreadId.make("thread-fork-native-prior-turn-target");
+    const firstRunId = ids.derive.run({ threadId: sourceThreadId, ordinal: 1 });
+
+    const commands = [
+      {
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: yield* ids.allocate.command({
+          fixtureName: "thread-fork-native-prior-turn",
+          commandName: "thread-create-source",
+        }),
+        threadId: sourceThreadId,
+        projectId,
+        title: "Source thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      },
+      {
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: yield* ids.allocate.command({
+          fixtureName: "thread-fork-native-prior-turn",
+          commandName: "source-message-alpha",
+        }),
+        threadId: sourceThreadId,
+        messageId: MessageId.make("message-thread-fork-native-prior-turn-alpha"),
+        text: THREAD_FORK_NATIVE_PRIOR_TURN_ALPHA_PROMPT,
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      },
+      {
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: yield* ids.allocate.command({
+          fixtureName: "thread-fork-native-prior-turn",
+          commandName: "source-message-beta",
+        }),
+        threadId: sourceThreadId,
+        messageId: MessageId.make("message-thread-fork-native-prior-turn-beta"),
+        text: THREAD_FORK_NATIVE_PRIOR_TURN_BETA_PROMPT,
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      },
+      {
+        type: "thread.fork",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command-thread-fork-native-prior-turn"),
+        sourceThreadId,
+        targetThreadId,
+        sourcePoint: { type: "run", runId: firstRunId },
+        title: "Forked from first response",
+      },
+      {
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: yield* ids.allocate.command({
+          fixtureName: "thread-fork-native-prior-turn",
+          commandName: "target-message-repeat",
+        }),
+        threadId: targetThreadId,
+        messageId: MessageId.make("message-thread-fork-native-prior-turn-repeat"),
+        text: THREAD_FORK_NATIVE_PRIOR_TURN_REPEAT_PROMPT,
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      },
+    ] satisfies ReadonlyArray<OrchestrationV2Command>;
+
+    return {
+      sourceThreadId,
+      targetThreadId,
+      commands,
+      steps: [
+        { type: "dispatch", command: commands[0]!, await: true },
+        { type: "advance_clock", duration: "1 millis" },
+        { type: "dispatch", command: commands[1]!, await: true },
+        { type: "await_thread_idle", threadId: sourceThreadId },
+        { type: "dispatch", command: commands[2]!, await: true },
+        { type: "await_thread_idle", threadId: sourceThreadId },
+        { type: "dispatch", command: commands[3]!, await: true },
+        { type: "dispatch", command: commands[4]!, await: true },
+        { type: "await_thread_idle", threadId: targetThreadId },
+      ] satisfies ReadonlyArray<OrchestratorV2ScenarioStep>,
+    };
+  }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
+
+type PriorTurnFork = Effect.Success<ReturnType<typeof priorTurnForkScenario>>;
+
+function assertPriorTurnFork(result: OrchestratorV2ScenarioResult, materialized: PriorTurnFork) {
+  const targetProjection = result.projections.get(materialized.targetThreadId);
+  assert.isDefined(targetProjection);
+  const targetAssistantText = targetProjection.turnItems
+    .filter((item) => item.type === "assistant_message")
+    .map((item) => item.text)
+    .join("\n");
+  assert.include(targetAssistantText, "fork boundary alpha");
+  assert.notInclude(
+    targetAssistantText,
+    "fork boundary beta",
+    "forking from the first source run must not preserve later source turns in native provider context",
+  );
+  assert.equal(targetProjection.contextTransfers[0]?.resolution?.strategy, "native_fork");
+
+  const visibleItems = targetProjection.visibleTurnItems.map((row) => row.item);
+  assert.deepEqual(
+    visibleItems.slice(0, 2).map((item) => item.type),
+    ["user_message", "assistant_message"],
+    "fork target projection should expose inherited source history through the fork point",
+  );
+  assert.equal(
+    visibleItems[0]?.type === "user_message" ? visibleItems[0].inputIntent : undefined,
+    "turn_start",
+    "inherited fork history should preserve source message intent",
+  );
+  assert.equal(targetProjection.visibleTurnItems[0]?.visibility, "inherited");
+  assert.equal(targetProjection.visibleTurnItems[1]?.visibility, "inherited");
+  const forkMarker = targetProjection.visibleTurnItems.find((row) => row.item.type === "fork");
+  assert.isDefined(forkMarker, "fork target projection should include a visible fork marker");
+  assert.equal(forkMarker.visibility, "synthetic");
+  const targetShell = result.shellSnapshot.threads.find(
+    (thread) => thread.id === materialized.targetThreadId,
+  );
+  assert.isDefined(targetShell, "shell snapshot should include the fork target thread");
+  assert.equal(targetShell.visibleItemCount, targetProjection.visibleTurnItems.length);
+  assert.equal(targetShell.lineage.relationshipToParent, "fork");
+  assert.equal(targetShell.forkedFrom?.type, "run");
+
+  const visibleText = visibleItems
+    .filter((item) => item.type === "user_message" || item.type === "assistant_message")
+    .map((item) => item.text)
+    .join("\n");
+  assert.include(visibleText, "fork boundary alpha");
+  assert.notInclude(
+    visibleText,
+    "fork boundary beta",
+    "fork target visible projection must not inherit source turns after the fork point",
+  );
+  return targetProjection;
 }
 
 describe("orchestration V2 thread fork", () => {
@@ -204,175 +371,53 @@ describe("orchestration V2 thread fork", () => {
 
   it.effect("forks a Codex native thread at the selected native turn boundary", () =>
     Effect.gen(function* () {
-      const rawTranscript = yield* readTranscript(PRIOR_TURN_TRANSCRIPT_PATH);
+      const rawTranscript = yield* readTranscript(CODEX_PRIOR_TURN_TRANSCRIPT_PATH);
       const cwd = yield* checkpointWorkspace("thread-fork-native-prior-turn");
       const transcript = yield* CodexOrchestratorReplayHarness.decodeTranscript(
         materializeReplayTranscriptWorkspace(rawTranscript, cwd),
       );
 
-      const materialized = yield* Effect.gen(function* () {
-        const ids = yield* IdAllocator.IdAllocatorV2;
-        const projectId = yield* ids.allocate.project({
-          fixtureName: "thread-fork-native-prior-turn",
-        });
-        const sourceThreadId = yield* ids.allocate.thread({
-          fixtureName: "thread-fork-native-prior-turn-source",
-          projectId,
-        });
-        const targetThreadId = ThreadId.make("thread-fork-native-prior-turn-target");
-        const firstRunId = ids.derive.run({ threadId: sourceThreadId, ordinal: 1 });
-
-        const commands = [
-          {
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: yield* ids.allocate.command({
-              fixtureName: "thread-fork-native-prior-turn",
-              commandName: "thread-create-source",
-            }),
-            threadId: sourceThreadId,
-            projectId,
-            title: "Source thread",
-            modelSelection: CODEX_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          },
-          {
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: yield* ids.allocate.command({
-              fixtureName: "thread-fork-native-prior-turn",
-              commandName: "source-message-alpha",
-            }),
-            threadId: sourceThreadId,
-            messageId: MessageId.make("message-thread-fork-native-prior-turn-alpha"),
-            text: THREAD_FORK_NATIVE_PRIOR_TURN_ALPHA_PROMPT,
-            attachments: [],
-            modelSelection: CODEX_MODEL_SELECTION,
-            dispatchMode: { type: "start_immediately" },
-          },
-          {
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: yield* ids.allocate.command({
-              fixtureName: "thread-fork-native-prior-turn",
-              commandName: "source-message-beta",
-            }),
-            threadId: sourceThreadId,
-            messageId: MessageId.make("message-thread-fork-native-prior-turn-beta"),
-            text: THREAD_FORK_NATIVE_PRIOR_TURN_BETA_PROMPT,
-            attachments: [],
-            modelSelection: CODEX_MODEL_SELECTION,
-            dispatchMode: { type: "start_immediately" },
-          },
-          {
-            type: "thread.fork",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("command-thread-fork-native-prior-turn"),
-            sourceThreadId,
-            targetThreadId,
-            sourcePoint: { type: "run", runId: firstRunId },
-            title: "Forked from first response",
-          },
-          {
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: yield* ids.allocate.command({
-              fixtureName: "thread-fork-native-prior-turn",
-              commandName: "target-message-repeat",
-            }),
-            threadId: targetThreadId,
-            messageId: MessageId.make("message-thread-fork-native-prior-turn-repeat"),
-            text: THREAD_FORK_NATIVE_PRIOR_TURN_REPEAT_PROMPT,
-            attachments: [],
-            modelSelection: CODEX_MODEL_SELECTION,
-            dispatchMode: { type: "start_immediately" },
-          },
-        ] satisfies ReadonlyArray<OrchestrationV2Command>;
-
-        return {
-          sourceThreadId,
-          targetThreadId,
-          commands,
-        };
-      }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
+      const materialized = yield* priorTurnForkScenario(CODEX_MODEL_SELECTION);
 
       const result = yield* runOrchestratorV2ProviderReplayScenario(
         {
           name: "thread_fork_native_prior_turn/codex",
           transcript,
           commands: materialized.commands,
-          steps: [
-            { type: "dispatch", command: materialized.commands[0]!, await: true },
-            { type: "advance_clock", duration: "1 millis" },
-            { type: "dispatch", command: materialized.commands[1]!, await: true },
-            { type: "await_thread_idle", threadId: materialized.sourceThreadId },
-            { type: "dispatch", command: materialized.commands[2]!, await: true },
-            { type: "await_thread_idle", threadId: materialized.sourceThreadId },
-            { type: "dispatch", command: materialized.commands[3]!, await: true },
-            { type: "dispatch", command: materialized.commands[4]!, await: true },
-            { type: "await_thread_idle", threadId: materialized.targetThreadId },
-          ],
+          steps: materialized.steps,
           projectionThreadIds: [materialized.sourceThreadId, materialized.targetThreadId],
           runtimePolicyOverride: { cwd, ...CODEX_READ_ONLY_NEVER_POLICY },
         },
         CodexOrchestratorReplayHarness,
       ).pipe(provideDeterministicTestRuntime);
 
-      const targetProjection = result.projections.get(materialized.targetThreadId);
-      assert.isDefined(targetProjection);
-      const targetAssistantText = targetProjection.turnItems
-        .filter((item) => item.type === "assistant_message")
-        .map((item) => item.text)
-        .join("\n");
-      assert.include(targetAssistantText, "fork boundary alpha");
-      assert.notInclude(
-        targetAssistantText,
-        "fork boundary beta",
-        "forking from the first source run must not preserve later source turns in native Codex context",
-      );
-      assert.equal(targetProjection.contextTransfers[0]?.resolution?.strategy, "native_fork");
+      assertPriorTurnFork(result, materialized);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
-      const visibleItems = targetProjection.visibleTurnItems.map((row) => row.item);
-      assert.deepEqual(
-        visibleItems.slice(0, 2).map((item) => item.type),
-        ["user_message", "assistant_message"],
-        "fork target projection should expose inherited source history through the fork point",
+  it.effect("forks a Claude native session at the selected message boundary", () =>
+    Effect.gen(function* () {
+      const transcript = yield* ClaudeOrchestratorReplayHarness.decodeTranscript(
+        yield* readTranscript(CLAUDE_PRIOR_TURN_TRANSCRIPT_PATH),
       );
+      const cwd = yield* checkpointWorkspace("thread-fork-native-prior-turn-claude");
+      const materialized = yield* priorTurnForkScenario(CLAUDE_MODEL_SELECTION);
+      const result = yield* runOrchestratorV2ProviderReplayScenario(
+        {
+          name: "thread_fork_native_prior_turn/claude",
+          transcript,
+          commands: materialized.commands,
+          steps: materialized.steps,
+          projectionThreadIds: [materialized.sourceThreadId, materialized.targetThreadId],
+          runtimePolicyOverride: { cwd },
+        },
+        ClaudeOrchestratorReplayHarness,
+      ).pipe(provideDeterministicTestRuntime);
+
+      const targetProjection = assertPriorTurnFork(result, materialized);
       assert.equal(
-        visibleItems[0]?.type === "user_message" ? visibleItems[0].inputIntent : undefined,
-        "turn_start",
-        "inherited fork history should preserve source message intent",
-      );
-      assert.equal(targetProjection.visibleTurnItems[0]?.visibility, "inherited");
-      assert.equal(targetProjection.visibleTurnItems[1]?.visibility, "inherited");
-      const forkMarker = targetProjection.visibleTurnItems.find((row) => row.item.type === "fork");
-      assert.isDefined(forkMarker, "fork target projection should include a visible fork marker");
-      assert.equal(forkMarker.visibility, "synthetic");
-      const targetShell = result.shellSnapshot.threads.find(
-        (thread) => thread.id === materialized.targetThreadId,
-      );
-      assert.isDefined(targetShell, "shell snapshot should include the fork target thread");
-      assert.equal(targetShell.visibleItemCount, targetProjection.visibleTurnItems.length);
-      assert.equal(targetShell.lineage.relationshipToParent, "fork");
-      assert.equal(targetShell.forkedFrom?.type, "run");
-
-      const visibleText = visibleItems
-        .filter((item) => item.type === "user_message" || item.type === "assistant_message")
-        .map((item) => item.text)
-        .join("\n");
-      assert.include(visibleText, "fork boundary alpha");
-      assert.notInclude(
-        visibleText,
-        "fork boundary beta",
-        "fork target visible projection must not inherit source turns after the fork point",
+        targetProjection.providerThreads[0]?.nativeThreadRef?.nativeId,
+        metadataString(transcript, "forkedNativeSessionId"),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

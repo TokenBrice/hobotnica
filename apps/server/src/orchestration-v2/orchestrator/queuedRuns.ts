@@ -19,7 +19,9 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
   RunId,
+  type ServerSettings,
   ThreadId,
+  unconfiguredDefaultInstanceDriver,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
@@ -32,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
 import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
@@ -94,6 +97,18 @@ type QueuedRunsDeps = OrchestratorServices &
 // Seconds between attempts, long enough to outlast a provider rebuild or a busy database.
 const QUEUED_START_RETRY_DELAYS = [1, 5, 15, 30, 60];
 
+class QueuedProviderInstanceRemovedError extends Schema.TaggedError<QueuedProviderInstanceRemovedError>()(
+  "QueuedProviderInstanceRemovedError",
+  { instanceId: ProviderInstanceId, worktreePending: Schema.Boolean },
+) {
+  override get message(): string {
+    // Without its worktree the thread holds later messages, so a resend here would only wait.
+    return `Provider instance "${this.instanceId}" was removed. Choose another model and send this message again${this.worktreePending ? " in a new thread" : ""}.`;
+  }
+}
+
+const isQueuedProviderInstanceRemovedError = Schema.is(QueuedProviderInstanceRemovedError);
+
 /** True when a decision refused the start, so starting the same run again fails the same way. */
 const refusedQueuedStart = (
   error: unknown,
@@ -104,6 +119,7 @@ const refusedQueuedStart = (
     const cause = "cause" in current ? current.cause : undefined;
     switch (current._tag) {
       case "CommandPolicyCapabilityUnsupportedError":
+      case "QueuedProviderInstanceRemovedError":
         return true;
       // A configured instance leaves the registry while a settings change rebuilds it.
       case "ProviderAdapterRegistryLookupError":
@@ -200,11 +216,18 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       "cause" in cause
         ? cause.cause
         : cause;
-    const failure = makeProviderFailure({
-      cause: failureCause,
-      code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
-      class: handoffUnsupported ? "validation_error" : "unknown",
-    });
+    const failure = isQueuedProviderInstanceRemovedError(cause)
+      ? makeProviderFailure({
+          message: cause.message,
+          code: "provider_instance_removed",
+          class: "validation_error",
+          retryable: false,
+        })
+      : makeProviderFailure({
+          cause: failureCause,
+          code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
+          class: handoffUnsupported ? "validation_error" : "unknown",
+        });
     const queuedMessage = projection.messages.find(
       (message) => message.id === queuedRun.userMessageId,
     );
@@ -485,6 +508,22 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     Effect.retry({ times: 2 }),
   );
 
+  /** The registry alone cannot tell: a configured instance leaves it while settings rebuild it. */
+  const providerInstanceRemoved = (
+    settings: Pick<ServerSettings, "providerInstances">,
+    instanceId: ProviderInstanceId,
+  ) =>
+    Object.hasOwn(settings.providerInstances, instanceId) ||
+    unconfiguredDefaultInstanceDriver(instanceId) !== undefined
+      ? Effect.succeed(false)
+      : providerAdapters.get(instanceId).pipe(
+          Effect.as(false),
+          Effect.catchTags({
+            ProviderAdapterRegistryLookupError: () => Effect.succeed(true),
+          }),
+          Effect.orElseSucceed(() => false),
+        );
+
   const promoteQueuedRun = Effect.fn("Orchestrator.promoteQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -555,6 +594,16 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
             }),
         );
       });
+      // Check removal before the holds and workspace preparation: nothing can bring this run back
+      // but a new model pick, while a disabled instance only waits to be turned on again.
+      if (yield* providerInstanceRemoved(settings, queuedRun.providerInstanceId)) {
+        return yield* new QueuedProviderInstanceRemovedError({
+          instanceId: queuedRun.providerInstanceId,
+          worktreePending:
+            queuedRun.workspacePreparation?.type === "worktree" &&
+            projection.thread.worktreePath === null,
+        });
+      }
       if (instanceDisabledForProject) {
         yield* holdQueuedRuns();
         return false;

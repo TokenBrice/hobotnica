@@ -18,12 +18,22 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import { applyToProjection, emptyProjection } from "./ProjectionStore.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
-import { messageFixture, subagentFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
+import { layerTest } from "./runtimeLayer.testHelpers.testkit.ts";
+import {
+  commands,
+  messageFixture,
+  subagentFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const threadId = ThreadId.make("thread:delete-plan");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -285,4 +295,146 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
       ],
     );
   }).pipe(Effect.provide(IdAllocator.layer)),
+);
+
+it.effect("queues the delegated child stop ahead of the purge, under the deleter's modes", () =>
+  Effect.gen(function* () {
+    const base = makeProjection();
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const child = subagentFixture({
+      id: NodeId.make("task:delete-plan:child"),
+      threadId,
+      runId: base.runs[3]!.id,
+      parentNodeId: base.runs[3]!.rootNodeId!,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver,
+      providerInstanceId,
+      childThreadId: ThreadId.make("thread:delete-plan:child"),
+      prompt: "Inspect the project",
+      status: "running",
+      result: null,
+      startedAt: createdAt,
+      completedAt: null,
+      updatedAt: createdAt,
+    });
+    const requests = (subagents: OrchestrationV2ThreadProjection["subagents"]) =>
+      planThreadDeletion({
+        command,
+        projection: { ...base, subagents },
+        attachmentIds: [],
+        modeLimit: { runtimeMode: "approval-required", interactionMode: "plan" },
+        now: deletedAt,
+        idAllocator,
+      }).pipe(Effect.map((plan) => plan.effects.map((effect) => effect.request)));
+
+    assert.deepEqual(yield* requests([child]), [
+      {
+        type: "delegated-tasks.stop",
+        modeLimit: { runtimeMode: "approval-required", interactionMode: "plan" },
+        reason: "The parent thread was deleted.",
+      },
+      { type: "preview.cleanup" },
+      { type: "thread-content.purge" },
+    ]);
+    // A provider's own subagent ends with the session the deletion detaches.
+    assert.deepEqual(yield* requests([{ ...child, origin: "provider_native" }]), [
+      { type: "preview.cleanup" },
+      { type: "thread-content.purge" },
+    ]);
+  }).pipe(Effect.provide(IdAllocator.layer)),
+);
+
+it.effect("deleting a parent stops its running delegated children and no other thread", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const sql = yield* SqlClient.SqlClient;
+    const start = Effect.fnUntraced(function* (id: ThreadId) {
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`create:${id}`),
+          threadId: id,
+          projectId: ProjectId.make("project:delete-cascade"),
+          title: id,
+          modelSelection,
+          worktreePath: "/tmp/delete-cascade",
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`send:${id}`),
+          threadId: id,
+          messageId: MessageId.make(`message:${id}`),
+          text: "Work",
+        }),
+      );
+    });
+    const delegate = Effect.fnUntraced(function* (parentThreadId: ThreadId, task: string) {
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs.at(-1)!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make(`delegate:${task}`),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const { subagents } = yield* orchestrator.getThreadProjection(parentThreadId);
+      return subagents.find((candidate) => candidate.prompt === task)!.childThreadId!;
+    });
+    const runStatuses = (id: ThreadId) =>
+      orchestrator
+        .getThreadProjection(id)
+        .pipe(Effect.map((projection) => projection.runs.map((run) => run.status)));
+
+    const parentId = ThreadId.make("thread:delete-cascade:parent");
+    const unrelatedId = ThreadId.make("thread:delete-cascade:unrelated");
+    yield* start(parentId);
+    yield* start(unrelatedId);
+    const childId = yield* delegate(parentId, "child task");
+    const grandchildId = yield* delegate(childId, "grandchild task");
+    const unrelatedChildId = yield* delegate(unrelatedId, "unrelated task");
+    // The runs count as started; only the deletion's own effects are left for the worker.
+    for (const id of [parentId, childId, grandchildId, unrelatedId, unrelatedChildId]) {
+      yield* outbox.cancelUnsettled({
+        threadId: id,
+        effectTypes: ["provider-turn.start", "thread-title.generate"],
+        reason: "Fixture started turn",
+      });
+    }
+
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete-cascade"),
+      threadId: parentId,
+    });
+    yield* worker.drain();
+
+    assert.deepEqual(yield* runStatuses(childId), ["interrupted"]);
+    assert.deepEqual(yield* runStatuses(grandchildId), ["interrupted"]);
+    assert.deepEqual(yield* runStatuses(unrelatedId), ["starting"]);
+    assert.deepEqual(yield* runStatuses(unrelatedChildId), ["starting"]);
+    // Only the parent is deleted; its children stay readable.
+    assert.isNull((yield* orchestrator.getThreadProjection(childId)).thread.deletedAt);
+    assert.isNotNull((yield* orchestrator.getThreadProjection(parentId)).thread.deletedAt);
+    // The purge ran after the stop walk had read the task rows, then cleared its settled row.
+    const effects = yield* sql<{ readonly effect_type: string; readonly status: string }>`
+      SELECT effect_type, status FROM orchestration_v2_effect_outbox
+      WHERE thread_id = ${parentId}
+        AND effect_type IN ('delegated-tasks.stop', 'thread-content.purge')
+      ORDER BY rowid
+    `;
+    assert.deepEqual(
+      effects.map((row) => ({ ...row })),
+      [{ effect_type: "thread-content.purge", status: "succeeded" }],
+    );
+  }).pipe(Effect.provide(layerTest)),
 );

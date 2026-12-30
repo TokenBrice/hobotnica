@@ -25,6 +25,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -49,6 +50,9 @@ import {
   antigravityInstanceId,
   seedProject,
   layerTest,
+  makeLayerTest,
+  makeTestProviderInstanceRegistry,
+  testProviderInstances,
 } from "./runtimeLayer.testHelpers.testkit.ts";
 
 it.layer(layerTest)("OrchestrationV2LayerLive queue and settlement", (it) => {
@@ -4235,3 +4239,151 @@ it.layer(layerTest)("OrchestrationV2LayerLive queue and settlement", (it) => {
     }),
   );
 });
+
+it.effect.each([
+  { target: "removed", unprepared: true },
+  { target: "removed", unprepared: false },
+  { target: "disabled", unprepared: true },
+  { target: "disabled", unprepared: false },
+] as const)(
+  "a queued run fails when its custom provider was removed and waits while disabled ($target, unprepared worktree: $unprepared)",
+  ({ target, unprepared }) => {
+    const instanceId = alternateInstanceId;
+    const projectId = ProjectId.make("project:queued-custom-provider");
+    const registered = [...testProviderInstances];
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:queued-custom-provider");
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("queued-custom-provider:create"),
+          threadId,
+          projectId,
+          title: "Queued custom provider",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("queued-custom-provider:active"),
+          threadId,
+          messageId: MessageId.make("queued-custom-provider:active"),
+          text: "Active",
+          dispatchMode: { type: "defer_start" },
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("queued-custom-provider:queued"),
+          threadId,
+          messageId: MessageId.make("queued-custom-provider:queued"),
+          text: "Queued",
+          modelSelection: { instanceId, model: "gpt-5.5" },
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
+      if (target === "removed") {
+        registered.splice(
+          registered.findIndex((instance) => instance.instanceId === instanceId),
+          1,
+        );
+      }
+
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const active = before.runs.find((run) => run.status !== "queued")!;
+      const queued = before.runs.find((run) => run.status === "queued")!;
+      const rootNode = before.nodes.find((node) => node.id === queued.rootNodeId)!;
+      const now = yield* DateTime.now;
+      if (unprepared) {
+        yield* events.write({
+          events: [
+            testEvents.runUpdated({
+              id: "queued-custom-provider:needs-workspace",
+              threadId,
+              runId: queued.id,
+              occurredAt: now,
+              payload: {
+                ...queued,
+                workspacePreparation: { type: "worktree", baseRef: "main" },
+              },
+            }),
+            testEvents.nodeUpdated({
+              id: "queued-custom-provider:no-scope",
+              threadId,
+              runId: queued.id,
+              nodeId: rootNode.id,
+              occurredAt: now,
+              payload: { ...rootNode, checkpointScopeId: null },
+            }),
+          ],
+        });
+      }
+      // Ending the active run promotes the queue on its own; await what that decided.
+      yield* events.write({
+        events: [
+          testEvents.runUpdated({
+            id: "queued-custom-provider:active-completed",
+            threadId,
+            runId: active.id,
+            occurredAt: now,
+            payload: { ...active, status: "completed", completedAt: now },
+          }),
+        ],
+      });
+      yield* orchestrator.streamStoredEvents.pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === queued.id &&
+            (event.payload.status !== "queued" || event.payload.queueHeld === true),
+        ),
+        Stream.runHead,
+      );
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const run = after.runs.find((candidate) => candidate.id === queued.id)!;
+      const failures = after.turnItems.flatMap((item) =>
+        item.type === "error" && item.runId === queued.id
+          ? [[item.failure.code, item.failure.message]]
+          : [],
+      );
+      if (target === "removed") {
+        assert.equal(run.status, "failed");
+        assert.deepEqual(failures, [
+          [
+            "provider_instance_removed",
+            `Provider instance "${instanceId}" was removed. Choose another model and send this message again${unprepared ? " in a new thread" : ""}.`,
+          ],
+        ]);
+      } else {
+        assert.equal(run.status, "queued");
+        assert.isTrue(run.queueHeld);
+        assert.deepEqual(failures, []);
+      }
+      const preparation = yield* outbox.get(
+        `effect:command:queued-workspace-preparation:${queued.id}`,
+      );
+      assert.isTrue(Option.isNone(preparation));
+    }).pipe(
+      Effect.provide(
+        makeLayerTest(
+          ServerSettings.layerTest({
+            providerInstances:
+              target === "disabled" ? { [instanceId]: { driver, enabled: false } } : {},
+            // A project's override can outlive the instance it named; removal still wins.
+            ...(target === "removed" && !unprepared
+              ? {
+                  projectSettingsOverrides: {
+                    [projectId]: { providerInstances: { [instanceId]: { enabled: false } } },
+                  },
+                }
+              : {}),
+          }),
+          makeTestProviderInstanceRegistry(registered),
+        ),
+      ),
+    );
+  },
+);
