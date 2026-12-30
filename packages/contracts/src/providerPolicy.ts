@@ -7,21 +7,6 @@ import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const ProviderApprovalPolicy = Schema.Literals([
-  "untrusted",
-  "on-failure",
-  "on-request",
-  "never",
-]);
-export type ProviderApprovalPolicy = typeof ProviderApprovalPolicy.Type;
-
-export const ProviderSandboxMode = Schema.Literals([
-  "read-only",
-  "workspace-write",
-  "danger-full-access",
-]);
-export type ProviderSandboxMode = typeof ProviderSandboxMode.Type;
-
 export const RuntimeMode = Schema.Literals([
   "approval-required",
   "auto-accept-edits",
@@ -31,7 +16,8 @@ export const RuntimeMode = Schema.Literals([
 export type RuntimeMode = typeof RuntimeMode.Type;
 export const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 
-const RUNTIME_MODE_RANK: Record<RuntimeMode, number> = {
+/** How much a runtime mode allows, narrowest first. */
+export const RUNTIME_MODE_RANK: Readonly<Record<RuntimeMode, number>> = {
   "approval-required": 0,
   "auto-accept-edits": 1,
   auto: 2,
@@ -45,6 +31,12 @@ export const isRuntimeModeAbove = (mode: RuntimeMode, ceiling: RuntimeMode | und
 export const ProviderInteractionMode = Schema.Literals(["default", "plan"]);
 export type ProviderInteractionMode = typeof ProviderInteractionMode.Type;
 export const DEFAULT_PROVIDER_INTERACTION_MODE: ProviderInteractionMode = "default";
+
+/** How much an interaction mode allows, narrowest first. */
+export const INTERACTION_MODE_RANK: Readonly<Record<ProviderInteractionMode, number>> = {
+  plan: 0,
+  default: 1,
+};
 
 export const ProviderRequestKind = Schema.Literals([
   "command",

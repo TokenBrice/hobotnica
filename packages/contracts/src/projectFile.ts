@@ -162,7 +162,7 @@ export const PROJECT_FILE_BACKED_SETTINGS = {
   worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "recursive" },
 } as const satisfies {
   // providerInstances overrides individual fields, so it cannot use whole-setting file inheritance.
-  readonly [K in ProjectScopedServerSettingKey & keyof ServerSettings]?: {
+  readonly [K in ProjectScopedServerSettingKey]?: {
     readonly field: {
       readonly [F in keyof ProjectFile]: ProjectFile[F] extends
         | Exclude<ServerSettings[K], null>

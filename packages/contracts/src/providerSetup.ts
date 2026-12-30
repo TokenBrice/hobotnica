@@ -169,12 +169,6 @@ export const ProviderInstallState = Schema.Struct({
 });
 export type ProviderInstallState = typeof ProviderInstallState.Type;
 
-export const ProviderInstallCancelInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  operationId: SetupOperationId,
-});
-export type ProviderInstallCancelInput = typeof ProviderInstallCancelInput.Type;
-
 /** Safe setup failure text. Never include OAuth codes, URLs, or native token data. */
 export class ProviderSetupError extends Schema.TaggedError<ProviderSetupError>()(
   "ProviderSetupError",

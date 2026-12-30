@@ -24,6 +24,26 @@ const TerminalStatusSchema = Schema.Literals([
   "rolled_back",
 ]);
 
+export const SubagentOrigin = Schema.Literals(["provider_native", "app_owned"]);
+export const SubagentStatus = Schema.Literals([
+  "idle",
+  "pending",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+]);
+export const SubagentPlanStepStatus = Schema.Literals([
+  "pending",
+  "running",
+  "completed",
+  "skipped",
+  "failed",
+]);
+
 export const DelegatedTaskLifecyclePhase = Schema.Literals([
   "pending",
   "working",
@@ -107,7 +127,7 @@ export type SubagentWorkingSetEntry = typeof SubagentWorkingSetEntry.Type;
 
 const SubagentPlanProgressStep = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS)),
-  status: Schema.Literals(["pending", "running", "completed", "skipped", "failed"]),
+  status: SubagentPlanStepStatus,
 });
 
 export const SubagentPlanProgress = Schema.Struct({
@@ -235,7 +255,7 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
   subagentId: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
-  origin: Schema.Literals(["provider_native", "app_owned"]),
+  origin: SubagentOrigin,
   driver: ProviderDriverKind,
   providerInstanceId: ProviderInstanceId,
   childThreadId: Schema.NullOr(ThreadId),
@@ -248,17 +268,7 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
   effort: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(SUBAGENT_EFFORT_MAX_CHARS))),
   ),
-  status: Schema.Literals([
-    "idle",
-    "pending",
-    "running",
-    "waiting",
-    "completed",
-    "failed",
-    "cancelled",
-    "interrupted",
-    "rolled_back",
-  ]),
+  status: SubagentStatus,
   phase: SubagentActivityPhase,
   awaitingAdmission: Schema.optionalKey(Schema.Literal(true)),
   lifecycle: Schema.optionalKey(DelegatedTaskLifecycle),

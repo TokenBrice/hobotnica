@@ -159,11 +159,6 @@ export const ProviderRuntimeModeLimit = Schema.Struct({
 });
 export type ProviderRuntimeModeLimit = typeof ProviderRuntimeModeLimit.Type;
 
-export const ProviderRuntimeModeLimitsResult = Schema.Struct({
-  limits: ForwardCompatibleArray(ProviderRuntimeModeLimit),
-});
-export type ProviderRuntimeModeLimitsResult = typeof ProviderRuntimeModeLimitsResult.Type;
-
 /** Unavailable snapshots must set installed and enabled false. */
 export const ServerProviderAvailability = Schema.Literals(["available", "unavailable"]);
 export type ServerProviderAvailability = typeof ServerProviderAvailability.Type;
@@ -466,9 +461,6 @@ const environmentThemeFields = {
   /** Custom styles for web and desktop clients. */
   css: Schema.optional(Schema.String.check(Schema.isMaxLength(THEME_CSS_MAX_LENGTH))),
 };
-
-export const EnvironmentThemeFile = Schema.Struct(environmentThemeFields);
-export type EnvironmentThemeFile = typeof EnvironmentThemeFile.Type;
 
 export const EnvironmentTheme = Schema.Struct({
   id: EnvironmentThemeId,

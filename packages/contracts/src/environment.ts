@@ -3,7 +3,6 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   ForwardCompatibleOptional,
-  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -55,9 +54,6 @@ export type ThreadEnvMode = typeof ThreadEnvMode.Type;
 export const WorktreeSubmodules = Schema.Literals(["recursive", "top-level", "none"]);
 export type WorktreeSubmodules = typeof WorktreeSubmodules.Type;
 export type ExecutionEnvironmentPlatform = typeof ExecutionEnvironmentPlatform.Type;
-
-export const ServerSelfUpdateMethod = Schema.Literals(["boot-service", "respawn", "desktop-app"]);
-export type ServerSelfUpdateMethod = typeof ServerSelfUpdateMethod.Type;
 
 // Not trimmed: a path that differs from the installed one would update the wrong home.
 const InstalledPath = Schema.String.check(Schema.isNonEmpty());
@@ -135,12 +131,6 @@ export const RepositoryIdentity = Schema.Struct({
   origin: Schema.optionalKey(RepositoryOrigin),
 });
 export type RepositoryIdentity = typeof RepositoryIdentity.Type;
-
-export const ScopedProjectRef = Schema.Struct({
-  environmentId: EnvironmentId,
-  projectId: ProjectId,
-});
-export type ScopedProjectRef = typeof ScopedProjectRef.Type;
 
 export const ScopedThreadRef = Schema.Struct({
   environmentId: EnvironmentId,

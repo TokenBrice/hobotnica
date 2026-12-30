@@ -41,8 +41,6 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2RpcSchemas,
-  OrchestrationV2SearchThreadsInput,
-  OrchestrationV2SearchThreadsResult,
   OrchestrationV2ThreadLaunchError,
 } from "./orchestrationV2.ts";
 import {
@@ -419,8 +417,8 @@ const WsGetQuotaPoolsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getQuotaPools, {
 });
 
 const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThreads, {
-  payload: OrchestrationV2SearchThreadsInput,
-  success: OrchestrationV2SearchThreadsResult,
+  payload: OrchestrationV2RpcSchemas.searchThreads.input,
+  success: OrchestrationV2RpcSchemas.searchThreads.output,
   error: Schema.Union([OrchestrationSearchThreadsError, EnvironmentAuthorizationError]),
 });
 

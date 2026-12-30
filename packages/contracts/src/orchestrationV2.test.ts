@@ -22,7 +22,9 @@ import {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
   OrchestrationV2SubagentJson,
+  OrchestrationV2Command,
   OrchestrationV2CommandOutputFrame,
+  PublicOrchestrationV2Command,
   OrchestrationV2OlderSettledCursor,
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2ThreadHistoryPage,
@@ -885,6 +887,73 @@ describe("stored subagents", () => {
       payload: { ...stored, ...markers },
     });
     expect(event.payload).toEqual(decode(stored));
+  });
+
+  it("omit a cleared field instead of storing null", () => {
+    const cleared = { ...receiveSubagent(stored), progress: undefined, cancelledRunId: undefined };
+    expect(JSON.parse(JSON.stringify(encodeOrchestrationV2SubagentJson(cleared)))).toEqual(stored);
+  });
+});
+
+describe("commands a browser may send", () => {
+  const decodePublic = Schema.decodeUnknownSync(PublicOrchestrationV2Command);
+  const decodeInternal = Schema.decodeUnknownSync(OrchestrationV2Command);
+  const provenance = { createdBy: "user", creationSource: "web" };
+  const linked = { environmentId: "environment-2", threadId: "thread-2", title: "Other" };
+
+  it.each([
+    [
+      {
+        type: "thread.create",
+        ...provenance,
+        commandId: "command-1",
+        threadId: "thread-1",
+        projectId: "project-1",
+        title: "Task",
+        modelSelection: { instanceId: "codex", model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      },
+      {
+        importedNativeThread: {
+          ref: { driver: "codex", nativeId: "native-1", strength: "strong" },
+        },
+        delegatedFrom: linked,
+        initialMessage: { messageId: "message-1", text: "Go", attachments: [] },
+      },
+    ],
+    [
+      {
+        type: "message.dispatch",
+        ...provenance,
+        commandId: "command-1",
+        threadId: "thread-1",
+        messageId: "message-1",
+        text: "Continue",
+        attachments: [],
+        manualContinuationOfRunId: "run-1",
+        explicitQueue: true,
+        dispatchMode: { type: "queue_after_active" },
+      },
+      {
+        senderThreadId: "thread-2",
+        linkedSender: linked,
+        scheduledTaskId: "schedule-1",
+        idleCompaction: "onReturn",
+        restartContinuationOfRunId: "run-1",
+        usageLimitContinuationOfRunId: "run-1",
+        usageLimitRecoveryRequestId: "command-0",
+        steerFollowUpOfRunId: "run-1",
+        steerFollowUpAfterRunOrdinal: 1,
+        delegatedCompletion: { parentRunId: "run-1", generation: 1, taskIds: ["node-1"] },
+      },
+    ],
+  ])("drops the fields only the server sets from $type", (browser, serverOnly) => {
+    expect(decodePublic({ ...browser, ...serverOnly })).toEqual(decodePublic(browser));
+    expect(decodePublic(browser)).toMatchObject(browser);
+    expect(decodeInternal({ ...browser, ...serverOnly })).toMatchObject(serverOnly);
   });
 });
 

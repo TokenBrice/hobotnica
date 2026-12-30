@@ -1,8 +1,9 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
 import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   PREVIEW_VIEWPORT_MAX_AREA,
+  PreviewAppearancePreference,
   PreviewRenderedViewportSize,
   PreviewTabId,
   PreviewViewportPresetId,
@@ -269,7 +270,7 @@ export const PreviewAutomationResizeResult = Schema.Struct({
 });
 export type PreviewAutomationResizeResult = typeof PreviewAutomationResizeResult.Type;
 
-export const PreviewAutomationColorScheme = Schema.Literals(["system", "light", "dark"]);
+export const PreviewAutomationColorScheme = PreviewAppearancePreference;
 export type PreviewAutomationColorScheme = typeof PreviewAutomationColorScheme.Type;
 
 export const PreviewAutomationSetColorSchemeInput = Schema.Struct({
@@ -455,7 +456,6 @@ export const PreviewAutomationActInputs = {
   press: PreviewAutomationPressInput,
   scroll: PreviewAutomationScrollInput,
 } as const;
-export type PreviewAutomationAction = keyof typeof PreviewAutomationActInputs;
 
 const PreviewAutomationSnapshotSections = Schema.Array(
   Schema.Literals([
@@ -1007,11 +1007,3 @@ export const PreviewAutomationError = Schema.Union([
   PreviewAutomationMalformedResponseError,
 ]);
 export type PreviewAutomationError = typeof PreviewAutomationError.Type;
-
-export const PreviewUrlResolution = Schema.Struct({
-  requestedUrl: Schema.String,
-  resolvedUrl: Schema.String,
-  resolutionKind: Schema.Literals(["direct", "direct-private-network"]),
-  environmentId: EnvironmentId,
-});
-export type PreviewUrlResolution = typeof PreviewUrlResolution.Type;

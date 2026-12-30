@@ -12,12 +12,12 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { SourceControlProviderKind } from "./sourceControl.ts";
+import { ChangeRequestState, SourceControlProviderKind } from "./sourceControl.ts";
 
 export const PullRequestInvolvement = Schema.Literals(["all", "reviewing", "authored"]);
 export type PullRequestInvolvement = typeof PullRequestInvolvement.Type;
 
-export const PullRequestState = Schema.Literals(["open", "closed", "merged"]);
+export const PullRequestState = ChangeRequestState;
 export type PullRequestState = typeof PullRequestState.Type;
 
 export const PullRequestListState = Schema.Literals(["all", "open", "closed", "merged"]);

@@ -19,14 +19,6 @@ export const VcsFreshness = Schema.Struct({
 });
 export type VcsFreshness = typeof VcsFreshness.Type;
 
-export const VcsRepositoryIdentity = Schema.Struct({
-  kind: VcsDriverKind,
-  rootPath: TrimmedNonEmptyString,
-  metadataPath: Schema.NullOr(TrimmedNonEmptyString),
-  freshness: VcsFreshness,
-});
-export type VcsRepositoryIdentity = typeof VcsRepositoryIdentity.Type;
-
 export const VcsRemote = Schema.Struct({
   name: TrimmedNonEmptyString,
   url: TrimmedNonEmptyString,

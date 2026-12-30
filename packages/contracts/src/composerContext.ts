@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { SnapShotSource } from "./chatAttachment.ts";
+import { ChatAttachmentId, SnapShotSource } from "./chatAttachment.ts";
 
 import { AssistantCitation } from "./assistantCitations.ts";
 import {
@@ -15,6 +15,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import { GUEST_MESSAGE_MAX_LENGTH, GUEST_NAME_MAX_LENGTH } from "./historicalRecords.ts";
+import { ChangeRequestState } from "./sourceControl.ts";
 
 /** Image and file records reference `ChatAttachment` ids, never bytes. */
 
@@ -31,7 +32,6 @@ export const COMPOSER_CONTEXT_KINDS = [
   "environment",
   "response",
 ] as const;
-export type KnownComposerContextKind = (typeof COMPOSER_CONTEXT_KINDS)[number];
 
 const CONTEXT_ID_MAX_CHARS = 128;
 const CONTEXT_ID_PATTERN = /^[a-z0-9_-]+$/i;
@@ -52,22 +52,11 @@ export const ComposerContextId = TrimmedNonEmptyString.check(
 ).pipe(Schema.brand("ComposerContextId"));
 export type ComposerContextId = typeof ComposerContextId.Type;
 
-export const ComposerContextReferenceId = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(CONTEXT_ID_MAX_CHARS),
-  Schema.isPattern(CONTEXT_ID_PATTERN),
-).pipe(Schema.brand("ComposerContextReferenceId"));
-export type ComposerContextReferenceId = typeof ComposerContextReferenceId.Type;
-
 export const ComposerContextKind = TrimmedNonEmptyString.check(
   Schema.isPattern(CONTEXT_KIND_PATTERN),
 );
 export type ComposerContextKind = typeof ComposerContextKind.Type;
 
-// Same rules as ChatAttachmentId, without its brand.
-const ContextAttachmentId = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(CONTEXT_ID_MAX_CHARS),
-  Schema.isPattern(CONTEXT_ID_PATTERN),
-);
 const ContextLabel = Schema.String.check(Schema.isMaxLength(COMPOSER_CONTEXT_LABEL_MAX_CHARS));
 const BoundedString = (max: number) => Schema.String.check(Schema.isMaxLength(max));
 const ShortString = BoundedString(2_048);
@@ -79,7 +68,7 @@ export const PullRequestContextMetadata = Schema.Struct({
   url: ShortString,
   headBranch: ShortString,
   baseBranch: ShortString,
-  state: Schema.Literals(["open", "closed", "merged"]),
+  state: ChangeRequestState,
   isDraft: Schema.Boolean,
 });
 export type PullRequestContextMetadata = typeof PullRequestContextMetadata.Type;
@@ -91,7 +80,7 @@ const recordBase = {
 } as const;
 
 const attachmentBinding = {
-  attachmentId: ContextAttachmentId,
+  attachmentId: ChatAttachmentId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
   mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
   sizeBytes: NonNegativeInt,

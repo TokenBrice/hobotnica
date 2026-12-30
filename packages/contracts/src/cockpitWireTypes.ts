@@ -107,8 +107,3 @@ export type RpcServerFrame<TValue = unknown, TError = unknown> =
   | RpcExitFrame<TValue, TError>
   | RpcPongFrame
   | RpcDefectFrame;
-
-/** JSON RPC wire messages arrive as either one envelope or an array batch. */
-export type RpcWireServerMessage<TValue = unknown, TError = unknown> =
-  | RpcServerFrame<TValue, TError>
-  | ReadonlyArray<RpcServerFrame<TValue, TError>>;

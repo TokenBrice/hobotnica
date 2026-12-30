@@ -29,7 +29,7 @@ import {
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
 import { MAX_SECRET_REQUEST_TIMEOUT_MS, secretRequestPageUrl } from "./secretRequest.ts";
-import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
+import { ThreadMetadataClientRequestId } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
   DelegatedStructuredResult,
@@ -44,6 +44,7 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
+  OrchestrationV2ShellThreadStatus,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -93,15 +94,7 @@ export const OrchestratorMcpSubagentSearchHit = Schema.Struct({
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
-export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256))
-  .check(
-    Schema.makeFilter((value) =>
-      hasOnlyPairedSurrogates(value)
-        ? true
-        : "clientRequestId must contain valid paired Unicode surrogates.",
-    ),
-  )
-  .annotate({ description: "Retry key." });
+export const OrchestratorMcpClientRequestId = ThreadMetadataClientRequestId;
 
 const OrchestratorMcpTargetOptionsFromRecord = Schema.Record(
   Schema.String,
@@ -124,10 +117,17 @@ const OrchestratorMcpTargetOptionsFromRecord = Schema.Record(
   ),
 );
 
+// The server's `withAdvertisedSchema` annotation (mcp/advertisedJsonSchema.ts), which contracts
+// cannot import: `tools/list` shows this AST in the schema's place, and decoding ignores it.
+const MCP_ADVERTISED_SCHEMA_KEY = "hobotnica/mcp/advertisedSchema";
+
+// Decodes both forms, but only invites the record, so each listing carries one shape.
 export const OrchestratorMcpTargetOptions = Schema.Union([
   Schema.Array(ProviderOptionSelection),
   OrchestratorMcpTargetOptionsFromRecord,
-]);
+]).annotate({
+  [MCP_ADVERTISED_SCHEMA_KEY]: Schema.Record(Schema.String, ProviderOptionSelectionValue).ast,
+});
 export type OrchestratorMcpTargetOptions = typeof OrchestratorMcpTargetOptions.Type;
 
 export const OrchestratorMcpTarget = Schema.Struct({
@@ -144,7 +144,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(
     OrchestratorMcpTargetOptions.annotate({
-      description: "Use advertised options. [] clears.",
+      description: "Use advertised options. {} clears.",
     }),
   ),
 });
@@ -204,17 +204,11 @@ const DelegateOutputSchema = Schema.optionalKey(
   }),
 );
 
-const DelegateContextMode = Schema.optionalKey(
-  Schema.Literals(["none", "parent_digest", "fork_latest_stable"]),
-).annotate({ description: "Filtered stable history." });
+const DelegateContextMode = Schema.Literals(["none", "parent_digest", "fork_latest_stable"]);
 const WorktreeOverrides = {
   baseRef: Schema.optionalKey(TrimmedNonEmptyString),
   branch: Schema.optionalKey(TrimmedNonEmptyString),
 };
-
-const ExecutionTimeout = Schema.optionalKey(DelegatedExecutionTimeoutMs).annotate({
-  description: "Optional execution cap in ms; omit unless bounded or requested.",
-});
 
 // Described copies: rosters, stored events and other tools use the shared schemas undescribed.
 const DelegateWakeGroup = DelegatedWakeGroup.annotate({
@@ -238,9 +232,13 @@ const Isolation = Schema.Literals(["shared", "worktree"]);
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   wakeGroup: Schema.optionalKey(DelegateWakeGroup),
-  executionTimeoutMs: ExecutionTimeout,
+  executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs).annotate({
+    description: "Optional execution cap in ms; omit unless bounded or requested.",
+  }),
   ...WorktreeOverrides,
-  contextMode: DelegateContextMode,
+  contextMode: Schema.optionalKey(DelegateContextMode).annotate({
+    description: "Filtered stable history.",
+  }),
   outputSchema: DelegateOutputSchema,
   maxAutoContinuations: Schema.optionalKey(DelegateMaxAutoContinuations),
   task: DelegateTaskBrief,
@@ -286,15 +284,8 @@ const WaveTaskTarget = Schema.Struct({
 // delegate_task's seat fields. Every session already lists delegate_task, so the seat copies of
 // its longest descriptions are dropped.
 const WaveTask = OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
-  ...Struct.pick(fields, [
-    "executionTimeoutMs",
-    "baseRef",
-    "branch",
-    "task",
-    "title",
-    "role",
-    "interactionMode",
-  ]),
+  executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
+  ...Struct.pick(fields, ["baseRef", "branch", "task", "title", "role", "interactionMode"]),
   outputSchema: Schema.optionalKey(OutputSchemaValue),
   isolation: Schema.optional(Isolation),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
@@ -303,7 +294,7 @@ const WaveTask = OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
 
 export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   baseRef: WorktreeOverrides.baseRef,
-  contextMode: DelegateContextMode,
+  contextMode: Schema.optionalKey(DelegateContextMode),
   sharedContext: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(32_000)).annotate({
       description: "Appended to every seat brief (max 32,000 chars; 2,000,000 bytes total).",
@@ -727,10 +718,7 @@ export const OrchestratorMcpTaskCancelResult = Schema.Union([
 ]);
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
-export const OrchestratorMcpThreadStatus = Schema.Union([
-  Schema.Literal("idle"),
-  OrchestrationV2RunStatus,
-]);
+export const OrchestratorMcpThreadStatus = OrchestrationV2ShellThreadStatus;
 export type OrchestratorMcpThreadStatus = typeof OrchestratorMcpThreadStatus.Type;
 
 const OrchestratorMcpProjectTarget = Schema.optional(

@@ -81,28 +81,6 @@ export const SourceControlCloneRepositoryResult = Schema.Struct({
 });
 export type SourceControlCloneRepositoryResult = typeof SourceControlCloneRepositoryResult.Type;
 
-export const SourceControlPublishRepositoryInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
-  provider: SourceControlProviderKind,
-  repository: TrimmedNonEmptyString,
-  visibility: SourceControlRepositoryVisibility,
-  remoteName: Schema.optional(TrimmedNonEmptyString),
-  protocol: Schema.optional(SourceControlCloneProtocol),
-});
-export type SourceControlPublishRepositoryInput = typeof SourceControlPublishRepositoryInput.Type;
-
-export const SourceControlPublishStatus = Schema.Literals(["pushed", "remote_added"]);
-export type SourceControlPublishStatus = typeof SourceControlPublishStatus.Type;
-
-export const SourceControlPublishRepositoryResult = Schema.Struct({
-  repository: SourceControlRepositoryInfo,
-  remoteName: TrimmedNonEmptyString,
-  remoteUrl: TrimmedNonEmptyString,
-  branch: GitRefName,
-  status: SourceControlPublishStatus,
-});
-export type SourceControlPublishRepositoryResult = typeof SourceControlPublishRepositoryResult.Type;
-
 export const SourceControlDiscoveryStatus = Schema.Literals(["available", "missing"]);
 export type SourceControlDiscoveryStatus = typeof SourceControlDiscoveryStatus.Type;
 
@@ -170,12 +148,6 @@ export class SourceControlProviderError extends Schema.TaggedError<SourceControl
   }
 }
 
-export const SourceControlSignInInput = Schema.Struct({
-  provider: SourceControlProviderKind,
-  host: TrimmedNonEmptyString,
-});
-export type SourceControlSignInInput = typeof SourceControlSignInInput.Type;
-
 /** A device-flow code the user enters at `verificationUri` in any browser. */
 export const SourceControlSignInPrompt = Schema.Struct({
   userCode: TrimmedNonEmptyString,
@@ -198,13 +170,6 @@ export const SourceControlSignInFailure = Schema.Literals([
   "failed",
 ]);
 export type SourceControlSignInFailure = typeof SourceControlSignInFailure.Type;
-
-export const SourceControlAppAccessInput = Schema.Struct({
-  provider: SourceControlProviderKind,
-  host: TrimmedNonEmptyString,
-  repository: TrimmedNonEmptyString,
-});
-export type SourceControlAppAccessInput = typeof SourceControlAppAccessInput.Type;
 
 /** Whether the server's forge app sign-in reaches a repository; `signed-out` when not in use. */
 export const SourceControlAppAccess = Schema.Struct({

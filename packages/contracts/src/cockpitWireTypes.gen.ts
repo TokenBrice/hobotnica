@@ -941,10 +941,10 @@ export interface WireProjectCloneStartInput {
 }
 
 export interface WireProjectCloneStartResult {
-  readonly projectId: string;
   readonly cwd: string;
   readonly remoteUrl: string;
   readonly repository: WireSourceControlRepositoryInfo | null;
+  readonly projectId: string;
 }
 
 export interface WireProjectCloneActionInput {
@@ -1188,8 +1188,8 @@ export type WireOrchestrationV2NativeRefStrength = "none" | "strong" | "weak";
 
 export interface WireOrchestrationV2ProviderRef {
   readonly driver: string;
-  readonly strength: WireOrchestrationV2NativeRefStrength;
   readonly nativeId: string | null;
+  readonly strength: WireOrchestrationV2NativeRefStrength;
   readonly fingerprint?: string;
   readonly ordinal?: number;
 }
@@ -1446,15 +1446,15 @@ export interface WireOrchestrationV2ThreadShell {
   readonly itemCount: number;
   readonly visibleItemCount: number;
   readonly issues?: ReadonlyArray<WireThreadIssueLink>;
-  readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
-  readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
-  readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
   readonly limitRecovery?: WireOrchestrationV2LimitRecovery | null;
   readonly linkedPullRequest?: WireThreadLinkedPullRequest | null;
   readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink>;
   readonly branchPullRequest?: WireThreadLinkedPullRequest | null;
   readonly historyOrigin?: WireOrchestrationV2ThreadHistoryOrigin;
+  readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
+  readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
+  readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
   readonly contextForkSource?: {
     readonly threadId: string;
     readonly runId: string;
@@ -1507,8 +1507,8 @@ export interface WireOrchestrationV2OlderSettledThreads {
 
 export interface WireOrchestrationV2ShellSnapshot {
   readonly schemaVersion: number;
-  readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly snapshotSequence: number;
+  readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly archivedThreads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
   readonly olderSettled?: WireOrchestrationV2OlderSettledThreads;
@@ -1516,8 +1516,8 @@ export interface WireOrchestrationV2ShellSnapshot {
 
 export interface WireOrchestrationV2ShellHttpSnapshot {
   readonly schemaVersion: number;
-  readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly snapshotSequence: number;
+  readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly archivedThreads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
   readonly olderSettled?: WireOrchestrationV2OlderSettledThreads;
@@ -1604,9 +1604,6 @@ export interface WireOrchestrationV2AppThread {
   readonly lineage: WireOrchestrationV2AppThreadLineage;
   readonly issues?: ReadonlyArray<WireThreadIssueLink>;
   readonly titleRenamed?: boolean;
-  readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
-  readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
-  readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
   readonly limitRecovery?: WireOrchestrationV2LimitRecovery | null;
   readonly linkedPullRequest?: WireThreadLinkedPullRequest | null;
   readonly settledAt: string | null;
@@ -1616,6 +1613,9 @@ export interface WireOrchestrationV2AppThread {
   readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink>;
   readonly branchPullRequest?: WireThreadLinkedPullRequest | null;
   readonly historyOrigin?: WireOrchestrationV2ThreadHistoryOrigin;
+  readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
+  readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
+  readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
   readonly contextForkSource?: {
     readonly threadId: string;
     readonly runId: string;
@@ -1794,18 +1794,18 @@ export interface WireOrchestrationV2Run {
     readonly threadId: string;
     readonly planId: string;
   };
-  readonly restartContinuationOfRunId?: string;
-  readonly usageLimitContinuationOfRunId?: string;
   readonly manualContinuationOfRunId?: string;
   readonly explicitQueue?: true;
-  readonly delegatedCompletion?: WireOrchestrationV2DelegatedCompletionCohort;
   readonly workspaceAccess?: "read_only";
   readonly delegatedAdmissionLimit?: number;
+  readonly delegatedCompletion?: WireOrchestrationV2DelegatedCompletionCohort;
   readonly rolledBackAt?: string;
   readonly queuePosition?: number | null;
   readonly queueHeld?: boolean;
   readonly drainHeld?: boolean;
   readonly steerWhenReadyRunId?: string;
+  readonly restartContinuationOfRunId?: string;
+  readonly usageLimitContinuationOfRunId?: string;
   readonly quotaRecovery?: {
     readonly originalFailedRunId: string;
     readonly visitedSelections: ReadonlyArray<WireModelSelection>;
@@ -1863,8 +1863,8 @@ export interface WireOrchestrationV2RunAttempt {
   readonly completedAt: string | null;
   readonly rootNodeId: string;
   readonly attemptOrdinal: number;
-  readonly nativeThreadId?: string;
   readonly quotaSelectionRevision?: string;
+  readonly nativeThreadId?: string;
   readonly startedModes?: {
     readonly runtimeMode: WireRuntimeMode;
     readonly interactionMode: WireProviderInteractionMode;
@@ -1923,7 +1923,6 @@ export interface WireOrchestrationV2WorkflowAgent {
   readonly prompt?: string;
   readonly completedAt?: number;
   readonly toolCalls?: number;
-  readonly result?: string;
   readonly attempt?: number;
   readonly effort?: string;
   readonly totalTokens?: number;
@@ -1932,6 +1931,7 @@ export interface WireOrchestrationV2WorkflowAgent {
   readonly phaseTitle?: string;
   readonly speed?: string;
   readonly queuedAt?: number;
+  readonly result?: string;
 }
 
 export interface WireOrchestrationV2WorkflowRunHandles {
@@ -2013,21 +2013,19 @@ export interface WireOrchestrationV2Subagent {
   readonly createdBy: WireOrchestrationV2Actor;
   readonly providerThreadId: string | null;
   readonly completedAt: string | null;
-  readonly result: string | null;
   readonly parentNodeId: string;
   readonly nativeTaskRef: WireOrchestrationV2ProviderRef | null;
+  readonly result: string | null;
   readonly modelSelection?: WireModelSelection;
-  readonly workflow?: WireOrchestrationV2SubagentWorkflow;
   readonly waveId?: string;
   readonly workspaceAccess?: "read_only";
+  readonly workflow?: WireOrchestrationV2SubagentWorkflow;
   readonly structuredResult?: WireDelegatedStructuredResult;
-  readonly wakeGroup?: string;
-  readonly workspace?: WireChildWorkspaceArtifact;
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
   readonly resultTruncated?: true;
-  readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
-  readonly progress?: string;
+  readonly wakeGroup?: string;
+  readonly workspace?: WireChildWorkspaceArtifact;
   readonly completionWake?: "always" | "group_barrier" | "settled_only" | "wave_barrier";
   readonly rosterName?: string;
   readonly seatIndex?: number;
@@ -2039,9 +2037,11 @@ export interface WireOrchestrationV2Subagent {
   readonly autoResumePending?: boolean;
   readonly observedPauseRunId?: string;
   readonly cappedOutputDigest?: string;
+  readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
   readonly executedModel?: string;
   readonly completionDelivery?: WireOrchestrationV2DelegatedCompletionTaskDelivery;
   readonly cancelledRunId?: string;
+  readonly progress?: string;
 }
 
 export interface WireOrchestrationV2CheckpointScope {
@@ -2367,26 +2367,26 @@ export interface WireOrchestrationV2ConversationMessage {
   readonly role: "assistant" | "system" | "user";
   readonly updatedAt: string;
   readonly threadId: string;
-  readonly attachments: ReadonlyArray<WireChatAttachment>;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
+  readonly attachments: ReadonlyArray<WireChatAttachment>;
   readonly nodeId: string | null;
   readonly streaming: boolean;
   readonly idleCompaction?: WireOrchestrationV2IdleCompaction;
   readonly context?: WireOrchestrationMessageContext;
-  readonly scheduledTaskId?: string;
-  readonly senderThreadId?: string;
   readonly suppressedRosterIds?: ReadonlyArray<string>;
+  readonly notification?: WireOrchestrationV2Notification;
+  readonly scheduledTaskId?: string;
+  readonly followsThreadSelection?: true;
+  readonly senderThreadId?: string;
   readonly linkedSender?: WireOrchestrationV2DelegatedFrom;
+  readonly workflowScript?: boolean;
   readonly delegatedCompletion?: {
     readonly taskIds: ReadonlyArray<string>;
-    readonly parentRunId: string;
     readonly generation: number;
+    readonly parentRunId: string;
     readonly waveNoticeId?: string;
   };
-  readonly notification?: WireOrchestrationV2Notification;
-  readonly followsThreadSelection?: true;
-  readonly workflowScript?: boolean;
 }
 
 export interface WireOrchestrationV2PlanStep {
@@ -2450,22 +2450,21 @@ export interface WireOrchestrationV2ContextHandoff {
   readonly threadId: string;
   readonly targetRunId: string;
   readonly fromProviderThreadIds: ReadonlyArray<string>;
-  readonly strategy: WireOrchestrationV2ContextHandoffStrategy;
-  readonly toProviderThreadId: string;
   readonly coveredRunOrdinals: {
     readonly from: number;
     readonly to: number;
   };
+  readonly strategy: WireOrchestrationV2ContextHandoffStrategy;
   readonly summaryMessageId: string | null;
   readonly createdByProviderInstanceId: string | null;
+  readonly toProviderThreadId: string;
   readonly summaryText: string;
   readonly delivery?: {
     readonly status: "injected" | "inline" | "pending";
-    readonly nativeThreadId: string;
     readonly itemIds: ReadonlyArray<string>;
+    readonly nativeThreadId: string;
     readonly omittedItemIds?: ReadonlyArray<string>;
   };
-  readonly detailInTurnItem?: true;
   readonly transferId?: string | null;
   readonly history?: {
     readonly messages: ReadonlyArray<WireOrchestrationV2HistoricalMessage>;
@@ -2477,6 +2476,7 @@ export interface WireOrchestrationV2ContextHandoff {
       readonly throughOrdinal: number;
     }>;
   };
+  readonly detailInTurnItem?: true;
 }
 
 export type WireOrchestrationV2ContextTransferType =
@@ -2722,31 +2722,31 @@ export interface WireOrchestrationV2UserMessageTurnItem {
   readonly threadId: string;
   readonly title: string | null;
   readonly messageId: string;
-  readonly attachments: ReadonlyArray<WireChatAttachment>;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
+  readonly attachments: ReadonlyArray<WireChatAttachment>;
   readonly nodeId: string | null;
   readonly providerTurnId: string | null;
   readonly providerThreadId: string | null;
   readonly completedAt: string | null;
   readonly ordinal: number;
-  readonly inputIntent: WireOrchestrationV2UserMessageInputIntent;
   readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
   readonly parentItemId: string | null;
+  readonly inputIntent: WireOrchestrationV2UserMessageInputIntent;
   readonly idleCompaction?: WireOrchestrationV2IdleCompaction;
+  readonly freshContext?: boolean;
   readonly context?: WireOrchestrationMessageContext;
   readonly scheduledTaskId?: string;
   readonly senderThreadId?: string;
   readonly linkedSender?: WireOrchestrationV2DelegatedFrom;
-  readonly freshContext?: boolean;
   readonly workflowScript?: boolean;
   readonly textOmitted?: true;
-  readonly modelSwitch?: WireOrchestrationV2ModelSwitch;
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
+  readonly modelSwitch?: WireOrchestrationV2ModelSwitch;
 }
 
 export interface WireOrchestrationV2AssistantMessageTurnItem {
@@ -2770,13 +2770,13 @@ export interface WireOrchestrationV2AssistantMessageTurnItem {
   readonly parentItemId: string | null;
   readonly phase?: "commentary" | "final_answer" | "partial_answer";
   readonly attachments?: ReadonlyArray<WireChatAttachment>;
-  readonly delivery?: "async";
   readonly textOmitted?: true;
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
+  readonly delivery?: "async";
 }
 
 export interface WireOrchestrationV2ReasoningTurnItem {
@@ -2907,10 +2907,10 @@ export interface WireOrchestrationV2FileChangeTurnItem {
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
-  readonly changes?: ReadonlyArray<WireOrchestrationV2FileChangeDetail>;
   readonly diffStr?: string;
   readonly oldStr?: string;
   readonly newStr?: string;
+  readonly changes?: ReadonlyArray<WireOrchestrationV2FileChangeDetail>;
 }
 
 export interface WireOrchestrationV2CommandExecutionTurnItem {
@@ -3164,9 +3164,9 @@ export interface WireOrchestrationV2HandoffTurnItem {
   readonly providerThreadId: string | null;
   readonly completedAt: string | null;
   readonly ordinal: number;
-  readonly contextHandoffId: string;
   readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
   readonly parentItemId: string | null;
+  readonly contextHandoffId: string;
   readonly fromProviderThreadIds: ReadonlyArray<string>;
   readonly fromProviderInstanceIds: ReadonlyArray<string>;
   readonly strategy: WireOrchestrationV2ContextHandoffStrategy;
@@ -3256,12 +3256,12 @@ export interface WireOrchestrationV2SecretRequestTurnItem {
   readonly url?: string;
   readonly fields?: ReadonlyArray<WireOrchestrationV2SecretRequestField>;
   readonly placeholder?: string;
-  readonly delivery?: "file";
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
+  readonly delivery?: "file";
   readonly referenceDelivery?: true;
   readonly answerGeneration?: number;
 }
@@ -3409,14 +3409,14 @@ export interface WireOrchestrationV2SubagentTurnItem {
   readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
   readonly parentItemId: string | null;
   readonly result: string | null;
+  readonly promptOmitted?: true;
+  readonly resultOmitted?: true;
+  readonly resultTruncated?: true;
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
-  readonly promptOmitted?: true;
-  readonly resultOmitted?: true;
-  readonly resultTruncated?: true;
   readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
   readonly progress?: string;
   readonly structuredVerdict?: WireDelegatedVerdict;
@@ -4377,31 +4377,6 @@ export interface WireThreadCreateCommand {
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
   readonly titleRenamed?: boolean;
-  readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
-  readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
-  readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
-  readonly importedNativeThread?: {
-    readonly ref: {
-      readonly driver: string;
-      readonly strength: "strong";
-      readonly nativeId: string;
-    };
-    readonly metadata?: WireOrchestrationV2ProviderThreadNativeMetadata;
-  };
-  readonly initialMessage?: {
-    readonly text: string;
-    readonly messageId: string;
-    readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
-    readonly outputSchema?: {
-      readonly [key: string]: WireJsonValue;
-    };
-    readonly context?: WireOrchestrationMessageContext;
-    readonly titleSeed?: string;
-    readonly scheduledTaskId?: string;
-    readonly senderThreadId?: string;
-    readonly workspaceStrategy?: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;
-    readonly suppressedRosterIds?: ReadonlyArray<string>;
-  };
 }
 
 export type WireMessageDispatchMode =
@@ -4430,43 +4405,27 @@ export interface WirePublicMessageDispatchCommand {
   readonly threadId: string;
   readonly commandId: string;
   readonly messageId: string;
-  readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly creationSource: WireOrchestrationV2CreationSource;
+  readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
   readonly dispatchMode: WireMessageDispatchMode;
   readonly modelSelection?: WireModelSelection;
   readonly outputSchema?: {
     readonly [key: string]: WireJsonValue;
   };
-  readonly idleCompaction?: WireOrchestrationV2IdleCompaction;
-  readonly context?: WireOrchestrationMessageContext;
-  readonly titleSeed?: string;
-  readonly scheduledTaskId?: string;
-  readonly senderThreadId?: string;
-  readonly suppressedRosterIds?: ReadonlyArray<string>;
   readonly turnLimitContinuation?: never;
   readonly quotaSwitch?: never;
-  readonly linkedSender?: WireOrchestrationV2DelegatedFrom;
   readonly freshContext?: boolean;
+  readonly context?: WireOrchestrationMessageContext;
+  readonly titleSeed?: string;
   readonly sourcePlanRef?: {
     readonly threadId: string;
     readonly planId: string;
   };
-  readonly restartContinuationOfRunId?: string;
-  readonly usageLimitContinuationOfRunId?: string;
   readonly manualContinuationOfRunId?: string;
-  readonly steerFollowUpOfRunId?: string;
-  readonly steerFollowUpAfterRunOrdinal?: number;
-  readonly usageLimitRecoveryRequestId?: string;
   readonly deliveryIntent?: "auto" | "restart" | "steer";
   readonly explicitQueue?: true;
-  readonly delegatedCompletion?: {
-    readonly taskIds: ReadonlyArray<string>;
-    readonly parentRunId: string;
-    readonly generation: number;
-    readonly waveNoticeId?: string;
-  };
-  readonly notification?: WireOrchestrationV2Notification;
+  readonly suppressedRosterIds?: ReadonlyArray<string>;
 }
 
 export interface WireRunInterruptCommand {
@@ -4651,8 +4610,8 @@ export interface WireQueuedRunEditCommand {
   readonly threadId: string;
   readonly commandId: string;
   readonly modelSelection?: WireModelSelection;
-  readonly attachments?: ReadonlyArray<WireSendableChatAttachment>;
   readonly context?: WireOrchestrationMessageContext;
+  readonly attachments?: ReadonlyArray<WireSendableChatAttachment>;
   readonly suppressedRosterIds?: ReadonlyArray<string>;
 }
 
@@ -5321,18 +5280,14 @@ export interface WireProjectSettingsOverrides {
   readonly defaultThreadEnvMode?: WireThreadEnvMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly worktreeSubmodules?: WireWorktreeSubmodules;
-  readonly enableAgentDeviceAccess?: boolean;
   readonly textGenerationModelSelection?: WireModelSelection;
   readonly threadTitleInstructions?: string;
   readonly sourceControlWriterModelSelection?: WireModelSelection | null;
-  readonly reviewGuideModelSelection?: WireModelSelection | null;
-  readonly reviewGuideInstructions?: string;
   readonly sourceControlWritingStyle?: WireSourceControlWritingStyleSettings | string;
   readonly removeAgentCreditsOnMerge?: boolean;
   readonly branchNamingMode?: "custom" | "semantic" | "static";
   readonly branchNamePrefix?: string;
   readonly branchNameInstructions?: string;
-  readonly pullRequestMergeMethod?: WirePullRequestMergeMethod | null;
   readonly sidebarAutoSettleOnMerge?: boolean;
   readonly sidebarAutoSettleAfterDays?: number | null;
   readonly sidebarAutoSettleKeepPullRequests?: boolean;
@@ -5816,18 +5771,14 @@ export interface WireClientServerSettingsPatch {
       readonly defaultThreadEnvMode?: WireThreadEnvMode;
       readonly newWorktreesStartFromOrigin?: boolean;
       readonly worktreeSubmodules?: WireWorktreeSubmodules;
-      readonly enableAgentDeviceAccess?: boolean;
       readonly textGenerationModelSelection?: WireModelSelection;
       readonly threadTitleInstructions?: string;
       readonly sourceControlWriterModelSelection?: WireModelSelection | null;
-      readonly reviewGuideModelSelection?: WireModelSelection | null;
-      readonly reviewGuideInstructions?: string;
       readonly sourceControlWritingStyle?: WireSourceControlWritingStyleSettings;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly branchNamingMode?: "custom" | "semantic" | "static";
       readonly branchNamePrefix?: string;
       readonly branchNameInstructions?: string;
-      readonly pullRequestMergeMethod?: WirePullRequestMergeMethod | null;
       readonly sidebarAutoSettleOnMerge?: boolean;
       readonly sidebarAutoSettleAfterDays?: number | null;
       readonly sidebarAutoSettleKeepPullRequests?: boolean;
@@ -6224,9 +6175,9 @@ export interface WireOrchestrationV2GetOlderSettledThreadsInput {
 }
 
 export interface WireOrchestrationV2OlderSettledThreadsPage {
+  readonly snapshotSequence: number;
   readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly counts: ReadonlyArray<WireOrchestrationV2OlderSettledCount>;
-  readonly snapshotSequence: number;
   readonly nextCursor?: WireOrchestrationV2OlderSettledCursor | null;
 }
 
@@ -6309,6 +6260,11 @@ export interface WireOrchestrationV2ThreadLaunchInput {
   readonly workspaceStrategy: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;
   readonly interactionMode?: WireProviderInteractionMode;
   readonly threadId?: string;
+  readonly creationSource?: WireOrchestrationV2CreationSource;
+  readonly compactReceipt?: true;
+  readonly reuseExistingThread?: boolean;
+  readonly generateTitle?: boolean;
+  readonly selectionSource?: "default" | "explicit";
   readonly initialMessage?: {
     readonly text: string;
     readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
@@ -6316,11 +6272,6 @@ export interface WireOrchestrationV2ThreadLaunchInput {
     readonly context?: WireOrchestrationMessageContext;
     readonly suppressedRosterIds?: ReadonlyArray<string>;
   };
-  readonly creationSource?: WireOrchestrationV2CreationSource;
-  readonly compactReceipt?: true;
-  readonly reuseExistingThread?: boolean;
-  readonly generateTitle?: boolean;
-  readonly selectionSource?: "default" | "explicit";
 }
 
 export type WireOrchestrationV2ThreadLaunchResult =
@@ -6358,8 +6309,8 @@ export interface WireOrchestrationThreadSearchMatch {
   readonly projectId: string;
   readonly threadId: string;
   readonly source: "assistant" | "user";
-  readonly snippet: string;
   readonly messageCreatedAt: string | null;
+  readonly snippet: string;
   readonly messageId?: string;
   readonly quality?: number;
   readonly hits?: number;
@@ -6375,9 +6326,9 @@ export interface WireOrchestrationV2SearchThreadsResult {
     readonly settledOffset?: number;
     readonly activity?: number;
   };
-  readonly threads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
-  readonly snapshotSequence?: number;
   readonly incomplete?: boolean;
+  readonly snapshotSequence?: number;
+  readonly threads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
 }
 
 export interface WireOrchestrationV2DispatchCommandResult {

@@ -6,13 +6,15 @@ import {
   PositiveInt,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { SourceControlProviderError, SourceControlProviderInfo } from "./sourceControl.ts";
+import {
+  ChangeRequestState,
+  SourceControlProviderError,
+  SourceControlProviderInfo,
+} from "./sourceControl.ts";
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
 const GitFilePath = Schema.String.check(Schema.isNonEmpty());
 const GIT_LIST_BRANCHES_MAX_LIMIT = 200;
-
-const VcsStatusChangeRequestState = Schema.Literals(["open", "closed", "merged"]);
 
 export const VcsRef = Schema.Struct({
   name: GitRefName,
@@ -79,19 +81,13 @@ export const VcsRemoveWorktreeInput = Schema.Struct({
 });
 export type VcsRemoveWorktreeInput = typeof VcsRemoveWorktreeInput.Type;
 
-export const VcsSwitchRefInput = Schema.Struct({
-  cwd: TrimmedNonEmptyStringSchema,
-  refName: GitRefName,
-});
-export type VcsSwitchRefInput = typeof VcsSwitchRefInput.Type;
-
 const VcsStatusChangeRequest = Schema.Struct({
   number: PositiveInt,
   title: TrimmedNonEmptyStringSchema,
   url: Schema.String,
   baseRef: GitRefName,
   headRef: GitRefName,
-  state: VcsStatusChangeRequestState,
+  state: ChangeRequestState,
   isDraft: Schema.optional(Schema.Boolean),
   updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -181,11 +177,6 @@ export const VcsCreateWorktreeResult = Schema.Struct({
   worktree: VcsWorktree,
 });
 export type VcsCreateWorktreeResult = typeof VcsCreateWorktreeResult.Type;
-
-export const VcsSwitchRefResult = Schema.Struct({
-  refName: Schema.NullOr(GitRefName),
-});
-export type VcsSwitchRefResult = typeof VcsSwitchRefResult.Type;
 
 export const VcsPullResult = Schema.Struct({
   status: Schema.Literals(["pulled", "skipped_up_to_date"]),

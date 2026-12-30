@@ -38,11 +38,6 @@ export const AcpRegistryAcceptUrlAuthInput = Schema.Struct({
 });
 export type AcpRegistryAcceptUrlAuthInput = typeof AcpRegistryAcceptUrlAuthInput.Type;
 
-export const AcpRegistryAcceptUrlAuthResult = Schema.Struct({
-  accepted: Schema.Boolean,
-});
-export type AcpRegistryAcceptUrlAuthResult = typeof AcpRegistryAcceptUrlAuthResult.Type;
-
 export const AcpRegistryProbeModel = Schema.Struct({
   id: AcpRegistryProbeText,
   name: AcpRegistryProbeText,

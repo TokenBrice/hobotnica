@@ -1,15 +1,25 @@
 /// <reference types="vite-plus/client" />
-import type * as Brand from "effect/Brand";
-import type * as RpcGroup from "effect/rpc/RpcGroup";
-import type * as DateTime from "effect/DateTime";
-import type * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import { CockpitUiVoiceStateCommand } from "./cockpitUi.ts";
 import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { OmittedWhenNullEncoded } from "./baseSchemas.ts";
-
+import type {
+  ArrayItem,
+  CompatibilityDiscriminant,
+  EmittedResponseSchema,
+  EncodedWsRpcMap,
+  HasCanonicalEncoding,
+  IsExact,
+  IsIdentical,
+  JsonEmitted,
+  JsonEncoded,
+  MatchingVariant,
+  MountedRpc,
+  RecordValue,
+  UnbrandKey,
+  ValueAt,
+} from "../scripts/cockpitWireTypes.source.ts";
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import cockpitWireTypesGeneratedSource from "./cockpitWireTypes.gen.ts?raw";
 import cockpitWireTypesSource from "./cockpitWireTypes.ts?raw";
@@ -110,13 +120,10 @@ import type {
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { EnvironmentHttpCommonError, LocalAuthLaunchNonceResult } from "./environmentHttp.ts";
 import { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
-import type { ModelSelection } from "./modelSelection.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CommandOutputFrame,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2NotificationSource,
-  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2TurnItem,
   OrchestrationV2ShellHttpSnapshot,
   OrchestrationV2ShellResumable,
@@ -125,11 +132,7 @@ import {
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
   PublicOrchestrationV2Command,
 } from "./orchestrationV2.ts";
-import {
-  ProjectCreateNewInput,
-  ProjectCreateNewResult,
-  type ProjectIconOverride,
-} from "./project.ts";
+import { ProjectCreateNewInput, ProjectCreateNewResult } from "./project.ts";
 import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
@@ -159,123 +162,6 @@ import {
 
 type AssertTrue<T extends true> = T;
 type AssertExtends<From extends To, To> = [From, To];
-type IsExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-type IsIdentical<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-type UnbrandKey<K> = K extends Brand.Brand<string> ? string : K;
-type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
-type RequiredKeys<T> = Exclude<keyof T, OptionalKeys<T>>;
-
-type Discriminants = "type" | "_tag" | "kind" | "operation";
-type MatchingVariant<E, D> = D extends object
-  ? D extends Pick<E, Extract<Discriminants, keyof E>>
-    ? D
-    : never
-  : never;
-type PresentAt<D, K> = D extends unknown ? (K extends keyof D ? D[K] : never) : never;
-type ValueAt<D, K> = [PresentAt<D, K>] extends [never] ? unknown : PresentAt<D, K>;
-type ArrayItem<T> = T extends ReadonlyArray<infer Item> ? Item : never;
-type RecordValue<T> = T extends object ? T[keyof T] : never;
-type HasOmittedWhenNullMarker<E> = unknown extends E
-  ? false
-  : [Extract<E, OmittedWhenNullEncoded>] extends [never]
-    ? false
-    : true;
-type OmittedWhenNullKeys<E> = {
-  [K in keyof E]-?: HasOmittedWhenNullMarker<E[K]> extends true ? K : never;
-}[keyof E];
-type EmittedRequiredKeys<E, D> =
-  | RequiredKeys<E>
-  | ([D] extends [never] ? never : Exclude<keyof E & RequiredKeys<D>, OmittedWhenNullKeys<E>>);
-type OpenDiscriminant<E, D> = [D] extends [never]
-  ? never
-  : {
-      [K in Extract<Discriminants, keyof E & keyof D>]-?: string extends E[K]
-        ? string extends UnbrandKey<D[K]>
-          ? never
-          : K
-        : never;
-    }[Extract<Discriminants, keyof E & keyof D>];
-// These encoders write canonical fields for legacy model selections, icons, and kind fallbacks.
-type HasCanonicalEncoding<E, D> = [D] extends [never]
-  ? false
-  : IsExact<E, typeof ModelSelection.Encoded> extends true
-    ? unknown extends D
-      ? false
-      : true
-    : IsExact<NonNullable<D>, ProjectIconOverride> extends true
-      ? true
-      : "kind" extends OpenDiscriminant<E, D>
-        ? IsExact<D, OrchestrationV2NotificationSource> extends true
-          ? true
-          : IsExact<D, OrchestrationV2PendingBackgroundTask>
-        : false;
-type CompatibilityDiscriminant<E, D> =
-  HasCanonicalEncoding<E, D> extends true ? never : OpenDiscriminant<E, D>;
-
-// Compare encoded fields. Decoded types refine open compatibility transforms and keys that
-// the server always emits from decoding defaults, except keys marked by OmittedWhenNull.
-type NormalizeWire<E, D = unknown> =
-  IsExact<E, Schema.Json> extends true
-    ? Schema.Json
-    : HasOmittedWhenNullMarker<E> extends true
-      ? NormalizeWire<unknown extends D ? Exclude<E, OmittedWhenNullEncoded> : D>
-      : NormalizeWireValue<E, D>;
-
-type NormalizeWireValue<E, D> = unknown extends E
-  ? [D] extends [never]
-    ? unknown
-    : IsExact<unknown, D> extends true
-      ? unknown
-      : NormalizeWire<D>
-  : E extends Brand.Brand<string>
-    ? E extends string
-      ? string
-      : E extends number
-        ? number
-        : E
-    : E extends Date | DateTime.Utc
-      ? string
-      : E extends Duration.Duration
-        ? number
-        : E extends string | number | boolean | null | undefined | void
-          ? E
-          : E extends ReadonlyArray<infer Item>
-            ? number extends E["length"]
-              ? E extends readonly [unknown, ...Array<unknown>]
-                ? { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
-                : E extends unknown[]
-                  ? Array<NormalizeWire<Item, ArrayItem<D>>>
-                  : ReadonlyArray<NormalizeWire<Item, ArrayItem<D>>>
-              : { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
-            : E extends object
-              ? string extends UnbrandKey<keyof E>
-                ? { readonly [K in keyof E as UnbrandKey<K>]: NormalizeWire<E[K], RecordValue<D>> }
-                : CompatibilityDiscriminant<E, D> extends never
-                  ? HasCanonicalEncoding<E, D> extends true
-                    ? NormalizeWire<NonNullable<D>>
-                    : NormalizeObject<E, MatchingVariant<E, D>>
-                  : never
-              : E;
-
-type NormalizeObject<E, D> = {
-  readonly [K in EmittedRequiredKeys<E, D> as UnbrandKey<K>]-?: NormalizeWire<
-    K extends RequiredKeys<E> ? E[K] : Exclude<E[K], undefined>,
-    ValueAt<D, K>
-  >;
-} & {
-  readonly [K in Exclude<keyof E, EmittedRequiredKeys<E, D>> as UnbrandKey<K>]?: Exclude<
-    NormalizeWire<Exclude<E[K], undefined>, ValueAt<D, K>>,
-    undefined
-  >;
-};
-
-type JsonEncoded<S extends Schema.Constraint> = NormalizeWire<S["Encoded"]>;
-type JsonEmitted<S extends Schema.Constraint> = S extends {
-  readonly to: { readonly schema: infer Inner extends Schema.Constraint };
-}
-  ? JsonEmitted<Inner>
-  : NormalizeWire<S["Encoded"], S["Type"]>;
 
 type CompatibilityExclusions<E, D, Path extends string> =
   IsExact<E, D> extends true
@@ -352,35 +238,8 @@ type HaveExactKeys<A, B, Seen = never> =
         : true;
 type HaveSameKeys<A, B> = HaveExactKeys<A, B> extends true ? HaveExactKeys<B, A> : false;
 
-type MountedRpc = RpcGroup.Rpcs<typeof WsRpcGroup>;
-type EmittedResponseSchema<Rpc extends MountedRpc> = Rpc["successSchema"] extends {
-  readonly success: infer Item extends Schema.Constraint;
-}
-  ? Item
-  : Rpc["successSchema"];
-type RpcResponse<Rpc extends MountedRpc> = Rpc["successSchema"] extends {
-  readonly success: Schema.Constraint;
-}
-  ? JsonEmitted<EmittedResponseSchema<Rpc>>
-  : JsonUnaryResponse<JsonEmitted<EmittedResponseSchema<Rpc>>>;
-// Effect's JSON codec encodes undefined success values as null. Void RPCs keep their caller type.
-type JsonUnaryResponse<T> = [T] extends [void]
-  ? T
-  : undefined extends T
-    ? Exclude<T, undefined> | null
-    : T;
-
 type WireWsRpcMap = WireWsUnaryRpcMap & WireWsStreamRpcMap;
 type WireWsRpcTag = keyof WireWsRpcMap;
-type EncodedWsRpcMap = {
-  [Rpc in MountedRpc as Rpc["_tag"]]: {
-    readonly payload: JsonEncoded<Rpc["payloadSchema"]>;
-    readonly response: RpcResponse<Rpc>;
-    readonly stream: Rpc["successSchema"] extends { readonly success: Schema.Constraint }
-      ? true
-      : false;
-  };
-};
 type _CheckCompatibilityExclusions = AssertTrue<
   IsIdentical<
     {

@@ -30,7 +30,7 @@ const ThreadMetadataTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512))
   description: "Required for rename.",
 });
 
-const ThreadMetadataClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256))
+export const ThreadMetadataClientRequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256))
   .check(
     Schema.makeFilter((value) =>
       hasOnlyPairedSurrogates(value)
