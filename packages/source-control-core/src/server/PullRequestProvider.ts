@@ -23,7 +23,6 @@ import type {
   PullRequestOmittedFileStat,
   PullRequestReviewCommentDraft,
   PullRequestReviewDecision,
-  PullRequestOverviewThread,
   PullRequestReviewThread,
   PullRequestThreadCommentsResult,
   PullRequestReviewVerdict,
@@ -260,7 +259,6 @@ export interface ProviderChangeRequestActivity {
   readonly reviewThreadsTruncated?: boolean;
   readonly reviewThreadsUnavailable?: boolean;
   readonly reviewThreads: ReadonlyArray<PullRequestReviewThread>;
-  readonly overviewThreads?: ReadonlyArray<PullRequestOverviewThread>;
 }
 
 export interface ProviderDiffSlice {
@@ -310,11 +308,6 @@ export interface PullRequestProviderApi {
   readonly readsPublicHostWithoutCheckout?: boolean;
   /** Concurrent summary reads share requests, so callers may keep many in flight. */
   readonly batchesReads?: boolean;
-  /**
-   * Absent means every host detected as this kind is read. A host it refuses is listed as one that
-   * cannot be browsed here, and nothing is sent for it.
-   */
-  readonly servesHost?: (host: string) => boolean;
 
   readonly getViewer: (input: {
     readonly cwd: string;

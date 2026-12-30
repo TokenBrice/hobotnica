@@ -201,7 +201,7 @@ const commandsWithUsage = new WeakMap<
   ServerProvider["slashCommands"]
 >();
 export const withConfigUsageCommands = (providers: ReadonlyArray<ServerProvider>) =>
-  withUsageLimitsCommands(providers, []).map((provider, index) => {
+  withUsageLimitsCommands(providers).map((provider, index) => {
     const original = providers[index]!.slashCommands;
     if (original === provider.slashCommands) return provider;
     const cached = commandsWithUsage.get(original);

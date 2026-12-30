@@ -19,7 +19,7 @@ import {
 import { extractBranchNameFromRemoteRef, parseRemoteNamesInGitOrder } from "../vcs/remoteRefs.ts";
 
 export function makeHeadContext({ ctx, state }: GitManagerSession) {
-  const { gitCore, readRemoteUrl, sourceControlProviders, sourceControlProvider } = ctx;
+  const { gitCore, readRemoteUrl, sourceControlProviders } = ctx;
   const { isActivePrLookupGitReads, prLookupEpoch, localStatusGitReads } = state;
 
   const readLookupRemotes = (cwd: string, operation: string) =>
@@ -177,21 +177,7 @@ export function makeHeadContext({ ctx, state }: GitManagerSession) {
     }
 
     const remoteUrl = yield* readRemoteUrlNullable(cwd, remoteName);
-    let repositoryNameWithOwner = parseRepositoryNameWithOwnerFromRemoteUrl(remoteUrl);
-    if (
-      remoteUrl !== null &&
-      /^https?:\/\//iu.test(remoteUrl) &&
-      (repositoryNameWithOwner?.split("/").length ?? 0) > 2
-    ) {
-      const kind = sourceControlDefinitions.recognizeRemote(remoteUrl)?.kind;
-      const provider =
-        kind === undefined
-          ? undefined
-          : yield* (
-              kind === "unknown" ? sourceControlProvider(cwd) : sourceControlProviders.get(kind)
-            ).pipe(Effect.orElseSucceed(() => undefined));
-      repositoryNameWithOwner = parseRepositoryNameWithOwnerFromRemoteUrl(remoteUrl, provider);
-    }
+    const repositoryNameWithOwner = parseRepositoryNameWithOwnerFromRemoteUrl(remoteUrl);
     return {
       remoteUrl,
       remoteUrlKey: remoteUrl ? sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl) : null,

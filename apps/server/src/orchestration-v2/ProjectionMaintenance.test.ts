@@ -1554,3 +1554,107 @@ it.effect("an unreadable thread defers purging deleted ones but not the rest of 
     assert.isAbove(yield* contentRowCount(unreadable.id), 0);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "purges command receipts for deleted threads and batch-prunes settled receipts older than 7 days",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      yield* TestClock.setTime(Date.parse("2026-09-10T12:00:00.000Z"));
+      const now = yield* DateTime.now;
+      const deleted = makeThread(ThreadId.make("thread:receipts-deleted"), now);
+      const live = makeThread(ThreadId.make("thread:receipts-live"), now);
+      yield* writeThread(deleted, now);
+      yield* writeThread(live, now);
+
+      const recentAt = DateTime.formatIso(now);
+      const oldAt = DateTime.formatIso(DateTime.subtract(now, { days: 8 }));
+      const boundaryRecentAt = DateTime.formatIso(DateTime.subtract(now, { days: 6, hours: 23 }));
+
+      const insertReceipt = (
+        commandId: string,
+        aggregateKind: "thread" | "project",
+        aggregateId: string,
+        acceptedAt: string,
+        status: "accepted" | "rejected",
+        error: string | null = null,
+      ) => sql`
+        INSERT INTO orchestration_command_receipts (
+          command_id, aggregate_kind, aggregate_id, command_type,
+          accepted_at, result_sequence, status, error
+        )
+        VALUES (
+          ${commandId}, ${aggregateKind}, ${aggregateId}, 'thread.turn.start',
+          ${acceptedAt}, 1, ${status}, ${error}
+        )
+      `;
+
+      // Recent receipt on a deleted thread: must be purged immediately when the thread is purged.
+      yield* insertReceipt(
+        "cmd:deleted:recent",
+        "thread",
+        deleted.id,
+        recentAt,
+        "rejected",
+        "sensitive rejection detail",
+      );
+      // Receipts >7d on a live thread and project: must be batch-pruned (>50 to exercise batching).
+      for (let i = 0; i < 65; i++) {
+        const id = `cmd:old:${String(i).padStart(3, "0")}`;
+        yield* insertReceipt(
+          id,
+          i === 0 ? "project" : "thread",
+          i === 0 ? "project:1" : live.id,
+          oldAt,
+          i % 2 === 0 ? "accepted" : "rejected",
+        );
+      }
+      // Receipt >7d that still has a pending outbox effect: must be retained.
+      yield* insertReceipt("cmd:old:active-effect", "thread", live.id, oldAt, "accepted");
+      yield* sql`
+        INSERT INTO orchestration_v2_effect_outbox (
+          effect_id, command_id, thread_id, effect_type, payload_json,
+          status, attempt_count, available_at, created_at, updated_at
+        )
+        VALUES (
+          'eff:active', 'cmd:old:active-effect', ${live.id}, 'provider-turn.start', '{}',
+          'pending', 0, ${recentAt}, ${oldAt}, ${oldAt}
+        )
+      `;
+      // Recent receipts (<7d) on live thread and project: must be retained.
+      yield* insertReceipt("cmd:live:recent", "thread", live.id, recentAt, "accepted");
+      yield* insertReceipt("cmd:live:under-7d", "thread", live.id, boundaryRecentAt, "rejected");
+
+      yield* deleteThread(deleted, now);
+      let pauses = 0;
+      const summary = yield* maintenance.pruneEventStore(
+        Effect.sync(() => {
+          pauses++;
+        }),
+      );
+
+      assert.equal(summary.deletedReceiptCount, 66);
+      assert.isAtLeast(pauses, 2);
+
+      const remaining = yield* sql<{ readonly command_id: string }>`
+        SELECT command_id FROM orchestration_command_receipts ORDER BY command_id ASC
+      `;
+      assert.deepEqual(
+        remaining.map((row) => row.command_id),
+        ["cmd:live:recent", "cmd:live:under-7d", "cmd:old:active-effect"],
+      );
+
+      // Advancing TestClock by 2 days ages cmd:live:under-7d past 7 days while cmd:live:recent stays.
+      yield* TestClock.adjust("2 days");
+      const second = yield* maintenance.pruneEventStore();
+      assert.equal(second.deletedReceiptCount, 1);
+      const afterSecond = yield* sql<{ readonly command_id: string }>`
+        SELECT command_id FROM orchestration_command_receipts ORDER BY command_id ASC
+      `;
+      assert.deepEqual(
+        afterSecond.map((row) => row.command_id),
+        ["cmd:live:recent", "cmd:old:active-effect"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);

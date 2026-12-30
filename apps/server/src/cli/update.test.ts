@@ -1470,3 +1470,98 @@ it.live("falls back to checkout and main-repo node_modules/.bin when vp is missi
     assert.include(t3Refusal.message, "reserved ~/.t3");
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "retains at most the last 3 pre-migration backups and .failed-* copies while pruning unreferenced unstamped baselines",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-update-retention-" });
+      yield* Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const releases = NodePath.join(home, "releases");
+        const backups = NodePath.join(home, "backups");
+        const userdata = NodePath.dirname(config.dbPath);
+        const thirdSha = "3".repeat(40);
+        const staleBaseline = `baseline-${"4".repeat(40)}-unstamped`;
+        const activeRollbackBaseline = `baseline-${"5".repeat(40)}-unstamped`;
+
+        seedRelease(releases, oldSha, 5);
+        seedRelease(releases, newSha, 6);
+        seedRelease(releases, thirdSha, 7);
+        for (const [baseline, sha] of [
+          [staleBaseline, "4".repeat(40)],
+          [activeRollbackBaseline, "5".repeat(40)],
+        ] as const) {
+          const dir = NodePath.join(releases, baseline);
+          writeArtifact(dir, "export {};");
+          NodeFS.writeFileSync(
+            NodePath.join(dir, "release.json"),
+            JSON.stringify(metadata(sha, 5)),
+          );
+        }
+        seedSchema(config.dbPath, 5);
+        NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+        NodeFS.symlinkSync(activeRollbackBaseline, NodePath.join(releases, "previousRelease"));
+
+        // Seed 4 older pre-migration backups with deterministic ascending mtimes.
+        yield* fs.makeDirectory(backups, { recursive: true });
+        for (let index = 1; index <= 4; index++) {
+          const file = NodePath.join(backups, `pre-migration-${index}-to-${index + 1}.sqlite`);
+          NodeFS.writeFileSync(file, `backup-${index}`, { mode: 0o600 });
+          const tsSeconds = 1_700_000_000 + index * 10;
+          NodeFS.utimesSync(file, tsSeconds, tsSeconds);
+        }
+
+        // Seed 4 older .failed-* diagnostic directories beside statev2.sqlite.
+        for (let index = 1; index <= 4; index++) {
+          const failedDir = NodePath.join(userdata, `statev2.sqlite.failed-old-${index}`);
+          NodeFS.mkdirSync(failedDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(failedDir, "statev2.sqlite"), `failed-${index}`);
+          const tsSeconds = 1_700_000_000 + index * 10;
+          NodeFS.utimesSync(failedDir, tsSeconds, tsSeconds);
+        }
+
+        // Stage/prune: staleBaseline is unreferenced and pruned, activeRollbackBaseline stays.
+        const retired = yield* fs.makeTempDirectoryScoped({
+          directory: releases,
+          prefix: ".retired-",
+        });
+        const { prune } = yield* Effect.promise(() => import("./update/releaseStore.ts"));
+        const { prepareActivation, restoreActivation } = yield* Effect.promise(
+          () => import("./update/databaseBackup.ts"),
+        );
+
+        prune(releases, newSha, retired);
+        assert.isFalse(yield* fs.exists(NodePath.join(releases, staleBaseline)));
+        assert.isTrue(yield* fs.exists(NodePath.join(releases, activeRollbackBaseline)));
+
+        // prepareActivation creates pre-migration-5-to-6.sqlite and prunes backups to the newest 3.
+        const { activation } = yield* prepareActivation(config, releases, newSha, "cli");
+        const retainedBackups = (yield* fs.readDirectory(backups)).toSorted();
+        assert.deepEqual(retainedBackups, [
+          "pre-migration-3-to-4.sqlite",
+          "pre-migration-4-to-5.sqlite",
+          "pre-migration-5-to-6.sqlite",
+        ]);
+
+        // Restoring creates a 5th .failed-* directory and prunes the oldest beyond 3.
+        yield* restoreActivation(config, releases, activation);
+        const retainedFailed = (yield* fs.readDirectory(userdata))
+          .filter((name) => name.startsWith("statev2.sqlite.failed-"))
+          .toSorted();
+        assert.equal(retainedFailed.length, 3);
+        assert.isFalse(retainedFailed.includes("statev2.sqlite.failed-old-1"));
+        assert.isFalse(retainedFailed.includes("statev2.sqlite.failed-old-2"));
+        assert.isTrue(retainedFailed.includes("statev2.sqlite.failed-old-3"));
+        assert.isTrue(retainedFailed.includes("statev2.sqlite.failed-old-4"));
+
+        // Once previousRelease no longer points to activeRollbackBaseline, pruning removes it.
+        const { pruneUnstampedBaselines } = yield* Effect.promise(
+          () => import("./update/releaseStore.ts"),
+        );
+        pruneUnstampedBaselines(releases);
+        assert.isFalse(yield* fs.exists(NodePath.join(releases, activeRollbackBaseline)));
+      }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

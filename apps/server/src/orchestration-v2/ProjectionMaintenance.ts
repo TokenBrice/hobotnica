@@ -64,6 +64,8 @@ export class ProjectionMaintenanceV2 extends Context.Service<
 
 // Reconnect replay and command-id retries read this tail; older cursors resync from a snapshot.
 const RETAINED_EVENT_HISTORY = Duration.hours(2);
+// Matches EffectOutbox.SETTLED_EFFECT_RETENTION so settled deduplication receipts age out together.
+const COMMAND_RECEIPT_RETENTION = Duration.days(7);
 const SETTLED_SUBAGENT_COMPACTION_AGE = Duration.hours(24);
 const SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES = 8 * 1024;
 const SETTLED_SUBAGENT_PROMPT_MAX_BYTES = 2 * 1024;
@@ -818,6 +820,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                       OR (effect.status = 'failed' AND effect.last_error IS NOT NULL)
                     )
                 )`,
+                sql`EXISTS (
+                  SELECT 1 FROM orchestration_command_receipts
+                  WHERE aggregate_kind = 'thread'
+                    AND aggregate_id = thread.thread_id
+                )`,
                 ...contentTables.map(
                   (table) =>
                     sql`EXISTS (
@@ -850,6 +857,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         );
       }
       let purged = 0;
+      let deletedReceipts = 0;
       // Each statement commits on its own, so a huge thread never holds the writer for long.
       const drain = Effect.fnUntraced(function* (
         deleteBatch: Effect.Effect<ReadonlyArray<unknown>, SqlError.SqlError>,
@@ -930,6 +938,27 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           )
           RETURNING 1 AS purged
         `);
+        // Receipts can hold rejection text and launchSelection JSON for a deleted thread.
+        for (;;) {
+          const receiptRows = yield* sql<{ readonly command_id: string }>`
+            SELECT command_id
+            FROM orchestration_command_receipts
+            WHERE aggregate_kind = 'thread'
+              AND aggregate_id = ${threadId}
+            LIMIT ${PURGE_BATCH_SIZE}
+          `.pipe(NodeSqliteClient.readOnly);
+          if (receiptRows.length === 0) break;
+          yield* Effect.yieldNow;
+          const removed = yield* sql`
+            DELETE FROM orchestration_command_receipts
+            WHERE command_id IN ${sql.in(receiptRows.map((row) => row.command_id))}
+            RETURNING 1 AS purged
+          `;
+          deletedReceipts += removed.length;
+          yield* Effect.yieldNow;
+          yield* betweenPages;
+          if (receiptRows.length < PURGE_BATCH_SIZE) break;
+        }
         // Settled requests can hold answers, feedback, and titles. A failed one stays as the
         // marker that keeps a deleted thread's worktree, so only its text goes.
         yield* sql`
@@ -953,11 +982,54 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           WHERE thread_id = ${threadId}
         `;
       }
-      return purged;
+      return { purgedRowCount: purged, deletedReceiptCount: deletedReceipts };
+    });
+
+    const pruneExpiredReceipts = Effect.fnUntraced(function* (
+      now: DateTime.Utc,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      const cutoffIso = DateTime.formatIso(
+        DateTime.subtractDuration(now, COMMAND_RECEIPT_RETENTION),
+      );
+      let deleted = 0;
+      let cursor = "";
+      for (;;) {
+        const rows = yield* sql<{ readonly command_id: string }>`
+          SELECT command_id
+          FROM orchestration_command_receipts
+          WHERE command_id > ${cursor}
+            AND status IN ('accepted', 'rejected')
+            AND accepted_at < ${cutoffIso}
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+              WHERE effect.command_id = orchestration_command_receipts.command_id
+                AND effect.status IN ('pending', 'running')
+            )
+          ORDER BY command_id ASC
+          LIMIT ${PAGE_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        if (rows.length === 0) break;
+        cursor = rows.at(-1)!.command_id;
+        yield* Effect.yieldNow;
+        const removed = yield* sql`
+          DELETE FROM orchestration_command_receipts
+          WHERE command_id IN ${sql.in(rows.map((row) => row.command_id))}
+          RETURNING 1 AS deleted
+        `;
+        deleted += removed.length;
+        yield* Effect.yieldNow;
+        yield* betweenPages;
+        if (rows.length < PAGE_SIZE) break;
+      }
+      return deleted;
     });
 
     const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = (threadId) =>
       purgeThreads(threadId, Effect.void).pipe(
+        Effect.map(
+          ({ purgedRowCount, deletedReceiptCount }) => purgedRowCount + deletedReceiptCount,
+        ),
         Effect.withSpan("ProjectionMaintenance.purgeDeletedThread"),
         Effect.mapError(
           (cause) => new ProjectionMaintenanceError({ operation: "purge deleted thread", cause }),
@@ -1004,7 +1076,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         deletedEventCount += yield* sweepSupersededStreamingEvents(head, betweenPages);
 
         // Catches threads deleted before purging existed, and any purge a crash interrupted.
-        const purgedRowCount = yield* purgeThreads(undefined, betweenPages);
+        const { purgedRowCount, deletedReceiptCount: purgedReceiptCount } = yield* purgeThreads(
+          undefined,
+          betweenPages,
+        );
+        const expiredReceiptCount = yield* pruneExpiredReceipts(now, betweenPages);
+        const deletedReceiptCount = purgedReceiptCount + expiredReceiptCount;
 
         const compactedRowCount = yield* compactSettledSubagents(now, betweenPages);
 
@@ -1015,7 +1092,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
         return {
           deletedEventCount,
-          deletedReceiptCount: 0,
+          deletedReceiptCount,
           purgedRowCount,
           compactedRowCount,
           reclaimableBytes,

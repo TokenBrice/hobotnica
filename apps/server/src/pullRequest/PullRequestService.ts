@@ -537,9 +537,6 @@ export const make = Effect.gen(function* () {
                 ? {}
                 : { reviewThreadsUnavailable: activity.reviewThreadsUnavailable }),
               reviewThreads: activity.reviewThreads,
-              ...(activity.overviewThreads === undefined
-                ? {}
-                : { overviewThreads: activity.overviewThreads }),
             })),
           ),
       ),

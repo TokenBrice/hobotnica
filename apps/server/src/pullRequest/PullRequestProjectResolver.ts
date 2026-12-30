@@ -143,7 +143,6 @@ export function withRateLimitBackoff(
       ? {}
       : { unavailableRequirement: api.unavailableRequirement }),
     ...(api.repositoryKey === undefined ? {} : { repositoryKey: api.repositoryKey }),
-    ...(api.servesHost === undefined ? {} : { servesHost: api.servesHost }),
     ...(api.readsPublicHostWithoutCheckout === undefined
       ? {}
       : { readsPublicHostWithoutCheckout: api.readsPublicHostWithoutCheckout }),
@@ -458,8 +457,7 @@ export const makeProjectResolver = Effect.gen(function* () {
             if (projectIds === undefined) refinedProjectIdsByHost.set(host, [project.id]);
             else projectIds.push(project.id);
           }
-          const registered = registry.get(kind);
-          const api = registered?.servesHost?.(host) === false ? null : registered;
+          const api = registry.get(kind);
           if (api !== null) {
             const roots = viewerRoots.get(host);
             if (roots === undefined) viewerRoots.set(host, [project.workspaceRoot]);
@@ -594,11 +592,7 @@ export const makeProjectResolver = Effect.gen(function* () {
                   const owner =
                     publicHost ?? sourceControlDefinitions.findByRepositoryKey(referenceKey);
                   const readable = owner === undefined ? null : registry.get(owner.kind);
-                  if (
-                    readable !== null &&
-                    !readable.readsPublicHostWithoutCheckout &&
-                    readable.servesHost?.(host) !== false
-                  ) {
+                  if (readable !== null && !readable.readsPublicHostWithoutCheckout) {
                     // Without repository keys, any checkout on the host routes the read.
                     return yield* new PullRequestUnavailableError(
                       readable.repositoryKey === undefined

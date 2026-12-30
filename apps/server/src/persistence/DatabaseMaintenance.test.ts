@@ -350,5 +350,41 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         assert.isTrue(inspection.hasUninspectedWal);
       }),
     );
+
+    it.effect("reports deletedReceiptCount during compact when old receipts are pruned", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+        const dbPath = path.join(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-compact-receipts-" }),
+          "statev2.sqlite",
+        );
+        yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(dbPath)));
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            INSERT INTO orchestration_command_receipts (
+              command_id, aggregate_kind, aggregate_id, command_type,
+              accepted_at, result_sequence, status, error
+            ) VALUES
+              ('cmd-old-1', 'thread', 'thread-1', 'thread.turn.start', '1969-12-01T00:00:00.000Z', 1, 'accepted', NULL),
+              ('cmd-old-2', 'project', 'project-1', 'project.update', '1969-12-02T00:00:00.000Z', 2, 'rejected', 'old error'),
+              ('cmd-fresh', 'thread', 'thread-1', 'thread.turn.start', '2099-01-01T00:00:00.000Z', 3, 'accepted', NULL)
+          `;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+        const result = yield* maintenance.compact(dbPath);
+        assert.equal(result.deletedReceiptCount, 2);
+        const remaining = yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) =>
+            sql<{
+              readonly command_id: string;
+            }>`SELECT command_id FROM orchestration_command_receipts`,
+        ).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath, readonly: true })));
+        assert.deepEqual(remaining, [{ command_id: "cmd-fresh" }]);
+      }),
+    );
   },
 );

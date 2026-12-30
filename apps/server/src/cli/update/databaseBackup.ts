@@ -60,11 +60,92 @@ const appliedMigration = (db: NodeSqlite.DatabaseSync) => {
   );
 };
 
+const MAX_RETAINED_BACKUPS = 3;
+const PRE_MIGRATION_BACKUP_PATTERN = /^pre-migration-(\d+)-to-(\d+)\.sqlite$/;
+
 const backupPath = (config: ServerConfig.ServerConfig["Service"], from: number, to: number) => {
   const dir = safePath(assertNotStockT3HomeSync(config.baseDir), "backups");
   const backup = safePath(dir, `pre-migration-${from}-to-${to}.sqlite`);
   assertNoStockSqliteHardlinkSync(backup);
   return backup;
+};
+
+const prunePreMigrationBackups = (
+  config: ServerConfig.ServerConfig["Service"],
+  dir: string,
+  extraProtected: ReadonlySet<string> = new Set(),
+) => {
+  const backupsDir = safePath(assertNotStockT3HomeSync(config.baseDir), "backups");
+  if (!NodeFS.existsSync(backupsDir)) return;
+  const protectedNames = new Set(extraProtected);
+  const activation = readActivation(dir);
+  if (activation?.backup !== undefined) {
+    protectedNames.add(`pre-migration-${activation.backup.from}-to-${activation.backup.to}.sqlite`);
+  }
+  const entries = NodeFS.readdirSync(backupsDir, { withFileTypes: true })
+    .flatMap((entry) => {
+      if (!entry.isFile()) return [];
+      const match = PRE_MIGRATION_BACKUP_PATTERN.exec(entry.name);
+      if (match === null) return [];
+      const fullPath = safePath(backupsDir, entry.name);
+      return [
+        {
+          name: entry.name,
+          fullPath,
+          from: Number(match[1]),
+          to: Number(match[2]),
+          mtimeMs: NodeFS.statSync(fullPath).mtimeMs,
+        },
+      ];
+    })
+    .sort(
+      (left, right) =>
+        right.mtimeMs - left.mtimeMs ||
+        right.to - left.to ||
+        right.from - left.from ||
+        right.name.localeCompare(left.name),
+    );
+  const retained = new Set<string>();
+  for (const entry of entries) {
+    if (protectedNames.has(entry.name)) retained.add(entry.name);
+  }
+  for (const entry of entries) {
+    if (retained.size >= MAX_RETAINED_BACKUPS) break;
+    retained.add(entry.name);
+  }
+  for (const entry of entries) {
+    if (!retained.has(entry.name)) {
+      NodeFS.rmSync(entry.fullPath, { force: true });
+    }
+  }
+};
+
+const pruneFailedDatabaseCopies = (dbPath: string, keepName?: string) => {
+  const parentDir = assertNotStockT3HomeSync(NodePath.dirname(dbPath));
+  if (!NodeFS.existsSync(parentDir)) return;
+  const prefix = `${NodePath.basename(dbPath)}.failed-`;
+  const entries = NodeFS.readdirSync(parentDir, { withFileTypes: true })
+    .filter((entry) => !entry.isSymbolicLink() && entry.name.startsWith(prefix))
+    .map((entry) => {
+      const fullPath = safePath(parentDir, entry.name);
+      return {
+        name: entry.name,
+        fullPath,
+        mtimeMs: NodeFS.lstatSync(fullPath).mtimeMs,
+      };
+    })
+    .sort((left, right) => right.mtimeMs - left.mtimeMs || right.name.localeCompare(left.name));
+  const retained = new Set<string>();
+  if (keepName !== undefined) retained.add(keepName);
+  for (const entry of entries) {
+    if (retained.size >= MAX_RETAINED_BACKUPS) break;
+    retained.add(entry.name);
+  }
+  for (const entry of entries) {
+    if (!retained.has(entry.name)) {
+      NodeFS.rmSync(entry.fullPath, { recursive: true, force: true });
+    }
+  }
 };
 
 export const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function* (
@@ -129,6 +210,13 @@ export const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(fu
     setPointer(dir, "current", to);
     const staged = pointer(dir, "staged");
     if (staged === to || staged === from) setPointer(dir, "staged", null);
+    prunePreMigrationBackups(
+      config,
+      dir,
+      backup === undefined
+        ? new Set()
+        : new Set([`pre-migration-${backup.from}-to-${backup.to}.sqlite`]),
+    );
     return { activation, metadata };
   });
 });
@@ -262,6 +350,7 @@ export const prepareRestoration = (
         NodeFS.copyFileSync(file, copy, NodeFS.constants.COPYFILE_EXCL);
         NodeFS.chmodSync(copy, 0o600);
       }
+      pruneFailedDatabaseCopies(dbPath, NodePath.basename(diagnostic));
     }
   } else if (previous !== null && NodeFS.existsSync(dbPath)) {
     const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });

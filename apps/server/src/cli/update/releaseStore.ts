@@ -314,6 +314,41 @@ export const validateStagedRelease = Effect.fn("ReleaseUpdate.validateStagedRele
   yield* ensureStagedUnit(dir);
 });
 
+const UNSTAMPED_BASELINE_PATTERN = /^baseline-[0-9a-f]{40}-unstamped$/;
+
+const referencedReleaseIds = (dir: string, extra?: string | null) => {
+  const activation = readActivation(dir);
+  return new Set(
+    [
+      pointer(dir, "current"),
+      pointer(dir, "previousRelease"),
+      pointer(dir, "staged"),
+      extra ?? null,
+      activation?.from ?? null,
+      activation?.to ?? null,
+    ].filter((id): id is string => id !== null),
+  );
+};
+
+export const pruneUnstampedBaselines = (
+  dir: string,
+  extraRetained?: string | null,
+  retired?: string,
+) => {
+  if (!NodeFS.existsSync(dir)) return;
+  const referenced = referencedReleaseIds(dir, extraRetained);
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !UNSTAMPED_BASELINE_PATTERN.test(entry.name)) continue;
+    if (referenced.has(entry.name)) continue;
+    const source = releasePath(dir, entry.name);
+    if (retired !== undefined) {
+      NodeFS.renameSync(source, safePath(retired, entry.name));
+    } else {
+      NodeFS.rmSync(source, { recursive: true, force: true });
+    }
+  }
+};
+
 export const prune = (dir: string, staged: string, retired: string) => {
   const current = pointer(dir, "current");
   const previous = pointer(dir, "previousRelease");
@@ -336,6 +371,7 @@ export const prune = (dir: string, staged: string, retired: string) => {
       NodeFS.renameSync(releasePath(dir, commitSha), safePath(retired, commitSha));
     }
   }
+  pruneUnstampedBaselines(dir, staged, retired);
 };
 
 export const entrypoint = (dir: string, sha: string) =>

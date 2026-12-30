@@ -1332,3 +1332,103 @@ describe("respondToThread", () => {
       }).pipe(Effect.provide(Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({}))),
   );
 });
+
+describe("forgetChangeRequestReads", () => {
+  it.effect(
+    "bypasses revalidateChecks for the forgotten PR, repository, or all scopes and fetches fresh data",
+    () =>
+      Effect.gen(function* () {
+        let revalidated = 0;
+        let freshReads = 0;
+        const cachedChecks = new Map<string, "pending" | "success">();
+        let hostStatus: "pending" | "success" = "pending";
+
+        const provider = yield* make.pipe(
+          Effect.provide(
+            Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+              revalidateChecks: (input, read) => {
+                revalidated++;
+                const key = `${input.repository}#${input.number}`;
+                const held = cachedChecks.get(key);
+                if (held !== undefined) {
+                  return Effect.succeed({
+                    state: "open" as const,
+                    checks: [{ name: "ci", status: held, description: null, url: null }],
+                    workflowApprovalsRequired: 0,
+                  });
+                }
+                return read.pipe(
+                  Effect.tap((result) =>
+                    Effect.sync(() => {
+                      const status = result.checks[0]?.status;
+                      if (status === "pending" || status === "success") {
+                        cachedChecks.set(key, status);
+                      }
+                    }),
+                  ),
+                );
+              },
+              getPullRequestChecks: () =>
+                Effect.sync(() => {
+                  freshReads++;
+                  return {
+                    state: "open" as const,
+                    isCrossRepository: false,
+                    headRepositoryOwner: "acme",
+                    headSha: "abc123",
+                    headBranch: "feat/fresh",
+                    checks: [{ name: "ci", status: hostStatus, description: null, url: null }],
+                    workflowRuns: { awaitingApproval: false, unfinished: [] },
+                  };
+                }),
+            }),
+          ),
+        );
+
+        const readChecks = provider.getChangeRequestChecks!;
+        const forget = provider.forgetChangeRequestReads!;
+        const pr7 = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+        const pr8 = { cwd: "/w", repository: "acme/web", host: "github.com", number: 8 };
+        const other = { cwd: "/w", repository: "acme/api", host: "github.com", number: 1 };
+
+        // Initial reads populate the conditional revalidator cache.
+        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("pending");
+        expect((yield* readChecks(pr8)).checks[0]?.status).toBe("pending");
+        expect((yield* readChecks(other)).checks[0]?.status).toBe("pending");
+        expect(revalidated).toBe(3);
+        expect(freshReads).toBe(3);
+
+        // Host flips to success; without forget, revalidateChecks serves the cached pending status.
+        hostStatus = "success";
+        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("pending");
+        expect(revalidated).toBe(4);
+        expect(freshReads).toBe(3);
+
+        // PR-scoped forget bypasses revalidateChecks only for pr7 (case-insensitive repo).
+        yield* forget({ repository: "ACME/WEB", number: 7 });
+        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("success");
+        expect(revalidated).toBe(4);
+        expect(freshReads).toBe(4);
+        // Unrelated PRs still go through revalidateChecks.
+        expect((yield* readChecks(pr8)).checks[0]?.status).toBe("pending");
+        expect(revalidated).toBe(5);
+        expect(freshReads).toBe(4);
+        // Subsequent read for pr7 resumes using revalidateChecks once refreshed.
+        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("pending");
+        expect(revalidated).toBe(6);
+
+        // Repo-scoped forget bypasses all PRs in acme/web, leaving acme/api untouched.
+        yield* forget({ repository: "acme/web" });
+        expect((yield* readChecks(pr8)).checks[0]?.status).toBe("success");
+        expect((yield* readChecks(other)).checks[0]?.status).toBe("pending");
+        expect(revalidated).toBe(7);
+        expect(freshReads).toBe(5);
+
+        // Omitted scope forgets all repositories.
+        yield* forget();
+        expect((yield* readChecks(other)).checks[0]?.status).toBe("success");
+        expect(revalidated).toBe(7);
+        expect(freshReads).toBe(6);
+      }),
+  );
+});

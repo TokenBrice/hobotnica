@@ -86,19 +86,10 @@ export function isPullRequestWorktreeLocalBranchName(branch: string): boolean {
   return /^hobotnica[/-]pr-\d+[/-]/u.test(branch);
 }
 
-export function parseRepositoryNameWithOwnerFromRemoteUrl(
-  url: string | null,
-  provider?: Pick<
-    SourceControlProvider.SourceControlProvider["Service"],
-    "repositoryNameFromRemoteUrl"
-  >,
-): string | null {
+export function parseRepositoryNameWithOwnerFromRemoteUrl(url: string | null): string | null {
   const trimmed = url?.trim() ?? "";
   if (trimmed.length === 0) return null;
-  return (
-    provider?.repositoryNameFromRemoteUrl?.(trimmed) ??
-    SourceControlProvider.repositoryPathFromRemoteUrl(trimmed)
-  );
+  return SourceControlProvider.repositoryPathFromRemoteUrl(trimmed);
 }
 
 export function parseRepositoryOwnerLogin(nameWithOwner: string | null): string | null {

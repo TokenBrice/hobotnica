@@ -1,21 +1,12 @@
 import {
-  type EnvironmentId,
-  type ProviderConsumeResetCreditInput,
-  type ServerProviderSlashCommand,
   isProviderAvailable,
-  PROVIDER_DISPLAY_NAMES,
   type ServerProvider,
+  type ServerProviderSlashCommand,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
-  type UsageLimitSourceAccount,
-  type UsageLimitSourceSnapshot,
-  type UsageLimitSourceSnapshots,
 } from "@hobotnica/contracts";
 
 import { nativeModelUsage, usageWindowsForModel } from "@hobotnica/shared/usageWindows";
-import { isLocalLoopbackHost, isWildcardHost } from "@hobotnica/shared/hostClassification";
-
-const MINUTE = 60_000;
 
 export function applicableUsageWindows(provider: ServerProvider | undefined, model?: string) {
   return provider ? usageWindowsForModel(provider.usageLimits?.windows ?? [], provider, model) : [];
@@ -70,17 +61,6 @@ function providersWithLimits(providers: readonly ServerProvider[]): readonly Ser
       provider.usageLimits !== undefined,
   );
 }
-
-export type LimitPresentations = ReadonlyMap<
-  EnvironmentId,
-  {
-    readonly entry: { readonly target: { readonly label: string } };
-    readonly serverConfig: {
-      readonly providers: readonly ServerProvider[];
-      readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
-    } | null;
-  }
->;
 
 function accountKey(
   driver: ServerProvider["driver"],
@@ -156,194 +136,55 @@ export function resolveProviderQuotaBuckets(providers: readonly ServerProvider[]
   return new Map(keys.map(([id, key]) => [id, root(key)]));
 }
 
-const hubAccountName = (account: { readonly id: string }) => account.id.replace(/\.json$/i, "");
-
-function limitAccountKeyResolver(presentations: LimitPresentations) {
-  return accountKeyResolver(
-    [...presentations.values()].flatMap((presentation) => [
-      ...(presentation.serverConfig?.providers ?? [])
-        .filter((provider) => provider.enabled)
-        .map(nativeReport),
-      ...(presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) => source.accounts),
-    ]),
-  );
-}
-
-const nativeRowKey = (
-  resolveKey: ReturnType<typeof accountKeyResolver>,
-  environmentId: EnvironmentId,
-  provider: ServerProvider,
-) => resolveKey(nativeReport(provider)) ?? `${environmentId}:${provider.instanceId}`;
-
-const hubRowKey = (
-  resolveKey: ReturnType<typeof accountKeyResolver>,
-  environmentId: EnvironmentId,
-  source: UsageLimitSourceSnapshot,
-  account: UsageLimitSourceAccount,
-) =>
-  resolveKey(account) ??
-  `${hubIdentity(environmentId, source)}:${account.id}${account.workspaceId ? `:${account.workspaceId}` : ""}`;
-
-// Source ids are environment-local, so only a remote endpoint names the same hub across environments.
-function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnapshot): string {
-  // The server supplies canonical endpoints; native URL polyfills can misparse IPv6 hosts.
-  const endpoint = source.endpoint;
-  const host = endpoint?.match(/^https?:\/\/(\[[\da-f:.]+\]|[^:/?#@]+)(?::\d+)?(?:\/|$)/)?.[1];
-  const local =
-    !host ||
-    isLocalLoopbackHost(host) ||
-    isWildcardHost(host) ||
-    // Each machine resolves these to itself too; shared host classification leaves them out.
-    /\.localhost\.*$|^\[::ffff:(?:127\.|7f[\da-f]{2}:)/i.test(host);
-  return endpoint && !local ? endpoint : `${environmentId}:${source.id}`;
-}
-
 export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly displayName: string | null;
   readonly email: string | undefined;
   readonly plan: string | undefined;
-  readonly accentColor: string | undefined;
-  readonly environments: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly label: string;
-  }>;
-  readonly sourceLabel: string | null;
-  readonly redeem: {
-    readonly environmentId: EnvironmentId;
-    readonly input: ProviderConsumeResetCreditInput;
-  } | null;
   readonly limits: ServerProviderUsageLimits;
 }
 
-export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
+export function collectLimitAccounts(
+  providers: readonly ServerProvider[],
+): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
-  const creditSources = new Map<string, LimitAccount>();
-  const hubRedeems = new Map<string, LimitAccount>();
   const planSources = new Map<string, LimitAccount>();
-  const merge = (key: string, next: LimitAccount) => {
-    // Prefer hub redemption to clear its routing cooldown too; displayed balance still follows the freshest read.
-    const previousHub = hubRedeems.get(key);
-    if (
-      next.redeem &&
-      "sourceId" in next.redeem.input &&
-      (!previousHub || Date.parse(next.limits.checkedAt) > Date.parse(previousHub.limits.checkedAt))
-    ) {
-      hubRedeems.set(key, next);
-    }
-    const previousCredit = creditSources.get(key);
-    if (
-      next.limits.resetCredits &&
-      (!previousCredit ||
-        Date.parse(next.limits.checkedAt) > Date.parse(previousCredit.limits.checkedAt))
-    ) {
-      creditSources.set(key, next);
-    }
-    const previousPlan = planSources.get(key);
+  const resolveKey = accountKeyResolver(
+    providers.filter((provider) => provider.enabled).map(nativeReport),
+  );
+  for (const provider of providersWithLimits(providers)) {
+    if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
+    const dedupeKey = resolveKey(nativeReport(provider)) ?? provider.instanceId;
+    const next: LimitAccount = {
+      key: provider.instanceId,
+      driver: provider.driver,
+      displayName: provider.displayName?.trim() || null,
+      email: provider.auth.email,
+      plan: provider.auth.label,
+      limits: provider.usageLimits,
+    };
+    const previousPlan = planSources.get(dedupeKey);
     if (
       next.plan &&
       (!previousPlan ||
         Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt))
     ) {
-      planSources.set(key, next);
+      planSources.set(dedupeKey, next);
     }
-    const previous = accounts.get(key);
+    const previous = accounts.get(dedupeKey);
     if (!previous) {
-      accounts.set(key, next);
-      return;
+      accounts.set(dedupeKey, next);
+      continue;
     }
     const fresher = Date.parse(next.limits.checkedAt) > Date.parse(previous.limits.checkedAt);
-    const environments = [
-      ...previous.environments,
-      ...next.environments.filter(
-        (candidate) =>
-          !previous.environments.some((seen) => seen.environmentId === candidate.environmentId),
-      ),
-    ];
     const winner = fresher ? next : previous;
-    const creditSource = creditSources.get(key);
-    // A hub e-mail names the account better than the driver's default instance name.
-    const hubEmail = [previous, next].some(
-      (account) => account.environments.length === 0 && account.email,
-    );
-    const displayName = previous.displayName ?? next.displayName;
-    accounts.set(key, {
+    accounts.set(dedupeKey, {
       ...previous,
-      displayName:
-        hubEmail &&
-        displayName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase()
-          ? null
-          : displayName,
-      plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
-      accentColor: previous.accentColor ?? next.accentColor,
-      environments,
-      sourceLabel: environments.length > 0 ? null : (previous.sourceLabel ?? next.sourceLabel),
-      redeem:
-        hubRedeems.get(key)?.redeem ??
-        (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
-      limits: {
-        ...winner.limits,
-        ...(creditSource?.limits.resetCredits
-          ? { resetCredits: creditSource.limits.resetCredits }
-          : { resetCredits: undefined }),
-      },
+      displayName: previous.displayName ?? next.displayName,
+      plan: planSources.get(dedupeKey)?.plan ?? previous.plan ?? next.plan,
+      limits: winner.limits,
     });
-  };
-  const resolveKey = limitAccountKeyResolver(presentations);
-  for (const [environmentId, presentation] of presentations) {
-    const label = presentation.entry.target.label;
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
-      merge(nativeRowKey(resolveKey, environmentId, provider), {
-        key: `${environmentId}:${provider.instanceId}`,
-        driver: provider.driver,
-        displayName: provider.displayName?.trim() || null,
-        email: provider.auth.email,
-        plan: provider.auth.label,
-        accentColor: provider.accentColor,
-        environments: [{ environmentId, label }],
-        sourceLabel: null,
-        redeem: { environmentId, input: { instanceId: provider.instanceId } },
-        limits: provider.usageLimits,
-      });
-    }
-  }
-  const labelEnvironment = presentations.size > 1;
-  for (const [environmentId, presentation] of presentations) {
-    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
-      const sourceLabel = labelEnvironment
-        ? `${presentation.entry.target.label} · ${source.label}`
-        : source.label;
-      for (const account of source.accounts) {
-        if (limitsNotice(account.usageLimits) !== null) continue;
-        const resolved = resolveKey(account);
-        // A resolved account already has an identity; its public key must stay distinct from others'.
-        const hub = resolved ? `${environmentId}:${source.id}` : hubIdentity(environmentId, source);
-        const key = `${hub}:${account.id}${account.workspaceId ? `:${account.workspaceId}` : ""}`;
-        merge(hubRowKey(resolveKey, environmentId, source, account), {
-          key,
-          driver: account.driver,
-          displayName: account.email ? null : hubAccountName(account),
-          email: account.email,
-          plan: account.plan,
-          accentColor: undefined,
-          environments: [],
-          sourceLabel,
-          redeem: account.usageLimits.resetCredits?.nextCreditId
-            ? {
-                environmentId,
-                input: {
-                  sourceId: source.id,
-                  accountId: account.id,
-                  creditId: account.usageLimits.resetCredits.nextCreditId,
-                },
-              }
-            : null,
-          limits: account.usageLimits,
-        });
-      }
-    }
   }
   return [...accounts.values()];
 }
@@ -359,12 +200,8 @@ export interface LimitPoolWindow {
   readonly kind: ServerProviderUsageWindow["kind"];
   readonly label: string;
   readonly members: readonly LimitPoolMember[];
-  readonly columns: ReadonlyArray<
-    LimitPoolMember | { readonly account: LimitAccount; readonly window: null }
-  >;
   readonly remainingPercent: number;
   readonly usedPercent: number;
-  readonly pace: LimitPace | null;
   readonly resets: ReadonlyArray<{
     readonly member: LimitPoolMember;
     readonly at: number;
@@ -509,7 +346,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       const member = poolMember(account, reported, now);
       const { window } = member;
       const pooled = poolKey(account.driver, window);
-      const key = byKey.get(pooled)?.some((member) => member.account === account)
+      const key = byKey.get(pooled)?.some((existing) => existing.account === account)
         ? `${window.kind}:${window.id}`
         : pooled;
       const list = byKey.get(key);
@@ -518,7 +355,6 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
     }
   }
   const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
-    const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
     const id = members[0]!.account.driver === "codex" ? key : first.id;
     // One unknown plan makes the pool incomparable by plan, so every member then counts once.
@@ -533,19 +369,6 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       compensatedSum(
         members.map((m) => m.window.usedPercent * weightOf.get(m)!).sort((a, b) => a - b),
       ) / totalWeight;
-    // Judge pace only for windows with reset clocks; others add spend without elapsed time.
-    const timed = members.flatMap((m) => {
-      const share = elapsedShare(m.window, now);
-      return share === null
-        ? []
-        : [{ used: m.window.usedPercent, elapsed: share, weight: weightOf.get(m)! }];
-    });
-    const timedWeight = timed.reduce((sum, t) => sum + t.weight, 0);
-    const timedUsed = timed.reduce((sum, t) => sum + t.used * t.weight, 0) / timedWeight;
-    const meanElapsed =
-      timed.length > 0
-        ? timed.reduce((sum, t) => sum + t.elapsed * t.weight, 0) / timedWeight
-        : null;
     const resets = members
       .flatMap((member) => {
         const at = resetMillis(member.window);
@@ -567,12 +390,8 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       kind: first.kind,
       label: first.label,
       members,
-      columns: accounts.map(
-        (account) => memberByAccount.get(account.key) ?? { account, window: null },
-      ),
       usedPercent: Math.round(usedPercent),
       remainingPercent: Math.round(100 - usedPercent),
-      pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
       resets,
     };
   });
@@ -595,42 +414,18 @@ function resetMillis(window: ServerProviderUsageWindow): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
-function elapsedShare(window: ServerProviderUsageWindow, now: number): number | null {
-  const resetsAt = resetMillis(window);
-  if (resetsAt === null || window.windowDurationMins === undefined) return null;
-  const length = window.windowDurationMins * MINUTE;
-  if (length <= 0) return null;
-  return Math.max(0, Math.min(1, (length - (resetsAt - now)) / length));
-}
-
-export type LimitPace = "ahead" | "on" | "under";
-
-function paceOfShares(usedPercent: number, elapsed: number): LimitPace {
-  const gap = usedPercent - elapsed * 100;
-  if (gap > 5) return "ahead";
-  if (gap < -5) return "under";
-  return "on";
-}
-
 export const USAGE_LIMITS_COMMAND = {
   name: "usage-limits",
   description: "Show this provider's usage limits",
 } satisfies ServerProviderSlashCommand;
 
 /** Advertise on workspace catalogs too, which replace the global command list. */
-export function withUsageLimitsCommands(
-  providers: readonly ServerProvider[],
-  sources: UsageLimitSourceSnapshots,
-): ServerProvider[] {
-  const supportedDrivers = new Set([
-    ...providersWithLimits(providers).map((provider) => provider.driver),
-    ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
-  ]);
-  const unreadableSource = sources.some(
-    (source) => source.error !== undefined && source.accounts.length === 0,
+export function withUsageLimitsCommands(providers: readonly ServerProvider[]): ServerProvider[] {
+  const supportedDrivers = new Set(
+    providersWithLimits(providers).map((provider) => provider.driver),
   );
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
+    if (!supportedDrivers.has(provider.driver)) return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,

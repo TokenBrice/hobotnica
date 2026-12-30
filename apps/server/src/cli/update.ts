@@ -29,6 +29,7 @@ import {
   installedUnitMatches,
   io,
   pointer,
+  pruneUnstampedBaselines,
   readActivation,
   releaseDirectory,
   releaseMetadata,
@@ -305,7 +306,10 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (
           `${boot.failure.message} The previous release selection and database were restored.`,
         );
       }
-      yield* io(() => writeActivation(dir, { ...activation, pending: "ready" }));
+      yield* io(() => {
+        writeActivation(dir, { ...activation, pending: "ready" });
+        pruneUnstampedBaselines(dir);
+      });
       const staged = yield* io(() => pointer(dir, "staged"));
       yield* Console.log(
         [
@@ -338,7 +342,9 @@ export const rollback = Effect.fn("ReleaseUpdate.rollback")(function* () {
             restorable,
           );
           restoring = true;
-          return restore();
+          const restored = restore();
+          pruneUnstampedBaselines(dir);
+          return restored;
         }),
       ).pipe(
         Effect.tapError(() =>
@@ -441,6 +447,7 @@ export const checkHandoff = Effect.fn("ReleaseUpdate.checkHandoff")(function* (r
           return;
         writeActivation(dir, { ...current, pending: "ready" });
         removeHandoffMarker(dir);
+        pruneUnstampedBaselines(dir);
       }),
     );
   }

@@ -973,52 +973,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
-  it.effect("matches a host's mounted heads without confusing forks sharing a branch", () =>
+  it.effect("parses subgroup repository paths from remote URLs", () =>
     Effect.sync(() => {
-      // A host that serves repositories below a mount names them without it.
-      const repositoryNameFromRemoteUrl = (url: string) =>
-        url.replace(/^https:\/\/[^/]+\/forgejo\//u, "").replace(/\.git$/u, "");
-      for (const owner of ["maria", "reviewer"]) {
-        const pr = {
-          number: 42,
-          title: "Greeting",
-          url: "https://forgejo.example/forgejo/maria/project/pulls/42",
-          baseRefName: "main",
-          headRefName: "greeting",
-          state: "open" as const,
-          isDraft: false,
-          closedAt: null,
-          mergedAt: null,
-          updatedAt: Option.none(),
-          isCrossRepository: owner !== "maria",
-          headRepositoryNameWithOwner: `${owner}/project`,
-          headRepositoryOwnerLogin: owner,
-        };
-        const repository = parseRepositoryNameWithOwnerFromRemoteUrl(
-          `https://forgejo.example/forgejo/${owner}/project.git`,
-          { repositoryNameFromRemoteUrl },
-        );
-        expect(repository).toBe(`${owner}/project`);
-        const context = {
-          headBranch: "greeting",
-          headRepositoryNameWithOwner: repository,
-          headRepositoryOwnerLogin: repository?.split("/")[0] ?? null,
-          isCrossRepository: owner !== "maria",
-        };
-        expect(matchesBranchHeadContext(pr, context)).toBe(true);
-        expect(
-          matchesBranchHeadContext(pr, {
-            ...context,
-            headRepositoryNameWithOwner: "other/project",
-            headRepositoryOwnerLogin: "other",
-          }),
-        ).toBe(false);
-      }
       expect(
-        parseRepositoryNameWithOwnerFromRemoteUrl(
-          "https://gitlab.example/group/maria/project.git",
-          {},
-        ),
+        parseRepositoryNameWithOwnerFromRemoteUrl("https://gitlab.example/group/maria/project.git"),
       ).toBe("group/maria/project");
     }),
   );

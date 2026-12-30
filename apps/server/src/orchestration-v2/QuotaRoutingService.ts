@@ -358,19 +358,9 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
 
 export const getQuotaPoolAggregates = Effect.fn("QuotaRoutingService.getPoolAggregates")(function* (
   providers: Effect.Effect<readonly ServerProvider[]>,
-  environmentId: Effect.Effect<EnvironmentId>,
+  _environmentId: Effect.Effect<EnvironmentId>,
 ) {
-  const accounts = collectLimitAccounts(
-    new Map([
-      [
-        yield* environmentId,
-        {
-          entry: { target: { label: "This server" } },
-          serverConfig: { providers: yield* providers },
-        },
-      ],
-    ]),
-  );
+  const accounts = collectLimitAccounts(yield* providers);
   return collectLimitPools(accounts, yield* Clock.currentTimeMillis).map(
     ({ driver, accounts, windows }) => ({
       driver,
