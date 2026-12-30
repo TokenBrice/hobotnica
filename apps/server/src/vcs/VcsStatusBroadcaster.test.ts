@@ -63,6 +63,7 @@ function layerTestFor(state: {
   remoteInvalidationCalls: number;
   remoteStatusRefreshUpstreamValues?: Array<boolean | undefined>;
   remoteStatusReusedDetails?: Array<boolean>;
+  lookedUpBranches?: Array<string | null>;
   localStatusBranchChanges?: Array<boolean>;
   refSnapshot?: string | null;
   worktreeStamp?: string | null;
@@ -142,6 +143,10 @@ function layerTestFor(state: {
                   state.remoteStatusCalls += 1;
                   state.remoteStatusRefreshUpstreamValues?.push(options?.refreshUpstream);
                   state.remoteStatusReusedDetails?.push(options?.statusDetails !== undefined);
+                  // GitManager trusts the details it is handed over the checked-out branch.
+                  state.lookedUpBranches?.push(
+                    options?.statusDetails?.branch ?? state.currentLocalStatus.refName,
+                  );
                   return state.currentRemoteStatus;
                 }),
               ),
@@ -380,6 +385,29 @@ describe("VcsStatusBroadcaster", () => {
       yield* broadcaster.refreshPullRequestStatus("/repo");
       yield* broadcaster.refreshPullRequestStatus("/repo");
       assert.deepStrictEqual(state.remoteStatusReusedDetails, [false, true, false]);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
+  it.effect("the turn-end PR lookup targets a branch checked out after the upstream read", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: remoteStatusWithPr,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      remoteStatusReusedDetails: [],
+      lookedUpBranches: [],
+    };
+
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* broadcaster.refreshStatus("/repo");
+      yield* broadcaster.refreshLocalStatus("/repo");
+      state.currentLocalStatus = { ...baseLocalStatus, refName: "feature/next" };
+      yield* broadcaster.refreshPullRequestStatus("/repo");
+      assert.deepStrictEqual(state.lookedUpBranches, [baseLocalStatus.refName, "feature/next"]);
+      assert.deepStrictEqual(state.remoteStatusReusedDetails, [false, false]);
     }).pipe(Effect.provide(layerTestFor(state)));
   });
 

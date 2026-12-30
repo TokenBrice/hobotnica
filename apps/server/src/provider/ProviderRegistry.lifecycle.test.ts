@@ -36,7 +36,6 @@ import type {
   ProviderInstance,
   ProviderWorkspaceSnapshot,
 } from "@hobotnica/provider-core/server/driver";
-import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import { COMPACT_SLASH_COMMAND } from "@hobotnica/provider-core/server/snapshotProbe";
@@ -744,8 +743,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
 
     it.effect("invalidates model caches only for an explicit model refresh", () =>
       Effect.gen(function* () {
-        const updateEvents = yield* Ref.make<ReadonlyArray<string>>([]);
-        const hookFails = yield* Ref.make(false);
         const makeInstance = (name: string) =>
           Effect.gen(function* () {
             const driver = ProviderDriverKind.make("codex");
@@ -764,35 +761,16 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
               skills: [],
             } as const satisfies ServerProvider;
             const invalidations = yield* Ref.make(0);
-            const probes = yield* Ref.make(0);
             const instance = makeProviderInstance(
               instanceId,
               driver,
               `codex:instance:${name}`,
               Effect.succeed(provider),
               {
-                invalidateCaches: Ref.update(invalidations, (count) => count + 1).pipe(
-                  Effect.andThen(
-                    Ref.update(updateEvents, (events) => [...events, `invalidate:${name}`]),
-                  ),
-                ),
-                afterUpdate: Ref.update(updateEvents, (events) => [
-                  ...events,
-                  `afterUpdate:${name}`,
-                ]).pipe(
-                  Effect.andThen(Ref.get(hookFails)),
-                  Effect.flatMap((fails) =>
-                    fails
-                      ? Effect.fail(new ProviderDriverError({ driver, instanceId, detail: "hook" }))
-                      : Effect.void,
-                  ),
-                ),
-                snapshot: {
-                  refresh: Ref.update(probes, (count) => count + 1).pipe(Effect.as(provider)),
-                },
+                invalidateCaches: Ref.update(invalidations, (count) => count + 1),
               },
             );
-            return { instance, invalidations, probes };
+            return { instance, invalidations };
           });
         const first = yield* makeInstance("codex_first");
         const second = yield* makeInstance("codex_second");
@@ -813,26 +791,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
           yield* registry.invalidateModelCaches({});
           assert.strictEqual(yield* Ref.get(first.invalidations), 2);
           assert.strictEqual(yield* Ref.get(second.invalidations), 1);
-
-          yield* Ref.set(updateEvents, []);
-          yield* registry.refreshAfterUpdate(first.instance.driverKind, first.instance.instanceId);
-          // Instances sharing the replaced service must not cache its old version.
-          const events = yield* Ref.get(updateEvents);
-          assert.strictEqual(events[0], "afterUpdate:codex_first");
-          assert.notInclude(events, "afterUpdate:codex_second");
-
-          // A failed hook leaves the probe to report what is running.
-          yield* Ref.set(hookFails, true);
-          const probesBeforeFailedHook = yield* Ref.get(first.probes);
-          const refreshed = yield* registry.refreshAfterUpdate(
-            first.instance.driverKind,
-            first.instance.instanceId,
-          );
-          assert.strictEqual(yield* Ref.get(first.probes), probesBeforeFailedHook + 1);
-          assert.include(
-            refreshed.map((provider) => provider.instanceId),
-            first.instance.instanceId,
-          );
         }).pipe(
           Effect.provide(
             ProviderRegistry.layer.pipe(
@@ -1925,7 +1883,7 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
             assert.strictEqual(yield* Ref.get(codexRefreshCalls), 1);
             assert.strictEqual(yield* Ref.get(claudeRefreshCalls), 1);
 
-            // Explicit invalidation and refreshAfterUpdate never join a pre-invalidation probe.
+            // A refresh after an explicit invalidation never joins a pre-invalidation probe.
             const staleStarted = yield* Deferred.make<void>();
             const releaseStale = yield* Deferred.make<void>();
             yield* Ref.set(probeStarted, staleStarted);
@@ -1936,33 +1894,18 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
             yield* Deferred.await(staleStarted);
             assert.strictEqual(yield* Ref.get(codexRefreshCalls), 2);
 
-            const postUpdateStarted = yield* Deferred.make<void>();
-            const releasePostUpdate = yield* Deferred.make<void>();
-            yield* Ref.set(probeStarted, postUpdateStarted);
-            yield* Ref.set(releaseProbe, releasePostUpdate);
-            const postUpdate = yield* registry
-              .refreshAfterUpdate(driver, instanceId)
-              .pipe(Effect.forkChild);
-            yield* Deferred.await(postUpdateStarted);
-            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 3);
-
-            // After invalidation cleared the stale in-flight slot, a new targeted refresh starts
-            // its own probe instead of joining the pre-invalidation one.
+            yield* registry.invalidateModelCaches({ instanceId });
             const freshStarted = yield* Deferred.make<void>();
             const releaseFresh = yield* Deferred.make<void>();
             yield* Ref.set(probeStarted, freshStarted);
             yield* Ref.set(releaseProbe, releaseFresh);
-            const afterInvalidation = yield* registry
-              .refreshInstance(instanceId)
-              .pipe(Effect.forkChild);
+            const afterInvalidation = yield* registry.refresh(driver).pipe(Effect.forkChild);
             yield* Deferred.await(freshStarted);
-            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 4);
+            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 3);
 
             yield* Deferred.succeed(releaseStale, undefined);
-            yield* Deferred.succeed(releasePostUpdate, undefined);
             yield* Deferred.succeed(releaseFresh, undefined);
             yield* Fiber.join(preInvalidation);
-            yield* Fiber.join(postUpdate);
             yield* Fiber.join(afterInvalidation);
           }).pipe(Effect.provide(runtimeServices));
         }),
@@ -2172,19 +2115,16 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
           }).pipe(Effect.provide(runtimeServices));
         });
         const driver = ProviderDriverKind.make("codex");
-        const instanceId = ProviderInstanceId.make("codex");
 
-        const manual = yield* scenario(false, (registry) => registry.refresh());
-        expect(manual.result).toEqual([expect.objectContaining(manual.provider)]);
-        expect(manual.providers).toEqual([expect.objectContaining(manual.provider)]);
-
-        // Neither the retired probe's failure nor its cached row can stand in for the replacement.
+        // Neither the retired probe's failure nor its result can stand in for the replacement.
         for (const probeFails of [true, false]) {
-          const afterUpdate = yield* scenario(probeFails, (registry) =>
-            registry.refreshAfterUpdate(driver, instanceId),
-          );
-          expect(afterUpdate.result).toEqual([]);
-          expect(afterUpdate.providers).toEqual([expect.objectContaining(afterUpdate.provider)]);
+          for (const target of [undefined, driver]) {
+            const { provider, result, providers } = yield* scenario(probeFails, (registry) =>
+              registry.refresh(target),
+            );
+            expect(result).toEqual([expect.objectContaining(provider)]);
+            expect(providers).toEqual([expect.objectContaining(provider)]);
+          }
         }
       }),
     );

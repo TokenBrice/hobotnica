@@ -289,17 +289,7 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerSourceControlRepositoryService),
   Layer.provideMerge(layerProjectCloneTracker),
-  Layer.provideMerge(
-    VcsStatusBroadcaster.layer.pipe(
-      Layer.provide(layerGit),
-      // The orchestration runtime also consumes the broadcaster (run
-      // finalization), so the policy cannot read the store from the runtime's
-      // output.
-      Layer.provide(
-        VcsStatusBroadcaster.layerAutoPullPolicy.pipe(Layer.provide(ProjectStore.layer)),
-      ),
-    ),
-  ),
+  Layer.provideMerge(VcsStatusBroadcaster.layer.pipe(Layer.provide(layerGit))),
 );
 
 const layerPreview = PreviewManager.layer;

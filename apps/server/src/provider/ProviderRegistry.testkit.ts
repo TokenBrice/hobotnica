@@ -55,7 +55,6 @@ export function makeProviderInstance(
   }: Partial<
     Pick<
       ProviderInstance,
-      | "afterUpdate"
       | "enabled"
       | "invalidateCaches"
       | "listsWorkspaceModels"

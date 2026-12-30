@@ -308,31 +308,6 @@ export const make = Effect.gen(function* () {
 
   const noRuns: ReadonlyArray<GitHubWorkflowRunApproval> = [];
 
-  // Tracks scopes invalidated via `forgetChangeRequestReads` so the next checks read for each
-  // invalidated PR bypasses `cli.revalidateChecks` (ETag/conditional cache) and fetches fresh.
-  const FORGOTTEN_SCOPE_CAPACITY = 512;
-  let forgetVersion = 0;
-  let forgetAllVersion = 0;
-  const forgottenRepoVersions = new Map<string, number>();
-  const forgottenPrVersions = new Map<string, number>();
-  const refreshedPrVersions = new Map<string, number>();
-  const recordBoundedVersion = (map: Map<string, number>, key: string, version: number) => {
-    map.delete(key);
-    if (map.size >= FORGOTTEN_SCOPE_CAPACITY) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) map.delete(oldest);
-    }
-    map.set(key, version);
-  };
-  const requiredForgetVersion = (repository: string, number: number): number => {
-    const repo = repository.toLowerCase();
-    return Math.max(
-      forgetAllVersion,
-      forgottenRepoVersions.get(repo) ?? 0,
-      forgottenPrVersions.get(`${repo}#${number}`) ?? 0,
-    );
-  };
-
   type NumberedRef = ProviderRepositoryRef & { readonly number: number };
 
   const readApprovals = (
@@ -472,50 +447,24 @@ export const make = Effect.gen(function* () {
 
     changeRequestEvents: (input) => cli.pullRequestEvents(input),
 
-    forgetChangeRequestReads: (scope) =>
-      Effect.sync(() => {
-        const next = ++forgetVersion;
-        if (scope === undefined) {
-          forgetAllVersion = next;
-          forgottenRepoVersions.clear();
-          forgottenPrVersions.clear();
-          return;
-        }
-        const repo = scope.repository.toLowerCase();
-        if (scope.number === undefined) {
-          recordBoundedVersion(forgottenRepoVersions, repo, next);
-          for (const key of forgottenPrVersions.keys()) {
-            if (key.startsWith(`${repo}#`)) forgottenPrVersions.delete(key);
-          }
-          return;
-        }
-        recordBoundedVersion(forgottenPrVersions, `${repo}#${scope.number}`, next);
-      }),
+    forgetChangeRequestReads: (scope) => cli.revalidateChecks.forget(scope),
 
-    getChangeRequestChecks: (input) => {
-      const readFresh = cli
-        .getPullRequestChecks(input)
-        .pipe(Effect.flatMap((pullRequest) => withWorkflowRuns(input, pullRequest)));
-      return Effect.suspend(() => {
-        const prKey = `${input.repository.toLowerCase()}#${input.number}`;
-        const required = requiredForgetVersion(input.repository, input.number);
-        const bypass = (refreshedPrVersions.get(prKey) ?? 0) < required;
-        return bypass
-          ? readFresh.pipe(
-              Effect.tap(() =>
-                Effect.sync(() => recordBoundedVersion(refreshedPrVersions, prKey, required)),
-              ),
-            )
-          : cli.revalidateChecks(input, readFresh);
-      }).pipe(
-        Effect.map(({ state, checks, workflowApprovalsRequired }) => ({
-          state,
-          checks,
-          ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
-        })),
-        Effect.mapError(fail("getChangeRequestChecks")),
-      );
-    },
+    getChangeRequestChecks: (input) =>
+      cli
+        .revalidateChecks(
+          input,
+          cli
+            .getPullRequestChecks(input)
+            .pipe(Effect.flatMap((pullRequest) => withWorkflowRuns(input, pullRequest))),
+        )
+        .pipe(
+          Effect.map(({ state, checks, workflowApprovalsRequired }) => ({
+            state,
+            checks,
+            ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
+          })),
+          Effect.mapError(fail("getChangeRequestChecks")),
+        ),
 
     getChangeRequest: (input) =>
       cli.getPullRequestDetail(input).pipe(

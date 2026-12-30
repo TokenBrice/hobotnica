@@ -46,7 +46,6 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalAuth from "../security/LocalAuth.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -240,7 +239,6 @@ export const makeLayerWsRpc = (
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-      const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const withPullRequestViewer = pullRequests.withRoutingCredential;
       const { withDashboardUsage, subscribeServerConfig } = yield* makeServerConfigStream(
         settingsClient,
@@ -338,12 +336,7 @@ export const makeLayerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getQuotaPools]: () =>
-          ownerOnly(() =>
-            getQuotaPoolAggregates(
-              providerRegistry.getProviders,
-              serverEnvironment.getEnvironmentId,
-            ),
-          ),
+          ownerOnly(() => getQuotaPoolAggregates(providerRegistry.getProviders)),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,

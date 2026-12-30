@@ -3,7 +3,6 @@ import {
   isRuntimeModeAbove,
   resolveProjectProviderInstanceEnabled,
   unconfiguredDefaultInstanceDriver,
-  type EnvironmentId,
   type ModelSelection,
   type ProjectId,
   type ProviderDriverKind,
@@ -358,7 +357,6 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
 
 export const getQuotaPoolAggregates = Effect.fn("QuotaRoutingService.getPoolAggregates")(function* (
   providers: Effect.Effect<readonly ServerProvider[]>,
-  _environmentId: Effect.Effect<EnvironmentId>,
 ) {
   const accounts = collectLimitAccounts(yield* providers);
   return collectLimitPools(accounts, yield* Clock.currentTimeMillis).map(

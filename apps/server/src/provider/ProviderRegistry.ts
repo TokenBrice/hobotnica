@@ -87,12 +87,6 @@ export class ProviderRegistry extends Context.Service<
      */
     readonly rebuildMissingAndRefresh: Effect.Effect<ReadonlyArray<ServerProvider>>;
 
-    /** Only refreshed instances can verify an update; the published list still includes every row. */
-    readonly refreshAfterUpdate: (
-      provider: ProviderDriverKind,
-      selectedInstanceId: ProviderInstanceId,
-    ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
-
     readonly refreshWorkspaceSnapshot: (
       input: WorkspaceRefreshInput,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
@@ -655,86 +649,6 @@ export const layer = Layer.effect(
       return yield* Ref.get(providersRef);
     });
 
-    const refreshAfterUpdate = Effect.fn("refreshAfterUpdate")(function* (
-      provider: ProviderDriverKind,
-      selectedInstanceId: ProviderInstanceId,
-    ) {
-      const instances = (yield* instanceRegistry.listInstances).filter(
-        (instance) =>
-          instance.driverKind === provider &&
-          (instance.enabled || instance.instanceId === selectedInstanceId),
-      );
-      const failedInstances = new Set<ProviderInstanceId>();
-      const recoverInstanceFailure = Effect.fn("recoverPostUpdateRefreshFailure")(function* (
-        instanceId: ProviderInstanceId,
-        cause: Cause.Cause<unknown>,
-      ) {
-        if (Cause.hasInterruptsOnly(cause)) {
-          return yield* Effect.interrupt;
-        }
-        yield* Effect.logError("provider post-update refresh failed", {
-          instanceId,
-          cause: Cause.pretty(cause),
-        });
-        failedInstances.add(instanceId);
-        // A cached ready snapshot cannot verify a successful update.
-        return yield* updateProviders((providers) =>
-          providers.map((candidate) =>
-            candidate.instanceId === instanceId
-              ? { ...candidate, status: "error", message: "Provider refresh failed after update." }
-              : candidate,
-          ),
-        );
-      });
-      // Instances can share the replaced service, so none may invalidate before it restarts.
-      const selectedInstance = instances.find(
-        (instance) => instance.instanceId === selectedInstanceId,
-      );
-      if (selectedInstance?.afterUpdate !== undefined) {
-        // The probe below reports what is running, so a failed hook needs no status of its own.
-        yield* selectedInstance.afterUpdate.pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logError("provider post-update hook failed", {
-                  instanceId: selectedInstance.instanceId,
-                  cause: Cause.pretty(cause),
-                }),
-          ),
-        );
-      }
-      // Accounts can share an installation, but discovery must use each
-      // instance's own executable, environment, and credentials.
-      yield* Effect.forEach(
-        instances,
-        (instance) =>
-          Effect.gen(function* () {
-            yield* instance.invalidateCaches ?? Effect.void;
-            yield* clearInFlightRefresh(instance);
-          }).pipe(Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause))),
-        { concurrency: "unbounded", discard: true },
-      );
-      yield* Effect.forEach(
-        instances.filter((instance) => !failedInstances.has(instance.instanceId)),
-        (instance) =>
-          refreshOneSource(instance).pipe(
-            Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause)),
-          ),
-        { concurrency: "unbounded", discard: true },
-      );
-      // A replaced instance's cached row did not come from this pass's probe.
-      const refreshedInstances = yield* Effect.filter(
-        instances.filter((instance) => !failedInstances.has(instance.instanceId)),
-        isCurrentInstance,
-      );
-      const refreshedInstanceIds = new Set(
-        refreshedInstances.map((instance) => instance.instanceId),
-      );
-      return (yield* Ref.get(providersRef)).filter((candidate) =>
-        refreshedInstanceIds.has(candidate.instanceId),
-      );
-    });
-
     const reconcileLiveSources = Effect.fn("reconcileLiveSources")(function* (
       openedScopes: Array<Scope.Closeable>,
     ) {
@@ -1134,7 +1048,6 @@ export const layer = Layer.effect(
       ),
       refreshWorkspaceSnapshot: (input) =>
         refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshAfterUpdate,
       runtimeModeLimits,
       invalidateModelCaches,
       get streamChanges() {

@@ -429,7 +429,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),
       ),
     );
-    // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
+    // No status poll covers these roots, so each one is pulled here on the fetch interval.
     // Auto-pull is an explicit per-project opt-in, so it runs without UI presence.
     const autoPullOnFetchInterval = Effect.gen(function* () {
       const interval = yield* automaticFetchInterval;

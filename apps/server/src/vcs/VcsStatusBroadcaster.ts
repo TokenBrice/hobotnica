@@ -43,9 +43,6 @@ interface CachedVcsStatus {
   readonly remote: CachedRemoteStatus | null;
 }
 
-/** Retained as a no-op until server.ts drops the legacy auto-pull layer wiring. */
-export const layerAutoPullPolicy = Layer.empty;
-
 export class VcsStatusBroadcaster extends Context.Service<
   VcsStatusBroadcaster,
   {
@@ -328,7 +325,15 @@ export const make = Effect.gen(function* () {
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
     yield* gitManager.invalidateRemoteStatus(cwd);
     const previousRemote = (yield* getCachedStatus(cwd))?.remote;
-    const remote = yield* gitManager.remoteStatus({ cwd }, options);
+    const { statusDetails, ...remoteOptions } = options ?? {};
+    // HEAD can move after the turn-end read; GitManager looks up whichever branch the details name.
+    const remote = yield* gitManager.remoteStatus(
+      { cwd },
+      {
+        ...remoteOptions,
+        ...(statusDetails?.branch === branch ? { statusDetails } : {}),
+      },
+    );
     const latest = yield* getCachedStatus(cwd);
     // An overlapping turn refresh and fetch can both move divergence during the forge lookup.
     const refreshed =

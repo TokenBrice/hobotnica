@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { SourceControlProviderKind } from "@hobotnica/contracts";
@@ -14,6 +16,8 @@ import {
   GitHubViewerLoginUnavailableError,
   GitHubWorkflowApprovalRefusedError,
 } from "./gitHubPullRequestApiErrors.ts";
+import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
+import * as GitHubRest from "./GitHubRest.ts";
 import type { GitHubPullRequestCore } from "./gitHubPullRequestJson.ts";
 import { gitHubViewerPermissions, loginAvatarUrl, make } from "./GitHubPullRequestProvider.ts";
 import type { GitHubReviewThreadComments } from "./gitHubPullRequestJson.ts";
@@ -34,6 +38,13 @@ const coreFields = {
   },
 };
 
+type RevalidateChecks = GitHubPullRequestApi.GitHubPullRequestApi["Service"]["revalidateChecks"];
+
+const uncachedChecks: RevalidateChecks = Object.assign(
+  (_input: Parameters<RevalidateChecks>[0], read: Parameters<RevalidateChecks>[1]) => read,
+  { forget: () => Effect.void },
+);
+
 it.effect("maps credential verification failures without relabeling operation failures", () =>
   Effect.gen(function* () {
     let verificationFails = true;
@@ -41,7 +52,7 @@ it.effect("maps credential verification failures without relabeling operation fa
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          revalidateChecks: (_input, read) => read,
+          revalidateChecks: uncachedChecks,
           withVerifiedCredential: (_input, use) =>
             verificationFails
               ? Effect.fail(
@@ -85,7 +96,7 @@ it.effect.each([
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          revalidateChecks: (_input, read) => read,
+          revalidateChecks: uncachedChecks,
           getPullRequestDetail: () =>
             Effect.fail(
               new GitHubRequestPolicy.GitHubApiResponseError({
@@ -284,7 +295,7 @@ describe("gitHubViewerPermissions", () => {
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          revalidateChecks: (_input, read) => read,
+          revalidateChecks: uncachedChecks,
           getPullRequestDetail: () =>
             Effect.succeed({
               ...coreFields,
@@ -377,7 +388,7 @@ describe("gitHubViewerPermissions", () => {
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          revalidateChecks: (_input, read) => read,
+          revalidateChecks: uncachedChecks,
           getPullRequestDetail: () =>
             Effect.succeed({
               ...coreFields,
@@ -682,7 +693,7 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
   }).pipe(
     Effect.provide(
       Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-        revalidateChecks: (_input, read) => read,
+        revalidateChecks: uncachedChecks,
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
         // Run 201 is represented by its running job; run 202 is queued before any job exists.
@@ -738,7 +749,7 @@ it.effect("asks for no workflow runs when they came with the checks", () =>
     Effect.provide(
       // The run lists are not mocked, so reading them would die.
       Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-        revalidateChecks: (_input, read) => read,
+        revalidateChecks: uncachedChecks,
         ...(() => {
           const read = () =>
             Effect.succeed({
@@ -784,7 +795,7 @@ it.effect(
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          revalidateChecks: (_input, read) => read,
+          revalidateChecks: uncachedChecks,
           getPullRequestDetail: () =>
             Effect.succeed({
               ...openDetail,
@@ -833,7 +844,7 @@ it.effect("discovers workflow approval for a same-repository bot pull request", 
   }).pipe(
     Effect.provide(
       Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-        revalidateChecks: (_input, read) => read,
+        revalidateChecks: uncachedChecks,
         getPullRequestDetail: () => Effect.succeed({ ...openDetail, isCrossRepository: false }),
         listUnfinishedWorkflowRuns: () => Effect.succeed([]),
         listWorkflowRunsRequiringApproval: () =>
@@ -882,7 +893,7 @@ it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
   }).pipe(
     Effect.provide(
       Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-        revalidateChecks: (_input, read) => read,
+        revalidateChecks: uncachedChecks,
         getPullRequestDetail: () => Effect.succeed(openDetail),
         listUnfinishedWorkflowRuns: () => Effect.succeed([]),
         listWorkflowRunsRequiringApproval: () =>
@@ -924,7 +935,7 @@ describe("getViewerPermissions", () => {
     onDetail: (allowReserve: boolean) => void = () => {},
   ) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-      revalidateChecks: (_input, read) => read,
+      revalidateChecks: uncachedChecks,
       getPullRequestDetail: () =>
         SourceControlRateLimit.Interactive.pipe(
           Effect.tap((allowReserve) => Effect.sync(() => onDetail(allowReserve))),
@@ -970,7 +981,7 @@ describe("getViewerPermissions", () => {
     }).pipe(
       Effect.provide(
         Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          revalidateChecks: (_input, read) => read,
+          revalidateChecks: uncachedChecks,
           getPullRequestDetail: () =>
             Effect.fail(
               new GitHubPullRequestReadError({
@@ -1027,7 +1038,7 @@ describe("getChangeRequestActivity", () => {
   };
   const layerFor = (body: string, truncated = false) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-      revalidateChecks: (_input, read) => read,
+      revalidateChecks: uncachedChecks,
       getPullRequestActivity: () =>
         Effect.succeed({
           author: null,
@@ -1334,101 +1345,163 @@ describe("respondToThread", () => {
 });
 
 describe("forgetChangeRequestReads", () => {
-  it.effect(
-    "bypasses revalidateChecks for the forgotten PR, repository, or all scopes and fetches fresh data",
-    () =>
-      Effect.gen(function* () {
-        let revalidated = 0;
-        let freshReads = 0;
-        const cachedChecks = new Map<string, "pending" | "success">();
-        let hostStatus: "pending" | "success" = "pending";
+  const sha = "a".repeat(40);
+  type CheckStatus = "pending" | "success";
 
-        const provider = yield* make.pipe(
-          Effect.provide(
-            Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-              revalidateChecks: (input, read) => {
-                revalidated++;
-                const key = `${input.repository}#${input.number}`;
-                const held = cachedChecks.get(key);
-                if (held !== undefined) {
-                  return Effect.succeed({
-                    state: "open" as const,
-                    checks: [{ name: "ci", status: held, description: null, url: null }],
-                    workflowApprovalsRequired: 0,
-                  });
-                }
-                return read.pipe(
-                  Effect.tap((result) =>
-                    Effect.sync(() => {
-                      const status = result.checks[0]?.status;
-                      if (status === "pending" || status === "success") {
-                        cachedChecks.set(key, status);
-                      }
-                    }),
-                  ),
-                );
-              },
-              getPullRequestChecks: () =>
-                Effect.sync(() => {
-                  freshReads++;
-                  return {
-                    state: "open" as const,
-                    isCrossRepository: false,
-                    headRepositoryOwner: "acme",
-                    headSha: "abc123",
-                    headBranch: "feat/fresh",
-                    checks: [{ name: "ci", status: hostStatus, description: null, url: null }],
-                    workflowRuns: { awaitingApproval: false, unfinished: [] },
-                  };
-                }),
+  /** The provider over the real revalidator and a host whose REST answers revalidate by ETag. */
+  const makeHost = Effect.gen(function* () {
+    const host = {
+      status: "pending" as CheckStatus,
+      etag: "v1",
+      fullReads: 0,
+      readsWithKnownRuns: 0,
+      billedRest: 0,
+      notModified: 0,
+      beforeFullReadAnswers: Effect.void as Effect.Effect<void>,
+    };
+    const revalidateChecks = yield* makeChecksRevalidator.pipe(
+      Effect.provide(
+        Layer.mock(GitHubRest.GitHubRest)({
+          rest: (input) =>
+            Effect.sync(() => {
+              const answer = { headers: { etag: host.etag }, truncated: false, invalidUtf8: false };
+              if (input.ifNoneMatch === host.etag) {
+                host.notModified++;
+                return { ...answer, status: 304, body: "" };
+              }
+              host.billedRest++;
+              return {
+                ...answer,
+                status: 200,
+                body: JSON.stringify(
+                  input.path.includes("/pulls/")
+                    ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
+                    : { workflow_runs: [] },
+                ),
+              };
             }),
-          ),
-        );
+        }),
+      ),
+    );
+    const provider = yield* make.pipe(
+      Effect.provide(
+        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          revalidateChecks,
+          getPullRequestChecks: () =>
+            Effect.gen(function* () {
+              host.fullReads++;
+              if ((yield* KnownWorkflowRuns) !== null) host.readsWithKnownRuns++;
+              const status = host.status;
+              yield* host.beforeFullReadAnswers;
+              return {
+                state: "open" as const,
+                isCrossRepository: false,
+                headRepositoryOwner: "acme",
+                headSha: sha,
+                headBranch: "feat/fresh",
+                checks: [{ name: "ci", status, description: null, url: null }],
+                workflowRuns: { awaitingApproval: false, unfinished: [] },
+              };
+            }),
+        }),
+      ),
+    );
+    const read = (number: number, repository = "acme/web") =>
+      provider.getChangeRequestChecks!({
+        cwd: "/w",
+        repository,
+        host: "github.com",
+        number,
+      }).pipe(Effect.map((answer) => answer.checks[0]?.status));
+    return { host, read, forget: provider.forgetChangeRequestReads! };
+  });
 
-        const readChecks = provider.getChangeRequestChecks!;
-        const forget = provider.forgetChangeRequestReads!;
-        const pr7 = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
-        const pr8 = { cwd: "/w", repository: "acme/web", host: "github.com", number: 8 };
-        const other = { cwd: "/w", repository: "acme/api", host: "github.com", number: 1 };
+  const pinned = Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+    host: "github.com",
+    token: Redacted.make("token"),
+    credentialFingerprint: "forget-reads",
+  });
 
-        // Initial reads populate the conditional revalidator cache.
-        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("pending");
-        expect((yield* readChecks(pr8)).checks[0]?.status).toBe("pending");
-        expect((yield* readChecks(other)).checks[0]?.status).toBe("pending");
-        expect(revalidated).toBe(3);
-        expect(freshReads).toBe(3);
+  it.effect("keeps the fresh answer for the forgotten pull request, repository, or all", () =>
+    Effect.gen(function* () {
+      const { host, read, forget } = yield* makeHost;
+      expect(yield* read(7)).toBe("pending");
+      expect(yield* read(8)).toBe("pending");
+      expect(yield* read(1, "acme/api")).toBe("pending");
+      expect(host.fullReads).toBe(3);
 
-        // Host flips to success; without forget, revalidateChecks serves the cached pending status.
-        hostStatus = "success";
-        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("pending");
-        expect(revalidated).toBe(4);
-        expect(freshReads).toBe(3);
+      // GraphQL catches up after the REST validators did, so only a forget reaches the new answer.
+      host.status = "success";
+      expect(yield* read(7)).toBe("pending");
+      expect(host.fullReads).toBe(3);
 
-        // PR-scoped forget bypasses revalidateChecks only for pr7 (case-insensitive repo).
-        yield* forget({ repository: "ACME/WEB", number: 7 });
-        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("success");
-        expect(revalidated).toBe(4);
-        expect(freshReads).toBe(4);
-        // Unrelated PRs still go through revalidateChecks.
-        expect((yield* readChecks(pr8)).checks[0]?.status).toBe("pending");
-        expect(revalidated).toBe(5);
-        expect(freshReads).toBe(4);
-        // Subsequent read for pr7 resumes using revalidateChecks once refreshed.
-        expect((yield* readChecks(pr7)).checks[0]?.status).toBe("pending");
-        expect(revalidated).toBe(6);
+      yield* forget({ repository: "ACME/WEB", number: 7 });
+      expect(yield* read(7)).toBe("success");
+      expect(yield* read(7)).toBe("success");
+      expect(yield* read(8)).toBe("pending");
+      expect(host.fullReads).toBe(4);
 
-        // Repo-scoped forget bypasses all PRs in acme/web, leaving acme/api untouched.
-        yield* forget({ repository: "acme/web" });
-        expect((yield* readChecks(pr8)).checks[0]?.status).toBe("success");
-        expect((yield* readChecks(other)).checks[0]?.status).toBe("pending");
-        expect(revalidated).toBe(7);
-        expect(freshReads).toBe(5);
+      yield* forget({ repository: "acme/web" });
+      expect(yield* read(7)).toBe("success");
+      expect(yield* read(8)).toBe("success");
+      expect(yield* read(1, "acme/api")).toBe("pending");
+      expect(host.fullReads).toBe(6);
 
-        // Omitted scope forgets all repositories.
+      yield* forget();
+      expect(yield* read(1, "acme/api")).toBe("success");
+      const { fullReads, billedRest } = host;
+      expect(yield* read(1, "acme/api")).toBe("success");
+      expect(yield* read(7)).toBe("success");
+      expect(yield* read(8)).toBe("success");
+      expect(host.fullReads).toBe(fullReads);
+      expect(host.billedRest).toBe(billedRest);
+    }).pipe(pinned),
+  );
+
+  it.effect("keeps unchanged pull requests on free revalidation across turns", () =>
+    Effect.gen(function* () {
+      const { host, read, forget } = yield* makeHost;
+      const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
+      yield* Effect.forEach(numbers, (number) => read(number));
+      const { billedRest } = host;
+      for (let turn = 0; turn < 20; turn++) {
         yield* forget();
-        expect((yield* readChecks(other)).checks[0]?.status).toBe("success");
-        expect(revalidated).toBe(7);
-        expect(freshReads).toBe(6);
-      }),
+        yield* Effect.forEach(numbers, (number) => read(number));
+      }
+      // One read as the validators arrive and one that settles it, then only free 304s.
+      expect(host.fullReads).toBe(20);
+      expect(host.readsWithKnownRuns).toBe(20);
+      expect(host.billedRest).toBe(billedRest);
+      expect(host.notModified).toBe(20 * billedRest);
+
+      // Naming the pull request always reads it again, and so does a moved validator.
+      host.status = "success";
+      yield* forget({ repository: "acme/web", number: 1 });
+      expect(yield* read(1)).toBe("success");
+      expect(host.fullReads).toBe(21);
+      host.etag = "v2";
+      yield* forget();
+      expect(yield* read(2)).toBe("success");
+      expect(host.fullReads).toBe(22);
+    }).pipe(pinned),
+  );
+
+  it.effect("does not hold an answer whose read began before the forget", () =>
+    Effect.gen(function* () {
+      const { host, read, forget } = yield* makeHost;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      host.beforeFullReadAnswers = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+      );
+      const early = yield* read(7).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      host.status = "success";
+      yield* forget();
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(early)).toBe("pending");
+      expect(yield* read(7)).toBe("success");
+      expect(host.fullReads).toBe(2);
+    }).pipe(pinned),
   );
 });
