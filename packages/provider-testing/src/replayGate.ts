@@ -8,6 +8,8 @@ export interface ProviderReplayGate {
   readonly releaseAll: () => void;
   /** Aborts every current and future wait with `error`; the first failure wins. */
   readonly fail: (error: unknown) => void;
+  /** Rejects as soon as `fail` is called; never resolves otherwise. */
+  readonly waitForFailure: () => Promise<never>;
   /** Replay scenarios must advance TestClock by the recorded debounce after finish is armed. */
   readonly recordFinishArmed: (debounce: Duration.Input) => void;
   readonly finishArmedCount: () => number;
@@ -61,6 +63,7 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
       failure.reject(error);
       for (const state of states.values()) state.reject(error);
     },
+    waitForFailure: () => (failed ? Promise.reject(failureError) : failure.promise),
     recordFinishArmed: (debounce) => {
       finishArmed.push(debounce);
       for (const wake of finishArmedWaiters.splice(0)) wake();

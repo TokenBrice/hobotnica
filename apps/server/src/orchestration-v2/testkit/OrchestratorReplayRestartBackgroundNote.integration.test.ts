@@ -23,11 +23,11 @@ import {
   materializeFixtureInput,
   projectionFor,
 } from "./fixtures/shared.ts";
+import { readReplayFixtureTranscript } from "./ProviderReplayFixtures.ts";
 import { runOrchestratorV2ProviderReplayScenario } from "./ProviderReplayHarness.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { runOrchestratorV2Scenario } from "./OrchestratorScenario.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
-import { readProviderReplayTranscript } from "@hobotnica/provider-testing/replayTranscript";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const SCENARIO = "claude_background_subagent_after_root";
@@ -42,7 +42,7 @@ const NOTE = [
 const readRestartTranscript = Effect.fn("readRestartTranscript")(function* (
   resumedPrompts: ReadonlyArray<string>,
 ) {
-  const recorded = yield* readProviderReplayTranscript(
+  const recorded = yield* readReplayFixtureTranscript(
     new URL(`./fixtures/${SCENARIO}/claude_transcript.ndjson`, import.meta.url),
   );
   const rootResult = recorded.entries.findIndex(

@@ -43,7 +43,7 @@ import { assertClaudeResultIsErrorOutput } from "./claude_result_is_error/output
 import { assertClaudeUsageLimitOutput } from "./usage_limit/claude_output.ts";
 import { assertClaudeMessageSteeringOutput } from "./message_steering/claude_output.ts";
 import { assertMessageSteeringOutput } from "./message_steering/codex_output.ts";
-import { assertGrokMessageSteeringOutput } from "./message_steering/grok_output.ts";
+import { assertRegistryMessageSteeringOutput } from "./message_steering/registry_output.ts";
 import { messageSteeringInput } from "./message_steering/input.ts";
 import { assertMultiTurnClaudeOutput } from "./multi_turn/claude_output.ts";
 import { assertMultiTurnOutput } from "./multi_turn/codex_output.ts";
@@ -62,8 +62,7 @@ import { assertQueuedCancelledWhileActiveOutput } from "./queued_cancelled_while
 import { queuedCancelledWhileActiveInput } from "./queued_cancelled_while_active/input.ts";
 import { assertQueuedTurnOutput } from "./queued_turn/codex_output.ts";
 import { queuedTurnInput } from "./queued_turn/input.ts";
-import { assertSimpleClaudeOutput } from "./simple/claude_output.ts";
-import { assertSimpleOutput } from "./simple/codex_output.ts";
+import { assertSimpleOutput } from "./simple/output.ts";
 import { simpleInput } from "./simple/input.ts";
 import { malformedSessionUpdateInput } from "./malformed_session_update/input.ts";
 import { assertMalformedSessionUpdateOutput } from "./malformed_session_update/output.ts";
@@ -83,7 +82,7 @@ import { assertSubagentV2NestedOutput } from "./subagent_v2_nested/codex_output.
 import { assertSubagentV2NestedApprovalOutput } from "./subagent_v2_nested_approval/codex_output.ts";
 import { subagentV2NestedApprovalInput } from "./subagent_v2_nested_approval/input.ts";
 import { assertTodoListOutput } from "./todo_list/codex_output.ts";
-import { assertTodoListGrokOutput } from "./todo_list/grok_output.ts";
+import { assertTodoListRegistryOutput } from "./todo_list/registry_output.ts";
 import { todoListInput } from "./todo_list/input.ts";
 import { assertToolCallDeniedWriteClaudeOutput } from "./tool_call_denied_write/claude_output.ts";
 import {
@@ -92,7 +91,7 @@ import {
   toolCallDeniedWriteInput,
 } from "./tool_call_denied_write/input.ts";
 import { assertToolCallReadOnlyClaudeOutput } from "./tool_call_read_only/claude_output.ts";
-import { assertToolCallReadOnlyCursorOutput } from "./tool_call_read_only/cursor_output.ts";
+import { assertToolCallReadOnlyRegistryOutput } from "./tool_call_read_only/registry_output.ts";
 import { toolCallReadOnlyInput } from "./tool_call_read_only/input.ts";
 import { assertToolCallReadOnlyOnRequestOutput } from "./tool_call_read_only_on_request/output.ts";
 import { toolCallReadOnlyOnRequestInput } from "./tool_call_read_only_on_request/input.ts";
@@ -494,7 +493,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         driver: ProviderDriverKind.make("claudeAgent"),
         transcriptFile: new URL("./simple/claude_transcript.ndjson", import.meta.url),
         modelSelection: CLAUDE_MODEL_SELECTION,
-        assertOutput: assertSimpleClaudeOutput,
+        assertOutput: assertSimpleOutput,
       },
       {
         driver: ProviderDriverKind.make("acpRegistry"),
@@ -540,7 +539,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         ),
         modelSelection: ACP_REGISTRY_MODEL_SELECTION,
         runtimePolicyOverride: READ_ONLY_NEVER_POLICY,
-        assertOutput: assertToolCallReadOnlyCursorOutput,
+        assertOutput: assertToolCallReadOnlyRegistryOutput,
       },
     ],
   },
@@ -821,7 +820,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         driver: ProviderDriverKind.make("acpRegistry"),
         transcriptFile: new URL("./todo_list/registry_transcript.ndjson", import.meta.url),
         modelSelection: ACP_REGISTRY_MODEL_SELECTION,
-        assertOutput: assertTodoListGrokOutput,
+        assertOutput: assertTodoListRegistryOutput,
       },
     ],
   },
@@ -889,7 +888,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         driver: ProviderDriverKind.make("acpRegistry"),
         transcriptFile: new URL("./message_steering/registry_transcript.ndjson", import.meta.url),
         modelSelection: ACP_REGISTRY_MODEL_SELECTION,
-        assertOutput: assertGrokMessageSteeringOutput,
+        assertOutput: assertRegistryMessageSteeringOutput,
       },
     ],
   },

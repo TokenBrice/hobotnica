@@ -44,15 +44,13 @@ import {
   runOrchestratorV2Scenario,
   type OrchestratorV2ScenarioResult,
 } from "./OrchestratorScenario.ts";
+import { readReplayFixtureTranscript } from "./ProviderReplayFixtures.ts";
 import {
   layerProviderReplay,
   runOrchestratorV2ProviderReplayScenario,
 } from "./ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
-import {
-  materializeReplayTranscriptWorkspace,
-  readProviderReplayTranscript,
-} from "@hobotnica/provider-testing/replayTranscript";
+import { materializeReplayTranscriptWorkspace } from "@hobotnica/provider-testing/replayTranscript";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const FIRST_FINAL = "provider thread resume fixture first turn complete";
@@ -61,11 +59,8 @@ const SECOND_FINAL = "provider thread resume fixture second turn complete";
 const decodeCodexTranscript = Schema.decodeUnknownEffect(
   CodexReplay.CodexAppServerReplayTranscript,
 );
-const readRawTranscript = Effect.fn("readRecoveryTranscript")(function* (file: URL) {
-  return yield* readProviderReplayTranscript(file);
-});
 const readCodexTranscript = Effect.fn("readCodexRecoveryTranscript")(function* (workspace: string) {
-  const transcript = yield* readRawTranscript(
+  const transcript = yield* readReplayFixtureTranscript(
     new URL("./fixtures/provider_thread_resume/codex_transcript.ndjson", import.meta.url),
   );
   return yield* decodeCodexTranscript(materializeReplayTranscriptWorkspace(transcript, workspace));
@@ -74,7 +69,7 @@ const decodePromptPair = Schema.decodeUnknownEffect(Schema.Tuple([Schema.String,
 const readClaudeSubagentResumeTranscript = Effect.fn("readClaudeSubagentResumeTranscript")(
   function* () {
     return yield* ClaudeOrchestratorReplayHarness.decodeTranscript(
-      yield* readRawTranscript(
+      yield* readReplayFixtureTranscript(
         new URL(
           "./fixtures/claude_subagent_resume_after_restart/claude_transcript.ndjson",
           import.meta.url,
@@ -87,7 +82,7 @@ const readClaudeSubagentResumeTranscript = Effect.fn("readClaudeSubagentResumeTr
 const readClaudeCancelledSubagentResumeTranscript = Effect.fn(
   "readClaudeCancelledSubagentResumeTranscript",
 )(function* () {
-  const recorded = yield* readRawTranscript(
+  const recorded = yield* readReplayFixtureTranscript(
     new URL(
       "./fixtures/claude_subagent_resume_after_restart/claude_transcript.ndjson",
       import.meta.url,

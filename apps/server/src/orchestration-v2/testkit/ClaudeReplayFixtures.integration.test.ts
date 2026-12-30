@@ -1,4 +1,3 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -18,7 +17,6 @@ import { provideDeterministicTestRuntime } from "./DeterministicRuntime.ts";
 import { subagentInput } from "./fixtures/subagent/input.ts";
 import { runOrchestratorV2Scenario } from "./OrchestratorScenario.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
-import { materializeReplayTranscriptRuntimeInstructions } from "./ReplayRuntimeInstructions.ts";
 import {
   CLAUDE_MODEL_SELECTION,
   materializeFixtureInput,
@@ -27,18 +25,16 @@ import {
 import {
   findReplayFixture,
   itRunsReplayFixtures,
+  readReplayFixtureTranscript,
   runReplayFixture,
   type ReplayFixtureCase,
 } from "./ProviderReplayFixtures.ts";
-import { readProviderReplayTranscript } from "@hobotnica/provider-testing/replayTranscript";
 import { commands } from "./OrchestrationBuilders.ts";
 
-const readTranscript = Effect.fn("readClaudeReplayFixture")(function* (file: URL) {
-  return yield* readProviderReplayTranscript(file);
-}, Effect.provide(NodeServices.layer));
-
 function readClaudeTranscriptFixture(path: string) {
-  return readTranscript(new URL(`./fixtures/${path}/claude_transcript.ndjson`, import.meta.url));
+  return readReplayFixtureTranscript(
+    new URL(`./fixtures/${path}/claude_transcript.ndjson`, import.meta.url),
+  );
 }
 
 function runClaudeReplayFixture(input: ReplayFixtureCase) {
@@ -51,12 +47,7 @@ describe("Claude Agent SDK replay fixtures", () => {
   it.effect("refuses messages to a native subagent thread without touching it", () =>
     Effect.gen(function* () {
       const raw = yield* readClaudeTranscriptFixture("subagent");
-      const transcript = yield* ClaudeOrchestratorReplayHarness.decodeTranscript(
-        materializeReplayTranscriptRuntimeInstructions(raw, {
-          driver: ProviderDriverKind.make("claudeAgent"),
-          model: CLAUDE_MODEL_SELECTION.model,
-        }),
-      );
+      const transcript = yield* ClaudeOrchestratorReplayHarness.decodeTranscript(raw);
       const materialized = yield* materializeFixtureInput({
         scenario: "subagent",
         fixtureInput: subagentInput(),

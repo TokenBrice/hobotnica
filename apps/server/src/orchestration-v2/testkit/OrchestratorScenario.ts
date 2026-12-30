@@ -66,12 +66,6 @@ export type OrchestratorV2ScenarioStep =
       readonly status: OrchestrationV2Run["status"];
     }
   | {
-      readonly type: "finish_held_run";
-      readonly threadId: ThreadId;
-      readonly runId: OrchestrationV2Run["id"];
-      readonly status: OrchestrationV2Run["status"];
-    }
-  | {
       readonly type: "await_run_turn_item";
       readonly threadId: ThreadId;
       readonly runId: OrchestrationV2Run["id"];
@@ -82,12 +76,6 @@ export type OrchestratorV2ScenarioStep =
       readonly inSubagentThreads?: boolean;
       /** Also require the matching item's text to contain this substring. */
       readonly textIncludes?: string;
-    }
-  | {
-      readonly type: "release_replay_gate_after_waiting";
-      readonly label: string;
-      readonly threadId: ThreadId;
-      readonly runId: OrchestrationV2Run["id"];
     }
   | {
       readonly type: "release_replay_gate";
@@ -285,13 +273,8 @@ export function runOrchestratorV2Scenario(
         Effect.forkScoped,
       );
       const replayGate = options.replayGate;
-      // No scenario arms this many finishes, so the wait settles only when the replay fails.
       const replayFailed =
-        replayGate === undefined
-          ? Effect.never
-          : Effect.promise(() => replayGate.waitForFinishArmed(Number.POSITIVE_INFINITY)).pipe(
-              Effect.andThen(Effect.never),
-            );
+        replayGate === undefined ? Effect.never : Effect.promise(() => replayGate.waitForFailure());
       /** Fails a wait as soon as the event stream or the replay can no longer satisfy it. */
       const orScenarioFailure = <A, E>(wait: Effect.Effect<A, E>) =>
         Effect.raceAllFirst([wait, Fiber.join(collector), replayFailed]);
@@ -479,30 +462,6 @@ export function runOrchestratorV2Scenario(
             `await_run_turn_item:${runId}:${itemType}${itemStatus === undefined ? "" : `:${itemStatus}`}`,
         );
 
-      const waitForProviderBackgroundTasksCleared = (
-        threadId: ThreadId,
-        providerThreadId: NonNullable<OrchestrationV2Run["providerThreadId"]>,
-      ) =>
-        waitForCondition(
-          orchestrator.getThreadProjection(threadId),
-          (projection) => {
-            const providerThread = projection.providerThreads.find(
-              (candidate) => candidate.id === providerThreadId,
-            );
-            const hasPendingTasks = (providerThread?.pendingBackgroundTasks?.length ?? 0) > 0;
-            return !hasPendingTasks && providerThread?.status === "idle" ? true : undefined;
-          },
-          (projection) => {
-            const providerState = projection.providerThreads
-              .map(
-                (candidate) =>
-                  `${candidate.id}:${candidate.status}:pending=${candidate.pendingBackgroundTasks?.length ?? 0}`,
-              )
-              .join(",");
-            return `await_provider_background_tasks_cleared:${threadId}:target=${providerThreadId}:providers=${providerState}`;
-          },
-        );
-
       const awaitReplayGate = Effect.fn("scenario.awaitReplayGate")(function* (
         step: string,
         label: string,
@@ -524,73 +483,6 @@ export function runOrchestratorV2Scenario(
           });
         }
         return replayGate;
-      });
-
-      const releaseReplayGateAfterWaiting = Effect.fn("scenario.releaseReplayGateAfterWaiting")(
-        function* (label: string, threadId: ThreadId, runId: OrchestrationV2Run["id"]) {
-          const gate = yield* awaitReplayGate("release_replay_gate_after_waiting", label);
-          const providerThreadId = yield* waitForCondition(
-            orchestrator.getThreadProjection(threadId).pipe(
-              Effect.map((projection) => {
-                const run = projection.runs.find((candidate) => candidate.id === runId);
-                const providerThread = projection.providerThreads.find(
-                  (candidate) => candidate.id === run?.providerThreadId,
-                );
-                return {
-                  run,
-                  providerThread,
-                  pendingTaskCount: providerThread?.pendingBackgroundTasks?.length ?? 0,
-                };
-              }),
-            ),
-            (snapshot) =>
-              snapshot.run?.status === "completed" && snapshot.pendingTaskCount > 0
-                ? snapshot.providerThread?.id
-                : undefined,
-            (snapshot) =>
-              `release_replay_gate_after_waiting:${label}:reached=true:run=${snapshot.run?.status ?? "missing"}:providerThread=${snapshot.run?.providerThreadId ?? "missing"}:pending=${snapshot.pendingTaskCount}`,
-          );
-          gate.release(label);
-          yield* waitForProviderBackgroundTasksCleared(threadId, providerThreadId);
-        },
-      );
-
-      let consumedFinishReceipts = 0;
-      const finishHeldRun = Effect.fn("scenario.finishHeldRun")(function* (
-        step: Extract<OrchestratorV2ScenarioStep, { readonly type: "finish_held_run" }>,
-      ) {
-        if (replayGate === undefined) {
-          return yield* new OrchestratorV2ScenarioStepError({
-            scenario: scenario.name,
-            step: `finish_held_run:${step.runId}:no_replay_gate`,
-          });
-        }
-        while (true) {
-          // Only the latest debounce receipt settles the run; late frames rearm it.
-          const armed = yield* Effect.promise(() =>
-            replayGate.waitForFinishArmed(consumedFinishReceipts),
-          ).pipe(withinScenarioDeadline, orScenarioFailure);
-          if (Option.isNone(armed)) {
-            const projection = yield* orchestrator.getThreadProjection(step.threadId);
-            const run = projection.runs.find((candidate) => candidate.id === step.runId);
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `finish_held_run:${step.runId}:${step.status}:actual=${run?.status ?? "missing"}:no_finish_armed`,
-            });
-          }
-          consumedFinishReceipts = replayGate.finishArmedCount();
-          yield* TestClock.adjust(armed.value);
-          const settled = yield* Effect.raceFirst(
-            waitForRunStatus(step.threadId, step.runId, step.status).pipe(Effect.as(true)),
-            Effect.promise(() => replayGate.waitForFinishArmed(consumedFinishReceipts)).pipe(
-              Effect.as(false),
-            ),
-          );
-          if (settled) {
-            consumedFinishReceipts = replayGate.finishArmedCount();
-            return;
-          }
-        }
       });
 
       for (const step of scenarioSteps(scenario)) {
@@ -654,9 +546,6 @@ export function runOrchestratorV2Scenario(
           case "await_run_status":
             yield* waitForRunStatus(step.threadId, step.runId, step.status);
             break;
-          case "finish_held_run":
-            yield* finishHeldRun(step);
-            break;
           case "await_run_turn_item":
             yield* waitForRunTurnItem(
               step.threadId,
@@ -666,9 +555,6 @@ export function runOrchestratorV2Scenario(
               step.inSubagentThreads === true,
               step.textIncludes,
             );
-            break;
-          case "release_replay_gate_after_waiting":
-            yield* releaseReplayGateAfterWaiting(step.label, step.threadId, step.runId);
             break;
           case "release_replay_gate":
             (yield* awaitReplayGate("release_replay_gate", step.label)).release(step.label);

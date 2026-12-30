@@ -35,62 +35,176 @@ import {
   makeTestAdapter,
 } from "./ProviderSwitch.integration.testkit.ts";
 
+interface HandoffScenario {
+  readonly name: string;
+  readonly nativeInjection?: boolean;
+  readonly returning?: boolean;
+  readonly currentText?: string;
+  readonly screenshots?: {
+    readonly count: number;
+    readonly targetOnly?: boolean;
+  };
+  readonly targetOption?: { readonly id: string; readonly value: string };
+  readonly contextWindow?: number | "option-1m";
+  readonly reportedCapacity?: boolean;
+  readonly retryTargetStart?: boolean;
+  readonly exhaustedTarget?:
+    | "usage"
+    | "estimate"
+    | "oversized"
+    | "tight"
+    | "background"
+    | "subagent";
+  readonly priorImages?:
+    | "reasoning-change-replacement-small"
+    | "imported"
+    | "telemetry"
+    | "unsent"
+    | "legacy-replacement";
+  readonly legacyCompact?: boolean;
+  readonly deliveryWriteFailure?: boolean;
+}
+
+const HANDOFF_SCENARIOS: ReadonlyArray<HandoffScenario> = [
+  { name: "compact-native", nativeInjection: true, currentText: "/compact" },
+  { name: "compact-legacy", currentText: "/compact", legacyCompact: true },
+  {
+    name: "large-current-input",
+    nativeInjection: true,
+    returning: true,
+    currentText: "x".repeat(9_000),
+    contextWindow: 32_000,
+  },
+  { name: "screenshot-fallback", screenshots: { count: 1 } },
+  {
+    name: "screenshot-reported-capacity-native",
+    nativeInjection: true,
+    currentText: "x".repeat(70_000),
+    screenshots: { count: 8 },
+    reportedCapacity: true,
+  },
+  {
+    name: "screenshot-option-change-retry-native",
+    nativeInjection: true,
+    returning: true,
+    currentText: "x".repeat(70_000),
+    screenshots: { count: 8 },
+    targetOption: { id: "contextWindow", value: "1m" },
+    contextWindow: "option-1m",
+    retryTargetStart: true,
+  },
+  {
+    name: "screenshot-exhausted-target-native",
+    nativeInjection: true,
+    returning: true,
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 32_000,
+    exhaustedTarget: "usage",
+  },
+  {
+    name: "screenshot-exhausted-target-fallback",
+    returning: true,
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 32_000,
+    exhaustedTarget: "usage",
+  },
+  {
+    name: "screenshot-exhausted-target-estimate-native",
+    nativeInjection: true,
+    returning: true,
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 32_000,
+    exhaustedTarget: "estimate",
+  },
+  {
+    name: "screenshot-exhausted-target-oversized-native",
+    nativeInjection: true,
+    returning: true,
+    currentText: "x".repeat(40_000),
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 32_000,
+    exhaustedTarget: "oversized",
+  },
+  {
+    name: "screenshot-exhausted-target-tight-native",
+    nativeInjection: true,
+    returning: true,
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 18_241,
+    exhaustedTarget: "tight",
+  },
+  {
+    name: "screenshot-exhausted-target-background-native",
+    nativeInjection: true,
+    returning: true,
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 32_000,
+    exhaustedTarget: "background",
+  },
+  {
+    name: "screenshot-exhausted-target-subagent-native",
+    nativeInjection: true,
+    returning: true,
+    screenshots: { count: 1, targetOnly: true },
+    contextWindow: 32_000,
+    exhaustedTarget: "subagent",
+  },
+  {
+    name: "prior-images-reasoning-change-replacement-small-native",
+    nativeInjection: true,
+    returning: true,
+    targetOption: { id: "reasoningEffort", value: "low" },
+    priorImages: "reasoning-change-replacement-small",
+  },
+  {
+    name: "imported-prior-images-fallback",
+    returning: true,
+    contextWindow: 32_000,
+    priorImages: "imported",
+  },
+  {
+    name: "prior-images-telemetry-native",
+    nativeInjection: true,
+    returning: true,
+    contextWindow: 32_000,
+    priorImages: "telemetry",
+  },
+  {
+    name: "prior-images-unsent-native",
+    nativeInjection: true,
+    returning: true,
+    contextWindow: 32_000,
+    priorImages: "unsent",
+  },
+  {
+    name: "prior-images-legacy-replacement-native",
+    nativeInjection: true,
+    returning: true,
+    contextWindow: 32_000,
+    priorImages: "legacy-replacement",
+  },
+  { name: "delivery-write-failure", deliveryWriteFailure: true },
+];
+
 describe("orchestration v2 provider switching", () => {
-  it.effect.each([
-    "compact-native",
-    "compact-legacy",
-    "large-current-input",
-    "screenshot-fallback",
-    "screenshot-reported-capacity-native",
-    "screenshot-option-change-retry-native",
-    "screenshot-exhausted-target-native",
-    "screenshot-exhausted-target-fallback",
-    "screenshot-exhausted-target-estimate-native",
-    "screenshot-exhausted-target-oversized-native",
-    "screenshot-exhausted-target-tight-native",
-    "screenshot-exhausted-target-background-native",
-    "screenshot-exhausted-target-subagent-native",
-    "prior-images-reasoning-change-replacement-small-native",
-    "imported-prior-images-fallback",
-    "prior-images-telemetry-native",
-    "prior-images-unsent-native",
-    "prior-images-legacy-replacement-native",
-    "delivery-write-failure",
-  ] as const)("preserves handoffs through %s", (scenario) =>
+  it.effect.each(HANDOFF_SCENARIOS)("preserves handoffs through $name", (scenario) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`handoff-${scenario}`, {}, { initGit: false });
+      const cwd = yield* checkpointWorkspace(`handoff-${scenario.name}`, {}, { initGit: false });
       // Background work refuses every attempt, so these runs fail only after the outbox backoff.
       const retriesTurnStart =
-        scenario.includes("target-background") || scenario.includes("target-subagent");
+        scenario.exhaustedTarget === "background" || scenario.exhaustedTarget === "subagent";
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
-      const reasoningScenario = scenario.includes("reasoning-change");
-      const turnUsageScenario = reasoningScenario || scenario.includes("turn-usage");
-      const modelScenario =
-        scenario.includes("model") || scenario.includes("option-change") || reasoningScenario;
+      const reasoningReplacement = scenario.priorImages === "reasoning-change-replacement-small";
+      const replaceNative = reasoningReplacement || scenario.priorImages === "legacy-replacement";
       const failStartOnce = yield* Ref.make(false);
       const failResumeOnce = yield* Ref.make(false);
       const generation = yield* Ref.make(0);
       const pendingBackgroundWork = yield* Ref.make(false);
-      const priorImages = scenario.includes("prior-images");
-      const exhaustedTarget = scenario.includes("exhausted-target");
-      const replaceNative = scenario.includes("replacement");
-      const capacityScenario = modelScenario || scenario.includes("reported-capacity");
-      const returning =
-        scenario === "large-current-input" ||
-        scenario.includes("-change-") ||
-        priorImages ||
-        exhaustedTarget;
-      const targetSelection: ModelSelection = !modelScenario
-        ? CLAUDE_MODEL_SELECTION
-        : {
-            ...CLAUDE_MODEL_SELECTION,
-            ...(reasoningScenario
-              ? { options: [{ id: "reasoningEffort", value: "low" }] }
-              : scenario.includes("option-change")
-                ? { options: [{ id: "contextWindow", value: "1m" }] }
-                : { model: `${CLAUDE_MODEL_SELECTION.model}-large` }),
-          };
+      const targetSelection: ModelSelection =
+        scenario.targetOption === undefined
+          ? CLAUDE_MODEL_SELECTION
+          : { ...CLAUDE_MODEL_SELECTION, options: [scenario.targetOption] };
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
@@ -105,55 +219,43 @@ describe("orchestration v2 provider switching", () => {
           driver: CLAUDE_DRIVER,
           capabilities: ClaudeProviderCapabilitiesV2,
           modelSelection: CLAUDE_MODEL_SELECTION,
-          responseByRunOrdinal: scenario.includes("target-estimate")
-            ? { 2: "x".repeat(64_000) }
-            : {},
+          responseByRunOrdinal:
+            scenario.exhaustedTarget === "estimate" ? { 2: "x".repeat(64_000) } : {},
           capturedTurns,
-          ...(scenario.includes("retry") || scenario.includes("unsent") ? { failStartOnce } : {}),
+          ...(scenario.retryTargetStart === true || scenario.priorImages === "unsent"
+            ? { failStartOnce }
+            : {}),
           ...(replaceNative ? { failResumeOnce, nativeThreadGeneration: generation } : {}),
-          ...(exhaustedTarget ? { nativeThreadGeneration: generation } : {}),
+          ...(scenario.exhaustedTarget !== undefined ? { nativeThreadGeneration: generation } : {}),
           ...(retriesTurnStart
             ? {
                 pendingBackgroundWork,
-                subagentOnlyBackgroundWork: scenario.includes("target-subagent"),
+                subagentOnlyBackgroundWork: scenario.exhaustedTarget === "subagent",
               }
             : {}),
-          ...(scenario.includes("reported-capacity")
+          ...(scenario.reportedCapacity === true
             ? { initialContextUsage: { usedTokens: 999_999, maxTokens: 1_000_000 } }
             : {}),
-          ...(turnUsageScenario
+          ...(reasoningReplacement
             ? {
                 canReuseContextUsage: canReuseCodexContextUsage,
                 tokenUsageByRunOrdinal: {
-                  2: {
-                    usedTokens: replaceNative ? 30_000 : 37_321,
-                    maxTokens: replaceNative
-                      ? scenario.includes("small")
-                        ? 32_000
-                        : 64_000
-                      : 258_400,
-                  },
+                  2: { usedTokens: 30_000, maxTokens: 32_000 },
                 },
               }
-            : modelScenario
+            : scenario.contextWindow === "option-1m"
               ? {
                   getModelContextWindow: (selection: ModelSelection) =>
-                    selection.model.endsWith("-large") ||
                     selection.options?.some(
                       (option) => option.id === "contextWindow" && option.value === "1m",
                     )
                       ? 1_000_000
                       : 32_000,
                 }
-              : scenario === "large-current-input" || priorImages || exhaustedTarget
-                ? {
-                    getModelContextWindow: () =>
-                      scenario.includes("target-tight") ? 18_241 : 32_000,
-                  }
+              : scenario.contextWindow !== undefined
+                ? { getModelContextWindow: () => scenario.contextWindow as number }
                 : {}),
-          ...(scenario.endsWith("-native") || scenario === "large-current-input"
-            ? { injectedHistory }
-            : {}),
+          ...(scenario.nativeInjection === true ? { injectedHistory } : {}),
         }),
       ]);
       yield* Effect.gen(function* () {
@@ -168,17 +270,13 @@ describe("orchestration v2 provider switching", () => {
           sizeBytes: 100_000,
         };
         const screenshots = Array.from(
-          {
-            length:
-              scenario.includes("eight") || capacityScenario
-                ? 8
-                : scenario.includes("pair")
-                  ? 2
-                  : 1,
-          },
-          (_, index) => ({ ...screenshot, id: `screenshot-${index}` }),
+          { length: scenario.screenshots?.count ?? 0 },
+          (_, index) => ({
+            ...screenshot,
+            id: `screenshot-${index}`,
+          }),
         );
-        const targetOrdinal = returning ? 4 : 2;
+        const targetOrdinal = scenario.returning === true ? 4 : 2;
         const dispatch = (ordinal: number, text: string, selection: ModelSelection) =>
           orchestrator.dispatch({
             type: "message.dispatch",
@@ -189,18 +287,19 @@ describe("orchestration v2 provider switching", () => {
             creationSource: "web",
             text,
             attachments:
-              turnUsageScenario && ordinal === 2
+              reasoningReplacement && ordinal === 2
                 ? Array.from({ length: 8 }, (_, index) => ({
                     ...screenshot,
                     id: `prior-${index}`,
                   }))
-                : turnUsageScenario && ordinal >= targetOrdinal
+                : reasoningReplacement && ordinal >= targetOrdinal
                   ? [screenshot, { ...screenshot, id: "current-2" }]
-                  : scenario.startsWith("screenshot") &&
+                  : scenario.screenshots !== undefined &&
                       ordinal >= targetOrdinal &&
-                      (!exhaustedTarget || ordinal === targetOrdinal)
+                      (scenario.screenshots.targetOnly !== true || ordinal === targetOrdinal)
                     ? screenshots
-                    : priorImages && ordinal === (scenario.startsWith("imported") ? 1 : 2)
+                    : scenario.priorImages !== undefined &&
+                        ordinal === (scenario.priorImages === "imported" ? 1 : 2)
                       ? [screenshot]
                       : [],
             modelSelection: selection,
@@ -239,7 +338,7 @@ describe("orchestration v2 provider switching", () => {
         yield* wait(1);
         const write = eventSink.write;
         const spy =
-          scenario === "delivery-write-failure"
+          scenario.deliveryWriteFailure === true
             ? vi.spyOn(eventSink, "write").mockImplementation((input) =>
                 input.events.some(
                   (event) =>
@@ -256,34 +355,26 @@ describe("orchestration v2 provider switching", () => {
               )
             : undefined;
         yield* Effect.addFinalizer(() => Effect.sync(() => spy?.mockRestore()));
-        const current = scenario.startsWith("compact")
-          ? "/compact"
-          : scenario.includes("target-oversized")
-            ? "x".repeat(40_000)
-            : capacityScenario && !turnUsageScenario
-              ? "x".repeat(70_000)
-              : scenario === "large-current-input"
-                ? "x".repeat(9_000)
-                : "Continue work";
-        if (returning) {
-          if (scenario.includes("unsent")) yield* Ref.set(failStartOnce, true);
+        const current = scenario.currentText ?? "Continue work";
+        if (scenario.returning === true) {
+          if (scenario.priorImages === "unsent") yield* Ref.set(failStartOnce, true);
           yield* dispatch(
             2,
-            turnUsageScenario
+            reasoningReplacement
               ? "x".repeat(27_460)
-              : scenario.includes("target-estimate")
+              : scenario.exhaustedTarget === "estimate"
                 ? "x".repeat(12_000)
                 : "Establish target",
             CLAUDE_MODEL_SELECTION,
           );
           yield* wait(2);
-          if (exhaustedTarget) {
+          if (scenario.exhaustedTarget !== undefined) {
             assert.equal(
               (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status,
               "completed",
             );
           }
-          if (exhaustedTarget && !scenario.includes("target-estimate")) {
+          if (scenario.exhaustedTarget !== undefined && scenario.exhaustedTarget !== "estimate") {
             const target = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.find(
               (thread) => thread.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
             )!;
@@ -299,7 +390,7 @@ describe("orchestration v2 provider switching", () => {
               ],
             });
           }
-          if (modelScenario && !turnUsageScenario) {
+          if (scenario.contextWindow === "option-1m") {
             const target = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.find(
               (thread) => thread.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
             )!;
@@ -322,7 +413,7 @@ describe("orchestration v2 provider switching", () => {
               ],
             });
           }
-          if (scenario.includes("legacy-replacement")) {
+          if (scenario.priorImages === "legacy-replacement") {
             const existing = yield* orchestrator.getThreadProjection(threadId);
             yield* eventSink.write({
               events: existing.attempts.map(
@@ -336,7 +427,7 @@ describe("orchestration v2 provider switching", () => {
               ),
             });
           }
-          if (scenario.includes("telemetry")) {
+          if (scenario.priorImages === "telemetry") {
             const target = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.find(
               (thread) => thread.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
             )!;
@@ -354,7 +445,7 @@ describe("orchestration v2 provider switching", () => {
           }
           yield* dispatch(
             3,
-            priorImages && !replaceNative
+            scenario.priorImages !== undefined && !replaceNative
               ? "New source constraint " + "q".repeat(9_000)
               : "New source constraint",
             CODEX_MODEL_SELECTION,
@@ -365,55 +456,33 @@ describe("orchestration v2 provider switching", () => {
           // Switching back to Codex already released Claude's session.
           yield* Ref.set(failResumeOnce, true);
         }
-        if (scenario.includes("retry")) yield* Ref.set(failStartOnce, true);
+        if (scenario.retryTargetStart === true) yield* Ref.set(failStartOnce, true);
         if (retriesTurnStart) yield* Ref.set(pendingBackgroundWork, true);
         yield* dispatch(targetOrdinal, current, targetSelection);
         yield* wait(targetOrdinal);
-        if (scenario.includes("retry")) {
+        if (scenario.retryTargetStart === true) {
           const failed = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(failed.runs.at(-1)?.status, "failed");
           const failedUsage = failed.providerThreads.find(
             (thread) => thread.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
           )!.contextUsage;
-          if (reasoningScenario || scenario.includes("turn-usage")) {
-            assert.deepEqual(failedUsage, { usedTokens: 37_321, maxTokens: 258_400 });
-          } else {
-            assert.deepEqual(failedUsage, { usedTokens: 30_000, maxTokens: 1_000_000 });
-          }
-          if (reasoningScenario) {
-            const target = failed.providerThreads.find(
-              (thread) => thread.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
-            )!;
-            yield* orchestrator.dispatch({
-              type: "provider-session.detach",
-              commandId: CommandId.make("detach-before-reasoning-retry"),
-              threadId,
-              providerSessionId: target.providerSessionId!,
-            });
-            yield* worker.drain();
-          }
+          assert.deepEqual(failedUsage, { usedTokens: 30_000, maxTokens: 1_000_000 });
           yield* dispatch(targetOrdinal + 1, current, targetSelection);
           yield* wait(targetOrdinal + 1);
         }
-        if (reasoningScenario && replaceNative) {
+        if (reasoningReplacement) {
           const replaced = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(
-            replaced.runs.at(-1)?.status,
-            scenario.includes("small") ? "failed" : "completed",
-          );
+          assert.equal(replaced.runs.at(-1)?.status, "failed");
           const target = replaced.providerThreads.find(
             (thread) => thread.providerInstanceId === CLAUDE_MODEL_SELECTION.instanceId,
           )!;
           assert.isNull(target.contextUsage);
           assert.equal(yield* Ref.get(generation), 2);
-          assert.equal(
-            (yield* Ref.get(capturedTurns)).at(-1)!.driver,
-            scenario.includes("small") ? CODEX_DRIVER : CLAUDE_DRIVER,
-          );
+          assert.equal((yield* Ref.get(capturedTurns)).at(-1)!.driver, CODEX_DRIVER);
           return;
         }
         if (replaceNative) {
-          if (scenario.includes("legacy-replacement")) {
+          if (scenario.priorImages === "legacy-replacement") {
             const recovered = yield* orchestrator.getThreadProjection(threadId);
             const handoff = recovered.contextHandoffs.at(-1)!;
             const { history: _history, ...legacyHandoff } = handoff;
@@ -453,10 +522,9 @@ describe("orchestration v2 provider switching", () => {
         }
         const projection = yield* orchestrator.getThreadProjection(threadId);
         if (
-          scenario.includes("target-oversized") ||
-          scenario.includes("target-tight") ||
-          scenario.includes("target-background") ||
-          scenario.includes("target-subagent")
+          scenario.exhaustedTarget === "oversized" ||
+          scenario.exhaustedTarget === "tight" ||
+          retriesTurnStart
         ) {
           assert.equal(projection.runs.at(-1)?.status, "failed");
           assert.equal(yield* Ref.get(generation), 1);
@@ -473,7 +541,7 @@ describe("orchestration v2 provider switching", () => {
           return;
         }
         assert.equal(projection.runs.at(-1)?.status, "completed");
-        if (exhaustedTarget) {
+        if (scenario.exhaustedTarget !== undefined) {
           assert.equal(yield* Ref.get(generation), 2);
           const turns = (yield* Ref.get(capturedTurns)).filter(
             (turn) => turn.driver === CLAUDE_DRIVER,
@@ -485,9 +553,10 @@ describe("orchestration v2 provider switching", () => {
               .nativeThreadId,
             turns[1]!.nativeThreadId,
           );
-          const context = scenario.endsWith("-native")
-            ? yield* encodeJson(yield* Ref.get(injectedHistory))
-            : turns[1]!.text;
+          const context =
+            scenario.nativeInjection === true
+              ? yield* encodeJson(yield* Ref.get(injectedHistory))
+              : turns[1]!.text;
           assert.include(context, "Original request with constraints");
           assert.include(context, "Original partial work");
           assert.include(context, "New source constraint");
@@ -506,7 +575,7 @@ describe("orchestration v2 provider switching", () => {
             "Continue after automatic recovery",
           );
           assert.deepEqual(yield* Ref.get(injectedHistory), historyBeforeFollowup);
-          if (scenario.includes("target-estimate")) {
+          if (scenario.exhaustedTarget === "estimate") {
             yield* dispatch(6, "Another source turn", CODEX_MODEL_SELECTION);
             yield* wait(6);
             yield* dispatch(7, "Return after recovery", CLAUDE_MODEL_SELECTION);
@@ -519,16 +588,13 @@ describe("orchestration v2 provider switching", () => {
           }
           return;
         }
-        if (priorImages) {
+        if (scenario.priorImages !== undefined) {
           const handoff = projection.contextHandoffs.at(-1)!;
-          const context = scenario.endsWith("-native")
-            ? yield* encodeJson(yield* Ref.get(injectedHistory))
-            : (yield* Ref.get(capturedTurns)).at(-1)!.text;
-          const shouldFit =
-            turnUsageScenario ||
-            scenario.startsWith("imported") ||
-            scenario.includes("telemetry") ||
-            replaceNative;
+          const context =
+            scenario.nativeInjection === true
+              ? yield* encodeJson(yield* Ref.get(injectedHistory))
+              : (yield* Ref.get(capturedTurns)).at(-1)!.text;
+          const shouldFit = scenario.priorImages !== "unsent";
           const sourceText =
             `${replaceNative ? "Another" : "New"} source constraint ` + "q".repeat(9_000);
           const sourceItem = projection.turnItems.find(
@@ -539,32 +605,24 @@ describe("orchestration v2 provider switching", () => {
             assert.include(context, sourceText);
             assert.include(
               projection.contextHandoffs
-                .filter(
-                  (record) =>
-                    record.targetRunId ===
-                    (scenario.includes("retry")
-                      ? projection.runs.find((run) => run.ordinal === targetOrdinal)!.id
-                      : projection.runs.at(-1)!.id),
-                )
+                .filter((record) => record.targetRunId === projection.runs.at(-1)!.id)
                 .flatMap((record) => record.delivery?.itemIds ?? []),
               sourceItem.id,
             );
           } else {
             assert.notInclude(context, "q".repeat(9_000));
             assert.isAbove(handoff.delivery!.omittedItemIds!.length, 0);
-            if (scenario.includes("unsent")) {
-              // The carried-forward unsent screenshot is budgeted once (not double-counted),
-              // leaving room for a bounded excerpt of sourceText on the resumed turn.
-              assert.deepEqual((yield* Ref.get(capturedTurns)).at(-1)!.attachments, [screenshot]);
-              assert.include(context, "New source constraint ");
-              assert.include(context, "[Middle of historical item omitted.]");
-              assert.include(
-                projection.contextHandoffs
-                  .filter((record) => record.targetRunId === projection.runs.at(-1)!.id)
-                  .flatMap((record) => record.delivery?.omittedItemIds ?? []),
-                sourceItem.id,
-              );
-            }
+            // The carried-forward unsent screenshot is budgeted once (not double-counted),
+            // leaving room for a bounded excerpt of sourceText on the resumed turn.
+            assert.deepEqual((yield* Ref.get(capturedTurns)).at(-1)!.attachments, [screenshot]);
+            assert.include(context, "New source constraint ");
+            assert.include(context, "[Middle of historical item omitted.]");
+            assert.include(
+              projection.contextHandoffs
+                .filter((record) => record.targetRunId === projection.runs.at(-1)!.id)
+                .flatMap((record) => record.delivery?.omittedItemIds ?? []),
+              sourceItem.id,
+            );
           }
           const latestRun = projection.runs.at(-1)!;
           const latestAttempt = projection.attempts.find(
@@ -574,19 +632,14 @@ describe("orchestration v2 provider switching", () => {
             (thread) => thread.id === latestAttempt.providerThreadId,
           )!;
           assert.equal(latestAttempt.nativeThreadId, target.nativeThreadRef!.nativeId);
-          if (turnUsageScenario) {
-            if (replaceNative) assert.isNull(target.contextUsage);
-            else assert.deepEqual(target.contextUsage, { usedTokens: 37_321, maxTokens: 258_400 });
-            assert.lengthOf((yield* Ref.get(capturedTurns)).at(-1)!.attachments, 2);
-          }
           if (replaceNative) assert.equal(yield* Ref.get(generation), 2);
           return;
         }
         const handoff = projection.contextHandoffs.at(-1)!;
-        if (scenario.startsWith("screenshot")) {
+        if (scenario.screenshots !== undefined) {
           assert.deepEqual((yield* Ref.get(capturedTurns)).at(-1)!.attachments, screenshots);
         }
-        if (scenario === "compact-legacy") {
+        if (scenario.legacyCompact === true) {
           const { history: _history, ...legacyHandoff } = handoff;
           yield* eventSink.write({
             events: [
@@ -613,12 +666,12 @@ describe("orchestration v2 provider switching", () => {
             "inline",
           );
         } else if (
-          scenario === "delivery-write-failure" ||
-          (scenario.startsWith("screenshot") && scenario.endsWith("fallback"))
+          scenario.deliveryWriteFailure === true ||
+          (scenario.screenshots !== undefined && scenario.nativeInjection !== true)
         ) {
           assert.equal(
             handoff.delivery?.status,
-            scenario.startsWith("screenshot") ? "inline" : "pending",
+            scenario.screenshots !== undefined ? "inline" : "pending",
           );
           assert.include(
             (yield* Ref.get(capturedTurns)).at(-1)!.text,
@@ -636,7 +689,7 @@ describe("orchestration v2 provider switching", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             {
-              name: `handoff-${scenario}`,
+              name: `handoff-${scenario.name}`,
               runtimePolicyOverride: {
                 cwd,
                 approvalPolicy: "never",
@@ -904,7 +957,7 @@ describe("orchestration v2 provider switching", () => {
           (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status,
           "completed",
         );
-        // A second generation means T3 discarded the native session as full.
+        // A second generation means Hobotnica discarded the native session as full.
         assert.equal(yield* Ref.get(generation), 1);
       }).pipe(
         Effect.provide(

@@ -191,9 +191,16 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
     );
 });
 
-const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
+export interface MakeTestServerConfigOptions {
+  readonly logLevel?: LogLevel.LogLevel;
+  /** Skip CoW, hardlink, and chmod checks when tests only need temp directories. */
+  readonly lightweightDirectories?: boolean;
+}
+
+export const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
   cwd: string,
   baseDirOrPrefix: string | { readonly prefix: string },
+  options: MakeTestServerConfigOptions = {},
 ) {
   const devUrl = undefined;
   const fs = yield* FileSystem.FileSystem;
@@ -204,12 +211,26 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
         // symlink guards compare resolved paths, so generated test dirs must be real paths.
         yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: baseDirOrPrefix.prefix }));
   const derivedPaths = yield* deriveServerPaths(baseDir, devUrl);
-  yield* ensureServerDirectories(derivedPaths).pipe(
-    Effect.catchTags({ StockT3HomeForbiddenError: Effect.die }),
-  );
+  if (options.lightweightDirectories === true) {
+    yield* Effect.all(
+      [
+        fs.makeDirectory(derivedPaths.stateDir, { recursive: true }),
+        fs.makeDirectory(derivedPaths.logsDir, { recursive: true }),
+        fs.makeDirectory(derivedPaths.providerLogsDir, { recursive: true }),
+        fs.makeDirectory(derivedPaths.attachmentsDir, { recursive: true }),
+        fs.makeDirectory(derivedPaths.worktreesDir, { recursive: true }),
+        fs.makeDirectory(derivedPaths.providerStatusCacheDir, { recursive: true }),
+      ],
+      { concurrency: "unbounded" },
+    );
+  } else {
+    yield* ensureServerDirectories(derivedPaths).pipe(
+      Effect.catchTags({ StockT3HomeForbiddenError: Effect.die }),
+    );
+  }
 
   return ServerConfig.of({
-    logLevel: "Error",
+    logLevel: options.logLevel ?? "Error",
     traceMinLevel: "Info",
     traceTimingEnabled: true,
     traceBatchWindowMs: 200,

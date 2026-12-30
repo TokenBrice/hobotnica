@@ -39,6 +39,8 @@ export interface SqliteClientConfig {
   readonly writerWorker?: boolean | undefined;
   /** Initial database image for an in-memory database; rejected for file-backed databases. */
   readonly initialBytes?: Uint8Array | undefined;
+  /** Caller-owned open database; ignores `filename` and leaves closing to the caller. */
+  readonly database?: NodeSqlite.DatabaseSync | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -964,15 +966,153 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
   };
 });
 
+const makeInProcessConnection = Effect.fn("nodeSqliteClient.makeInProcessConnection")(function* (
+  db: NodeSqlite.DatabaseSync,
+) {
+  // Set only by the client's own BEGIN, so callers that run a raw one keep managing it themselves.
+  let inTransaction = false;
+  let lostTo: { readonly cause: unknown } | undefined;
+  const statementReaderCache = new WeakMap<NodeSqlite.StatementSync, boolean>();
+  const hasRows = (statement: NodeSqlite.StatementSync): boolean => {
+    const cached = statementReaderCache.get(statement);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const value = statement.columns().length > 0 || incrementalVacuum.test(statement.sourceSQL);
+    statementReaderCache.set(statement, value);
+    return value;
+  };
+
+  const prepare = (sql: string) =>
+    Effect.try({
+      try: () => db.prepare(sql),
+      catch: (cause) =>
+        new SqlError({
+          reason: classifyError(cause, "Failed to prepare statement", "prepare"),
+        }),
+    });
+
+  const prepareCache = yield* Cache.makeWith(prepare, {
+    capacity: 200,
+    // A transient prepare failure must not outlive the lock or missing schema.
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero),
+  });
+
+  const statementFor = (sql: string, params: ReadonlyArray<unknown>) =>
+    hasLargeBinding(params) ? prepare(sql) : Cache.get(prepareCache, sql);
+
+  const runStatement = (
+    statement: NodeSqlite.StatementSync,
+    params: ReadonlyArray<unknown>,
+    mode: "rows" | "raw" | "values" = "rows",
+    control = false,
+  ) =>
+    Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
+      if (control) lostTo = undefined;
+      if (lostTo !== undefined) return Effect.fail(transactionLost(lostTo.cause));
+      let arrays = false;
+      let result: Exit.Exit<ReadonlyArray<unknown>, SqlError>;
+      try {
+        statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
+        if (hasRows(statement)) {
+          arrays = mode === "values";
+          if (arrays) statement.setReturnArrays(true);
+          result = Exit.succeed(statement.all(...(params as any)));
+        } else {
+          // `run` reports the connection's last insert rowid even for BEGIN. One above 2^53
+          // throws on conversion after the statement already took effect, so a discarded
+          // result is read as BigInt.
+          if (mode !== "raw") statement.setReadBigInts(true);
+          const value = statement.run(...(params as any));
+          result = Exit.succeed(mode === "raw" ? (value as unknown as ReadonlyArray<unknown>) : []);
+        }
+      } catch (cause) {
+        if (!control && inTransaction && !db.isTransaction) lostTo = { cause };
+        result = Exit.fail(
+          new SqlError({
+            reason: classifyError(cause, "Failed to execute statement", "execute"),
+          }),
+        );
+      }
+      inTransaction = (control || inTransaction) && db.isTransaction;
+      if (arrays) {
+        try {
+          statement.setReturnArrays(false);
+        } catch (cause) {
+          return Exit.die(
+            new SqlError({
+              reason: classifyError(
+                cause,
+                "Failed to reset statement result mode",
+                "resetResultMode",
+              ),
+            }),
+          );
+        }
+      }
+      return result;
+    });
+
+  const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
+    Effect.flatMap(statementFor(sql, params), (statement) =>
+      runStatement(statement, params, raw ? "raw" : "rows"),
+    );
+  const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
+    Effect.flatMap(statementFor(sql, params), (statement) =>
+      runStatement(statement, params, "values"),
+    );
+
+  return identity<Connection>({
+    execute(sql, params, rowTransform) {
+      return rowTransform ? Effect.map(run(sql, params), rowTransform) : run(sql, params);
+    },
+    executeRaw(sql, params) {
+      return run(sql, params, true);
+    },
+    executeValues(sql, params) {
+      return runValues(sql, params);
+    },
+    executeValuesUnprepared(sql, params) {
+      return Effect.flatMap(prepare(sql), (statement) =>
+        runStatement(statement, params ?? [], "values"),
+      );
+    },
+    executeUnprepared(sql, params, rowTransform) {
+      const effect = quietRollback(
+        sql,
+        prepare(sql).pipe(
+          Effect.flatMap((statement) =>
+            runStatement(statement, params ?? [], "rows", transactionControl.test(sql)),
+          ),
+        ),
+      );
+      return rowTransform ? Effect.map(effect, rowTransform) : effect;
+    },
+    executeStream(_sql, _params) {
+      return Stream.die(new UnsupportedNodeSqliteOperationError());
+    },
+  });
+});
+
 const make = Effect.fn("makeWithDatabase")(function* (
   options: SqliteClientConfig,
 ): Effect.fn.Return<Client.SqlClient, SqlError, Scope.Scope | Reactivity.Reactivity> {
   yield* checkNodeSqliteCompat();
 
   const compiler = Statement.makeCompilerSqlite();
-  const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
+  const isFileDatabase =
+    options.database === undefined && options.filename !== ":memory:" && options.filename !== "";
 
   if (options.initialBytes !== undefined) {
+    if (options.database !== undefined) {
+      return yield* new SqlError({
+        reason: new UnknownError({
+          cause: new Error("initialBytes is not supported with an existing database"),
+          operation: "open",
+          message: "initialBytes is not supported with an existing database",
+        }),
+      });
+    }
     if (options.filename !== ":memory:") {
       return yield* new SqlError({
         reason: new UnknownError({
@@ -994,6 +1134,9 @@ const make = Effect.fn("makeWithDatabase")(function* (
   }
 
   const makeConnection = Effect.gen(function* () {
+    if (options.database !== undefined) {
+      return yield* makeInProcessConnection(options.database);
+    }
     const scope = yield* Effect.scope;
     const initialBytes = options.initialBytes;
     const db = yield* Effect.try({
@@ -1027,131 +1170,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           }),
       }).pipe(Effect.orDie),
     );
-    // Set only by the client's own BEGIN, so callers that run a raw one keep managing it themselves.
-    let inTransaction = false;
-    let lostTo: { readonly cause: unknown } | undefined;
-    const statementReaderCache = new WeakMap<NodeSqlite.StatementSync, boolean>();
-    const hasRows = (statement: NodeSqlite.StatementSync): boolean => {
-      const cached = statementReaderCache.get(statement);
-      if (cached !== undefined) {
-        return cached;
-      }
-      const value = statement.columns().length > 0 || incrementalVacuum.test(statement.sourceSQL);
-      statementReaderCache.set(statement, value);
-      return value;
-    };
-
-    const prepare = (sql: string) =>
-      Effect.try({
-        try: () => db.prepare(sql),
-        catch: (cause) =>
-          new SqlError({
-            reason: classifyError(cause, "Failed to prepare statement", "prepare"),
-          }),
-      });
-
-    const prepareCache = yield* Cache.makeWith(prepare, {
-      capacity: 200,
-      // A transient prepare failure must not outlive the lock or missing schema.
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero),
-    });
-
-    const statementFor = (sql: string, params: ReadonlyArray<unknown>) =>
-      hasLargeBinding(params) ? prepare(sql) : Cache.get(prepareCache, sql);
-
-    const runStatement = (
-      statement: NodeSqlite.StatementSync,
-      params: ReadonlyArray<unknown>,
-      mode: "rows" | "raw" | "values" = "rows",
-      control = false,
-    ) =>
-      Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
-        if (control) lostTo = undefined;
-        if (lostTo !== undefined) return Effect.fail(transactionLost(lostTo.cause));
-        let arrays = false;
-        let result: Exit.Exit<ReadonlyArray<unknown>, SqlError>;
-        try {
-          statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
-          if (hasRows(statement)) {
-            arrays = mode === "values";
-            if (arrays) statement.setReturnArrays(true);
-            result = Exit.succeed(statement.all(...(params as any)));
-          } else {
-            // `run` reports the connection's last insert rowid even for BEGIN. One above 2^53
-            // throws on conversion after the statement already took effect, so a discarded
-            // result is read as BigInt.
-            if (mode !== "raw") statement.setReadBigInts(true);
-            const value = statement.run(...(params as any));
-            result = Exit.succeed(
-              mode === "raw" ? (value as unknown as ReadonlyArray<unknown>) : [],
-            );
-          }
-        } catch (cause) {
-          if (!control && inTransaction && !db.isTransaction) lostTo = { cause };
-          result = Exit.fail(
-            new SqlError({
-              reason: classifyError(cause, "Failed to execute statement", "execute"),
-            }),
-          );
-        }
-        inTransaction = (control || inTransaction) && db.isTransaction;
-        if (arrays) {
-          try {
-            statement.setReturnArrays(false);
-          } catch (cause) {
-            return Exit.die(
-              new SqlError({
-                reason: classifyError(
-                  cause,
-                  "Failed to reset statement result mode",
-                  "resetResultMode",
-                ),
-              }),
-            );
-          }
-        }
-        return result;
-      });
-
-    const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
-      Effect.flatMap(statementFor(sql, params), (statement) =>
-        runStatement(statement, params, raw ? "raw" : "rows"),
-      );
-    const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
-      Effect.flatMap(statementFor(sql, params), (statement) =>
-        runStatement(statement, params, "values"),
-      );
-
-    return identity<Connection>({
-      execute(sql, params, rowTransform) {
-        return rowTransform ? Effect.map(run(sql, params), rowTransform) : run(sql, params);
-      },
-      executeRaw(sql, params) {
-        return run(sql, params, true);
-      },
-      executeValues(sql, params) {
-        return runValues(sql, params);
-      },
-      executeValuesUnprepared(sql, params) {
-        return Effect.flatMap(prepare(sql), (statement) =>
-          runStatement(statement, params ?? [], "values"),
-        );
-      },
-      executeUnprepared(sql, params, rowTransform) {
-        const effect = quietRollback(
-          sql,
-          prepare(sql).pipe(
-            Effect.flatMap((statement) =>
-              runStatement(statement, params ?? [], "rows", transactionControl.test(sql)),
-            ),
-          ),
-        );
-        return rowTransform ? Effect.map(effect, rowTransform) : effect;
-      },
-      executeStream(_sql, _params) {
-        return Stream.die(new UnsupportedNodeSqliteOperationError());
-      },
-    });
+    return yield* makeInProcessConnection(db);
   });
 
   const semaphore = yield* Semaphore.make(1);

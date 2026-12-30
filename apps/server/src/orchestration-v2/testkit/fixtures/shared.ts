@@ -133,12 +133,6 @@ export type OrchestratorFixtureInputStep =
       readonly waitForSubagentAssistantText?: string;
     }
   | {
-      /** Replay finishes background-held runs through the adapter's debounce receipt. */
-      readonly type: "finish_held_run";
-      readonly targetRunIndex: number;
-      readonly status: OrchestrationV2RunStatus;
-    }
-  | {
       readonly type: "capture_shell_snapshot";
       readonly key: string;
     }
@@ -169,11 +163,6 @@ export type OrchestratorFixtureInputStep =
     }
   | {
       readonly type: "stop_background_work";
-      readonly targetRunIndex: number;
-    }
-  | {
-      readonly type: "release_replay_gate_after_waiting";
-      readonly label: string;
       readonly targetRunIndex: number;
     }
   | {
@@ -452,12 +441,8 @@ export function materializeFixtureInput(input: {
                 ((nextStep.type === "interrupt" && nextStep.targetRunIndex === runIndex) ||
                   nextStep.type === "queue_message" ||
                   (nextStep.type === "restart" && nextStep.targetRunIndex === runIndex) ||
-                  (nextStep.type === "release_replay_gate_after_waiting" &&
-                    nextStep.targetRunIndex === runIndex) ||
                   // Continuations start while busy; waiting for idle would deadlock.
-                  (nextStep.type === "await_run_status" && nextStep.targetRunIndex > runIndex) ||
-                  // Held open until the test clock moves, so it cannot go idle first.
-                  nextStep.type === "finish_held_run")) ||
+                  (nextStep.type === "await_run_status" && nextStep.targetRunIndex > runIndex))) ||
               nextStep?.type === "approve_next_runtime_request" ||
               nextStep?.type === "answer_next_user_input_request";
             const key = `run:${runIndex}`;
@@ -562,14 +547,6 @@ export function materializeFixtureInput(input: {
               textIncludes: step.waitForSubagentAssistantText,
             });
           }
-          break;
-        case "finish_held_run":
-          steps.push({
-            type: "finish_held_run",
-            threadId: ids.threadId,
-            runId: runIdFor(step.targetRunIndex),
-            status: step.status,
-          });
           break;
         case "capture_shell_snapshot":
           steps.push({ type: "capture_shell_snapshot", key: step.key });
@@ -769,14 +746,6 @@ export function materializeFixtureInput(input: {
             { advanceClockAfter: false },
           );
           steps.push({ type: "await_no_background_work", threadId: ids.threadId });
-          break;
-        case "release_replay_gate_after_waiting":
-          steps.push({
-            type: "release_replay_gate_after_waiting",
-            label: step.label,
-            threadId: ids.threadId,
-            runId: runIdFor(step.targetRunIndex),
-          });
           break;
         case "advance_clock":
           steps.push({
@@ -1276,7 +1245,7 @@ export function assertNoAcpClientFileOrTerminalRequests(transcript: ProviderRepl
   assert.deepInclude(
     frames.find((frame) => frame.method === "initialize")?.params?.clientCapabilities ?? {},
     { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    "T3 must not advertise client fs or terminals",
+    "Hobotnica must not advertise client fs or terminals",
   );
   assert.deepEqual(
     frames.flatMap((frame) =>
@@ -1285,7 +1254,7 @@ export function assertNoAcpClientFileOrTerminalRequests(transcript: ProviderRepl
         : [],
     ),
     [],
-    "the agent must not route file or terminal work through T3",
+    "the agent must not route file or terminal work through Hobotnica",
   );
 }
 

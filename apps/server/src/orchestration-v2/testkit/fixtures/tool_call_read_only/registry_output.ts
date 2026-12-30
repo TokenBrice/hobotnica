@@ -14,7 +14,7 @@ import {
   TOOL_CALL_READ_ONLY_PROMPT,
 } from "../shared.ts";
 
-export function assertToolCallReadOnlyCursorOutput(
+export function assertToolCallReadOnlyRegistryOutput(
   result: OrchestratorV2ScenarioResult,
   transcript: ProviderReplayTranscript,
 ) {

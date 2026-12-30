@@ -1,7 +1,5 @@
 import * as NodeFS from "node:fs";
 import * as DocumentText from "../../provider/DocumentText.ts";
-import * as OtelEnvironment from "../../lib/otelEnvironment.ts";
-import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ProviderDriverKind, ProviderReplayTranscript } from "@hobotnica/contracts";
@@ -87,72 +85,11 @@ export function makeReplayServerConfig(
   FileSystem.FileSystem | Path.Path | Scope.Scope
 > {
   const safeScenario = scenario.replace(/[^a-z0-9_-]+/gi, "-");
-  return Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const baseDir = yield* fs.makeTempDirectoryScoped({
-      prefix: `hobotnica-orchestration-v2-replay-${safeScenario}-`,
-    });
-    const stateDir = path.join(baseDir, "userdata");
-    const logsDir = path.join(stateDir, "logs");
-    const providerLogsDir = path.join(logsDir, "provider");
-    const attachmentsDir = path.join(stateDir, "attachments");
-    const worktreesDir = path.join(baseDir, "worktrees");
-    const providerStatusCacheDir = path.join(baseDir, "caches");
-
-    for (const directory of [
-      stateDir,
-      logsDir,
-      providerLogsDir,
-      attachmentsDir,
-      worktreesDir,
-      providerStatusCacheDir,
-    ]) {
-      yield* fs.makeDirectory(directory, { recursive: true });
-    }
-
-    return {
-      logLevel: REPLAY_LOG_LEVEL,
-      traceMinLevel: "Info",
-      traceTimingEnabled: true,
-      traceBatchWindowMs: 200,
-      traceMaxBytes: 10 * 1024 * 1024,
-      traceMaxFiles: 10,
-      otelEnvironment: OtelEnvironment.none,
-      otlpTracesUrl: undefined,
-      otlpMetricsUrl: undefined,
-      otlpLogsUrl: undefined,
-      otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
-      otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
-      otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
-      mode: "web",
-      port: 0,
-      host: undefined,
-      cwd: process.cwd(),
-      baseDir,
-      staticDir: undefined,
-      devUrl: undefined,
-      devAllowedOrigins: [],
-      noBrowser: false,
-      startupPresentation: "browser",
-      autoBootstrapProjectFromCwd: false,
-      logWebSocketEvents: false,
-      stateDir,
-      dbPath: path.join(stateDir, "state.sqlite"),
-      settingsPath: path.join(stateDir, "settings.json"),
-      providerStatusCacheDir,
-      worktreesDir,
-      attachmentsDir,
-      browserArtifactsDir: path.join(stateDir, "browser-artifacts"),
-      logsDir,
-      serverTracePath: path.join(logsDir, "server.trace.ndjson"),
-      providerLogsDir,
-      providerEventLogPath: path.join(providerLogsDir, "events.log"),
-      environmentIdPath: path.join(stateDir, "environment-id"),
-      serverRuntimeStatePath: path.join(stateDir, "server-runtime.json"),
-      secretsDir: path.join(stateDir, "secrets"),
-    } satisfies ServerConfig.ServerConfig["Service"];
-  });
+  return ServerConfig.makeTest(
+    process.cwd(),
+    { prefix: `hobotnica-orchestration-v2-replay-${safeScenario}-` },
+    { logLevel: REPLAY_LOG_LEVEL, lightweightDirectories: true },
+  );
 }
 
 export interface OrchestratorV2ProviderReplayScenario<
@@ -219,11 +156,8 @@ export function runOrchestratorV2ProviderReplayScenario<
   never
 > {
   const replayGate = makeProviderReplayGate(
-    scenario.steps?.flatMap((step) =>
-      step.type === "release_replay_gate" || step.type === "release_replay_gate_after_waiting"
-        ? [step.label]
-        : [],
-    ) ?? [],
+    scenario.steps?.flatMap((step) => (step.type === "release_replay_gate" ? [step.label] : [])) ??
+      [],
   );
   let awaitInboundDrained: () => Promise<void> = () => Promise.resolve();
   const layer = layerProviderReplay(scenario, harness, {
