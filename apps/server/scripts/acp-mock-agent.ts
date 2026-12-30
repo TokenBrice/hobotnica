@@ -5,7 +5,6 @@ import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -13,177 +12,88 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 
 import * as EffectAcpAgent from "effect-acp/testing/agent";
 import * as AcpError from "effect-acp/errors";
-import * as AcpSchema from "effect-acp/schema";
-import type * as AcpCompat from "effect-acp/compat";
+import type * as AcpSchema from "effect-acp/schema";
 
+import {
+  MOCK_SESSION_ID,
+  createMockSessionConfig,
+  decodeElicitationSchema,
+  encodeJson,
+  failHttpMcpSetup,
+  permissionOptionIds,
+  readAcpMockConfig,
+} from "./acpMockConfig.ts";
 import { makeMockMcp } from "./acpMockMcp.ts";
 
-const requestLogPath = process.env.T3_ACP_REQUEST_LOG_PATH;
-const supportsSystemPromptAppend = process.env.T3_ACP_SYSTEM_PROMPT_APPEND === "1";
-const antigravityProfile = process.env.T3_ACP_ANTIGRAVITY === "1";
-const antigravityThoughtLevel = process.env.T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL === "1";
-const antigravityThirdPartyDefault = process.env.T3_ACP_ANTIGRAVITY_THIRD_PARTY_DEFAULT === "1";
-const antigravityResumeThoughtLevel = process.env.T3_ACP_RESUME_THOUGHT_LEVEL;
-// GitHub Copilot CLI advertises URL-shaped session mode ids.
-const copilotModesProfile = process.env.T3_ACP_COPILOT_MODES === "1";
-const copilotModeId = (name: string) =>
-  `https://agentclientprotocol.com/protocol/session-modes#${name}`;
-// "none" advertises the mode option without a category.
-const modeOptionCategory = process.env.T3_ACP_MODE_OPTION_CATEGORY ?? "mode";
-// Comma-separated command names the mock advertises, so `/compact` support is testable.
-const advertisedCommandNames = (process.env.T3_ACP_AVAILABLE_COMMANDS ?? "")
-  .split(",")
-  .map((name) => name.trim())
-  .filter((name) => name.length > 0);
-const loadedCommandNames = process.env.T3_ACP_LOADED_COMMANDS?.split(",").filter(Boolean);
-// omp advertises a loaded session's commands only after it answers session/load.
-const loadedCommandsDelayMs = Number(process.env.T3_ACP_LOADED_COMMANDS_DELAY_MS ?? "");
-const emitToolCalls = process.env.T3_ACP_EMIT_TOOL_CALLS === "1";
-const emitInterleavedAssistantToolCalls =
-  process.env.T3_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS === "1";
-const emitV2Fidelity = process.env.T3_ACP_EMIT_V2_FIDELITY === "1";
-const emitNotice = process.env.T3_ACP_EMIT_NOTICE === "1";
-const hangCloseSession = process.env.T3_ACP_HANG_CLOSE_SESSION === "1";
-const emitGenericToolPlaceholders = process.env.T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS === "1";
-const emitInTurnTaskOutputThenLateDuplicate =
-  process.env.T3_ACP_EMIT_IN_TURN_TASKOUTPUT_THEN_LATE_DUPLICATE === "1";
-const emitBackgroundToolDuringAnswer =
-  process.env.T3_ACP_EMIT_BACKGROUND_TOOL_DURING_ANSWER === "1";
-const emitMcpToolApprovalElicitation =
-  process.env.T3_ACP_EMIT_MCP_TOOL_APPROVAL_ELICITATION === "1";
-const emitElicitation = process.env.T3_ACP_EMIT_ELICITATION === "1";
-const elicitationSchema = process.env.T3_ACP_ELICITATION_SCHEMA;
-const decodeElicitationSchema = Schema.decodeUnknownSync(
-  Schema.fromJsonString(AcpSchema.ElicitationSchema),
-);
-const elicitationResponseLogPath = process.env.T3_ACP_ELICITATION_RESPONSE_LOG_PATH;
-const emitForeignSessionUpdates = process.env.T3_ACP_EMIT_FOREIGN_SESSION_UPDATES === "1";
-const completeFirstPromptOnCancel = process.env.T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL === "1";
-const floodStderr = process.env.T3_ACP_FLOOD_STDERR === "1";
-const hangPromptForever = process.env.T3_ACP_HANG_PROMPT_FOREVER === "1";
-const agentVersion = process.env.T3_ACP_AGENT_VERSION ?? "0.0.0";
-const geminiApiKey = process.env.GEMINI_API_KEY;
-const idleError = process.env.T3_ACP_IDLE_ERROR;
-const emitTrackedToolCallKindThenHang = process.env.T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG;
-// A JSON array of `update` objects written as they are, valid or not, for the tool call
-// "edit-tracked"; an edit permission request naming only that id follows them.
-const editUpdatesThenRequest =
-  process.env.T3_ACP_EMIT_EDIT_UPDATES_THEN_REQUEST === undefined
-    ? undefined
-    : Schema.decodeSync(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(
-        process.env.T3_ACP_EMIT_EDIT_UPDATES_THEN_REQUEST,
-      );
-const clientFsProbePath = process.env.T3_ACP_CLIENT_FS_PROBE_PATH;
-const clientFsProbeLogPath = process.env.T3_ACP_CLIENT_FS_PROBE_LOG_PATH;
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const emitEmptySuccessfulBashThenHang =
-  process.env.T3_ACP_EMIT_EMPTY_SUCCESSFUL_BASH_THEN_HANG === "1";
-const failLoadSession = process.env.T3_ACP_FAIL_LOAD_SESSION === "1";
-const failLoadSessionAfterConfigReplay =
-  process.env.T3_ACP_FAIL_LOAD_SESSION_AFTER_CONFIG_REPLAY === "1";
-const emitLoadReplay = process.env.T3_ACP_EMIT_LOAD_REPLAY === "1";
-const delayLoadSessionAfterReplay = process.env.T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY === "1";
-const loadSessionDelayMs = Number(process.env.T3_ACP_LOAD_SESSION_DELAY_MS ?? "5000");
-const modeNotifiedBeforeDelayedLoadReply = process.env.T3_ACP_NOTIFY_MODE_BEFORE_LOAD_REPLY;
-const holdSetConfigOptionUntilLoadReply =
-  process.env.T3_ACP_HOLD_SET_CONFIG_OPTION_UNTIL_LOAD_REPLY === "1";
-const loadReplyDelayMs = Number(process.env.T3_ACP_LOAD_REPLY_DELAY_MS ?? "0");
-const loadNeverReplies = process.env.T3_ACP_LOAD_NEVER_REPLIES === "1";
-const rejectPromptUntilLoaded = process.env.T3_ACP_REJECT_PROMPT_UNTIL_LOADED === "1";
-const failPrompt = process.env.T3_ACP_FAIL_PROMPT === "1";
-// JSON for the `data` of an "Internal error" response to `session/new`, as
-// Antigravity sends when its runtime cannot reach its local harness.
-const newSessionErrorData =
-  process.env.T3_ACP_NEW_SESSION_ERROR_DATA === undefined
-    ? undefined
-    : Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(
-        process.env.T3_ACP_NEW_SESSION_ERROR_DATA,
-      );
-// The "Internal error" `data` for a `session/new` that carries an HTTP MCP server, as
-// glm-acp-agent answers when it cannot connect to that server.
-const httpMcpNewSessionErrorData =
-  process.env.T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA === undefined
-    ? undefined
-    : Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(
-        process.env.T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA,
-      );
-// The session setups that answer an HTTP MCP server with that error; `session/new` by default.
-const httpMcpErrorMethods = new Set(
-  (process.env.T3_ACP_HTTP_MCP_ERROR_METHODS ?? "session/new").split(","),
-);
-const failHttpMcpSetup = (
-  method: string,
-  mcpServers: ReadonlyArray<AcpSchema.McpServer> | null | undefined,
-) =>
-  httpMcpNewSessionErrorData !== undefined &&
-  httpMcpErrorMethods.has(method) &&
-  mcpServers?.some((server) => "type" in server && server.type === "http") === true
-    ? Effect.fail(
-        AcpError.AcpRequestError.internalError("Internal error", httpMcpNewSessionErrorData),
-      )
-    : Effect.void;
-const failForkSession = process.env.T3_ACP_FAIL_FORK_SESSION === "1";
-const promptStopReason = process.env.T3_ACP_PROMPT_STOP_REASON as AcpSchema.StopReason | undefined;
-// The `error` an `error` stop reason carries, as JSON `{ code, message, data? }`.
-const promptStopError =
-  process.env.T3_ACP_PROMPT_STOP_ERROR === undefined
-    ? undefined
-    : Schema.decodeSync(
-        Schema.fromJsonString(
-          Schema.Struct({
-            code: Schema.Number,
-            message: Schema.String,
-            data: Schema.optionalKey(Schema.Unknown),
-          }),
-        ),
-      )(process.env.T3_ACP_PROMPT_STOP_ERROR);
-const failPromptOrdinal = Number(process.env.T3_ACP_FAIL_PROMPT_ORDINAL);
-const compactionPromptOrdinals = new Set(
-  (process.env.T3_ACP_COMPACTION_PROMPT_ORDINALS ?? "").split(",").map(Number),
-);
-// These prompts end while their compaction is still in progress.
-const openCompactionPromptOrdinals = new Set(
-  (process.env.T3_ACP_OPEN_COMPACTION_PROMPT_ORDINALS ?? "").split(",").map(Number),
-);
-const failSetModeConfigOption = process.env.T3_ACP_FAIL_SET_MODE_CONFIG_OPTION === "1";
-const emitEmptyDefaultAgentOption = process.env.T3_ACP_EMIT_EMPTY_DEFAULT_AGENT_OPTION === "1";
-const promptResponseText = process.env.T3_ACP_PROMPT_RESPONSE_TEXT;
-const promptDelayMs = Number(process.env.T3_ACP_PROMPT_DELAY_MS ?? "0");
-const terminalOutputBytes = Number(process.env.T3_ACP_EMIT_TERMINAL_OUTPUT_BYTES ?? "0");
-const supportsSessionLifecycle = process.env.T3_ACP_SESSION_LIFECYCLE === "1";
-const mockMcpMode = process.env.T3_ACP_MCP_REGISTRY;
-const supportsAcpMcp = process.env.T3_ACP_MCP_ACP === "1";
-const supportsHttpMcp = process.env.T3_ACP_MCP_HTTP === "1";
-const supportsV2Management = process.env.T3_ACP_V2_MANAGEMENT === "1";
-const failDeleteSession = process.env.T3_ACP_FAIL_DELETE_SESSION === "1";
-const advertisedAuthMethodId = process.env.T3_ACP_AUTH_METHOD_ID?.trim();
-const initializeAuthMethodId =
-  advertisedAuthMethodId ?? (supportsSessionLifecycle ? "test" : undefined);
-const requiresAuthentication = process.env.T3_ACP_REQUIRE_AUTH === "1";
-const failAuthenticateAuthRequired = process.env.T3_ACP_FAIL_AUTHENTICATE_AUTH_REQUIRED === "1";
-const permissionOptionIds = {
-  allowOnce: "allow-once",
-  allowAlways: "allow-always",
-  rejectOnce: "reject-once",
-};
-const sessionId = "mock-session-1";
+const config = readAcpMockConfig(process.env);
+const {
+  requestLogPath,
+  supportsSystemPromptAppend,
+  antigravityProfile,
+  antigravityResumeThoughtLevel,
+  advertisedCommandNames,
+  loadedCommandNames,
+  loadedCommandsDelayMs,
+  emitToolCalls,
+  emitInterleavedAssistantToolCalls,
+  emitV2Fidelity,
+  emitNotice,
+  hangCloseSession,
+  emitGenericToolPlaceholders,
+  emitInTurnTaskOutputThenLateDuplicate,
+  emitBackgroundToolDuringAnswer,
+  emitMcpToolApprovalElicitation,
+  emitElicitation,
+  elicitationSchema,
+  elicitationResponseLogPath,
+  emitForeignSessionUpdates,
+  completeFirstPromptOnCancel,
+  floodStderr,
+  hangPromptForever,
+  agentVersion,
+  geminiApiKey,
+  idleError,
+  emitTrackedToolCallKindThenHang,
+  editUpdatesThenRequest,
+  clientFsProbePath,
+  clientFsProbeLogPath,
+  emitEmptySuccessfulBashThenHang,
+  failLoadSession,
+  failLoadSessionAfterConfigReplay,
+  emitLoadReplay,
+  delayLoadSessionAfterReplay,
+  loadSessionDelayMs,
+  modeNotifiedBeforeDelayedLoadReply,
+  holdSetConfigOptionUntilLoadReply,
+  loadReplyDelayMs,
+  loadNeverReplies,
+  rejectPromptUntilLoaded,
+  failPrompt,
+  newSessionErrorData,
+  failForkSession,
+  promptStopReason,
+  promptStopError,
+  failPromptOrdinal,
+  compactionPromptOrdinals,
+  openCompactionPromptOrdinals,
+  failSetModeConfigOption,
+  promptResponseText,
+  promptDelayMs,
+  terminalOutputBytes,
+  supportsSessionLifecycle,
+  mockMcpMode,
+  supportsAcpMcp,
+  supportsHttpMcp,
+  supportsV2Management,
+  failDeleteSession,
+  advertisedAuthMethodId,
+  initializeAuthMethodId,
+  requiresAuthentication,
+  failAuthenticateAuthRequired,
+} = config;
 
-let currentModeId = antigravityProfile
-  ? (process.env.T3_ACP_INITIAL_MODE ?? "default")
-  : copilotModesProfile
-    ? copilotModeId("agent")
-    : "ask";
-let currentModelId = antigravityProfile
-  ? antigravityThirdPartyDefault
-    ? "opus-5.5"
-    : "gemini-test-low"
-  : "default";
-let currentAntigravityThoughtLevel = "high";
-let parameterizedModelPicker = false;
-let currentReasoning = "medium";
-let currentContext = "272k";
-let currentFast = false;
-let currentAgent = "";
+const sessionId = MOCK_SESSION_ID;
+const sessionConfig = createMockSessionConfig(config);
 let authenticated = !requiresAuthentication;
 let promptCount = 0;
 const cancelledSessions = new Set<string>();
@@ -201,317 +111,6 @@ process.once("SIGTERM", () => {
 process.once("SIGINT", () => {
   process.exit(0);
 });
-
-function configOptions(): ReadonlyArray<AcpSchema.SessionConfigOption> {
-  if (process.env.T3_ACP_OMIT_MODEL_OPTIONS === "1") {
-    return [];
-  }
-  if (antigravityProfile) {
-    return [
-      {
-        configId: "model",
-        name: "Model",
-        category: "model",
-        type: "select",
-        currentValue: currentModelId,
-        options: antigravityModels.map((model) => ({ value: model.modelId, name: model.name })),
-      },
-      {
-        configId: "mode",
-        name: "Mode",
-        category: "mode",
-        type: "select",
-        currentValue: currentModeId,
-        options: availableModes.map((mode) => ({ value: mode.id, name: mode.name })),
-      },
-      ...(antigravityThoughtLevel && currentModelId !== "opus-5.5"
-        ? [
-            {
-              configId: "thought_level",
-              name: "Thinking Level",
-              category: "thought_level",
-              type: "select" as const,
-              currentValue: currentAntigravityThoughtLevel,
-              options:
-                currentModelId === "gemini-test-high"
-                  ? [
-                      { value: "low", name: "Low" },
-                      { value: "medium", name: "Medium" },
-                      { value: "high", name: "High" },
-                    ]
-                  : [
-                      { value: "low", name: "Low" },
-                      { value: "medium", name: "Medium" },
-                      { value: "high", name: "High" },
-                      { value: "xhigh", name: "Extra" },
-                    ],
-            },
-          ]
-        : []),
-    ];
-  }
-  if (parameterizedModelPicker) {
-    const baseOptions: Array<AcpSchema.SessionConfigOption> = [
-      {
-        configId: "mode",
-        name: "Mode",
-        ...(modeOptionCategory === "none" ? {} : { category: "mode" }),
-        type: "select",
-        currentValue: currentModeId,
-        options: availableModes.map((mode) => ({
-          value: mode.id,
-          name: mode.name,
-          ...(mode.description ? { description: mode.description } : {}),
-        })),
-      },
-      {
-        configId: "model",
-        name: "Model",
-        category: "model",
-        type: "select",
-        currentValue: currentModelId,
-        options: [
-          { value: "default", name: "Auto" },
-          { value: "composer-2", name: "Composer 2" },
-          { value: "gpt-5.4", name: "GPT-5.4" },
-          { value: "claude-opus-4-6", name: "Opus 4.6" },
-        ],
-      },
-    ];
-
-    switch (currentModelId) {
-      case "gpt-5.4":
-        return [
-          ...baseOptions,
-          {
-            configId: "reasoning",
-            name: "Reasoning",
-            category: "thought_level",
-            type: "select",
-            currentValue: currentReasoning,
-            options: [
-              { value: "none", name: "None" },
-              { value: "low", name: "Low" },
-              { value: "medium", name: "Medium" },
-              { value: "high", name: "High" },
-              { value: "extra-high", name: "Extra High" },
-            ],
-          },
-          {
-            configId: "context",
-            name: "Context",
-            category: "model_config",
-            type: "select",
-            currentValue: currentContext,
-            options: [
-              { value: "272k", name: "272K" },
-              { value: "1m", name: "1M" },
-            ],
-          },
-          {
-            configId: "fast",
-            name: "Fast",
-            category: "model_config",
-            type: "select",
-            currentValue: String(currentFast),
-            options: [
-              { value: "false", name: "Off" },
-              { value: "true", name: "Fast" },
-            ],
-          },
-        ];
-      case "composer-2":
-        return [
-          ...baseOptions,
-          {
-            configId: "fast",
-            name: "Fast",
-            category: "model_config",
-            type: "select",
-            currentValue: String(currentFast),
-            options: [
-              { value: "false", name: "Off" },
-              { value: "true", name: "Fast" },
-            ],
-          },
-        ];
-      case "claude-opus-4-6":
-        return [
-          ...baseOptions,
-          {
-            configId: "reasoning",
-            name: "Reasoning",
-            category: "thought_level",
-            type: "select",
-            currentValue: currentReasoning,
-            options: [
-              { value: "low", name: "Low" },
-              { value: "medium", name: "Medium" },
-              { value: "high", name: "High" },
-            ],
-          },
-          {
-            configId: "thinking",
-            name: "Thinking",
-            category: "model_config",
-            type: "boolean",
-            currentValue: true,
-          },
-        ];
-      default:
-        return baseOptions;
-    }
-  }
-
-  return [
-    // Mirrors GitHub Copilot, whose default agent is the empty-valued choice.
-    ...(emitEmptyDefaultAgentOption
-      ? [
-          {
-            configId: "agent",
-            name: "Agent",
-            category: "_agent",
-            type: "select" as const,
-            currentValue: currentAgent,
-            options: [
-              { value: "", name: "Copilot" },
-              { value: "example", name: "example" },
-            ],
-          },
-        ]
-      : []),
-    {
-      configId: "mode",
-      name: "Mode",
-      ...(modeOptionCategory === "none" ? {} : { category: modeOptionCategory }),
-      type: "select" as const,
-      currentValue: currentModeId,
-      options: availableModes.map((mode) => ({
-        value: mode.id,
-        name: mode.name,
-        ...(mode.description ? { description: mode.description } : {}),
-      })),
-    },
-    {
-      configId: "model",
-      name: "Model",
-      category: "model",
-      type: "select" as const,
-      currentValue: currentModelId,
-      options: [
-        { value: "default", name: "Auto" },
-        { value: "composer-2", name: "Composer 2" },
-        { value: "composer-2[fast=true]", name: "Composer 2 Fast" },
-        { value: "gpt-5.3-codex[reasoning=medium,fast=false]", name: "Codex 5.3" },
-      ],
-    },
-  ];
-}
-
-function modelConfigOptionsFor(modelId: string): ReadonlyArray<AcpSchema.SessionConfigOption> {
-  const previousModelId = currentModelId;
-  try {
-    currentModelId = modelId;
-    return configOptions().filter(
-      (option) => option.category !== "mode" && option.category !== "model",
-    );
-  } finally {
-    currentModelId = previousModelId;
-  }
-}
-
-function availableModels(): ReadonlyArray<{
-  readonly value: string;
-  readonly name: string;
-  readonly configOptions: ReadonlyArray<AcpSchema.SessionConfigOption>;
-}> {
-  return [
-    { value: "default", name: "Auto" },
-    { value: "composer-2", name: "Composer 2" },
-    { value: "gpt-5.4", name: "GPT-5.4" },
-    { value: "claude-opus-4-6", name: "Opus 4.6" },
-  ].map((model) => ({
-    value: model.value,
-    name: model.name,
-    configOptions: modelConfigOptionsFor(model.value),
-  }));
-}
-
-const antigravityModels = [
-  ...(antigravityThirdPartyDefault ? [{ modelId: "opus-5.5", name: "Claude Opus 5.5" }] : []),
-  { modelId: "gemini-test-low", name: "Gemini Test Low" },
-  { modelId: "gemini-test-high", name: "Gemini Test High" },
-] satisfies ReadonlyArray<AcpCompat.ModelInfo>;
-
-const availableModes: ReadonlyArray<AcpCompat.SessionMode> = antigravityProfile
-  ? [
-      { id: "default", name: "Default" },
-      { id: "auto_edit", name: "Auto edit" },
-      { id: "yolo", name: "YOLO" },
-    ]
-  : copilotModesProfile
-    ? [
-        { id: copilotModeId("agent"), name: "Agent" },
-        { id: copilotModeId("plan"), name: "Plan" },
-        { id: copilotModeId("autopilot"), name: "Autopilot" },
-      ]
-    : [
-        {
-          id: "ask",
-          name: "Ask",
-          description: "Request permission before making any changes",
-        },
-        {
-          id: "architect",
-          name: "Architect",
-          description: "Design and plan software systems without implementation",
-        },
-        {
-          id: "code",
-          name: "Code",
-          description: "Write and modify code with full tool access",
-        },
-      ];
-
-function modeState(): AcpCompat.SessionModeState {
-  return {
-    currentModeId,
-    availableModes,
-  };
-}
-
-// Grok ACP advertises versioned model ids, never the CLI product name.
-const grokAcpModels: ReadonlyArray<AcpCompat.ModelInfo> = [
-  {
-    modelId: "grok-4.6",
-    name: "Grok 4.6",
-    _meta: {
-      totalContextTokens: 500_000,
-      contextWindows: [256_000, 500_000],
-      supportsReasoningEffort: true,
-      reasoningEffort: "high",
-      reasoningEfforts: [
-        { id: "xhigh", value: "xhigh", label: "Extra High Effort", default: false },
-        { id: "high", value: "high", label: "High Effort", default: true },
-        { id: "low", value: "low", label: "Low Effort", default: false },
-      ],
-    },
-  },
-  { modelId: "grok-mock-alt", name: "Grok Mock Alt" },
-];
-
-function modelState(): AcpCompat.SessionModelState {
-  if (antigravityProfile) {
-    return { currentModelId, availableModels: antigravityModels };
-  }
-  const modelId = grokAcpModels.some((model) => model.modelId === currentModelId)
-    ? currentModelId
-    : "grok-4.6";
-  return {
-    currentModelId: modelId,
-    availableModels: grokAcpModels,
-  };
-}
 
 const runMultiSession = Effect.fn("acpMockAgent.runMultiSession")(function* (
   agent: EffectAcpAgent.AcpAgent["Service"],
@@ -665,11 +264,13 @@ const program = Effect.gen(function* () {
             }),
         );
       }
-      parameterizedModelPicker = request.capabilities?._meta?.parameterizedModelPicker === true;
+      sessionConfig.setParameterizedModelPicker(
+        request.capabilities?._meta?.parameterizedModelPicker === true,
+      );
       return {
         protocolVersion: 2,
         info: { name: "t3-acp-mock-agent", version: agentVersion },
-        _meta: { modelState: modelState() },
+        _meta: { modelState: sessionConfig.modelState() },
         capabilities: {
           ...(supportsSystemPromptAppend
             ? { _meta: { antigravity: { systemPrompt: { append: true } } } }
@@ -750,7 +351,7 @@ const program = Effect.gen(function* () {
       if (newSessionErrorData !== undefined) {
         return yield* AcpError.AcpRequestError.internalError("Internal error", newSessionErrorData);
       }
-      yield* failHttpMcpSetup("session/new", request.mcpServers);
+      yield* failHttpMcpSetup(config, "session/new", request.mcpServers);
       yield* mockMcp?.setup(sessionId, request.mcpServers) ?? Effect.void;
       if (antigravityProfile) {
         yield* publishAntigravityCommands(sessionId);
@@ -769,7 +370,7 @@ const program = Effect.gen(function* () {
       }
       return {
         sessionId,
-        configOptions: configOptions(),
+        configOptions: sessionConfig.configOptions(),
       };
     }),
   );
@@ -777,7 +378,7 @@ const program = Effect.gen(function* () {
   yield* agent.handleResumeSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
-      yield* failHttpMcpSetup("session/resume", request.mcpServers);
+      yield* failHttpMcpSetup(config, "session/resume", request.mcpServers);
       yield* mockMcp?.setup(request.sessionId, request.mcpServers) ?? Effect.void;
       yield* agent.client.sessionUpdate({
         sessionId: request.sessionId,
@@ -788,14 +389,14 @@ const program = Effect.gen(function* () {
       });
       if (antigravityProfile) {
         if (antigravityResumeThoughtLevel) {
-          currentAntigravityThoughtLevel = antigravityResumeThoughtLevel;
+          sessionConfig.setAntigravityThoughtLevel(antigravityResumeThoughtLevel);
         }
         yield* publishAntigravityCommands(request.sessionId);
       }
       return {
-        modes: modeState(),
-        models: modelState(),
-        configOptions: configOptions(),
+        modes: sessionConfig.modeState(),
+        models: sessionConfig.modelState(),
+        configOptions: sessionConfig.configOptions(),
         _meta: { nativeResume: true },
       };
     }),
@@ -827,7 +428,7 @@ const program = Effect.gen(function* () {
   yield* agent.handleLoadSession((request) =>
     Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
-      yield* failHttpMcpSetup("session/load", request.mcpServers);
+      yield* failHttpMcpSetup(config, "session/load", request.mcpServers);
       sessionsLoading.add(requestedSessionId);
       yield* mockMcp?.setup(requestedSessionId, request.mcpServers) ?? Effect.void;
       if (loadedCommandNames !== undefined) {
@@ -881,13 +482,16 @@ const program = Effect.gen(function* () {
         });
         // Answer with the configuration as of the load, like an agent whose
         // response was built before later selections landed.
-        const loadedConfigOptions = configOptions();
+        const loadedConfigOptions = sessionConfig.configOptions();
         if (modeNotifiedBeforeDelayedLoadReply !== undefined) {
           yield* Effect.sleep(loadSessionDelayMs / 2);
-          currentModeId = modeNotifiedBeforeDelayedLoadReply;
+          sessionConfig.setModeId(modeNotifiedBeforeDelayedLoadReply);
           yield* agent.client.sessionUpdate({
             sessionId: requestedSessionId,
-            update: { sessionUpdate: "current_mode_update", currentModeId },
+            update: {
+              sessionUpdate: "current_mode_update",
+              currentModeId: modeNotifiedBeforeDelayedLoadReply,
+            },
           });
         }
         yield* Effect.sleep(loadSessionDelayMs);
@@ -915,7 +519,7 @@ const program = Effect.gen(function* () {
       }
       sessionsLoading.delete(requestedSessionId);
       return {
-        configOptions: configOptions(),
+        configOptions: sessionConfig.configOptions(),
       };
     }),
   );
@@ -943,11 +547,11 @@ const program = Effect.gen(function* () {
       if (failForkSession) {
         return yield* AcpError.AcpRequestError.internalError("fork failed");
       }
-      yield* failHttpMcpSetup("session/fork", request.mcpServers);
+      yield* failHttpMcpSetup(config, "session/fork", request.mcpServers);
       yield* mockMcp?.setup(forkedSessionId, request.mcpServers) ?? Effect.void;
       return {
         sessionId: forkedSessionId,
-        configOptions: configOptions(),
+        configOptions: sessionConfig.configOptions(),
       };
     }),
   );
@@ -1022,32 +626,9 @@ const program = Effect.gen(function* () {
           },
         );
       }
-      if (request.configId === "mode" && typeof request.value === "string") {
-        currentModeId = request.value;
-      }
-      if (request.configId === "model" && typeof request.value === "string") {
-        currentModelId = request.value;
-        if (antigravityProfile && antigravityThoughtLevel) {
-          currentAntigravityThoughtLevel = request.value === "gemini-test-high" ? "medium" : "high";
-        }
-      }
-      if (request.configId === "thought_level" && typeof request.value === "string") {
-        currentAntigravityThoughtLevel = request.value;
-      }
-      if (request.configId === "agent" && typeof request.value === "string") {
-        currentAgent = request.value;
-      }
-      if (request.configId === "reasoning" && typeof request.value === "string") {
-        currentReasoning = request.value;
-      }
-      if (request.configId === "context" && typeof request.value === "string") {
-        currentContext = request.value;
-      }
-      if (request.configId === "fast") {
-        currentFast = request.value === true || request.value === "true";
-      }
+      sessionConfig.applyConfigOption(request);
       return {
-        configOptions: configOptions(),
+        configOptions: sessionConfig.configOptions(),
       };
     }),
   );
@@ -2166,12 +1747,12 @@ const program = Effect.gen(function* () {
               availableCommands: [{ name: commandName, description: "Native command" }],
             },
           });
-          currentModeId = modeId;
+          sessionConfig.setModeId(modeId);
           yield* agent.client.sessionUpdate({
             sessionId: metadataSessionId,
             update: {
               sessionUpdate: "config_option_update",
-              configOptions: configOptions().map((option) =>
+              configOptions: sessionConfig.configOptions().map((option) =>
                 option.type === "select" && option.category === "model"
                   ? {
                       ...option,
@@ -2194,7 +1775,7 @@ const program = Effect.gen(function* () {
     }
     if (method === "cursor/list_available_models") {
       return Effect.succeed({
-        models: availableModels(),
+        models: sessionConfig.availableModels(),
       });
     }
 
@@ -2223,13 +1804,14 @@ const program = Effect.gen(function* () {
         : sessionId;
 
     if (typeof nextModeId === "string" && nextModeId.trim()) {
-      currentModeId = nextModeId.trim();
+      const trimmedModeId = nextModeId.trim();
+      sessionConfig.setModeId(trimmedModeId);
       return agent.client
         .sessionUpdate({
           sessionId: requestedSessionId,
           update: {
             sessionUpdate: "current_mode_update",
-            currentModeId,
+            currentModeId: trimmedModeId,
           },
         })
         .pipe(Effect.as({}));

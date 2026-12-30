@@ -174,11 +174,17 @@ describe("AcpMockAgentOptions and toMockAgentEnv", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const scriptPath = yield* path.fromFileUrl(
-        new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
+      const scriptPaths = yield* Effect.forEach(
+        [
+          new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
+          new URL("../../scripts/acpMockConfig.ts", import.meta.url),
+        ],
+        (url) => path.fromFileUrl(url),
       );
-      const source = yield* fs.readFileString(scriptPath);
-      const scriptEnvVars = [...new Set(source.match(/T3_ACP_[A-Z0-9_]+/g) ?? [])].toSorted();
+      const sources = yield* Effect.forEach(scriptPaths, (filePath) => fs.readFileString(filePath));
+      const scriptEnvVars = [
+        ...new Set(sources.flatMap((source) => source.match(/T3_ACP_[A-Z0-9_]+/g) ?? [])),
+      ].toSorted();
       const encodedEnvVars = Object.keys(toMockAgentEnv(ALL_MOCK_OPTIONS)).toSorted();
 
       assert.deepEqual(encodedEnvVars, scriptEnvVars);

@@ -26,6 +26,7 @@ export function writeCheckChangedProject(root: string) {
   );
   for (const file of [
     "scripts/check-changed-command.ts",
+    "scripts/lib/check-changed-plan.ts",
     "scripts/lib/cockpitAllowedShared.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
