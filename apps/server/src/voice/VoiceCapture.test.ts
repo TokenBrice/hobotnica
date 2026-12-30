@@ -455,6 +455,60 @@ it.effect("filters monitors and rejects a device missing from a populated source
   }),
 );
 
+it.effect("keeps real PipeWire microphones, which report an empty monitor source", () =>
+  Effect.gen(function* () {
+    const source = (name: string, description: string, monitor_source: string, kind: string) => ({
+      index: 57,
+      state: "SUSPENDED",
+      name,
+      description,
+      driver: "PipeWire",
+      sample_specification: "s32le 2ch 48000Hz",
+      mute: false,
+      monitor_source,
+      latency: { actual: 0, configured: 0 },
+      properties: { "device.class": kind, "media.class": "Audio/Source" },
+      active_port: null,
+      formats: ["pcm"],
+    });
+    const { capture } = yield* setup({
+      defaultSource: "alsa_input.usb-mic\n",
+      sourcesJson: JSON.stringify([
+        source("alsa_output.pci", "Monitor of Built-in Audio", "", "sound"),
+        source("alsa_output.usb", "Speakers", "alsa_output.usb", "sound"),
+        source("alsa_input.usb-mic", "USB Microphone", "", "sound"),
+        source("alsa_input.usb-display", "Studio Monitor Mic", "", "sound"),
+        source("alsa_input.pci", "Built-in Audio", "n/a", "sound"),
+      ]),
+    });
+    expect((yield* capture.getStatus).devices).toEqual([
+      { id: "alsa_input.usb-mic", label: "USB Microphone", isDefault: true },
+      { id: "alsa_input.usb-display", label: "Studio Monitor Mic" },
+      { id: "alsa_input.pci", label: "Built-in Audio" },
+    ]);
+  }),
+);
+
+it.effect.each([
+  ["only monitors exist", "alsa_output.pci.monitor"],
+  ["there are no sources", "custom"],
+] as const)("rejects an explicit target when %s", ([scenario, deviceId]) =>
+  Effect.gen(function* () {
+    const { capture, commands } = yield* setup({
+      sourcesJson: JSON.stringify(
+        scenario === "only monitors exist"
+          ? [{ name: deviceId, description: "Monitor of Built-in Audio", monitor_source: "pci" }]
+          : [],
+      ),
+    });
+    expect((yield* capture.getStatus).devices).toEqual([]);
+    expect((yield* Effect.flip(capture.startCapture({ ...input, deviceId }))).code).toBe(
+      "invalid_device",
+    );
+    expect(commands.every(({ command }) => command === "/tools/pactl")).toBe(true);
+  }),
+);
+
 it.effect("falls back to short sources on invalid JSON and still marks the default", () =>
   Effect.gen(function* () {
     const { capture } = yield* setup({
@@ -467,10 +521,14 @@ it.effect("falls back to short sources on invalid JSON and still marks the defau
   }),
 );
 
-it.effect("accepts a manual target when discovery finds no input devices", () =>
+it.effect("accepts a manual target when device discovery fails", () =>
   Effect.gen(function* () {
-    const { capture, commands } = yield* setup({ sourcesJson: "[]", defaultSource: "" });
-    const handle = yield* capture.startCapture({ ...input, deviceId: "custom" });
+    const { capture, commands } = yield* setup({ slowDevices: true });
+    const starting = yield* Effect.forkChild(
+      capture.startCapture({ ...input, deviceId: "custom" }),
+    );
+    yield* TestClock.adjust("2 seconds");
+    const handle = yield* Fiber.join(starting);
     expect(commands.at(-1)?.args).toContain("custom");
     yield* capture.cancelCapture(ownerConnection);
     expect(yield* handle.result).toBeNull();

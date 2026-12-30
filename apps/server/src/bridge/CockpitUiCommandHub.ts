@@ -24,8 +24,13 @@ interface UiCommandSubscriber {
   focusSeq: number;
   readonly pending: CockpitUiCommand[];
   readonly wake: Queue.Queue<void>;
-  draftInsertions: number;
-  dictationInsertions: number;
+}
+
+/** The owner window that was focused when a capture was requested. */
+interface VoiceOwner {
+  readonly subscriberId: number;
+  readonly windowId: string | undefined;
+  readonly focusSeq: number;
 }
 
 /** A CLI capture stays with the window that started it; `subscriberId` is undefined once that window is gone. */
@@ -39,8 +44,14 @@ export interface CockpitUiCommandHubShape {
   readonly dispatchDraft: (
     command: Extract<CockpitUiCommand, { type: "insertDraft" }>,
   ) => Effect.Effect<boolean>;
-  /** Delivers to the owner window pinned to the capture, even while it is hidden. */
-  readonly dispatchVoiceState: (command: VoiceStateCommand) => Effect.Effect<boolean>;
+  /**
+   * Delivers to the owner window pinned to the capture, even while it is hidden. The first state of
+   * a capture pins it to `owner`, or else to the window focused at that moment.
+   */
+  readonly dispatchVoiceState: (
+    command: VoiceStateCommand,
+    owner?: VoiceOwner | null,
+  ) => Effect.Effect<boolean>;
   /** `voice_control` text follows its capture's window and is held while no window can take it. */
   readonly dispatchDictation: (command: DictationCommand) => Effect.Effect<boolean>;
   readonly dispatchFocus: (
@@ -69,7 +80,8 @@ export interface CockpitUiCommandHubShape {
   readonly getFocusedOwnerTarget: Effect.Effect<{
     readonly threadId: ThreadId | null;
     readonly projectId: ProjectId | null;
-    readonly hasConnectedOwner: boolean;
+    /** Null while no owner window is connected. */
+    readonly owner: VoiceOwner | null;
   }>;
   readonly subscriberCount: Effect.Effect<number>;
 }
@@ -96,6 +108,9 @@ const dependsOnFocus = (command: CockpitUiCommand) =>
   (command.type === "insertDictation" || command.type === "voiceStateChanged") &&
   command.targetThreadId === null;
 
+const isFull = (pending: ReadonlyArray<CockpitUiCommand>, type: CockpitUiCommand["type"]) =>
+  pending.filter((entry) => entry.type === type).length >= MAX_PENDING_INSERTIONS;
+
 function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): boolean {
   const { pending } = subscriber;
   switch (command.type) {
@@ -120,12 +135,8 @@ function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): bo
       }
       break;
     case "insertDraft":
-      if (subscriber.draftInsertions >= MAX_PENDING_INSERTIONS) return false;
-      subscriber.draftInsertions++;
-      break;
     case "insertDictation":
-      if (subscriber.dictationInsertions >= MAX_PENDING_INSERTIONS) return false;
-      subscriber.dictationInsertions++;
+      if (isFull(pending, command.type)) return false;
       break;
   }
   pending.push(command);
@@ -152,6 +163,11 @@ export const make = Effect.sync(() => {
   const isVisibleOwner = (subscriber: UiCommandSubscriber) =>
     isOwner(subscriber) && subscriber.visible;
   const focusedOwner = () => mostRecentlyFocused(isVisibleOwner) ?? mostRecentlyFocused(isOwner);
+
+  const reconnectedWindow = (windowId: string | undefined) =>
+    windowId === undefined
+      ? undefined
+      : mostRecentlyFocused((other) => isOwner(other) && other.windowId === windowId);
 
   const dispatch = (command: CockpitUiCommand, ownerOnly = false) =>
     Effect.sync(() => {
@@ -192,25 +208,27 @@ export const make = Effect.sync(() => {
       }
     }
     // A reconnecting window can subscribe before its previous stream closes.
-    const { windowId } = subscriber;
-    const replacement =
-      windowId === undefined
-        ? undefined
-        : mostRecentlyFocused((other) => isOwner(other) && other.windowId === windowId);
+    const replacement = reconnectedWindow(subscriber.windowId);
     if (replacement) adoptOrphans(replacement, nowMs);
   };
 
-  const voiceTarget = (captureId: string | null | undefined) => {
+  /** Focus may have moved since the request, so it counts only once the requesting window is gone. */
+  const requestedWindow = (owner: VoiceOwner) =>
+    subscribers.get(owner.subscriberId) ??
+    reconnectedWindow(owner.windowId) ??
+    mostRecentlyFocused((other) => isVisibleOwner(other) && other.focusSeq > owner.focusSeq);
+
+  const voiceTarget = (captureId: string | null | undefined, owner?: VoiceOwner | null) => {
     const pin = captureId == null ? undefined : pins.get(captureId);
-    if (pin === undefined) return focusedOwner();
+    if (pin === undefined) return owner ? requestedWindow(owner) : focusedOwner();
     return pin.subscriberId === undefined ? undefined : subscribers.get(pin.subscriberId);
   };
 
   const dispatchVoiceState = Effect.fn("CockpitUiCommandHub.dispatchVoiceState")(
-    (command: VoiceStateCommand) =>
+    (command: VoiceStateCommand, owner?: VoiceOwner | null) =>
       Effect.sync(() => {
         const { captureId } = command;
-        const target = voiceTarget(captureId);
+        const target = voiceTarget(captureId, owner);
         if (captureId !== null) {
           if (isTerminal(command)) pins.delete(captureId);
           else pins.set(captureId, { subscriberId: target?.id, state: command });
@@ -271,8 +289,6 @@ export const make = Effect.sync(() => {
           focusSeq: input?.focused && input.visible !== false ? nextFocusSeq++ : 0,
           wake,
           pending: [],
-          draftInsertions: 0,
-          dictationInsertions: 0,
         };
         subscribers.set(id, subscriber);
         yield* Effect.addFinalizer(() =>
@@ -282,11 +298,14 @@ export const make = Effect.sync(() => {
           ),
         );
         if (isOwner(subscriber)) adoptOrphans(subscriber, yield* Clock.currentTimeMillis);
-        return Stream.fromQueue(wake).pipe(
-          Stream.flatMap(() => {
-            subscriber.draftInsertions = 0;
-            subscriber.dictationInsertions = 0;
-            return Stream.fromArray(subscriber.pending.splice(0));
+        // One at a time, so whatever a slow window has not taken is still pending when it disconnects.
+        return Stream.fromEffectRepeat(
+          Effect.gen(function* () {
+            while (true) {
+              const command = subscriber.pending.shift();
+              if (command) return command;
+              yield* Queue.take(wake);
+            }
           }),
         );
       }),
@@ -297,7 +316,9 @@ export const make = Effect.sync(() => {
     return {
       threadId: owner?.activeThreadId ?? null,
       projectId: owner?.activeProjectId ?? null,
-      hasConnectedOwner: owner !== undefined,
+      owner: owner
+        ? { subscriberId: owner.id, windowId: owner.windowId, focusSeq: owner.focusSeq }
+        : null,
     };
   });
 

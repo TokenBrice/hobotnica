@@ -139,6 +139,12 @@ const Source = Schema.Struct({
 });
 const decodeSources = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Source)));
 
+/** `pactl` reports an empty or "n/a" monitor source for every real microphone. */
+const monitorsSink = (value: unknown) =>
+  typeof value === "string"
+    ? value.trim().length > 0 && value.trim().toLowerCase() !== "n/a"
+    : Boolean(value);
+
 function inputDevices(sources: ReadonlyArray<typeof Source.Type>, defaultId: string) {
   const devices: VoiceAudioDevice[] = [];
   for (const source of sources) {
@@ -146,8 +152,8 @@ function inputDevices(sources: ReadonlyArray<typeof Source.Type>, defaultId: str
     if (
       !validDevice(id) ||
       id.endsWith(".monitor") ||
-      (source.monitor_source != null && source.monitor_source !== false) ||
-      /\bmonitor\b/iu.test(source.description ?? "") ||
+      monitorsSink(source.monitor_source) ||
+      /^monitor of\b/iu.test(source.description?.trim() ?? "") ||
       source.class?.toLowerCase() === "monitor" ||
       source.properties?.["device.class"]?.toLowerCase() === "monitor"
     )
@@ -223,15 +229,16 @@ const make = Effect.gen(function* () {
         }),
       );
       const output = yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString);
-      return (yield* child.exitCode) === 0 ? output : "";
+      return (yield* child.exitCode) === 0 ? output : null;
     },
     Effect.scoped,
     Effect.timeout("1 second"),
-    Effect.orElseSucceed(() => ""),
+    Effect.orElseSucceed(() => null),
   );
+  /** Null when `pactl` is missing or fails, which says nothing about the devices present. */
   const listDevices = Effect.fn("VoiceCapture.listDevices")(function* () {
     const pactl = yield* executable("pactl");
-    if (!pactl) return [];
+    if (!pactl) return null;
     const [sources, defaultId] = yield* Effect.all(
       [
         runPactl(pactl, ["-f", "json", "list", "sources"]).pipe(
@@ -239,7 +246,9 @@ const make = Effect.gen(function* () {
           Effect.catch(() =>
             runPactl(pactl, ["list", "short", "sources"]).pipe(
               Effect.map((output) =>
-                output.split("\n").map((line) => ({ name: line.split("\t")[1] ?? "" })),
+                output === null
+                  ? null
+                  : output.split("\n").map((line) => ({ name: line.split("\t")[1] ?? "" })),
               ),
             ),
           ),
@@ -248,11 +257,11 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: 2 },
     );
-    return inputDevices(sources, defaultId.trim());
+    return sources && inputDevices(sources, defaultId?.trim() ?? "");
   });
   const getStatus = Effect.fn("VoiceCapture.getStatus")(function* () {
     const { recorder, ...status } = yield* probe();
-    const devices = status.pipewireSocketPresent ? yield* listDevices() : [];
+    const devices = status.pipewireSocketPresent ? ((yield* listDevices()) ?? []) : [];
     return {
       ...status,
       devices,
@@ -285,7 +294,7 @@ const make = Effect.gen(function* () {
     }
     if (input.deviceId !== null) {
       const devices = yield* listDevices();
-      if (devices.length && !devices.some(({ id }) => id === input.deviceId)) {
+      if (devices && !devices.some(({ id }) => id === input.deviceId)) {
         return yield* new VoiceCaptureError({
           code: "invalid_device",
           detail: "Choose an available microphone.",

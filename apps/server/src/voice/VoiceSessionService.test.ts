@@ -173,8 +173,14 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   };
 });
 
-/** A microphone that can record repeatedly. `holdRelease` keeps it busy after a stop, as a slow recorder does. */
-const makeMicrophone = Effect.fn("VoiceTest.microphone")(function* () {
+/**
+ * A microphone that can record repeatedly. `holdRelease` keeps it busy after a stop, as a slow
+ * recorder does. With `startGate`, each start offers to `starting` and then waits for the gate.
+ */
+const makeMicrophone = Effect.fn("VoiceTest.microphone")(function* (
+  startGate?: Deferred.Deferred<void>,
+) {
+  const starting = yield* Queue.unbounded<void>();
   const released = yield* Deferred.make<void>();
   const started: string[] = [];
   let holdRelease = false;
@@ -193,6 +199,10 @@ const makeMicrophone = Effect.fn("VoiceTest.microphone")(function* () {
     startCapture: ({ ownerConnection }) =>
       Effect.gen(function* () {
         if (active) return yield* new VoiceCaptureError({ code: "busy", detail: "busy" });
+        if (startGate) {
+          yield* Queue.offer(starting, undefined);
+          yield* Deferred.await(startGate);
+        }
         const slot = {
           owner: ownerConnection,
           captureId: String(started.length + 1),
@@ -212,7 +222,8 @@ const makeMicrophone = Effect.fn("VoiceTest.microphone")(function* () {
               ? { wavBytes: new Uint8Array(44), durationMs: 10, truncatedByCap: false }
               : null,
           ),
-          Effect.forkScoped,
+          // An interrupt before the first step would skip the cleanup above.
+          Effect.forkScoped({ startImmediately: true }),
         );
         const closed = Stream.fromEffect(Fiber.await(worker)).pipe(Stream.drain);
         return {
@@ -230,6 +241,7 @@ const makeMicrophone = Effect.fn("VoiceTest.microphone")(function* () {
   return {
     layer,
     started,
+    starting: Queue.take(starting),
     holdRelease: Effect.sync(() => {
       holdRelease = true;
     }),
@@ -674,6 +686,75 @@ it.effect("keeps CLI dictation in the window that started it when focus moves", 
   }),
 );
 
+it.effect.each([undefined, "target"])(
+  "pins a capture to the requesting window when focus moves while the microphone starts (%s)",
+  (threadId) =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const microphone = yield* makeMicrophone(gate);
+      const { session, hub } = yield* setup(true, 200, { capture: microphone.layer });
+      const open = (windowId: string) =>
+        hub
+          .subscribe({
+            ownerConnection: Symbol(),
+            windowId,
+            focused: true,
+            activeThreadId: ThreadId.make(windowId),
+          })
+          .pipe(Stream.toQueue({ capacity: 8 }), Effect.tap(TestClock.adjust(0)));
+      const first = yield* open("first");
+      const starting = yield* Effect.forkChild(
+        session.control({ action: "start", ...(threadId === undefined ? {} : { threadId }) }),
+      );
+      yield* microphone.starting;
+      const second = yield* open("second");
+      yield* Deferred.succeed(gate, undefined);
+      expect(yield* Fiber.join(starting)).toMatchObject({ status: "recording" });
+      const targetThreadId = threadId ?? "first";
+      expect(yield* Queue.take(first)).toMatchObject({ phase: "recording", targetThreadId });
+      yield* session.control({ action: "stop" });
+      expect(yield* Queue.take(first)).toMatchObject({ phase: "transcribing" });
+      expect(yield* Queue.take(first)).toMatchObject({ type: "insertDictation", targetThreadId });
+      expect(yield* Queue.take(first)).toMatchObject({ phase: "idle" });
+      expect(yield* Queue.size(second)).toBe(0);
+    }),
+);
+
+it.effect("cancels a CLI capture while its microphone is still starting", () =>
+  Effect.gen(function* () {
+    const gate = yield* Deferred.make<void>();
+    const microphone = yield* makeMicrophone(gate);
+    const { session, hub } = yield* setup(true, 200, { capture: microphone.layer });
+    const queue = yield* ownerQueue(hub);
+    yield* TestClock.adjust(0);
+    const starting = yield* Effect.forkChild(session.control({ action: "start" }));
+    yield* microphone.starting;
+    const cancelled = { ok: true, status: "cancelled", captureId: null };
+    expect(yield* session.control({ action: "cancel" })).toEqual(cancelled);
+    // The gate is still closed, so nothing waited for the microphone.
+    expect(yield* Fiber.join(starting)).toEqual(cancelled);
+    yield* Deferred.succeed(gate, undefined);
+    yield* TestClock.adjust(0);
+    expect(microphone.started).toEqual([]);
+    expect(yield* Queue.size(queue)).toBe(0);
+    expect(yield* session.control({ action: "start" })).toMatchObject({ status: "recording" });
+  }),
+);
+
+it.effect("never reports a cockpit capture as ready once it was cancelled while starting", () =>
+  Effect.gen(function* () {
+    const gate = yield* Deferred.make<void>();
+    const microphone = yield* makeMicrophone(gate);
+    const { session, stream, requests } = yield* setup(true, 200, { capture: microphone.layer });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* microphone.starting;
+    yield* session.control({ action: "cancel" });
+    yield* Deferred.succeed(gate, undefined);
+    expect(yield* Fiber.join(worker)).toEqual([{ type: "cancelled", captureId: "1" }]);
+    expect(requests).toEqual([]);
+  }),
+);
+
 it.effect(
   "forwards live dictionary-corrected partials with startedAtMs during CLI voice control",
   () =>
@@ -995,6 +1076,48 @@ it.effect("stops the microphone without resolving the thread and refuses a stale
   }),
 );
 
+it.effect("ignores a stop or cancel issued before the current recording", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const { session, hub } = yield* setup(true, 200, { capture: microphone.layer });
+    yield* ownerQueue(hub);
+    yield* session.control({ action: "start", issuedAtMs: 200 });
+    expect(yield* session.control({ action: "cancel", issuedAtMs: 100 })).toEqual({
+      ok: true,
+      status: "cancelled",
+      captureId: null,
+    });
+    expect(yield* session.control({ action: "stop", issuedAtMs: 199 })).toMatchObject({
+      ok: false,
+      error: "not_recording",
+    });
+    expect(yield* session.control({ action: "stop", issuedAtMs: 200 })).toMatchObject({
+      status: "stopping",
+      captureId: "1",
+    });
+  }),
+);
+
+it.effect("keeps CLI control working after the system clock moves back", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const { session, hub } = yield* setup(true, 200, { capture: microphone.layer });
+    yield* ownerQueue(hub);
+    const control = (action: "start" | "cancel", issuedAtMs: number) =>
+      session.control({ action, issuedAtMs });
+    yield* control("start", 100_000);
+    expect(yield* control("cancel", 60_000)).toMatchObject({ captureId: "1" });
+    yield* control("start", 100_000);
+    yield* control("cancel", 100_001);
+    expect(yield* control("start", 70_001)).toMatchObject({ status: "cancelled" });
+    expect(yield* control("start", 70_000)).toMatchObject({ status: "recording" });
+    // Requests are ordered by the new clock again.
+    expect(yield* control("cancel", 70_002)).toMatchObject({ captureId: "3" });
+    expect(yield* control("start", 70_001)).toMatchObject({ status: "cancelled" });
+    expect(yield* control("start", 70_003)).toMatchObject({ status: "recording" });
+  }),
+);
+
 it.effect("requires a connected cockpit owner and targets the thread it shows", () =>
   Effect.gen(function* () {
     const { session, hub, requests, commands } = yield* setup();
@@ -1077,6 +1200,36 @@ it.effect.each([
     yield* next;
     yield* session.stopCapture(owner);
     expect((yield* Fiber.join(worker)).at(-1)).toMatchObject(expected);
+  }),
+);
+
+it.effect("sanitizes and bounds live partials after expanding the dictionary", () =>
+  Effect.gen(function* () {
+    const partials = yield* Queue.unbounded<string>();
+    const { session, owner, stream, next } = yield* setup(true, 200, {
+      voice: {
+        customWords: [
+          { term: "a\u202eb", aliases: ["flip"] },
+          { term: "\u202e", aliases: ["hidden"] },
+          { term: "x".repeat(128), aliases: ["big"] },
+        ],
+      },
+      streamTranscribe: () =>
+        Stream.fromQueue(partials).pipe(Stream.map((text) => ({ type: "partial" as const, text }))),
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    yield* Queue.offer(partials, "flip");
+    expect(yield* next).toMatchObject({ type: "partial", text: "ab" });
+    yield* Queue.offer(partials, "hidden");
+    yield* TestClock.adjust(0);
+    yield* Queue.offer(partials, "big ".repeat(1000));
+    const partial = yield* next;
+    if (partial.type !== "partial") return yield* Effect.die("Expected a partial");
+    expect(partial.text).toHaveLength(64 * 1024);
+    yield* session.cancelCapture(owner);
+    const events = yield* Fiber.join(worker);
+    expect(events.map(({ type }) => type)).toEqual(["ready", "partial", "partial", "cancelled"]);
   }),
 );
 

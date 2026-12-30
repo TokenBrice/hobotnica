@@ -49,7 +49,13 @@ import * as VoiceTranscription from "./VoiceTranscription.ts";
 const CLI_VOICE_OWNER = Symbol("voice-control");
 const MAX_FINALIZING_CAPTURES = 2;
 const TRANSCRIPT_MAX_BYTES = 64 * 1024;
+/** Requests never arrive this late, so a larger gap means the system clock moved back. */
+const MAX_REORDER_MS = 30_000;
 const GENERIC_BRANCH_NAMES = new Set(["main", "master", "head"]);
+
+/** Whether a request was issued before one that already arrived. */
+const isOvertaken = (issuedAtMs: number, laterMs: number) =>
+  issuedAtMs < laterMs && laterMs - issuedAtMs <= MAX_REORDER_MS;
 
 function buildProjectContextHints(
   project: { readonly title: string; readonly workspaceRoot: string } | undefined,
@@ -123,6 +129,8 @@ function realtimeFailureReason(exit: Exit.Exit<unknown, VoiceTranscriptionError>
 /** One capture from the request to record until its text is delivered or dropped. */
 interface Capture {
   readonly owner: symbol;
+  /** When the CLI issued the request, or null if it did not say. */
+  readonly issuedAtMs: number | null;
   /** Set once, just before `ready` settles. */
   captureId: string | null;
   /** The capture ID once the microphone is live, or null when it never started. */
@@ -156,6 +164,12 @@ type ControlResult =
       readonly captureId: string | null;
     }
   | { readonly ok: false; readonly status: 400 | 403 | 404 | 409 | 503; readonly error: string };
+
+const CANCELLED_BEFORE_START = {
+  ok: true,
+  status: "cancelled",
+  captureId: null,
+} as const satisfies ControlResult;
 
 export class VoiceSessionService extends Context.Service<
   VoiceSessionService,
@@ -199,9 +213,13 @@ const make = Effect.gen(function* () {
     mayControl(target.owner, owner, captureId) &&
     (captureId === undefined || target.captureId === captureId);
 
-  const makeCapture = Effect.fnUntraced(function* (owner: symbol) {
+  const makeCapture = Effect.fnUntraced(function* (
+    owner: symbol,
+    issuedAtMs: number | null = null,
+  ) {
     const session: Capture = {
       owner,
+      issuedAtMs,
       captureId: null,
       ready: yield* Deferred.make<string | null>(),
       cancel: yield* Deferred.make<void>(),
@@ -223,7 +241,8 @@ const make = Effect.gen(function* () {
         if (
           issuedAtMs !== undefined &&
           lastStopOrCancelIssuedAtMs !== null &&
-          issuedAtMs <= lastStopOrCancelIssuedAtMs
+          (issuedAtMs === lastStopOrCancelIssuedAtMs ||
+            isOvertaken(issuedAtMs, lastStopOrCancelIssuedAtMs))
         ) {
           return [{ type: "stale" }, state];
         }
@@ -247,7 +266,17 @@ const make = Effect.gen(function* () {
                 ? finalizing.filter(({ owner }) => owner === CLI_VOICE_OWNER)
                 : [],
           },
-          { ...state, activeRecording: { capture: target, stopping: false } },
+          {
+            ...state,
+            activeRecording: { capture: target, stopping: false },
+            // Only a clock that moved back lets an earlier start through, so forget the old time.
+            lastStopOrCancelIssuedAtMs:
+              issuedAtMs !== undefined &&
+              lastStopOrCancelIssuedAtMs !== null &&
+              issuedAtMs < lastStopOrCancelIssuedAtMs
+                ? null
+                : lastStopOrCancelIssuedAtMs,
+          },
         ];
       });
       if (result.type !== "wait") {
@@ -458,9 +487,11 @@ const make = Effect.gen(function* () {
             yield* Deferred.succeed(realtimeFinal, { ok: true, text: event.text });
             return;
           }
+          // Dictionary terms can add length and hidden characters, so sanitize after expanding them.
+          const text = sanitizeTranscript(applyVoiceDictionary(event.text, entries));
+          if (!text.trim()) return;
           settlement.firstPartialAtMs ??= yield* Clock.currentTimeMillis;
           lastPartialText = event.text;
-          const text = applyVoiceDictionary(event.text, entries);
           yield* Queue.offer(partials, { type: "partial", captureId, text });
         }),
       ),
@@ -472,12 +503,19 @@ const make = Effect.gen(function* () {
       ),
       Effect.forkScoped,
     );
-    const ready = Stream.succeed<VoiceCaptureSessionEvent>({
-      type: "ready",
-      captureId,
-      startedAtMs,
-      maxDurationMs,
-    });
+    // A capture cancelled while it was starting must never show as recording.
+    const ready = Stream.unwrap(
+      Effect.map(Deferred.isDone(session.cancel), (cancelled) =>
+        cancelled
+          ? Stream.empty
+          : Stream.succeed<VoiceCaptureSessionEvent>({
+              type: "ready",
+              captureId,
+              startedAtMs,
+              maxDurationMs,
+            }),
+      ),
+    );
     const disabled = yield* Deferred.make<void>();
     let cleanupRevoked: Deferred.Deferred<void> | undefined;
     // One reader, because the change subscription hands each change out only once.
@@ -705,15 +743,18 @@ const make = Effect.gen(function* () {
   const captureSession = (owner: symbol, input: VoiceCaptureSessionInput) =>
     Stream.unwrap(start(owner, input));
 
-  const resolveTarget = Effect.fnUntraced(function* (requestedThreadId: string | undefined) {
+  const resolveTarget = Effect.fnUntraced(function* (
+    requestedThreadId: string | undefined,
+    focused: Effect.Success<typeof commands.getFocusedOwnerTarget>,
+  ) {
     if (requestedThreadId !== undefined) {
       const thread = yield* resolveDraftThread(projections, requestedThreadId);
       return thread.ok
         ? ({ ok: true, threadId: thread.id, projectId: thread.projectId } as const)
         : thread;
     }
-    const { hasConnectedOwner, threadId, projectId } = yield* commands.getFocusedOwnerTarget;
-    if (!hasConnectedOwner) {
+    const { owner, threadId, projectId } = focused;
+    if (!owner) {
       return { ok: false, status: 503, error: "cockpit_unavailable" } as const;
     }
     if (threadId === null || projectId !== null) return { ok: true, threadId, projectId } as const;
@@ -726,6 +767,7 @@ const make = Effect.gen(function* () {
     session: Capture,
     input: DictationControlInput,
     target: { readonly threadId: ThreadId | null; readonly projectId: ProjectId | null },
+    owner: Effect.Success<typeof commands.getFocusedOwnerTarget>["owner"],
     started: Deferred.Deferred<ControlResult>,
   ) {
     const targetThreadId = target.threadId;
@@ -740,14 +782,17 @@ const make = Effect.gen(function* () {
     ) =>
       Effect.suspend(() => {
         if (phase === "idle" || phase === "error") finished = true;
-        return commands.dispatchVoiceState({
-          type: "voiceStateChanged",
-          source: "voice_control",
-          phase,
-          captureId,
-          targetThreadId,
-          ...extra,
-        });
+        return commands.dispatchVoiceState(
+          {
+            type: "voiceStateChanged",
+            source: "voice_control",
+            phase,
+            captureId,
+            targetThreadId,
+            ...extra,
+          },
+          owner,
+        );
       });
     const failed = Effect.fnUntraced(function* (
       captureId: string | null,
@@ -807,8 +852,9 @@ const make = Effect.gen(function* () {
           break;
         }
         case "cancelled":
-          yield* state("idle", captureId);
-          yield* Deferred.succeed(started, { ok: true, status: "cancelled", captureId });
+          // Without a start time no window was told about this capture.
+          if (startedAtMs === undefined) yield* Deferred.succeed(started, CANCELLED_BEFORE_START);
+          else yield* state("idle", captureId);
           break;
         case "error":
           yield* failed(captureId, event.code, event.message);
@@ -825,6 +871,13 @@ const make = Effect.gen(function* () {
           ...(input.language === undefined ? {} : { language: input.language }),
         },
         session,
+      ).pipe(
+        Effect.raceFirst(
+          Deferred.await(session.cancel).pipe(
+            Effect.andThen(Deferred.succeed(started, CANCELLED_BEFORE_START)),
+            Effect.as(Stream.empty),
+          ),
+        ),
       ),
     ).pipe(
       Stream.runForEach(handle),
@@ -832,23 +885,33 @@ const make = Effect.gen(function* () {
       // Every pinned capture needs a terminal state, or its window keeps showing live controls.
       Effect.ensuring(
         Effect.suspend(() =>
-          finished || session.captureId === null ? Effect.void : state("idle", session.captureId),
+          finished || startedAtMs === undefined ? Effect.void : state("idle", session.captureId),
         ),
       ),
     );
   });
 
   const startRemote = Effect.fnUntraced(function* (input: DictationControlInput) {
-    const session = yield* makeCapture(CLI_VOICE_OWNER);
+    // Read before anything can wait, so the capture belongs to the window focused at the request.
+    const requested = yield* commands.getFocusedOwnerTarget;
+    const session = yield* makeCapture(CLI_VOICE_OWNER, input.issuedAtMs);
     const started = yield* Deferred.make<ControlResult>();
     const pipeline = Effect.gen(function* () {
-      const target = yield* resolveTarget(input.threadId);
+      // A window may have connected while this start waited for the microphone.
+      const focused = requested.owner ? requested : yield* commands.getFocusedOwnerTarget;
+      const target = yield* resolveTarget(input.threadId, focused).pipe(
+        Effect.raceFirst(Effect.as(Deferred.await(session.cancel), null)),
+      );
+      if (!target) {
+        yield* Deferred.succeed(started, CANCELLED_BEFORE_START);
+        return;
+      }
       if (!target.ok) {
         yield* settle(session);
         yield* Deferred.succeed(started, target);
         return;
       }
-      yield* runRemote(session, input, target, started);
+      yield* runRemote(session, input, target, focused.owner, started);
     }).pipe(
       Effect.ensuring(
         Effect.andThen(
@@ -866,7 +929,7 @@ const make = Effect.gen(function* () {
       Effect.uninterruptible,
     );
     if (claimed.type === "stale") {
-      return { ok: true, status: "cancelled", captureId: null } satisfies ControlResult;
+      return CANCELLED_BEFORE_START;
     }
     if (claimed.type === "busy") {
       return { ok: false, status: 409, error: "busy" } satisfies ControlResult;
@@ -886,15 +949,22 @@ const make = Effect.gen(function* () {
         action === "cancel" ||
         (action === "toggle" && activeRecording !== null && !activeRecording.stopping);
       if (!ends || issuedAtMs === undefined) return [ends, state] as const;
-      const lastStopOrCancelIssuedAtMs = Math.max(last ?? issuedAtMs, issuedAtMs);
+      const lastStopOrCancelIssuedAtMs =
+        last !== null && isOvertaken(issuedAtMs, last) ? last : issuedAtMs;
       return [ends, { ...state, lastStopOrCancelIssuedAtMs }] as const;
     });
     if (!endsRecording) return yield* startRemote(input);
+    // Two swapped toggles still end the recording, so only an explicit stop or cancel can be late.
+    const eligible = (target: Capture) =>
+      action === "toggle" ||
+      issuedAtMs === undefined ||
+      target.issuedAtMs === null ||
+      !isOvertaken(issuedAtMs, target.issuedAtMs);
     if (action === "cancel") {
-      const cancelled = yield* cancelNewest(() => true);
+      const cancelled = yield* cancelNewest(eligible);
       return { ok: true, status: "cancelled", captureId: cancelled?.captureId ?? null };
     }
-    const captureId = yield* stopRecording(() => true);
+    const captureId = yield* stopRecording(eligible);
     return captureId === null
       ? { ok: false, status: 409, error: "not_recording" }
       : { ok: true, status: "stopping", captureId };

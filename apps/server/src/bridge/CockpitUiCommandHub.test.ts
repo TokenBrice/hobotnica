@@ -349,6 +349,54 @@ it.effect("hands an abandoned capture to the next owner window that gains focus"
   }).pipe(Effect.scoped),
 );
 
+it.effect("holds text a slow window had not taken when it disconnected", () =>
+  Effect.gen(function* () {
+    const hub = yield* make;
+    yield* hub.dispatchVoiceState(voiceState("live", "recording"));
+    for (const id of ["1", "2", "3"]) yield* hub.dispatchDictation(dictation(id));
+    // Everything is pending before the first pull, and the window stalls on the first command.
+    const taken = yield* Queue.unbounded<CockpitUiCommand>();
+    const slow = yield* hub.subscribe({ ownerConnection: Symbol(), windowId: "a" }).pipe(
+      Stream.runForEach((command) => Effect.andThen(Queue.offer(taken, command), Effect.never)),
+      Effect.forkScoped,
+    );
+    expect(yield* Queue.take(taken)).toMatchObject({ text: "1" });
+    yield* Fiber.interrupt(slow);
+    expect(yield* Queue.size(taken)).toBe(0);
+    expect(yield* (yield* ownerWindow(hub, "a")).received).toMatchObject([
+      { type: "insertDictation", text: "2" },
+      { type: "insertDictation", text: "3" },
+      { captureId: "live", phase: "recording" },
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("pins a capture to the window that was focused when it was requested", () =>
+  Effect.gen(function* () {
+    const hub = yield* make;
+    const first = yield* ownerWindow(hub, "first");
+    const { owner } = yield* hub.getFocusedOwnerTarget;
+    const second = yield* ownerWindow(hub, "second");
+    yield* hub.dispatchVoiceState(voiceState("1", "recording"), owner);
+    yield* hub.dispatchDictation(dictation("1"));
+    expect(yield* first.received).toMatchObject([{ phase: "recording" }, { text: "1" }]);
+
+    // The same window can reconnect before the microphone is ready.
+    yield* first.disconnect;
+    const reconnected = yield* ownerWindow(hub, "first");
+    yield* reconnected.received;
+    yield* second.focus;
+    yield* hub.dispatchVoiceState(voiceState("2", "recording"), owner);
+    expect(yield* reconnected.received).toMatchObject([{ captureId: "2" }]);
+    expect(yield* second.received).toEqual([]);
+
+    // Once it is gone, the window focused since then takes over.
+    yield* reconnected.disconnect;
+    yield* hub.dispatchVoiceState(voiceState("3", "recording"), owner);
+    expect(yield* second.received).toMatchObject([{ captureId: "3" }]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("bounds held dictation to the newest eight entries for five minutes", () =>
   Effect.gen(function* () {
     const hub = yield* make;
@@ -372,7 +420,7 @@ it.effect("drops the oldest held dictation beyond the cap", () =>
 it.effect("reports what the most recently focused owner window shows", () =>
   Effect.gen(function* () {
     const hub = yield* make;
-    const none = { threadId: null, projectId: null, hasConnectedOwner: false };
+    const none = { threadId: null, projectId: null, owner: null };
     expect(yield* hub.getFocusedOwnerTarget).toEqual(none);
     const open = (input: Parameters<typeof hub.subscribe>[0]) =>
       hub
@@ -393,7 +441,7 @@ it.effect("reports what the most recently focused owner window shows", () =>
     expect(yield* hub.getFocusedOwnerTarget).toEqual({
       threadId: "target",
       projectId: "project",
-      hasConnectedOwner: true,
+      owner: expect.objectContaining({ windowId: "a" }),
     });
     const hidden = { visible: false, focused: false };
     yield* hub.markWindowPresence(owner, { windowId: "a", ...hidden });
@@ -405,7 +453,7 @@ it.effect("reports what the most recently focused owner window shows", () =>
     expect(yield* hub.getFocusedOwnerTarget).toEqual({
       threadId: null,
       projectId: "project",
-      hasConnectedOwner: true,
+      owner: expect.objectContaining({ windowId: "a" }),
     });
   }).pipe(Effect.scoped),
 );
