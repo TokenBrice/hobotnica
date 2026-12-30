@@ -487,15 +487,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       quarantinedEffectIds.length === 0
         ? sql`1 = 1`
         : sql`${column} NOT IN ${sql.in(quarantinedEffectIds)}`;
-    const settledSignals = new Map<string, Deferred.Deferred<void>>();
+    // No process is running these starts, so their runs must not hold a healthy seat's slot.
+    const notQuarantinedStart = (runId: Statement.Fragment) =>
+      quarantinedEffectIds.length === 0
+        ? sql``
+        : sql`AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox AS held
+            WHERE held.effect_id IN ${sql.in(quarantinedEffectIds)}
+              AND held.effect_type = 'provider-turn.start'
+              AND held.status IN ('pending', 'running')
+              AND CASE WHEN json_valid(held.payload_json)
+                THEN json_extract(held.payload_json, '$.runId') END = ${runId}
+          )`;
+    const settledSignals = new Map<
+      string,
+      { readonly signal: Deferred.Deferred<void>; waiters: number }
+    >();
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
         effectIds,
         (effectId) => {
-          const signal = settledSignals.get(effectId);
-          if (signal === undefined) return Effect.void;
+          const entry = settledSignals.get(effectId);
+          if (entry === undefined) return Effect.void;
           settledSignals.delete(effectId);
-          return Deferred.succeed(signal, undefined);
+          return Deferred.succeed(entry.signal, undefined);
         },
         { discard: true },
       );
@@ -520,7 +535,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ${type} IN ('provider-turn.start', 'provider-turn.restart', 'wave.member.prepare', 'run.workspace.prepare')
           AND EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs AS admitted
-            WHERE admitted.run_id = json_extract(${payload}, '$.runId')
+            WHERE admitted.run_id = CASE WHEN json_valid(${payload})
+                THEN json_extract(${payload}, '$.runId') END
               AND admitted.status IN ('preparing', 'starting', 'running', 'waiting')
           )
         )
@@ -545,6 +561,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
           WHERE active.thread_id = candidate.thread_id
+            -- Implied by the OR below, but only this spelling seeks the thread/status index.
+            AND active.status IN ('pending', 'running')
             AND ${notQuarantined(sql`active.effect_id`)}
             AND (
               active.status = 'running'
@@ -604,7 +622,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         THEN json_extract(thread.payload_json, '$.lineage.parentThreadId') END,
       run.thread_id
     )`;
-    const delegatedAdmissionState = sql`
+    // Built per query: the quarantine is only known once process-loss recovery has run.
+    const delegatedAdmissionState = () => sql`
       delegated_waiting AS MATERIALIZED (
         SELECT start.rowid AS start_rowid, start.effect_id, run.run_id, run.thread_id,
           run.provider_instance_id AS instance_id, ${delegatingParent} AS parent_id,
@@ -618,6 +637,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           AND start.effect_type = 'provider-turn.start' AND run.status = 'starting'
           AND CASE WHEN json_valid(run.payload_json)
             THEN json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer' ELSE 0 END
+          AND ${notQuarantined(sql`start.effect_id`)}
       ),
       delegated_parent_in_flight AS MATERIALIZED (
         SELECT run.provider_instance_id AS instance_id, ${delegatingParent} AS parent_id,
@@ -630,6 +650,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           AND CASE WHEN json_valid(run.payload_json)
             THEN json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer' ELSE 0 END
           AND run.run_id NOT IN (SELECT run_id FROM delegated_waiting)
+          ${notQuarantinedStart(sql`run.run_id`)}
         GROUP BY 1, 2
       ),
       delegated_in_flight AS MATERIALIZED (
@@ -646,8 +667,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ON parent.instance_id = waiting.instance_id AND parent.parent_id = waiting.parent_id
       )
     `;
-    const delegatedQueueState = sql`
-      ${delegatedAdmissionState},
+    const delegatedQueueState = () => sql`
+      ${delegatedAdmissionState()},
       delegated_queue AS (
         SELECT waiting.run_id, waiting.thread_id, waiting.instance_id, waiting.admission_limit,
           ROW_NUMBER() OVER (
@@ -667,7 +688,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       maxRunningTitleGenerations: number | undefined,
       select: (gate: Statement.Fragment) => Statement.Fragment,
     ) => sql`
-      WITH ${delegatedAdmissionState},
+      WITH ${delegatedAdmissionState()},
       delegated_admitted AS MATERIALIZED (
         SELECT ready.effect_id
         FROM (
@@ -877,7 +898,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         ),
       awaitsDelegatedAdmission: (runId) =>
         sql<{ readonly queued: number }>`
-          WITH ${delegatedQueueState}
+          WITH ${delegatedQueueState()}
           SELECT 1 AS queued FROM delegated_queue AS queue
           LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = queue.instance_id
           WHERE queue.run_id = ${runId}
@@ -887,11 +908,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           SELECT 1 AS queued FROM orchestration_v2_projection_runs AS run
           LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = run.provider_instance_id
           WHERE run.run_id = ${runId} AND run.status = 'preparing'
-            AND json_type(run.payload_json, '$.delegatedAdmissionLimit') IS 'integer'
             AND COALESCE(flight.active, 0) + (
               SELECT COUNT(*) FROM delegated_waiting AS waiting
               WHERE waiting.instance_id = run.provider_instance_id
-            ) >= json_extract(run.payload_json, '$.delegatedAdmissionLimit')
+            ) >= CASE WHEN json_valid(run.payload_json)
+              AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
+              THEN json_extract(run.payload_json, '$.delegatedAdmissionLimit') END
         `.pipe(
           NodeSqliteClient.readOnly,
           Effect.map((rows) => rows.length > 0),
@@ -899,14 +921,16 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) => new EffectOutboxError({ operation: "read-delegated-admission", cause }),
           ),
         ),
-      listThreadsAwaitingDelegatedAdmission: sql<{ readonly thread_id: string }>`
-        WITH ${delegatedQueueState}
+      listThreadsAwaitingDelegatedAdmission: Effect.suspend(
+        () => sql<{ readonly thread_id: string }>`
+        WITH ${delegatedQueueState()}
         SELECT DISTINCT queue.thread_id
         FROM delegated_queue AS queue
         LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = queue.instance_id
         WHERE queue.queue_position > queue.admission_limit - COALESCE(flight.active, 0)
            OR EXISTS (SELECT 1 FROM server_drain_state WHERE id = 1 AND draining = 1)
-      `.pipe(
+      `,
+      ).pipe(
         NodeSqliteClient.readOnly,
         Effect.withTracerEnabled(false),
         Effect.map(
@@ -931,9 +955,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         sql`
         SELECT 1 FROM orchestration_v2_effect_outbox
         WHERE thread_id = ${threadId} AND status = 'pending' AND attempt_count = 0
-          AND effect_type = 'provider-turn.start' AND json_extract(payload_json, '$.runId') = ${runId}
+          AND effect_type = 'provider-turn.start'
+          AND CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.runId') END = ${runId}
         LIMIT 1
       `.pipe(
+          NodeSqliteClient.readOnly,
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(
             (cause) => new EffectOutboxError({ operation: "find-unclaimed-provider-start", cause }),
@@ -945,6 +972,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
           LIMIT 1
         `.pipe(
+          NodeSqliteClient.readOnly,
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(
             (cause) => new EffectOutboxError({ operation: "has-unsettled-work", cause }),
@@ -1029,13 +1057,36 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }),
       awaitSettled: Effect.fn("EffectOutbox.awaitSettled")(function* (effectId) {
         // Registered before the read, so a settle right after it still resolves.
-        const signal = settledSignals.get(effectId) ?? Deferred.makeUnsafe<void>();
-        settledSignals.set(effectId, signal);
-        const effect = yield* service.get(effectId);
-        if (Option.exists(effect, ({ status }) => status === "pending" || status === "running")) {
-          return yield* Deferred.await(signal);
-        }
-        yield* signalSettled([effectId]);
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const entry = settledSignals.get(effectId) ?? {
+              signal: Deferred.makeUnsafe<void>(),
+              waiters: 0,
+            };
+            entry.waiters += 1;
+            settledSignals.set(effectId, entry);
+            return entry;
+          }),
+          ({ signal }) =>
+            service
+              .get(effectId)
+              .pipe(
+                Effect.flatMap((effect) =>
+                  Option.exists(
+                    effect,
+                    ({ status }) => status === "pending" || status === "running",
+                  )
+                    ? Deferred.await(signal)
+                    : signalSettled([effectId]),
+                ),
+              ),
+          (entry) =>
+            Effect.sync(() => {
+              entry.waiters -= 1;
+              if (entry.waiters === 0 && settledSignals.get(effectId) === entry)
+                settledSignals.delete(effectId);
+            }),
+        );
       }),
       setSettlementScriptClaim: Effect.fn("EffectOutbox.setSettlementScriptClaim")(
         function* (effectId, workerId, claimed, settledCoUsers) {
@@ -1094,8 +1145,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* (input) {
           const quarantinedThreadIds = input?.quarantinedThreadIds ?? [];
           const processBound = sql`status IN ('pending', 'running')
-          AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
-          AND NOT (${unclaimedHeldStart})`;
+          AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}`;
+          // Held starts are quarantined too: a claim would spend the attempt_count = 0 evidence
+          // that lets a later readable restart preserve them.
           const quarantinedRows =
             quarantinedThreadIds.length === 0
               ? []
@@ -1113,7 +1165,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             completed_at = ${now},
             updated_at = ${now},
             last_error = 'Cancelled because the server process ended before the effect completed.'
-          WHERE ${processBound} AND ${notQuarantined(sql`effect_id`)}
+          WHERE ${processBound} AND NOT (${unclaimedHeldStart})
+            AND ${notQuarantined(sql`effect_id`)}
           RETURNING effect_id
         `;
           const requeuedRows = yield* sql<{ readonly effect_id: string }>`
@@ -1280,8 +1333,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SELECT 1 FROM orchestration_v2_projection_runs AS recovery_run
             WHERE recovery_run.thread_id = orchestration_v2_effect_outbox.thread_id
               AND recovery_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-              AND json_extract(recovery_run.payload_json, '$.restartContinuationOfRunId') =
-                json_extract(orchestration_v2_effect_outbox.payload_json, '$.sourceRunId')
+              -- An unreadable side cannot prove the budget is spent, so the row is kept.
+              AND CASE WHEN json_valid(recovery_run.payload_json)
+                  AND json_valid(orchestration_v2_effect_outbox.payload_json)
+                THEN json_extract(recovery_run.payload_json, '$.restartContinuationOfRunId') =
+                  json_extract(orchestration_v2_effect_outbox.payload_json, '$.sourceRunId')
+                ELSE 1 END
           )
         )`;
         // Keep the preceding intent's crash budget for live continuations.

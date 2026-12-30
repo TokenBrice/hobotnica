@@ -19,7 +19,13 @@ const PRESERVED_DYNAMIC_TOOL_OUTPUT_KEYS: ReadonlySet<string> = new Set([
   "sentMessage",
   "waveId",
 ]);
+/** References the cockpit renders; they outrank other preserved metadata when space runs out. */
+const MEDIA_REFERENCE_KEYS: ReadonlySet<string> = new Set(["htmlRender", "viewedImagePath"]);
 const EMPTY_PRESERVED_KEYS: ReadonlySet<string> = new Set();
+/** Below this many bytes a capped entry loses its references, so it is kept whole or dropped. */
+const MIN_CAPPED_PRESERVED_BYTES = 64;
+/** Room for a comma and the longest "items truncated" note. */
+const ARRAY_NOTE_RESERVE_BYTES = 48;
 const MAX_STRUCTURED_DEPTH = 32;
 
 type UnknownRecord = Record<string, unknown>;
@@ -120,6 +126,48 @@ function safeJsonBytes(value: unknown): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+function isJsonValue(value: unknown): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  // An index loop also visits the holes of a sparse array.
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      if (!isJsonValue(value[index])) return false;
+    }
+    return true;
+  }
+  return (
+    isPlainRecord(value) &&
+    typeof value.toJSON !== "function" &&
+    Object.values(value).every(isJsonValue)
+  );
+}
+
+/** What a JSON round trip leaves of a tool value; undefined when JSON has no form for it at all. */
+export function toJsonValue(value: unknown): unknown {
+  try {
+    if (isJsonValue(value)) return value;
+    const json = JSON.stringify(value);
+    return json === undefined ? undefined : JSON.parse(json);
+  } catch {
+    return "Unserializable tool value";
+  }
+}
+
+/**
+ * Providers can report values such as `undefined` or `1e999` that storage would silently change
+ * and the wire codec would reject, so storage and live subscribers must both get the JSON form.
+ */
+export function normalizeTurnItemJson(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type !== "dynamic_tool") return item;
+  const { input: rawInput, output: rawOutput, ...rest } = item;
+  const input = toJsonValue(rawInput) ?? null;
+  const output = toJsonValue(rawOutput);
+  return input === rawInput && output === rawOutput
+    ? item
+    : { ...rest, input, ...(output === undefined ? {} : { output }) };
 }
 
 function maybeParsePreservedJsonString(value: string, preservedKeys: ReadonlySet<string>): unknown {
@@ -253,6 +301,54 @@ function capJsonStringPreservingKeys(
   return truncateStringForJsonBudget(serialized ?? value, maxJsonBytes);
 }
 
+interface PreservedEntry {
+  readonly value: unknown;
+  /** Bytes spent besides the value: an object entry's key and colon. */
+  readonly headerBytes: number;
+  readonly valueBytes: number;
+}
+
+/**
+ * Shares the remaining bytes between entries holding preserved keys. Once an equal share is too
+ * small to keep a reference, the smallest entries stay whole and the rest are dropped.
+ */
+function fitPreservedEntries<Entry extends PreservedEntry>(
+  entries: ReadonlyArray<Entry>,
+  remainingBytes: () => number,
+  preservedKeys: ReadonlySet<string>,
+  depth: number,
+  store: (entry: Entry, value: unknown, valueBytes: number) => void,
+): number {
+  const ranked = entries
+    .map((entry) => ({
+      entry,
+      rank: containsPreservedKey(entry.value, MEDIA_REFERENCE_KEYS, depth + 1) ? 0 : 1,
+      bytes: entry.headerBytes + entry.valueBytes,
+    }))
+    .sort((left, right) => left.rank - right.rank || left.bytes - right.bytes);
+  let dropped = 0;
+  for (const [index, { entry }] of ranked.entries()) {
+    const available = remainingBytes();
+    const share = Math.floor(available / (ranked.length - index));
+    const budget =
+      (share - entry.headerBytes >= MIN_CAPPED_PRESERVED_BYTES ? share : available) -
+      entry.headerBytes;
+    if (entry.valueBytes > budget && budget < MIN_CAPPED_PRESERVED_BYTES) {
+      dropped += 1;
+      continue;
+    }
+    const fits = entry.valueBytes <= budget;
+    const value = fits ? entry.value : capJsonNode(entry.value, budget, preservedKeys, depth + 1);
+    const valueBytes = fits ? entry.valueBytes : (safeJsonBytes(value) ?? 4);
+    if (valueBytes > budget) {
+      dropped += 1;
+      continue;
+    }
+    store(entry, value, valueBytes);
+  }
+  return dropped;
+}
+
 function capArrayNode(
   value: ReadonlyArray<unknown>,
   maxJsonBytes: number,
@@ -285,28 +381,23 @@ function capArrayNode(
     results.set(index, nextValue);
   };
 
-  if (protectedIndices.length > 0) {
-    const sortedProtected = [...protectedIndices].sort(
-      (left, right) => entrySizes[left]! - entrySizes[right]!,
-    );
-    let remainingProtected = sortedProtected.length;
-    for (const index of sortedProtected) {
-      const comma = keptCount > 0 ? 1 : 0;
-      const available = Math.max(2, maxJsonBytes - usedBytes - comma);
-      const share = Math.max(2, Math.floor(available / remainingProtected));
-      const entry = value[index];
-      const nextValue =
-        entrySizes[index]! <= share ? entry : capJsonNode(entry, share, preservedKeys, depth + 1);
-      addEntry(index, nextValue);
-      remainingProtected -= 1;
-    }
-  }
+  let droppedCount = fitPreservedEntries(
+    protectedIndices.map((index) => ({
+      index,
+      value: value[index],
+      headerBytes: 0,
+      valueBytes: entrySizes[index]!,
+    })),
+    () => maxJsonBytes - usedBytes - (keptCount > 0 ? 1 : 0) - ARRAY_NOTE_RESERVE_BYTES,
+    preservedKeys,
+    depth,
+    ({ index }, nextValue) => addEntry(index, nextValue),
+  );
 
   const remainingForNormal = Math.max(0, maxJsonBytes - usedBytes);
   // Keep every element with water-filling when all entries can plausibly fit; otherwise pack prefix + summary.
   const canKeepAllNormal =
     normalIndices.length > 0 && remainingForNormal >= normalIndices.length * 4;
-  let droppedCount = 0;
 
   if (canKeepAllNormal) {
     const sortedNormal = [...normalIndices].sort(
@@ -336,10 +427,9 @@ function capArrayNode(
       remainingCount -= 1;
     }
   } else {
-    const summaryReserve = 48;
     for (const index of normalIndices) {
       const comma = keptCount > 0 ? 1 : 0;
-      const remaining = maxJsonBytes - usedBytes - comma - summaryReserve;
+      const remaining = maxJsonBytes - usedBytes - comma - ARRAY_NOTE_RESERVE_BYTES;
       if (remaining < 4) {
         droppedCount += 1;
         continue;
@@ -356,7 +446,7 @@ function capArrayNode(
         continue;
       }
       const nextBytes = safeJsonBytes(nextValue) ?? 4;
-      if (usedBytes + comma + nextBytes + summaryReserve <= maxJsonBytes) {
+      if (usedBytes + comma + nextBytes + ARRAY_NOTE_RESERVE_BYTES <= maxJsonBytes) {
         addEntry(index, nextValue);
       } else {
         droppedCount += 1;
@@ -386,11 +476,8 @@ function capObjectNode(
   preservedKeys: ReadonlySet<string>,
   depth: number,
 ): UnknownRecord {
-  interface EntryInfo {
+  interface EntryInfo extends PreservedEntry {
     readonly key: string;
-    readonly value: unknown;
-    readonly keyHeaderBytes: number;
-    readonly valueBytes: number;
   }
 
   const order: Array<string> = [];
@@ -406,7 +493,7 @@ function capObjectNode(
     const info: EntryInfo = {
       key,
       value: entryValue,
-      keyHeaderBytes: utf8ByteLength(JSON.stringify(key)) + 1,
+      headerBytes: utf8ByteLength(JSON.stringify(key)) + 1,
       valueBytes: safeJsonBytes(entryValue) ?? 4,
     };
     if (preservedKeys.has(key)) {
@@ -424,7 +511,7 @@ function capObjectNode(
   const store = (info: EntryInfo, nextValue: unknown, nextValueBytes?: number) => {
     const comma = keptCount > 0 ? 1 : 0;
     const valBytes = nextValueBytes ?? safeJsonBytes(nextValue) ?? 4;
-    usedBytes += comma + info.keyHeaderBytes + valBytes;
+    usedBytes += comma + info.headerBytes + valBytes;
     keptCount += 1;
     kept.set(info.key, nextValue);
   };
@@ -435,12 +522,12 @@ function capObjectNode(
     const leftPriority = left.key === "sentMessage" ? 1 : 0;
     const rightPriority = right.key === "sentMessage" ? 1 : 0;
     if (leftPriority !== rightPriority) return leftPriority - rightPriority;
-    return left.keyHeaderBytes + left.valueBytes - (right.keyHeaderBytes + right.valueBytes);
+    return left.headerBytes + left.valueBytes - (right.headerBytes + right.valueBytes);
   });
   let remainingDirect = sortedDirectPreserved.length;
   for (const info of sortedDirectPreserved) {
     const comma = keptCount > 0 ? 1 : 0;
-    const available = maxJsonBytes - usedBytes - comma - info.keyHeaderBytes;
+    const available = maxJsonBytes - usedBytes - comma - info.headerBytes;
     if (available < 2) {
       remainingDirect -= 1;
       continue;
@@ -456,14 +543,14 @@ function capObjectNode(
         ? info.value
         : capJsonNode(info.value, valueBudget, EMPTY_PRESERVED_KEYS, depth + 1);
     const nextValueBytes = safeJsonBytes(nextValue) ?? 4;
-    if (usedBytes + comma + info.keyHeaderBytes + nextValueBytes <= maxJsonBytes) {
+    if (usedBytes + comma + info.headerBytes + nextValueBytes <= maxJsonBytes) {
       store(info, nextValue, nextValueBytes);
     } else {
-      const tightBudget = maxJsonBytes - usedBytes - comma - info.keyHeaderBytes;
+      const tightBudget = maxJsonBytes - usedBytes - comma - info.headerBytes;
       if (tightBudget >= 2) {
         const tighterValue = capJsonNode(info.value, tightBudget, EMPTY_PRESERVED_KEYS, depth + 1);
         const tighterBytes = safeJsonBytes(tighterValue) ?? 4;
-        if (usedBytes + comma + info.keyHeaderBytes + tighterBytes <= maxJsonBytes) {
+        if (usedBytes + comma + info.headerBytes + tighterBytes <= maxJsonBytes) {
           store(info, tighterValue, tighterBytes);
         }
       }
@@ -471,52 +558,39 @@ function capObjectNode(
     remainingDirect -= 1;
   }
 
-  if (nestedPreserved.length > 0) {
-    const sortedNested = [...nestedPreserved].sort(
-      (left, right) =>
-        left.keyHeaderBytes + left.valueBytes - (right.keyHeaderBytes + right.valueBytes),
-    );
-    let remainingNested = sortedNested.length;
-    for (const info of sortedNested) {
-      const comma = keptCount > 0 ? 1 : 0;
-      const available = Math.max(0, maxJsonBytes - usedBytes - comma);
-      const entryShare = Math.floor(available / remainingNested);
-      const valueBudget = Math.max(2, entryShare - info.keyHeaderBytes);
-      const nextValue =
-        info.valueBytes <= valueBudget
-          ? info.value
-          : capJsonNode(info.value, valueBudget, preservedKeys, depth + 1);
-      store(info, nextValue);
-      remainingNested -= 1;
-    }
-  }
+  fitPreservedEntries(
+    nestedPreserved,
+    () => maxJsonBytes - usedBytes - (keptCount > 0 ? 1 : 0),
+    preservedKeys,
+    depth,
+    store,
+  );
 
   if (normalEntries.length > 0) {
     const sortedNormal = [...normalEntries].sort(
-      (left, right) =>
-        left.keyHeaderBytes + left.valueBytes - (right.keyHeaderBytes + right.valueBytes),
+      (left, right) => left.headerBytes + left.valueBytes - (right.headerBytes + right.valueBytes),
     );
     let remainingCount = sortedNormal.length;
 
     for (const info of sortedNormal) {
       const comma = keptCount > 0 ? 1 : 0;
-      const entryMinBytes = comma + info.keyHeaderBytes + 2;
+      const entryMinBytes = comma + info.headerBytes + 2;
       const available = maxJsonBytes - usedBytes;
       if (available < entryMinBytes) {
         remainingCount -= 1;
         continue;
       }
       const share = Math.max(entryMinBytes, Math.floor(available / Math.max(1, remainingCount)));
-      const valueBudget = Math.max(2, share - comma - info.keyHeaderBytes);
+      const valueBudget = Math.max(2, share - comma - info.headerBytes);
       const nextValue =
         info.valueBytes <= valueBudget
           ? info.value
           : capJsonNode(info.value, valueBudget, EMPTY_PRESERVED_KEYS, depth + 1);
       const nextValueBytes = safeJsonBytes(nextValue) ?? 4;
-      if (usedBytes + comma + info.keyHeaderBytes + nextValueBytes <= maxJsonBytes) {
+      if (usedBytes + comma + info.headerBytes + nextValueBytes <= maxJsonBytes) {
         store(info, nextValue, nextValueBytes);
       } else {
-        const tightBudget = maxJsonBytes - usedBytes - comma - info.keyHeaderBytes;
+        const tightBudget = maxJsonBytes - usedBytes - comma - info.headerBytes;
         if (tightBudget >= 2) {
           const tighterValue = capJsonNode(
             info.value,
@@ -525,7 +599,7 @@ function capObjectNode(
             depth + 1,
           );
           const tighterBytes = safeJsonBytes(tighterValue) ?? 4;
-          if (usedBytes + comma + info.keyHeaderBytes + tighterBytes <= maxJsonBytes) {
+          if (usedBytes + comma + info.headerBytes + tighterBytes <= maxJsonBytes) {
             store(info, tighterValue, tighterBytes);
           }
         }
@@ -558,6 +632,8 @@ function capJsonNode(
     return value;
   }
   if (typeof value === "string") {
+    // JSON escapes a UTF-16 unit to at most six bytes.
+    if (value.length * 6 + 2 <= maxJsonBytes) return value;
     if (utf8ByteLength(JSON.stringify(value)) <= maxJsonBytes) return value;
     if (preservedKeys.size > 0 && depth < MAX_STRUCTURED_DEPTH) {
       return capJsonStringPreservingKeys(value, maxJsonBytes, preservedKeys, depth);
@@ -597,34 +673,6 @@ function capJsonNode(
   return capObjectNode(value as UnknownRecord, maxJsonBytes, preservedKeys, depth);
 }
 
-function capDynamicValue(
-  value: unknown,
-  maxBytes: number,
-  preservedKeys: ReadonlySet<string>,
-): unknown {
-  if (
-    value === undefined ||
-    value === null ||
-    typeof value === "boolean" ||
-    typeof value === "number"
-  ) {
-    return value;
-  }
-  if (typeof value === "string") {
-    if (value.length * 3 <= maxBytes || utf8ByteLength(value) <= maxBytes) return value;
-    if (preservedKeys.size > 0) {
-      const parsed = maybeParsePreservedJsonString(value, preservedKeys);
-      if (parsed !== undefined && containsPreservedKey(parsed, preservedKeys, 1)) {
-        const capped = capJsonNode(parsed, maxBytes, preservedKeys, 1);
-        const serialized = JSON.stringify(capped);
-        if (serialized !== undefined) return serialized;
-      }
-    }
-    return truncateUtf8Head(value, maxBytes);
-  }
-  return capJsonNode(value, maxBytes, preservedKeys, 0);
-}
-
 function withoutInlineImage(value: unknown): unknown {
   if (!isPlainRecord(value) || readToolOutputImage(value)?.data === undefined) return value;
   const { data: _data, source, ...block } = value;
@@ -637,7 +685,7 @@ function withoutInlineImage(value: unknown): unknown {
 
 /** Cap a dynamic_tool input payload to maxBytes. */
 export function capDynamicToolInput(input: unknown, maxBytes: number): unknown {
-  return capDynamicValue(input, maxBytes, EMPTY_PRESERVED_KEYS);
+  return capJsonNode(input, maxBytes, EMPTY_PRESERVED_KEYS, 0);
 }
 
 /** Cap a dynamic_tool output while preserving reference metadata. */
@@ -653,7 +701,7 @@ export function capDynamicToolOutput(output: unknown, maxBytes: number): unknown
         ? { ...output, content: output.content.map(withoutInlineImage) }
         : withoutInlineImage(output);
   }
-  return capDynamicValue(output, maxBytes, PRESERVED_DYNAMIC_TOOL_OUTPUT_KEYS);
+  return capJsonNode(output, maxBytes, PRESERVED_DYNAMIC_TOOL_OUTPUT_KEYS, 0);
 }
 
 /** Bound turn-item payloads before writing to SQLite while keeping essential structured tool references intact. */
@@ -673,11 +721,7 @@ export function capTurnItemForStorage(item: OrchestrationV2TurnItem): Orchestrat
       };
     }
     case "dynamic_tool": {
-      const input = capDynamicValue(
-        item.input,
-        STORAGE_CAP_DYNAMIC_TOOL_INPUT_BYTES,
-        EMPTY_PRESERVED_KEYS,
-      );
+      const input = capDynamicToolInput(item.input, STORAGE_CAP_DYNAMIC_TOOL_INPUT_BYTES);
       const output =
         item.output === undefined
           ? undefined
@@ -709,7 +753,30 @@ export function capTurnItemForStorage(item: OrchestrationV2TurnItem): Orchestrat
         result,
       };
     }
-    default:
+    // Listed one by one so a new item type must decide whether its body needs a cap here.
+    // file_change diffs are bounded by boundFileChangeForStorage; the rest are model or user text.
+    case "file_change":
+    case "user_message":
+    case "assistant_message":
+    case "notification":
+    case "reasoning":
+    case "proposed_plan":
+    case "todo_list":
+    case "file_search":
+    case "web_search":
+    case "user_input_request":
+    case "secret_request":
+    case "link_request":
+    case "feedback_request":
+    case "approval_request":
+    case "run_interrupt_request":
+    case "run_interrupt_result":
+    case "system_notice":
+    case "error":
+    case "compaction":
+    case "handoff":
+    case "fork":
+    case "thread_created":
       return item;
   }
 }

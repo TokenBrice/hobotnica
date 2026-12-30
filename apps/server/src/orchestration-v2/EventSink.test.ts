@@ -9,6 +9,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadStreamItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -25,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -1150,5 +1152,166 @@ it.effect("streams reactors every event they read in commit order across replay 
       const expected = reads(reactor, live);
       assert.deepEqual(yield* take(reactor, expected.length), expected);
     }
+  }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
+);
+
+const encodeThreadStreamItem = Schema.encodeEffect(
+  Schema.toCodecJson(OrchestrationV2ThreadStreamItem),
+);
+
+it.effect("delivers a tool value JSON cannot hold in the same form live and replayed", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:tool-json");
+    const [created] = yield* eventSink.write({
+      events: [
+        testEvents.threadCreated({
+          id: "event:tool-json:created",
+          occurredAt: now,
+          payload: makeThread(threadId, now),
+        }),
+      ],
+    });
+    const stream = eventSink.stream({ threadId, afterSequence: created!.sequence });
+    const live = yield* stream.pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }));
+    yield* eventSink.write({
+      events: [
+        testEvents.turnItemUpdated({
+          id: "event:tool-json:item",
+          threadId,
+          occurredAt: now,
+          payload: turnItemFixture({
+            type: "dynamic_tool",
+            id: TurnItemId.make("item:tool-json"),
+            threadId,
+            runId: null,
+            nodeId: null,
+            ordinal: 1,
+            status: "completed",
+            toolName: "Tool",
+            input: { a: undefined, n: Infinity },
+            output: [undefined, Number.NaN, { b: undefined, c: 1 }],
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          }),
+        }),
+      ],
+    });
+    const encode = (stored: OrchestrationV2StoredEvent) =>
+      encodeThreadStreamItem({ kind: "event", sequence: stored.sequence, event: stored.event });
+    const emitted = Option.getOrThrow(yield* Fiber.join(live));
+    const replayed = Option.getOrThrow(yield* Stream.runHead(stream));
+    assert.deepInclude(emitted.event.payload, {
+      input: { n: null },
+      output: [null, null, { c: 1 }],
+    });
+    assert.deepEqual(yield* encode(emitted), yield* encode(replayed));
+  }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
+);
+
+it.effect("fails with a typed error when a project command already used the command ID", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:shared-command");
+    const commandId = CommandId.make("command:project-first");
+    const original = yield* eventSink.commitRejectedProjectCommand({
+      commandId,
+      projectId: ProjectId.make("project:shared-command"),
+      commandType: "project.create",
+      rejectedAt: now,
+      error: "Refused",
+    });
+    const accepted = yield* eventSink
+      .commitCommand({
+        commandId,
+        threadId,
+        commandType: "thread.create",
+        acceptedAt: now,
+        events: [
+          testEvents.threadCreated({
+            id: "event:shared-command:created",
+            occurredAt: now,
+            payload: makeThread(threadId, now),
+          }),
+        ],
+        effects: [],
+      })
+      .pipe(Effect.flip);
+    const rejected = yield* eventSink
+      .commitRejectedCommand({
+        commandId,
+        threadId,
+        commandType: "thread.create",
+        rejectedAt: now,
+        error: "Refused too",
+      })
+      .pipe(Effect.flip);
+    for (const error of [accepted, rejected])
+      assert.deepInclude(error, { _tag: "EventSinkWriteError", commandId });
+    assert.deepEqual(Option.getOrThrow(yield* receipts.getProjectByCommandId(commandId)), original);
+    assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+    const sql = yield* SqlClient.SqlClient;
+    assert.deepEqual(yield* sql`SELECT thread_id FROM orchestration_v2_projection_threads`, []);
+  }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("fails with a typed error when a thread command already used the command ID", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const now = yield* DateTime.now;
+    const commandId = CommandId.make("command:thread-first");
+    const rejection = {
+      commandId,
+      threadId: ThreadId.make("thread:thread-first"),
+      commandType: "thread.create",
+      rejectedAt: now,
+      error: "Refused",
+    };
+    const original = yield* eventSink.commitRejectedCommand(rejection);
+    // The same command replayed gets its stored receipt back.
+    assert.deepEqual(
+      yield* eventSink.commitRejectedCommand({ ...rejection, error: "Refused again" }),
+      original,
+    );
+    const error = yield* eventSink
+      .commitRejectedProjectCommand({
+        commandId,
+        projectId: ProjectId.make("project:thread-first"),
+        commandType: "project.create",
+        rejectedAt: now,
+        error: "Refused too",
+      })
+      .pipe(Effect.flip);
+    assert.equal(error._tag, "EventSinkWriteError");
+    assert.deepEqual(Option.getOrThrow(yield* receipts.getByCommandId(commandId)), original);
+  }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("keeps an event-type route while any subscriber is left", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const listen = eventSink
+      .stream({ eventType: "thread.created" })
+      .pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }));
+    const left = yield* listen;
+    const stays = yield* listen;
+    yield* Fiber.interrupt(left);
+    const threadId = ThreadId.make("thread:type-route");
+    yield* eventSink.write({
+      events: [
+        testEvents.threadCreated({
+          id: "event:type-route:created",
+          occurredAt: now,
+          payload: makeThread(threadId, now),
+        }),
+      ],
+    });
+    assert.equal(Option.getOrThrow(yield* Fiber.join(stays)).event.threadId, threadId);
   }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
 );

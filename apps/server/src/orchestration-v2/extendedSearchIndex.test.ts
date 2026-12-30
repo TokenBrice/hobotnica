@@ -360,3 +360,89 @@ it.effect("repairs completed activity indexes containing curly apostrophes", () 
     );
   }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );
+
+it.effect("indexes the same text live, on backfill and after a rebuild", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const url = `https://example.com/${"segment/".repeat(4_000)}`;
+    const sources = {
+      "url past the cut": `[Label](${url}) after the link`,
+      "text past the cut": `${"word ".repeat(5_000)}tail`,
+      "nul and lone surrogate": "before\0after \ud800 end",
+      "emoji at the cut": "🦉".repeat(17_000),
+      quotes: 'team’s "quoted" \\u0000 text',
+    };
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, created_at, updated_at, payload_json)
+      VALUES ('child', 'project', 'child', '2026-01-01', '2026-01-01',
+        '{"lineage":{"relationshipToParent":"subagent"}}')
+    `;
+    const expected: Array<readonly [string, string | null]> = [];
+    for (const [name, source] of Object.entries(sources)) {
+      const plan = {
+        type: "proposed_plan",
+        status: "completed",
+        streaming: false,
+        markdown: source,
+      };
+      const reply = { role: "assistant", streaming: false, createdBy: "agent", text: source };
+      expected.push([`plan ${name}`, extractActivitySearchText(plan)]);
+      expected.push([`reply ${name}`, extractSubagentSearchText(reply, true)]);
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${`plan ${name}`}, 'child', 1, 'proposed_plan', 'completed', '2026-01-01',
+          ${JSON.stringify(plan)})
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${`reply ${name}`}, 'child', 'assistant', 0, '2026-01-01', '2026-01-01',
+          ${JSON.stringify(reply)})
+      `;
+    }
+    const indexed = Effect.map(
+      sql<{ id: string; text: string | null }>`
+        SELECT turn_item_id AS id, extended_search_text AS text
+          FROM orchestration_v2_projection_turn_items
+        UNION ALL
+        SELECT message_id, subagent_search_text FROM orchestration_v2_projection_messages
+      `,
+      (rows) => new Map(rows.map((row) => [row.id, row.text])),
+    );
+    yield* runExtendedSearchBackfill();
+    assert.deepEqual(yield* indexed, new Map(expected));
+    yield* sql`UPDATE orchestration_v2_extended_search_backfill SET needs_reset = 1`;
+    yield* runExtendedSearchBackfill();
+    assert.deepEqual(yield* indexed, new Map(expected));
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
+);
+
+it.effect("backfills the readable threads beside an unreadable one", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const id of ["unreadable", "child"]) {
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, created_at, updated_at, payload_json)
+        VALUES (${id}, 'project', ${id}, '2026-01-01', '2026-01-01',
+          '{"lineage":{"relationshipToParent":"subagent"}}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${id}, ${id}, 'assistant', 0, '2026-01-01', '2026-01-01',
+          '{"role":"assistant","streaming":false,"createdBy":"agent","text":"sanderling"}')
+      `;
+    }
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{not json'
+      WHERE thread_id = 'unreadable'`;
+    yield* runExtendedSearchBackfill();
+    assert.deepEqual(
+      yield* sql`SELECT message_id FROM orchestration_v2_projection_messages
+        WHERE subagent_search_text IS NOT NULL`,
+      [{ message_id: "child" }],
+    );
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
+);

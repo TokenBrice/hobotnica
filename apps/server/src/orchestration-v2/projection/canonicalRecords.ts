@@ -525,7 +525,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
               WHERE thread_id = ${threadId} AND status IN ('pending','waiting')
               UNION
               SELECT parent_node_id FROM orchestration_v2_projection_subagents
-              WHERE thread_id = ${threadId} AND status IN ('idle','pending','starting','running','waiting')
+              WHERE thread_id = ${threadId} AND status IN ('idle','pending','starting','running','waiting','paused')
               UNION
               SELECT node_id FROM orchestration_v2_projection_provider_turns
                 INDEXED BY orchestration_v2_projection_provider_turns_live_idx

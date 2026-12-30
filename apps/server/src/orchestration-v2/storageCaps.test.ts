@@ -28,6 +28,8 @@ import {
   capDynamicToolOutput,
   capSubagentForStorage,
   capTurnItemForStorage,
+  normalizeTurnItemJson,
+  toJsonValue,
   truncateUtf8Head,
   truncateUtf8Tail,
   utf8ByteLength,
@@ -374,6 +376,98 @@ describe("capTurnItemForStorage", () => {
       output: "README.md\n",
     };
     expect(capTurnItemForStorage(smallCmd)).toBe(smallCmd);
+  });
+});
+
+const jsonBytes = (value: unknown) => utf8ByteLength(JSON.stringify(value));
+
+describe("capDynamicToolOutput hard limit", () => {
+  const wideKeys = (count: number, value: (index: number) => unknown, keyLength = 0) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [
+        `${index}`.padEnd(keyLength, "k"),
+        value(index),
+      ]),
+    );
+  const outputs: ReadonlyArray<readonly [string, unknown]> = [
+    ["40 long keys holding preserved entries", wideKeys(40, () => ({ waveId: "w" }), 2_000)],
+    ["2,200 nested wave IDs", wideKeys(2_200, (index) => ({ waveId: `wave:${index}`.repeat(8) }))],
+    ...[250, 2_500, 22_000].map(
+      (count) =>
+        [
+          `${count} protected array items`,
+          Array.from({ length: count }, (_, index) => ({
+            taskId: `task:${index}`,
+            pad: "x".repeat(300),
+          })),
+        ] as const,
+    ),
+    ["20,000 preserved objects", wideKeys(20_000, (index) => ({ threadId: `thread:${index}` }))],
+    ["a string of control characters", "\u0001".repeat(60_000)],
+    [
+      "quotes nested in a serialized string",
+      { text: JSON.stringify({ html: '"'.repeat(60_000) }) },
+    ],
+    [
+      "deep nesting",
+      Array.from({ length: 60 }).reduce<unknown>(
+        (inner) => ({ waveId: "w", inner, pad: "x".repeat(4_000) }),
+        "end",
+      ),
+    ],
+  ];
+
+  it.each(outputs)("keeps %s within its bytes and stays put when capped again", (_name, output) => {
+    for (const limit of [1_024, STORAGE_CAP_DYNAMIC_TOOL_OUTPUT_BYTES]) {
+      const capped = capDynamicToolOutput(output, limit);
+      expect(jsonBytes(capped)).toBeLessThanOrEqual(limit);
+      expect(jsonBytes(capDynamicToolOutput(capped, limit))).toBe(jsonBytes(capped));
+    }
+  });
+
+  it("keeps a rendered page's reference ahead of thousands of other preserved entries", () => {
+    const output = {
+      ...wideKeys(5_000, (index) => ({ taskId: `task:${index}`, pad: "x".repeat(40) })),
+      page: { htmlRender: { id: "render:kept" } },
+    };
+    const capped = capDynamicToolOutput(output, STORAGE_CAP_DYNAMIC_TOOL_OUTPUT_BYTES);
+    expect(capped).toMatchObject({ page: { htmlRender: { id: "render:kept" } } });
+  });
+});
+
+describe("normalizeTurnItemJson", () => {
+  it("gives tool values the form a JSON round trip leaves", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const [value, expected] of [
+      [
+        { a: undefined, n: Infinity, k: 1 },
+        { n: null, k: 1 },
+      ],
+      [
+        [undefined, Number.NaN],
+        [null, null],
+      ],
+      [now, "2026-11-27T00:00:00.000Z"],
+      [undefined, undefined],
+      [10n, "Unserializable tool value"],
+      [cyclic, "Unserializable tool value"],
+    ] as const)
+      expect(toJsonValue(value)).toEqual(expected);
+  });
+
+  it("returns an item whose values are already JSON unchanged, and drops an empty output", () => {
+    const item: OrchestrationV2TurnItem = {
+      ...itemBase,
+      type: "dynamic_tool",
+      toolName: "Tool",
+      input: { nested: [1, "two", null, { three: true }] },
+      output: { ok: true },
+    };
+    expect(normalizeTurnItemJson(item)).toBe(item);
+    const normalized = normalizeTurnItemJson({ ...item, input: undefined, output: () => 1 });
+    expect(normalized).toMatchObject({ input: null });
+    expect("output" in normalized).toBe(false);
   });
 });
 

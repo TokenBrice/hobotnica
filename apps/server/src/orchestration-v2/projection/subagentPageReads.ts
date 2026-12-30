@@ -13,6 +13,7 @@ import {
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Statement from "effect/sql/Statement";
@@ -28,6 +29,10 @@ import {
   decodeTurnItemPayload,
   encodeIdList,
 } from "./helpers.ts";
+import {
+  ProjectionStoreInvalidCursorError,
+  isProjectionStoreInvalidCursorError,
+} from "./errors.ts";
 import type { ProjectionServices } from "./context.ts";
 import type { ReadSupport } from "./readSupport.ts";
 
@@ -158,12 +163,12 @@ export const makeSubagentPageReads = (ctx: Deps) => {
       let parsedCursor: { readonly sortAt: string; readonly subagentId: string } | undefined;
       if (input.cursor !== undefined) {
         const decoded = Base64Url.decodeString(input.cursor);
-        if (Result.isSuccess(decoded)) {
-          const parsed = decodeSubagentPageCursor(decoded.success);
-          if (parsed._tag === "Some") {
-            parsedCursor = parsed.value;
-          }
-        }
+        const parsed = Result.isSuccess(decoded)
+          ? decodeSubagentPageCursor(decoded.success)
+          : Option.none();
+        if (Option.isNone(parsed))
+          return yield* new ProjectionStoreInvalidCursorError({ threadId: input.threadId });
+        parsedCursor = parsed.value;
       }
       const rows = yield* sql<{
         readonly subagent_id: string;
@@ -518,7 +523,14 @@ export const makeSubagentPageReads = (ctx: Deps) => {
           : null;
       return { subagents, nextCursor };
     },
-    (effect, input) => effect.pipe(Effect.mapError(controlReadError(input.threadId))),
+    (effect, input) =>
+      effect.pipe(
+        Effect.mapError((cause) =>
+          isProjectionStoreInvalidCursorError(cause)
+            ? cause
+            : controlReadError(input.threadId)(cause),
+        ),
+      ),
   );
 
   return {

@@ -1524,3 +1524,33 @@ it.effect("batches idle archive checks without skipping oversized output in the 
     }).pipe(Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provideMerge(disk))));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("an unreadable thread defers purging deleted ones but not the rest of the pass", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const deleted = makeThread(ThreadId.make("thread:purge-deferred"), now);
+    const unreadable = makeThread(ThreadId.make("thread:purge-unreadable"), now);
+    yield* writeThread(deleted, now);
+    yield* writeThread(unreadable, now);
+    yield* deleteThread(deleted, now);
+    const [stored] = yield* sql<{ readonly payload_json: string }>`
+      SELECT payload_json FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${unreadable.id}`;
+    const setPayload = (payload: string) => sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = ${payload}
+      WHERE thread_id = ${unreadable.id}`;
+    yield* setPayload("{not json");
+
+    // It might be a fork that still shows the deleted thread's history.
+    assert.equal((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+    assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+    assert.isAbove(yield* contentRowCount(deleted.id), 0);
+
+    yield* setPayload(stored!.payload_json);
+    assert.isAbove((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+    assert.equal(yield* contentRowCount(deleted.id), 0);
+    assert.isAbove(yield* contentRowCount(unreadable.id), 0);
+  }).pipe(Effect.provide(layerTest)),
+);

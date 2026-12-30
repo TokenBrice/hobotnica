@@ -336,44 +336,44 @@ export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>(
   "hobotnica/orchestration-v2/EventSink/EventSinkV2",
 ) {}
 
-function makeThreadRoutes<A>(makePubSub: Effect.Effect<PubSub.PubSub<A>>) {
-  const routes = new Map<ThreadId, { readonly pubsub: PubSub.PubSub<A>; subscribers: number }>();
-  const subscribe = (threadId: ThreadId) =>
+function makeRoutes<Key, A>(makePubSub: Effect.Effect<PubSub.PubSub<A>>) {
+  const routes = new Map<Key, { readonly pubsub: PubSub.PubSub<A>; subscribers: number }>();
+  const subscribe = (key: Key) =>
     Effect.acquireRelease(
       Effect.gen(function* () {
-        const existing = routes.get(threadId);
+        const existing = routes.get(key);
         if (existing !== undefined) {
           existing.subscribers += 1;
           return existing.pubsub;
         }
         const created = yield* makePubSub;
-        const route = routes.get(threadId) ?? { pubsub: created, subscribers: 0 };
+        const route = routes.get(key) ?? { pubsub: created, subscribers: 0 };
         route.subscribers += 1;
-        routes.set(threadId, route);
+        routes.set(key, route);
         return route.pubsub;
       }),
       () =>
         Effect.sync(() => {
-          const route = routes.get(threadId)!;
+          const route = routes.get(key)!;
           route.subscribers -= 1;
-          if (route.subscribers === 0) routes.delete(threadId);
+          if (route.subscribers === 0) routes.delete(key);
         }),
     ).pipe(Effect.flatMap(PubSub.subscribe));
-  const notify = (threadId: ThreadId, item: A) =>
+  const notify = (key: Key, item: A) =>
     Effect.suspend(() => {
-      const route = routes.get(threadId);
+      const route = routes.get(key);
       return route === undefined ? Effect.void : PubSub.publish(route.pubsub, item);
     });
   return {
     subscribe,
     notify,
-    has: (threadId: ThreadId) => routes.has(threadId),
+    has: (key: Key) => routes.has(key),
     active: () => routes.size > 0,
   };
 }
 
 function makeThreadEventRoutes() {
-  const routes = makeThreadRoutes(PubSub.unbounded<OrchestrationV2StoredEvent>());
+  const routes = makeRoutes<ThreadId, OrchestrationV2StoredEvent>(PubSub.unbounded());
   const publish = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
     routes.active()
       ? Effect.forEach(events, (stored) => routes.notify(stored.event.threadId, stored), {
@@ -413,7 +413,11 @@ const layerBase: Layer.Layer<
       lifecycle: yield* PubSub.unbounded<OrchestrationV2StoredEvent>(),
     } satisfies Record<ReactorEventStream, PubSub.PubSub<OrchestrationV2StoredEvent>>;
     const threadRoutes = makeThreadEventRoutes();
-    const ledgerRoutes = makeThreadRoutes(PubSub.sliding<void>(1));
+    const eventTypeRoutes = makeRoutes<
+      OrchestrationV2DomainEvent["type"],
+      OrchestrationV2StoredEvent
+    >(PubSub.unbounded());
+    const ledgerRoutes = makeRoutes<ThreadId, void>(PubSub.sliding(1));
     const listeners = new Map<
       OrchestrationV2DomainEvent["type"],
       Set<(event: OrchestrationV2DomainEvent) => void>
@@ -435,10 +439,6 @@ const layerBase: Layer.Layer<
           }),
       ).pipe(Effect.asVoid);
     };
-    const liveEventsByType = new Map<
-      OrchestrationV2DomainEvent["type"],
-      PubSub.PubSub<OrchestrationV2StoredEvent>
-    >();
     interface PreparedPublication {
       readonly timeoutChanged: boolean;
       readonly outcomes: ReadonlyArray<RunOutcome>;
@@ -465,10 +465,11 @@ const layerBase: Layer.Layer<
             yield* PubSub.publishAll(liveReactorEvents.lifecycle, lifecycle);
           }
         }
-        for (const [type, pubsub] of liveEventsByType) {
-          yield* PubSub.publishAll(
-            pubsub,
-            events.filter((stored) => stored.event.type === type),
+        if (eventTypeRoutes.active()) {
+          yield* Effect.forEach(
+            events,
+            (stored) => eventTypeRoutes.notify(stored.event.type, stored),
+            { discard: true },
           );
         }
         yield* threadRoutes.publish(events);
@@ -1200,20 +1201,29 @@ const layerBase: Layer.Layer<
       );
     });
 
+    // One table holds thread and project receipts, so the other kind can own a reused command ID.
+    const existingThreadReceipt = Effect.fnUntraced(function* (commandId: CommandId) {
+      const existing = yield* commandReceipts.getByCommandId(commandId);
+      if (Option.isSome(existing)) return existing.value;
+      if (Option.isSome(yield* commandReceipts.getProjectByCommandId(commandId))) {
+        return yield* Effect.fail(
+          `Command ${commandId} was already used by a project command.` as const,
+        );
+      }
+      return yield* Effect.die(
+        new Error(`Command receipt ${commandId} disappeared during its transaction.`),
+      );
+    });
+
     const existingCommandResult =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (commandId: CommandId) {
-        const existing = yield* commandReceipts.getByCommandId(commandId);
-        if (Option.isNone(existing)) {
-          return yield* Effect.die(
-            new Error(`Command receipt ${commandId} disappeared during its transaction.`),
-          );
-        }
+        const receipt = yield* existingThreadReceipt(commandId);
         const storedEvents = yield* eventStore.readByCommandId({ commandId }).pipe(
           Stream.runCollect,
           Effect.map((events): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(events)),
         );
-        return { receipt: existing.value, storedEvents };
+        return { receipt, storedEvents };
       });
 
     const commitCommandEffect = Effect.fn("orchestrationV2.EventSink.commitCommand")(function* (
@@ -1371,8 +1381,7 @@ const layerBase: Layer.Layer<
           if (inserted) {
             return receipt;
           }
-          const existing = yield* commandReceipts.getByCommandId(input.commandId);
-          return Option.getOrElse(existing, () => receipt);
+          return yield* existingThreadReceipt(input.commandId);
         }),
       );
     });
@@ -1490,20 +1499,13 @@ const layerBase: Layer.Layer<
         }).pipe(Stream.filter(matches));
       return Stream.unwrap(
         Effect.gen(function* () {
-          let pubsub = reactor === undefined ? liveEvents : liveReactorEvents[reactor];
           const threadId = input?.threadId;
-          if (threadId === undefined && input?.eventType !== undefined) {
-            const existing = liveEventsByType.get(input.eventType);
-            if (existing !== undefined) {
-              pubsub = existing;
-            } else {
-              const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
-              pubsub = liveEventsByType.get(input.eventType) ?? created;
-              liveEventsByType.set(input.eventType, pubsub);
-            }
-          }
           const subscribe =
-            threadId === undefined ? PubSub.subscribe(pubsub) : threadRoutes.subscribe(threadId);
+            threadId !== undefined
+              ? threadRoutes.subscribe(threadId)
+              : input?.eventType !== undefined
+                ? eventTypeRoutes.subscribe(input.eventType)
+                : PubSub.subscribe(reactor === undefined ? liveEvents : liveReactorEvents[reactor]);
           const latestSequence = eventStore.latestSequence(
             threadId === undefined ? undefined : { threadId },
           );

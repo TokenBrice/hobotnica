@@ -312,9 +312,11 @@ function resultForPage(
           doc.position < (page.beforePosition ?? Infinity),
       );
   // The wire permits 17 navigation entries. Keep them aligned with this page of excerpts.
-  const limit = Math.min(page.limit, 17);
+  const limit = Math.max(0, Math.min(page.limit, 17));
   const visible =
-    page.beforePosition === undefined ? eligible.slice(0, limit) : eligible.slice(-limit);
+    page.beforePosition === undefined
+      ? eligible.slice(0, limit)
+      : eligible.slice(Math.max(0, eligible.length - limit));
   const first = visible[0];
   return {
     snapshotSequence,

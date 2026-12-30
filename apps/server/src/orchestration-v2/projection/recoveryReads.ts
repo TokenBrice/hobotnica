@@ -36,6 +36,7 @@ import {
   decodeThreadPayload,
   decodeTurnItemPayload,
   encodeIdList,
+  storedTimestamp,
 } from "./helpers.ts";
 import type { ProjectionServices } from "./context.ts";
 import type { ReadSupport } from "./readSupport.ts";
@@ -180,8 +181,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
           lastErrorClass: summary.lastErrorClass,
           usageLimitResetAt: summary.usageLimitResetAt,
           latestRunId: RunId.make(row.run_id),
-          latestRunCompletedAt:
-            row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at),
+          latestRunCompletedAt: storedTimestamp(row.completed_at),
           updatedAt: thread.updatedAt,
           ...(options.autoSwitch === true
             ? {
@@ -246,11 +246,18 @@ export const makeRecoveryReads = (ctx: Deps) => {
           AND julianday(${resetAt}) > julianday(r.completed_at)
         GROUP BY r.provider_instance_id, ${model}
       `;
-      return rows.map((row) => ({
-        providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
-        model: row.model,
-        limitedUntil: DateTime.formatIso(DateTime.makeUnsafe(row.limited_until)),
-      }));
+      return rows.flatMap((row) => {
+        const limitedUntil = storedTimestamp(row.limited_until);
+        return limitedUntil === null
+          ? []
+          : [
+              {
+                providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
+                model: row.model,
+                limitedUntil: DateTime.formatIso(limitedUntil),
+              },
+            ];
+      });
     },
     Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
   );

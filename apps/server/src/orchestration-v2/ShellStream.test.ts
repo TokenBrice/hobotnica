@@ -1032,7 +1032,7 @@ describe("skipUnchangedThreadShells", () => {
     location: "active",
     thread,
   });
-  const run = (steps: ReadonlyArray<Step>) =>
+  const run = (steps: ReadonlyArray<Step>, maxRemembered?: number) =>
     Stream.fromIterable(steps).pipe(
       Stream.mapEffect((step) =>
         "advanceMs" in step
@@ -1040,10 +1040,27 @@ describe("skipUnchangedThreadShells", () => {
           : Effect.succeed(step),
       ),
       Stream.filter((item) => item !== null),
-      skipUnchangedThreadShells,
+      (items) => skipUnchangedThreadShells(items, maxRemembered),
       Stream.runCollect,
       Effect.map((items) => Array.from(items, (item) => ("sequence" in item ? item.sequence : -1))),
     );
+
+  it.effect("forgets the least recently sent thread once it remembers too many", () =>
+    Effect.gen(function* () {
+      const sent = yield* run(
+        [
+          updated(1, shell("a")),
+          updated(2, shell("b")),
+          updated(3, shell("a", { title: "Renamed" })),
+          updated(4, shell("c")),
+          updated(5, shell("a", { title: "Renamed" })),
+          updated(6, shell("b")),
+        ],
+        2,
+      );
+      expect(sent).toEqual([1, 2, 3, 4, 6]);
+    }),
+  );
 
   it.effect("sends the next update after a removal", () =>
     Effect.gen(function* () {

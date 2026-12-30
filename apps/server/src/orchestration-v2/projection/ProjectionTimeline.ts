@@ -488,7 +488,9 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         const rows = yield* sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId} AND type = 'assistant_message'
-              AND ${displayJsonField("payload_json", "$.messageId")} = ${messageId}
+              -- Spelled as the message index's own WHERE, so its predicate matches.
+              AND type IN ('user_message', 'assistant_message') AND json_valid(payload_json)
+              AND json_extract(payload_json, '$.messageId') = ${messageId}
             LIMIT 1
           `;
         return rows[0] ? yield* decodeTurnItemPayload(rows[0].payload_json) : null;
@@ -1431,7 +1433,10 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         WHERE thread_id = ${threadId}
         ORDER BY ordinal ASC, turn_item_id ASC LIMIT 1 OFFSET ${firstPosition}`;
     const start = starts[0]?.ordinal;
-    if (start === undefined) return { matching: [], totalItems, hasEarlier: false };
+    if (start === undefined) {
+      const earlier = yield* local.read(typeFilter, sql`LIMIT ${local.hidden.length + 1}`);
+      return { matching: [], totalItems, hasEarlier: earlier.some(local.isVisible) };
+    }
     const base = yield* local.visibleBefore(start);
     const hiddenAfter = local.hidden.filter((row) => row.ordinal >= start).length;
     const filtered = !!options.itemTypes?.length;

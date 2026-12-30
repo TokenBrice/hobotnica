@@ -2518,3 +2518,102 @@ it.layer(layerTest)("MCP extended history search", (it) => {
     }),
   );
 });
+
+it.effect.each([
+  [5, 2],
+  [2, 5],
+] as const)("pages every match once when the limit changes from %i to %i", ([first, then]) =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const search = yield* ThreadSearch.ThreadSearch;
+    const project = ProjectId.make("project:mixed-pages");
+    yield* createProject(project);
+    const titled = Array.from({ length: 12 }, (_, index) =>
+      ThreadId.make(`thread:titled-${index}`),
+    );
+    const mentioned = Array.from({ length: 9 }, (_, index) =>
+      ThreadId.make(`thread:mentioned-${index}`),
+    );
+    yield* Effect.forEach(
+      [
+        ...titled.map((id) => thread(id, project, { title: `Plover ${id}` })),
+        ...mentioned.flatMap((id) => [
+          thread(id, project, { title: "Unrelated" }),
+          message(id, `message:${id}`, "user", "a plover note"),
+        ]),
+      ],
+      projections.apply,
+      { discard: true },
+    );
+    const seen: Array<ThreadId> = [];
+    let cursor: OrchestrationSearchThreadsInput["cursor"];
+    let limit: number = first;
+    do {
+      const page = yield* search.searchThreads({
+        query: "plover",
+        limit,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      seen.push(...page.matches.map((match) => match.threadId));
+      cursor = page.nextCursor ?? undefined;
+      limit = then;
+    } while (cursor !== undefined && seen.length <= 21);
+    assert.deepEqual(seen.toSorted(), [...titled, ...mentioned].toSorted());
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("leaves out an unreadable thread and still finds every other one", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const search = yield* ThreadSearch.ThreadSearch;
+    const project = ProjectId.make("project:unreadable");
+    yield* createProject(project);
+    const readable = ThreadId.make("thread:readable");
+    const unreadable = ThreadId.make("thread:unreadable");
+    yield* Effect.forEach(
+      [readable, unreadable].flatMap((id) => [
+        thread(id, project),
+        message(id, `message:${id}`, "user", "dunlin 漢字 note"),
+      ]),
+      projections.apply,
+      { discard: true },
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{not json'
+      WHERE thread_id = ${unreadable}`;
+    // The indexed search, the scan a two-character word falls back to, and the titles.
+    for (const query of ["dunlin", "漢字", "readable"]) {
+      const { matches } = yield* search.searchThreads({ query });
+      assert.deepEqual(
+        matches.map((match) => match.threadId),
+        [readable],
+        query,
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ends when threads name each other as their parent", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const search = yield* ThreadSearch.ThreadSearch;
+    const project = ProjectId.make("project:cycle");
+    yield* createProject(project);
+    const root = ThreadId.make("thread:cycle-root");
+    const child = ThreadId.make("thread:cycle-child");
+    yield* projections.apply(thread(root, project, { forkOf: child }));
+    yield* projections.apply(thread(child, project, { subagentOf: root }));
+    yield* projections.apply(message(child, "cycle", "assistant", "turnstone report"));
+    const { matches } = yield* search.searchExtended({
+      environmentId: EnvironmentId.make("local"),
+      callerThreadId: root,
+      projectId: project,
+      scope: "subagents",
+      query: "turnstone",
+    });
+    assert.deepEqual(
+      matches.map((match) => match.threadId),
+      [child],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);

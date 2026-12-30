@@ -60,6 +60,8 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
           LIMIT 1
         `;
+          const current = existing[0]?.ordinal;
+          if (current !== undefined && keepExisting) return current;
           const runRows =
             runId === null || suppliedRunOrdinal !== undefined
               ? []
@@ -72,14 +74,9 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
           const lowerBound = runOrdinal === null ? 0 : runOrdinal * 1_000_000;
           const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
-          const current = existing[0]?.ordinal;
           if (current !== undefined) {
             // A steer that missed its turn starts the next run; it moves into that run's range.
-            if (
-              keepExisting ||
-              runOrdinal === null ||
-              (current >= lowerBound && current <= upperBound)
-            ) {
+            if (runOrdinal === null || (current >= lowerBound && current <= upperBound)) {
               return current;
             }
             yield* sql`

@@ -698,12 +698,15 @@ export function shellStreamItemsFromResumeSnapshot(input: {
 const sameThreadShell = Schema.toEquivalence(ThreadShellSchema);
 
 const UNCHANGED_THREAD_SHELL_RESEND_MS = 5_000;
+const MAX_REMEMBERED_THREAD_SHELLS = 512;
 
 /** Resend unchanged shells after UNCHANGED_THREAD_SHELL_RESEND_MS so skipped deltas cannot leave resume cursors behind. */
 export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamItem, E, R>(
   stream: Stream.Stream<A, E, R>,
+  maxRemembered = MAX_REMEMBERED_THREAD_SHELLS,
 ): Stream.Stream<A, E, R> {
   return Stream.suspend(() => {
+    // Ordered by sentAt, so expired and least recently sent shells are always at the head.
     const lastSent = new Map<
       OrchestrationV2ThreadShell["id"],
       { readonly thread: OrchestrationV2ThreadShell; readonly sentAt: number }
@@ -727,7 +730,13 @@ export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamIt
           ) {
             return false;
           }
+          lastSent.delete(item.thread.id);
           lastSent.set(item.thread.id, { thread: item.thread, sentAt: now });
+          for (const [threadId, { sentAt }] of lastSent) {
+            if (lastSent.size <= maxRemembered && now - sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS)
+              break;
+            lastSent.delete(threadId);
+          }
           return true;
         }),
       ),

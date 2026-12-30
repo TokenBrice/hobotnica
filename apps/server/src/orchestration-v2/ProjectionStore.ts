@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  EVENT_TOUCHES_THREAD,
   type ProjectionStoreV2Shape,
   attributePendingBackgroundTasks,
   isRolledBackBeforeFork,
@@ -159,10 +160,9 @@ export function applyToProjection(
 ): OrchestrationV2ThreadProjection {
   const base = {
     ...projection,
-    thread: {
-      ...projection.thread,
-      updatedAt: event.occurredAt,
-    },
+    thread: EVENT_TOUCHES_THREAD[event.type]
+      ? { ...projection.thread, updatedAt: event.occurredAt }
+      : projection.thread,
     updatedAt: event.occurredAt,
   };
 

@@ -177,7 +177,10 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
           release(inFlight);
           inFlight = [];
           yield* check;
-          const items = yield* Effect.raceFirst(source.pull, Deferred.await(failed));
+          const items = yield* Effect.raceFirst(source.pull, Deferred.await(failed)).pipe(
+            // An overflow closes the source, whose interruption can win this race.
+            Effect.catchCause((cause) => Effect.andThen(check, Effect.failCause(cause))),
+          );
           inFlight = items;
           yield* check;
           return Arr.map(items, (item) => item.value);
@@ -294,26 +297,25 @@ export const bufferLatestLiveStream = <A extends { readonly sequence: number }, 
         ),
         Effect.forkScoped({ startImmediately: true }),
       );
-      return budget.deliver(
-        Stream.fromPull(
-          Effect.succeed(
-            Queue.take(ready).pipe(
-              Effect.andThen(
-                mutex.withPermit(
-                  Effect.sync(() => {
-                    const items = Array.from(pending.values()).sort(
-                      (left, right) => left.value.sequence - right.value.sequence,
-                    );
-                    pending.clear();
-                    // Moving to delivery preserves the budget charge until ACK.
-                    return items as Arr.NonEmptyArray<RetainedLiveItem<A>>;
-                  }),
-                ),
-              ),
-            ),
-          ),
-        ),
+      const drain = mutex.withPermit(
+        Effect.sync(() => {
+          const items = Array.from(pending.values()).sort(
+            (left, right) => left.value.sequence - right.value.sequence,
+          );
+          pending.clear();
+          // Moving to delivery preserves the budget charge until ACK.
+          return items;
+        }),
       );
+      const pull: Effect.Effect<
+        Arr.NonEmptyArray<RetainedLiveItem<A>>,
+        E | LiveStreamBufferError | Cause.Done
+      > = Queue.take(ready).pipe(
+        Effect.andThen(drain),
+        // Closing can empty `pending` after its token was taken; the queue then holds the outcome.
+        Effect.filterOrElse(Arr.isArrayNonEmpty, () => pull),
+      );
+      return budget.deliver(Stream.fromPull(Effect.succeed(pull)));
     }),
   );
 

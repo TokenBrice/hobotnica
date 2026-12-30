@@ -271,6 +271,7 @@ export const make = Effect.gen(function* () {
             subscriber.needsReplace = true;
             return Queue.offer(wake, undefined);
           });
+        let observedLive = false;
         const fromSequence = yield* eventSink.latestSequence({ threadId: target.threadId });
         yield* eventSink
           .stream({
@@ -280,9 +281,15 @@ export const make = Effect.gen(function* () {
           })
           .pipe(
             Stream.runForEach((stored) =>
-              stored.event.type === "turn-item.updated" && stored.event.payload.id === target.itemId
-                ? observe(stored.event.payload)
-                : Effect.void,
+              Effect.suspend(() => {
+                if (
+                  stored.event.type !== "turn-item.updated" ||
+                  stored.event.payload.id !== target.itemId
+                )
+                  return Effect.void;
+                observedLive = true;
+                return observe(stored.event.payload);
+              }),
             ),
             // A lost event stream cannot settle the row; end with an error.
             Effect.catchCause((cause) =>
@@ -300,7 +307,8 @@ export const make = Effect.gen(function* () {
             message: "No such command.",
           });
         }
-        yield* observe(item);
+        // The row may predate an event already seen; anything it has beyond that event still arrives.
+        if (!observedLive) yield* observe(item);
         yield* Queue.offer(wake, undefined);
 
         let lastFrameAt: number | undefined;

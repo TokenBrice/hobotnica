@@ -8,7 +8,9 @@ import { isAttachmentOnlyBootstrapPrompt } from "@hobotnica/shared/composerConte
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import { foldSearchApostrophes } from "../lib/paletteSearch.ts";
 import {
   decodeMarkdownLinkLabel,
@@ -21,8 +23,10 @@ type ActivityKind = typeof OrchestratorMcpActivityKind.Type;
 
 const maxCodePoints = 1024;
 const maxEntries = 64;
-const maxProjectedMarkdownChars = 16 * 1024;
+/** Live writes, backfill and rebuild all index only this much of a source, so they agree. */
+const maxSourceCodePoints = 16 * 1024;
 const maxProjectedEntryChars = 2048;
+const backfillMarker = "extended-search-source-prefix";
 const backfillPageSize = 64;
 const backfillPageBytes = 8 * 1024 * 1024;
 const failureClasses = new Set<unknown>(OrchestrationV2ProviderFailureClass.literals);
@@ -85,10 +89,21 @@ export function activityKind(type: unknown): ActivityKind | null {
   );
 }
 
-function sanitizeMarkdownForSearch(markdown: string, truncated: boolean) {
-  let stripped = stripSearchLinkTargets(markdown, decodeMarkdownLinkLabel);
+/** The source prefix the index reads, and whether it was cut. */
+function sourcePrefix(source: string) {
+  if (source.length <= maxSourceCodePoints) return { prefix: source, truncated: false };
+  let end = 0;
+  for (let count = 0; count < maxSourceCodePoints && end < source.length; count += 1) {
+    end += source.codePointAt(end)! > 0xffff ? 2 : 1;
+  }
+  return { prefix: source.slice(0, end), truncated: end < source.length };
+}
+
+function sanitizeMarkdownForSearch(source: string, toPlainText = (text: string) => text) {
+  const { prefix, truncated } = sourcePrefix(source);
+  let stripped = stripSearchLinkTargets(toPlainText(prefix), decodeMarkdownLinkLabel);
   if (truncated) {
-    // Drop any inline destination cut off by the SQL projection cap before it could close.
+    // Drop any inline destination cut off by the source cap before it could close.
     const unclosedDestination = stripped.lastIndexOf("](");
     if (unclosedDestination >= 0) {
       const opener = stripped.lastIndexOf("[", unclosedDestination);
@@ -118,7 +133,7 @@ export function extractActivitySearchText(payload: unknown): string | null {
   switch (activityKind(item.type)) {
     case "proposed_plan":
       return item.streaming === false && typeof item.markdown === "string"
-        ? searchText([sanitizeMarkdownForSearch(item.markdown, item.truncated === true)])
+        ? searchText([sanitizeMarkdownForSearch(item.markdown)])
         : null;
     case "todo_list":
       return searchText([item.explanation, ...entries(item.steps).map((step) => step.text)]);
@@ -154,12 +169,7 @@ export function extractSubagentSearchText(payload: unknown, subagent: boolean): 
   ) {
     return null;
   }
-  return searchText([
-    sanitizeMarkdownForSearch(
-      assistantCitationsToPlainText(message.text),
-      message.truncated === true,
-    ),
-  ]);
+  return searchText([sanitizeMarkdownForSearch(message.text, assistantCitationsToPlainText)]);
 }
 
 export const extendedSearchSources = [
@@ -248,8 +258,10 @@ const fillPage = Effect.fn("ExtendedSearchIndex.fillPage")(function* (sql: SqlCl
           AND EXISTS (
             SELECT 1 FROM orchestration_v2_projection_threads AS threads
             WHERE threads.thread_id = source_row.thread_id
-              AND (threads.payload_json ->> '$.lineage.relationshipToParent' = 'subagent'
-                OR threads.payload_json ->> '$.delegatedFrom' IS NOT NULL)
+              AND CASE WHEN json_valid(threads.payload_json) THEN
+                threads.payload_json ->> '$.lineage.relationshipToParent' = 'subagent'
+                  OR threads.payload_json ->> '$.delegatedFrom' IS NOT NULL
+                ELSE 0 END
           )`;
     const payload = sql`source_row.payload_json`;
     const eligiblePayload = activity
@@ -257,33 +269,35 @@ const fillPage = Effect.fn("ExtendedSearchIndex.fillPage")(function* (sql: SqlCl
       : sql`json_type(${payload}, '$.streaming') = 'false'
           AND (source_row.role = 'assistant' OR COALESCE(${payload} ->> '$.createdBy', 'user') = 'user')
           AND ${nonPlaceholderMessageCondition(sql, "source_row")}`;
+    // The extractor cuts the source, so it gets one character more than it keeps. SQLite text
+    // functions stop at a NUL and mangle lone surrogates; both are escaped in JSON, so such a
+    // string is passed whole.
+    const bounded = (value: Statement.Fragment, path: string, max: number) =>
+      sql`CASE WHEN json_type(${value}, ${path}) = 'text' THEN
+        CASE WHEN instr(${value} -> ${path}, '\\u0') > 0 OR instr(${value} -> ${path}, '\\ud') > 0
+          THEN ${value} -> ${path}
+          ELSE json_quote(substr(${value} ->> ${path}, 1, ${max + 1})) END
+        ELSE json('null') END`;
+    const entry = sql`value`;
     const projected = activity
       ? sql`CASE source_row.type
           WHEN 'proposed_plan' THEN json_object('type', source_row.type, 'status', source_row.status,
             'streaming', ${payload} -> '$.streaming',
-            'markdown', CASE WHEN json_type(${payload}, '$.markdown') = 'text'
-              THEN substr(${payload} ->> '$.markdown', 1, ${maxProjectedMarkdownChars}) END,
-            'truncated', CASE WHEN json_type(${payload}, '$.markdown') = 'text'
-              AND length(${payload} ->> '$.markdown') > ${maxProjectedMarkdownChars}
-              THEN json('true') ELSE json('false') END)
+            'markdown', json(${bounded(payload, "$.markdown", maxSourceCodePoints)}))
           WHEN 'todo_list' THEN json_object('type', source_row.type, 'status', source_row.status,
-            'explanation', CASE WHEN json_type(${payload}, '$.explanation') = 'text'
-              THEN substr(${payload} ->> '$.explanation', 1, ${maxProjectedEntryChars}) END,
+            'explanation', json(${bounded(payload, "$.explanation", maxProjectedEntryChars)}),
             'steps', (
-              SELECT json_group_array(json_object('text', CASE WHEN json_type(value, '$.text') = 'text'
-                THEN substr(value ->> '$.text', 1, ${maxProjectedEntryChars}) END))
+              SELECT json_group_array(json_object(
+                'text', json(${bounded(entry, "$.text", maxProjectedEntryChars)})))
               FROM (SELECT value FROM json_each(${payload}, '$.steps')
                 WHERE type = 'object' AND key < ${maxEntries})
             ))
           WHEN 'file_change' THEN json_object('type', source_row.type, 'status', source_row.status,
-            'fileName', CASE WHEN json_type(${payload}, '$.fileName') = 'text'
-              THEN substr(${payload} ->> '$.fileName', 1, ${maxProjectedEntryChars}) END,
+            'fileName', json(${bounded(payload, "$.fileName", maxProjectedEntryChars)}),
             'changes', (
               SELECT json_group_array(json_object(
-                'path', CASE WHEN json_type(value, '$.path') = 'text'
-                  THEN substr(value ->> '$.path', 1, ${maxProjectedEntryChars}) END,
-                'oldPath', CASE WHEN json_type(value, '$.oldPath') = 'text'
-                  THEN substr(value ->> '$.oldPath', 1, ${maxProjectedEntryChars}) END))
+                'path', json(${bounded(entry, "$.path", maxProjectedEntryChars)}),
+                'oldPath', json(${bounded(entry, "$.oldPath", maxProjectedEntryChars)})))
               FROM (SELECT value FROM json_each(${payload}, '$.changes')
                 WHERE type = 'object' AND key < ${maxEntries})
             ))
@@ -294,11 +308,7 @@ const fillPage = Effect.fn("ExtendedSearchIndex.fillPage")(function* (sql: SqlCl
         END`
       : sql`json_object('role', source_row.role, 'streaming', ${payload} -> '$.streaming',
           'createdBy', ${payload} -> '$.createdBy',
-          'text', CASE WHEN json_type(${payload}, '$.text') = 'text'
-            THEN substr(${payload} ->> '$.text', 1, ${maxProjectedMarkdownChars}) END,
-          'truncated', CASE WHEN json_type(${payload}, '$.text') = 'text'
-            AND length(${payload} ->> '$.text') > ${maxProjectedMarkdownChars}
-            THEN json('true') ELSE json('false') END)`;
+          'text', json(${bounded(payload, "$.text", maxSourceCodePoints)}))`;
     const rows = yield* sql<{
       rowid: number;
       payload_json: string | null;
@@ -351,22 +361,22 @@ const fillPage = Effect.fn("ExtendedSearchIndex.fillPage")(function* (sql: SqlCl
 export const extendedSearchBackfillPage = (sql: SqlClient.SqlClient) =>
   sql.withTransaction(
     Effect.gen(function* () {
-      const [state] = yield* sql<{ dirty: number; folded: number }>`
+      const [state] = yield* sql<{ dirty: number; current: number }>`
         SELECT EXISTS (SELECT 1 FROM orchestration_v2_extended_search_backfill
           WHERE needs_reset = 1) AS dirty,
           EXISTS (SELECT 1 FROM orchestration_v2_projection_metadata
-            WHERE projection_name = 'activity-search-apostrophes') AS folded
+            WHERE projection_name = ${backfillMarker}) AS current
       `;
-      // Revisit activity once on upgrade, including live inserts beyond the old high water.
+      // Revisit every source once on upgrade, including live inserts beyond the old high water.
       // Existing FTS rows stay available until their replacement commits with each page.
-      if (!state!.folded) {
+      if (!state!.current) {
         yield* sql`
           INSERT INTO orchestration_v2_projection_metadata
             (projection_name, schema_version, last_sequence, updated_at)
-          VALUES ('activity-search-apostrophes', 1, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          VALUES (${backfillMarker}, 1, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
         `;
         yield* sql`UPDATE orchestration_v2_extended_search_backfill
-          SET cursor_rowid = 0, high_water_rowid = NULL WHERE source = 'turn_items'`;
+          SET cursor_rowid = 0, high_water_rowid = NULL`;
       }
       if (state!.dirty) {
         yield* rebuildMessageSearch(sql);
@@ -385,7 +395,20 @@ export const runExtendedSearchBackfill = Effect.fn("ExtendedSearchIndex.backfill
       schedule: Schedule.spaced("1 second"),
     }),
   );
-  while (yield* page) yield* Effect.yieldNow;
+  let indexed = false;
+  while (yield* page) {
+    indexed = true;
+    yield* Effect.yieldNow;
+  }
+  if (!indexed) return;
+  const unreadable = yield* sql<{ thread_id: string }>`
+    SELECT thread_id FROM orchestration_v2_projection_threads WHERE NOT json_valid(payload_json)
+  `.pipe(NodeSqliteClient.readOnly);
+  if (unreadable.length > 0) {
+    yield* Effect.logWarning("Search left out threads whose stored row is unreadable", {
+      threadIds: unreadable.map((row) => row.thread_id),
+    });
+  }
 });
 
 const exists = (sql: SqlClient.SqlClient) => sql`

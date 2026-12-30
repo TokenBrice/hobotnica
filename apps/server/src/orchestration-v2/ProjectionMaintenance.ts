@@ -611,8 +611,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           SELECT subagent_id, thread_id, child_thread_id, status, completed_at, payload_json
           FROM orchestration_v2_projection_subagents
           WHERE subagent_id > ${subagentCursor}
-            AND json_valid(payload_json)
-            AND octet_length(COALESCE(json_extract(payload_json, '$.prompt'), '')) > ${SETTLED_SUBAGENT_PROMPT_MAX_BYTES}
+            -- A prompt is no longer than its payload, so most rows skip the JSON parse.
+            AND CASE WHEN octet_length(payload_json) > ${SETTLED_SUBAGENT_PROMPT_MAX_BYTES}
+                AND json_valid(payload_json)
+              THEN octet_length(COALESCE(json_extract(payload_json, '$.prompt'), ''))
+                > ${SETTLED_SUBAGENT_PROMPT_MAX_BYTES}
+              ELSE 0 END
           ORDER BY subagent_id ASC
           LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
@@ -709,6 +713,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return compacted;
     });
 
+    const isRunFork = sql`CASE WHEN json_valid(fork.payload_json)
+      THEN json_extract(fork.payload_json, '$.forkedFrom.type') = 'run' ELSE 0 END`;
+
     // A run fork shows its source's history without copying it, through any chain of forks. Such
     // a deleted thread keeps its content until every live thread that shows it is deleted too.
     const purgeableThreads = (
@@ -726,7 +733,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         SELECT json_extract(fork.payload_json, '$.forkedFrom.threadId')
         FROM shown
         JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
-        WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
+        WHERE ${isRunFork}
       ),
       candidate(thread_id) AS (${
         deletedThreadId === undefined
@@ -739,7 +746,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               FROM candidate
               JOIN orchestration_v2_projection_threads AS fork
                 ON fork.thread_id = candidate.thread_id
-              WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
+              WHERE ${isRunFork}
             `
       })
       SELECT thread.thread_id
@@ -747,6 +754,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = candidate.thread_id
       WHERE thread.deleted_at IS NOT NULL
         AND thread.thread_id NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        -- An unreadable thread may show any deleted one, so nothing is purged until it is repaired.
+        AND NOT EXISTS (
+          SELECT 1 FROM shown JOIN orchestration_v2_projection_threads AS unreadable
+            ON unreadable.thread_id = shown.thread_id
+          WHERE NOT json_valid(unreadable.payload_json)
+        )
+        -- Its tombstone is made from the stored row.
+        AND json_valid(thread.payload_json)
         -- Earlier effects still read the thread; a later purge or sweep takes it.
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox AS effect
@@ -825,6 +840,15 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       const contentTables =
         tables.length === 0 ? BASE_DELETED_THREAD_CONTENT_TABLES : DELETED_THREAD_CONTENT_TABLES;
       const threads = yield* purgeableThreads(deletedThreadId, contentTables);
+      const unreadable = yield* sql<{ readonly thread_id: string }>`
+        SELECT thread_id FROM orchestration_v2_projection_threads WHERE NOT json_valid(payload_json)
+      `.pipe(NodeSqliteClient.readOnly);
+      if (unreadable.length > 0) {
+        yield* Effect.logWarning(
+          "Unreadable thread rows defer purging the deleted threads they may still show",
+          { threadIds: unreadable.map((row) => row.thread_id) },
+        );
+      }
       let purged = 0;
       // Each statement commits on its own, so a huge thread never holds the writer for long.
       const drain = Effect.fnUntraced(function* (

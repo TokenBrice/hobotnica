@@ -123,8 +123,8 @@ const contentRunId = (event: OrchestrationV2DomainEvent): RunId | null => {
     case "message.updated":
       return event.payload.streaming ? null : event.payload.runId;
     case "turn-item.updated":
-      return event.payload.completedAt !== null &&
-        RUN_TOOL_ITEM_TYPES.some((type) => type === event.payload.type)
+      // Any tool counts, finished or not, as in the ledger's own acknowledgement test.
+      return RUN_TOOL_ITEM_TYPES.some((type) => type === event.payload.type)
         ? event.payload.runId
         : null;
     default:

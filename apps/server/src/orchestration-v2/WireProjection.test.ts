@@ -161,6 +161,16 @@ describe("orchestration V2 wire projection", () => {
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
   });
 
+  it("encodes tool values that JSON cannot hold", () => {
+    const item: OrchestrationV2TurnItem = {
+      ...base,
+      input: { a: undefined, n: Infinity },
+      output: { b: undefined, n: Number.NaN },
+    };
+    for (const projected of [projectTurnItemForWire(item), projectTurnItemForDetail(item)])
+      expect(encodeTurnItemJson(projected)).toMatchObject({ input: { n: null } });
+  });
+
   it("omits even small dynamic tool results while retaining input", () => {
     const item = { ...base, output: { ok: true } } satisfies OrchestrationV2TurnItem;
     expect(projectTurnItemForWire(item)).toEqual({ ...base, outputOmitted: true });

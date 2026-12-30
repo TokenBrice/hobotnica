@@ -17,12 +17,15 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
+import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as DrainService from "./DrainService.ts";
@@ -227,9 +230,54 @@ it.effect("cannot restart when its last blocker finishes at the deadline", () =>
   }).pipe(Effect.provide(outbox)),
 );
 
+const insertThread = (
+  threadId: ThreadId,
+  removed: { readonly deletedAt?: string; readonly archivedAt?: string } = {},
+) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, created_at, updated_at, deleted_at, archived_at, payload_json)
+      VALUES (${threadId}, 'project', ${threadId}, '2026-01-01', '2026-01-01',
+              ${removed.deletedAt ?? null}, ${removed.archivedAt ?? null}, '{}')
+    `,
+  );
+
+const insertRun = (threadId: ThreadId, status: string, payload = "{}") =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+      VALUES (${`run:${threadId}`}, ${threadId}, 1, 'codex', 'codex', ${status}, '2026-01-01', ${payload})
+    `,
+  );
+
+const insertSecretRequest = (threadId: ThreadId, payload = '{"secretStatus":"pending"}') =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+      VALUES (${`secret:${threadId}`}, ${threadId}, ${`run:${threadId}`}, 1, 'secret_request',
+              'waiting', '2026-01-01T00:00:00Z', ${payload})
+    `,
+  );
+
+const makeIdleDrain = (options: Partial<Parameters<typeof DrainService.make>[0]> = {}) =>
+  DrainService.make({
+    liveProviderWork: Effect.succeed([]),
+    validateRelease: () => Effect.void,
+    restart: () => Effect.void,
+    resumeQueuedRuns: Effect.void,
+    resumeQueuedRun: () => Effect.void,
+    buildInfo,
+    ...options,
+  });
+
 it.effect("reports secret cards and finalization separately while allowing finalization", () =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const workerOutbox = yield* EffectOutbox.EffectOutboxV2;
     const threadId = ThreadId.make("thread:finishing");
     const { service } = yield* DrainService.make({
@@ -240,12 +288,9 @@ it.effect("reports secret cards and finalization separately while allowing final
       resumeQueuedRun: () => Effect.void,
       buildInfo,
     });
-    yield* sql`
-      INSERT INTO orchestration_v2_projection_turn_items
-        (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
-      VALUES ('pending-secret', ${threadId}, 1, 'secret_request', 'waiting',
-              '2026-01-01T00:00:00Z', '{"secretStatus":"pending"}')
-    `;
+    yield* insertThread(threadId);
+    yield* insertRun(threadId, "waiting");
+    yield* insertSecretRequest(threadId);
     yield* workerOutbox.enqueue([
       {
         id: "finalize",
@@ -575,7 +620,7 @@ it.effect("traces a tick only while a drain is requested, and never the staged-r
     yield* traced(tick());
     assert.include(spans, "DrainService.tick");
 
-    const polledBuildInfo = yield* DrainService.makeBuildInfo();
+    const [polledBuildInfo] = yield* DrainService.makeBuildInfo();
     spans.length = 0;
     assert.isFalse((yield* traced(polledBuildInfo)).serviceManaged);
     assert.deepEqual(spans, []);
@@ -588,5 +633,166 @@ it.effect("traces a tick only while a drain is requested, and never the staged-r
         configTest("drain-idle-spans-").pipe(Layer.provide(NodeServices.layer)),
       ),
     ),
+  ),
+);
+
+it.effect("ignores secret cards left waiting on finished runs and removed threads", () =>
+  Effect.gen(function* () {
+    const { service } = yield* makeIdleDrain();
+    const finished = ThreadId.make("thread:finished-run");
+    yield* insertThread(finished);
+    yield* insertRun(finished, "completed");
+    yield* insertSecretRequest(finished);
+    const deleted = ThreadId.make("thread:deleted");
+    yield* insertThread(deleted, { deletedAt: "2026-01-02" });
+    yield* insertRun(deleted, "waiting");
+    yield* insertSecretRequest(deleted);
+    const archived = ThreadId.make("thread:archived");
+    yield* insertThread(archived, { archivedAt: "2026-01-02" });
+    yield* insertRun(archived, "waiting");
+    yield* insertSecretRequest(archived);
+    const open = ThreadId.make("thread:open");
+    yield* insertThread(open);
+    yield* insertRun(open, "waiting");
+    yield* insertSecretRequest(open);
+
+    const { blockers } = yield* service.request({});
+    assert.deepEqual(
+      blockers.filter(({ kind }) => kind === "pending_request"),
+      [{ threadId: open, kind: "pending_request" }],
+    );
+  }).pipe(Effect.provide(outbox)),
+);
+
+it.effect("drains past unreadable rows and names each one once", () => {
+  const warnings: Array<unknown> = [];
+  const logger = Logger.make(({ message }) => {
+    warnings.push(message);
+  });
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    let restarts = 0;
+    const { service, tick } = yield* makeIdleDrain({
+      restart: () =>
+        Effect.sync(() => {
+          restarts++;
+        }).pipe(Effect.andThen(new ServerDrainError({ message: "fixture refused restart" }))),
+    });
+    const run = ThreadId.make("thread:bad-run");
+    yield* insertThread(run);
+    yield* insertRun(run, "running", "{not json");
+    const request = ThreadId.make("thread:bad-request");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+      VALUES ('request:bad', ${request}, 'node:bad', 'command', 'pending', '2026-01-01', '{not json')
+    `;
+    const effectThread = ThreadId.make("thread:bad-effect");
+    yield* insertThread(effectThread);
+    yield* insertRun(effectThread, "starting", '{"delegatedAdmissionLimit":1}');
+    yield* sql`
+      INSERT INTO orchestration_v2_effect_outbox
+        (effect_id, command_id, thread_id, effect_type, status, attempt_count, available_at,
+         created_at, updated_at, payload_json)
+      VALUES ('effect:bad', 'command:bad', ${effectThread}, 'provider-turn.start', 'pending', 0,
+              '2026-01-01', '2026-01-01', '2026-01-01', '{not json')
+    `;
+
+    assert.deepInclude(yield* service.request({}), { draining: true, blockers: [] });
+    yield* service.snapshot;
+    const reported = warnings
+      .flatMap((message) => (Array.isArray(message) ? message : [message]))
+      .flatMap((part: unknown) =>
+        typeof part === "object" && part !== null && "rowId" in part ? [part.rowId] : [],
+      );
+    assert.deepEqual(reported.toSorted(), ["effect:bad", "request:bad", `run:${run}`]);
+    yield* tick();
+    assert.equal(restarts, 1);
+  }).pipe(Effect.provide(Layer.merge(outbox, Logger.layer([logger]))));
+});
+
+it.effect("checks an active drain without scanning the timeline or the run history", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const { service } = yield* makeIdleDrain();
+    yield* service.request({});
+    const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+    yield* service.snapshot.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    const checks = statements.filter(([query]) => query.includes("projection_turn_items"));
+    assert.isNotEmpty(checks);
+    for (const [query, params] of checks) {
+      const plan = (yield* sql.unsafe<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      )).map((row) => row.detail);
+      assert.isFalse(
+        plan.some((detail) => /^SCAN (item|run|thread)\b/.test(detail)),
+        JSON.stringify(plan),
+      );
+    }
+  }).pipe(Effect.provide(outbox)),
+);
+
+it.effect("publishes drain and staged-release changes and reads nothing while idle", () =>
+  Effect.gen(function* () {
+    let artifactId = "release-1";
+    let reads = 0;
+    const { service, refresh } = yield* makeIdleDrain({
+      buildInfo: Effect.sync(() => {
+        reads++;
+        return { commitSha: "a".repeat(40), artifactId, serviceManaged: true };
+      }),
+    });
+    const seen: Array<string> = [];
+    const collected = yield* service.changes.pipe(
+      Stream.map(
+        ({ buildInfo: info, drainState }) => `${info.artifactId}:${drainState?.draining ?? "none"}`,
+      ),
+      Stream.tap((status) => Effect.sync(() => seen.push(status))),
+      Stream.take(4),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("0 millis");
+    assert.deepEqual(seen, ["release-1:false"]);
+    const readsAtRest = reads;
+    yield* TestClock.adjust("60 seconds");
+    assert.equal(reads, readsAtRest);
+    // An unchanged status is not published again.
+    yield* refresh;
+    yield* service.request({});
+    artifactId = "release-2";
+    yield* refresh;
+    yield* service.cancel;
+    yield* Fiber.join(collected);
+    assert.deepEqual(seen, [
+      "release-1:false",
+      "release-1:true",
+      "release-2:true",
+      "release-2:false",
+    ]);
+  }).pipe(Effect.provide(outbox)),
+);
+
+it.live("notices the releases directory appearing and a release staged in it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    const releases = path.join(baseDir, "releases");
+    const nextChange = yield* Stream.toPull(DrainService.watchReleases);
+    const appeared = yield* nextChange.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* fs.makeDirectory(releases);
+    yield* Fiber.join(appeared);
+    yield* fs.makeDirectory(path.join(releases, "v2"));
+    yield* nextChange;
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(configTest("drain-releases-").pipe(Layer.provideMerge(NodeServices.layer))),
   ),
 );

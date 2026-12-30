@@ -560,6 +560,55 @@ it.effect("requeues a claim when a pre-execution worker check fails", () =>
   }),
 );
 
+it.effect("clears a claim's cancellation signal when the worker stops before executing it", () =>
+  Effect.gen(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const effectId = "effect:worker-stopped-early";
+    const workerId = "worker-stopped-early";
+    const checking = yield* Deferred.make<void>();
+    const cleared = yield* Ref.make<ReadonlyArray<string>>([]);
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      claimNext: () =>
+        Effect.succeedSome({
+          id: effectId,
+          commandId: CommandId.make("command:worker-stopped-early"),
+          threadId: ThreadId.make("thread:worker-stopped-early"),
+          request: { type: "preview.cleanup" },
+          status: "running",
+          attemptCount: 1,
+          availableAt: now,
+          leaseOwner: workerId,
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+          lastError: null,
+        }),
+      get: () => Deferred.succeed(checking, undefined).pipe(Effect.andThen(Effect.never)),
+      clearCancellation: (id) => Ref.update(cleared, (existing) => [...existing, id]),
+      retry: () => Effect.die("an interrupted worker leaves its claim for the next process"),
+    });
+    const layerExecutor = Layer.succeed(
+      EffectWorker.OrchestrationEffectExecutorV2,
+      EffectWorker.OrchestrationEffectExecutorV2.of({
+        execute: () => Effect.die("the effect must not execute"),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = yield* worker.runOnce().pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(checking);
+      yield* Fiber.interrupt(running);
+    }).pipe(
+      Effect.provide(
+        EffectWorker.layerWithOptions({ workerId }).pipe(
+          Layer.provide(Layer.merge(layerOutbox, layerExecutor)),
+        ),
+      ),
+    );
+    assert.deepEqual(yield* Ref.get(cleared), [effectId]);
+  }),
+);
+
 it.effect.each(["locked", "full"])(
   "keeps requeueing a failed claim while the database is %s",
   (problem) =>

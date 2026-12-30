@@ -3,6 +3,7 @@ import { RunId, ThreadId, TurnItemId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -73,5 +74,27 @@ it.effect("places a run-start item ahead of the run's items, then appends once t
     assert.isAbove(recovery, 1_999_999);
     assert.equal(yield* allocate("item:retry-recovery", "run_start"), message + 1);
     assert.equal(yield* allocate("item:reply"), message + 2);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a streaming item's position with one read", () =>
+  Effect.gen(function* () {
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const input = {
+      threadId: ThreadId.make("thread:streaming-delta"),
+      turnItemId: TurnItemId.make("item:streaming-delta"),
+      runId: RunId.make("run:streaming-delta"),
+      keepExisting: true,
+    };
+    const first = yield* positions.allocate(input);
+    let statements = 0;
+    const again = yield* positions.allocate(input).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements++;
+        return Effect.succeed(statement);
+      }),
+    );
+    assert.equal(again, first);
+    assert.equal(statements, 1);
   }).pipe(Effect.provide(layerTest)),
 );

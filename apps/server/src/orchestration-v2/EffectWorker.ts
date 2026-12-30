@@ -1240,7 +1240,14 @@ export const layerWithOptions = (
               yield* onTitleClaimed;
             }
             return false;
-          }).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+          }).pipe(
+            // An interrupted worker leaves its claim for the next process; a requeue clears the signal.
+            Effect.onError((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? outbox.clearCancellation(effect.id)
+                : requeueClaim(effect, cause),
+            ),
+          );
           if (cancelledBeforeExecution) return true;
 
           const execution = executor

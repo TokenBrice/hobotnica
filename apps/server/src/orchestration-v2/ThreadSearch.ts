@@ -27,6 +27,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
+import type * as Statement from "effect/sql/Statement";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import {
   EXACT_PHRASE_GAP,
@@ -56,7 +57,8 @@ const latestUserMessageAt = (sql: SqlClient.SqlClient) => sql`(
   FROM orchestration_v2_projection_messages AS messages
   WHERE messages.thread_id = threads.thread_id
     AND messages.role = 'user'
-    AND COALESCE(json_extract(messages.payload_json, '$.createdBy'), 'user') = 'user'
+    AND CASE WHEN json_valid(messages.payload_json)
+      THEN COALESCE(json_extract(messages.payload_json, '$.createdBy'), 'user') = 'user' END
   ORDER BY messages.updated_at DESC, messages.message_id DESC
   LIMIT 1
 )`;
@@ -254,6 +256,26 @@ export function buildSearchSnippet(text: string, matchStart: number): string {
   return `${start > 0 ? "…" : ""}${shown.slice(0, end)}${cut ? "…" : ""}`;
 }
 
+/**
+ * A thread search may list, never a subagent, side chat or workflow step. One unreadable thread row
+ * is left out instead of failing the search for every other thread.
+ */
+const listedThread = (
+  sql: SqlClient.SqlClient,
+  allowsNullDelegatedFrom: boolean,
+  further: Statement.Fragment = sql``,
+) => sql`CASE WHEN json_valid(threads.payload_json) THEN
+    json_extract(threads.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+    AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
+    AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
+    AND ${
+      allowsNullDelegatedFrom
+        ? sql`threads.payload_json ->> '$.delegatedFrom' IS NULL`
+        : sql`json_type(threads.payload_json, '$.delegatedFrom') IS NULL`
+    }
+    ${further}
+  ELSE 0 END`;
+
 // Filter hidden subagents and side chats before the hit limit; JS checks word starts and ranking.
 // Both paths narrow ASCII tokens with Latin-1 and Extended-A/B/Additional accent variants.
 // Without FTS5 trigrams, or for two-character CJK words, scan the same eligible messages;
@@ -287,15 +309,7 @@ export const messageHitsQuery = (
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
         AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
         ${allowedThreadIds === undefined ? sql`` : sql`AND threads.thread_id IN (SELECT value FROM json_each(${allowedThreadIds}))`}
-        AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
-          IS NOT 'subagent'
-        AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
-        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
-        AND ${
-          allowedThreadIds === undefined
-            ? sql`json_type(threads.payload_json, '$.delegatedFrom') IS NULL`
-            : sql`threads.payload_json ->> '$.delegatedFrom' IS NULL`
-        }
+        AND ${listedThread(sql, allowedThreadIds !== undefined)}
     )
     ${
       match === null
@@ -310,7 +324,10 @@ export const messageHitsQuery = (
             messages.created_at AS "messageCreatedAt"
           FROM orchestration_v2_projection_messages AS messages
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
-          WHERE ${indexedMessageCondition(sql)}
+          -- The condition also reads the thread row, which an unlisted thread may hold unreadable.
+          WHERE CASE WHEN messages.thread_id IN (SELECT thread_id FROM eligible)
+              AND json_valid(messages.payload_json)
+              THEN ${indexedMessageCondition(sql)} ELSE 0 END
             AND messages.rowid > ${after} AND messages.rowid <= ${through}
         `
         : sql`
@@ -437,6 +454,20 @@ export interface ThreadSearchHit {
 
 type SearchCursor = NonNullable<OrchestrationSearchThreadsInput["cursor"]>;
 type PageInfo = Omit<OrchestrationSearchThreadsResult, "matches">;
+
+/**
+ * Every fifth match is a message while titles last, as the palette keeps its "In messages" section.
+ * A cursor holds only an offset, so this order must not depend on the page's limit.
+ */
+function mixTitlesAndMessages<A>(titles: readonly A[], messages: readonly A[]): readonly A[] {
+  const mixed: A[] = [];
+  let nextTitle = 0;
+  let nextMessage = 0;
+  while (nextTitle < titles.length && nextMessage < messages.length) {
+    mixed.push(mixed.length % 5 === 4 ? messages[nextMessage++]! : titles[nextTitle++]!);
+  }
+  return [...mixed, ...titles.slice(nextTitle), ...messages.slice(nextMessage)];
+}
 
 function pageMatches<A>(
   input: OrchestrationSearchThreadsInput,
@@ -631,15 +662,7 @@ export const make = Effect.gen(function* () {
       WHERE threads.deleted_at IS NULL
         AND (${includeArchived} OR threads.archived_at IS NULL)
         AND projects.deleted_at IS NULL
-        AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
-          IS NOT 'subagent'
-        AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
-        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
-        AND ${
-          allowedThreadIds === undefined
-            ? sql`json_type(threads.payload_json, '$.delegatedFrom') IS NULL`
-            : sql`threads.payload_json ->> '$.delegatedFrom' IS NULL`
-        }
+        AND ${listedThread(sql, allowedThreadIds !== undefined)}
         AND (${projectId} IS NULL OR threads.project_id = ${projectId})
         AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
         ${allowedThreadIds === undefined ? sql`` : sql`AND threads.thread_id IN (SELECT value FROM json_each(${allowedThreadIds}))`}
@@ -651,7 +674,8 @@ export const make = Effect.gen(function* () {
     Result: Schema.Struct({ id: ThreadId }),
     execute: ({ threadIds }) => sql`
       WITH RECURSIVE edges AS MATERIALIZED (
-        SELECT thread_id, json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id
+        SELECT thread_id, CASE WHEN json_valid(payload_json)
+          THEN json_extract(payload_json, '$.lineage.parentThreadId') END AS parent_id
         FROM orchestration_v2_projection_threads
       ),
       below(id) AS (
@@ -687,13 +711,12 @@ export const make = Effect.gen(function* () {
       WHERE threads.deleted_at IS NULL
         AND threads.archived_at IS NULL
         AND projects.deleted_at IS NULL
-        AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
-          IS NOT 'subagent'
-        AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
-        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
-        AND json_type(threads.payload_json, '$.delegatedFrom') IS NULL
-        AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
-        AND json_extract(threads.payload_json, '$.settledAt') < ${before}
+        AND ${listedThread(
+          sql,
+          false,
+          sql`AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
+            AND json_extract(threads.payload_json, '$.settledAt') < ${before}`,
+        )}
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
     `,
@@ -712,13 +735,12 @@ export const make = Effect.gen(function* () {
       WHERE threads.thread_id IN (SELECT value FROM json_each(${threadIds}))
         AND threads.deleted_at IS NULL
         AND threads.archived_at IS NULL
-        AND json_extract(threads.payload_json, '$.lineage.relationshipToParent')
-          IS NOT 'subagent'
-        AND json_extract(threads.payload_json, '$.lineage.sideChat') IS NOT 1
-        AND json_extract(threads.payload_json, '$.lineage.workflowStep') IS NOT 1
-        AND json_type(threads.payload_json, '$.delegatedFrom') IS NULL
-        AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
-        AND json_extract(threads.payload_json, '$.settledAt') < ${before}
+        AND ${listedThread(
+          sql,
+          false,
+          sql`AND json_extract(threads.payload_json, '$.settledOverride') = 'settled'
+            AND json_extract(threads.payload_json, '$.settledAt') < ${before}`,
+        )}
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
     `,
@@ -860,7 +882,13 @@ export const make = Effect.gen(function* () {
     // Ranked as clients rank them, with picks and use, before the limit cuts:
     // a thread picked for this query must come back even when it only
     // matches in a few old messages.
-    const opens = best.size === 0 ? [] : yield* read(threadOpens({ threadIds: [...best.keys()] }));
+    const opens =
+      best.size === 0
+        ? []
+        : yield* read(
+            threadOpens({ threadIds: [...best.keys()] }),
+            input.allowedThreadIds !== undefined,
+          );
     const subjectById = new Map(
       opens.map((row) => [
         row.threadId,
@@ -912,7 +940,6 @@ export const make = Effect.gen(function* () {
       readonly allowedThreadIds?: ReadonlyArray<ThreadId>;
     },
   ) {
-    const limit = input.limit ?? 50;
     const normalizedQuery = foldSearchQuery(input.query);
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const hiddenThreadIds =
@@ -978,22 +1005,11 @@ export const make = Effect.gen(function* () {
         ...match,
         title: subjectById.get(match.threadId)!.title,
       }));
-    // Titles come first, but a fifth of the slots stay for message matches,
-    // as the palette keeps its "In messages" section.
-    const messageSlots = Math.min(messageHits.length, Math.floor(limit / 5));
-    const titleSlots = Math.min(titleHits.length, limit - messageSlots);
     return {
       through,
       after,
       matches:
-        input.cursor?.titles === false
-          ? messageHits
-          : [
-              ...titleHits.slice(0, titleSlots),
-              ...messageHits.slice(0, limit - titleSlots),
-              ...titleHits.slice(titleSlots),
-              ...messageHits.slice(limit - titleSlots),
-            ],
+        input.cursor?.titles === false ? messageHits : mixTitlesAndMessages(titleHits, messageHits),
     };
   });
 
@@ -1028,13 +1044,15 @@ export const make = Effect.gen(function* () {
           JOIN projection_projects AS projects USING (project_id)
           WHERE threads.deleted_at IS NULL AND projects.deleted_at IS NULL
             AND (${input.includeArchived ?? false} OR threads.archived_at IS NULL)
-            AND json_valid(threads.payload_json)
-            AND (threads.payload_json ->> '$.delegatedFrom' IS NULL
-              OR threads.payload_json ->> '$.delegatedFrom.environmentId' = ${input.environmentId})
+            AND CASE WHEN json_valid(threads.payload_json) THEN
+              threads.payload_json ->> '$.delegatedFrom' IS NULL
+                OR threads.payload_json ->> '$.delegatedFrom.environmentId' = ${input.environmentId}
+              ELSE 0 END
         ),
         live AS (
+          -- UNION, so a corrupt parent cycle ends.
           SELECT * FROM classified WHERE child = 0
-          UNION ALL
+          UNION
           SELECT child.* FROM classified AS child
           JOIN live AS parent ON parent.thread_id = child.parent_id
           WHERE NOT EXISTS (
@@ -1049,7 +1067,7 @@ export const make = Effect.gen(function* () {
         ),
         authorized AS (
           SELECT * FROM live WHERE thread_id = ${input.callerThreadId}
-          UNION ALL
+          UNION
           SELECT child.* FROM live AS child
           JOIN authorized AS parent ON parent.thread_id = child.parent_id
         )

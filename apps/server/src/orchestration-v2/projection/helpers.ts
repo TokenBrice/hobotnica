@@ -71,6 +71,7 @@ import { createOrchestrationV2TurnItemVisibility } from "@hobotnica/shared/orche
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
@@ -784,7 +785,6 @@ export interface ProjectionStoreV2Shape {
       readonly deferWork?: boolean | undefined;
       readonly anchorItemId?: TurnItemId | undefined;
       readonly anchorThreadId?: ThreadId | undefined;
-      readonly requiredRunId?: RunId | undefined;
     },
   ) => Effect.Effect<
     {
@@ -801,8 +801,73 @@ export type ProjectionWindow = Omit<
   "anchorThreadId"
 > & {
   readonly suppressLocal?: boolean | undefined;
+  readonly requiredRunId?: RunId | undefined;
   readonly forkRunIdsJson?: string | undefined;
   readonly historyAnchor?: { readonly threadId: ThreadId; readonly itemId: TurnItemId } | undefined;
+};
+
+/**
+ * Whether an event bumps its thread's `updatedAt` to `occurredAt`, in SQLite and in memory alike.
+ * Thread events carry their own `updatedAt`; wave and wake-group bookkeeping is not activity.
+ */
+export const EVENT_TOUCHES_THREAD: Readonly<Record<OrchestrationV2DomainEvent["type"], boolean>> = {
+  "wave.created": false,
+  "wave.synthesis.updated": false,
+  "wave.member.launched": false,
+  "wave.member.settled": false,
+  "wave.settled": false,
+  "wave.stopping": false,
+  "thread.created": false,
+  "thread.deleted": false,
+  "thread.settled": false,
+  "thread.unsettled": false,
+  "thread.snoozed": false,
+  "thread.unsnoozed": false,
+  "thread.pinned": false,
+  "thread.auto-settle-set": false,
+  "thread.unpinned": false,
+  "thread.pin-reordered": false,
+  "thread.active-reordered": false,
+  "thread.tags-updated": false,
+  "thread.visited": false,
+  "thread.marked-unread": false,
+  "thread.metadata-updated": false,
+  "thread.pull-request-synced": false,
+  "thread.issue-synced": false,
+  "thread.runtime-mode-updated": false,
+  "thread.interaction-mode-updated": false,
+  "thread.model-selection-updated": false,
+  "thread.provider-switched": false,
+  "thread.guest-share-updated": false,
+  "thread.pull-request-link-updated": false,
+  "thread.visit-recorded": false,
+  "run.checkpoint.updated": false,
+  "run.workspace-artifact.updated": false,
+  "thread.worktree-cleanup.updated": false,
+  "thread.checkpoint-operation.updated": false,
+  "wake-group.updated": false,
+  "run.created": true,
+  "run.updated": true,
+  "run.background-work-cancelled": true,
+  "run.output-submitted": true,
+  "run-attempt.created": true,
+  "run-attempt.updated": true,
+  "node.updated": true,
+  "subagent.updated": true,
+  "delegated_task.paused": true,
+  "provider-session.attached": true,
+  "provider-session.updated": true,
+  "provider-session.detached": true,
+  "provider-thread.updated": true,
+  "provider-turn.updated": true,
+  "runtime-request.updated": true,
+  "message.updated": true,
+  "turn-item.updated": true,
+  "plan.updated": true,
+  "checkpoint-scope.created": true,
+  "context-handoff.updated": true,
+  "context-transfer.created": true,
+  "context-transfer.updated": true,
 };
 
 // The provider batch owns the writer, so no other write can change these rows before it commits.
@@ -2029,24 +2094,20 @@ export function shellFromState(input: {
 }
 
 // Dynamic tool output the client renders inline (HTML, MCP apps, viewed images, delegated
-// tasks, messages sent to the user), so its work group never defers. Mirrors the LIKE backfill
-// that stamped older rows, where a tool name counts anywhere after the first toolName. Searching from
-// that first one once avoids rescanning the payload for every nested toolName.
+// tasks, messages sent to the user), so its work group never defers. The tool name must be a
+// toolName value itself: tool output that only mentions one is ordinary work.
 const INLINE_WORK_OUTPUT = new RegExp(
   `htmlRender|${MCP_APP_OUTPUT_KEY}|"viewedImagePath"|sentMessage`,
   "i",
 );
-const TOOL_NAME_PREFIX = /"toolName":"/i;
-const INLINE_TOOL_NAME = /(?:delegate.task|send.to.user)"/is;
+const INLINE_TOOL_NAME = /"toolName":"[^"]*(?:delegate.task|send.to.user)"/i;
 
-export const isInlineWorkOutput = (payloadJson: string) => {
-  if (INLINE_WORK_OUTPUT.test(payloadJson)) return true;
-  const toolName = TOOL_NAME_PREFIX.exec(payloadJson);
-  return (
-    toolName !== null &&
-    INLINE_TOOL_NAME.test(payloadJson.slice(toolName.index + toolName[0].length))
-  );
-};
+export const isInlineWorkOutput = (payloadJson: string) =>
+  INLINE_WORK_OUTPUT.test(payloadJson) || INLINE_TOOL_NAME.test(payloadJson);
+
+/** A timestamp column, or null when it holds none that can be read. */
+export const storedTimestamp = (value: string | null): DateTime.Utc | null =>
+  value === null ? null : Option.getOrNull(Option.map(DateTime.make(value), DateTime.toUtc));
 
 export type TimelineIndexItem = Pick<
   OrchestrationV2TurnItem,

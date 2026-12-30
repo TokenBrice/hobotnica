@@ -17,6 +17,7 @@ import {
   type TerminalOutputState,
 } from "@hobotnica/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -502,4 +503,67 @@ describe("commandItemOutput", () => {
   ])("keeps literal JSON a %s command printed at %s", (driver, startedAt) => {
     expect(CommandOutputHub.commandItemOutput(commandItem(driver, startedAt))).toBe(envelope);
   });
+});
+
+it.effect("starts from a live update that overtook the read of the stored row", () => {
+  const rowRead = Deferred.makeUnsafe<void>();
+  const releaseRow = Deferred.makeUnsafe<void>();
+  const updateHandled = Deferred.makeUnsafe<void>();
+  // Holds the row read open, as a busy reader connection would, while the command prints more.
+  const slowStore = Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.map(ProjectionStore.ProjectionStoreV2, (delegate) =>
+      ProjectionStore.ProjectionStoreV2.of({
+        ...delegate,
+        getTurnItem: (input) =>
+          delegate.getTurnItem(input).pipe(
+            Effect.tap(() => Deferred.succeed(rowRead, undefined)),
+            Effect.tap(() => Deferred.await(releaseRow)),
+          ),
+      }),
+    ),
+  ).pipe(Layer.provide(layerTestStores));
+  const observedSink = Layer.effect(
+    EventSink.EventSinkV2,
+    Effect.map(EventSink.EventSinkV2, (delegate) =>
+      EventSink.EventSinkV2.of({
+        ...delegate,
+        // The reader pulls the next element only once it has handled the last.
+        stream: (input) =>
+          delegate
+            .stream(input)
+            .pipe(
+              Stream.flatMap((stored) =>
+                Stream.concat(
+                  Stream.succeed(stored),
+                  Stream.fromEffectDrain(Deferred.succeed(updateHandled, undefined)),
+                ),
+              ),
+            ),
+      }),
+    ),
+  ).pipe(Layer.provide(layerTestEventSink));
+  return Effect.gen(function* () {
+    const threadId = yield* seedThread;
+    yield* writeCommandItem(threadId, { status: "running", output: "A" });
+    const frames = yield* subscribeFrames(threadId);
+    yield* Deferred.await(rowRead);
+    yield* writeCommandItem(threadId, { status: "running", output: "AB" });
+    yield* Deferred.await(updateHandled);
+    yield* Deferred.succeed(releaseRow, undefined);
+    assert.deepInclude(yield* takeFrame(frames), { kind: "replace", text: "AB", running: true });
+    yield* writeCommandItem(threadId, { status: "completed", output: "ABC", exitCode: 0 });
+    yield* TestClock.adjust("1 second");
+    assert.deepInclude(yield* takeFrame(frames), { text: "ABC", running: false });
+    assert.equal(yield* Queue.take(frames), "ended");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        layerTestEventSink,
+        IdAllocator.layer,
+        CommandOutputHub.layer.pipe(Layer.provide(Layer.merge(observedSink, slowStore))),
+      ),
+    ),
+  );
 });

@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
+import { normalizeTurnItemJson } from "../orchestration-v2/storageCaps.ts";
 
 import {
   toPersistenceDecodeError,
@@ -196,6 +197,12 @@ const parseJson = (json: string) => {
     return decodeJson(json);
   }
 };
+
+function normalizeEventJson(event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent {
+  if (event.type !== "turn-item.updated") return event;
+  const payload = normalizeTurnItemJson(event.payload);
+  return payload === event.payload ? event : { ...event, payload };
+}
 
 function metadataForV2Event(event: OrchestrationV2DomainEvent): Record<string, unknown> {
   return {
@@ -515,7 +522,7 @@ const makeEventStore = Effect.gen(function* () {
 
   const appendAgentEvents: OrchestrationEventStore["Service"]["appendAgentEvents"] = (input) =>
     Effect.forEach(
-      input.events,
+      input.events.map(normalizeEventJson),
       (event) =>
         Effect.gen(function* () {
           const encoded = yield* encodeV2EventJson(event);

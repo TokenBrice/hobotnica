@@ -61,6 +61,7 @@ import {
   shellStatusFromStoredRunStatus,
   sortAndCapPendingOperatorActions,
   visibleItemCountForShell,
+  storedTimestamp,
 } from "./helpers.ts";
 import type { ProjectionServices } from "./context.ts";
 import type { ProjectionReads } from "./ProjectionReads.ts";
@@ -717,7 +718,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
               LIMIT 1
             )
             WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
-              AND json_extract(t.payload_json, '$.archivedAt') IS NULL
+              AND t.archived_at IS NULL
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
               AND (
@@ -797,26 +798,11 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
                 autoSettleDisabledAt: thread.autoSettleDisabledAt ?? null,
                 status,
                 latestRunId,
-                latestRunRequestedAt:
-                  row.latest_run_requested_at === null
-                    ? null
-                    : DateTime.makeUnsafe(row.latest_run_requested_at),
-                latestRunStartedAt:
-                  row.latest_run_started_at === null
-                    ? null
-                    : DateTime.makeUnsafe(row.latest_run_started_at),
-                latestRunCompletedAt:
-                  row.latest_run_completed_at === null
-                    ? null
-                    : DateTime.makeUnsafe(row.latest_run_completed_at),
-                latestUserMessageAt:
-                  row.latest_user_message_at === null
-                    ? null
-                    : DateTime.makeUnsafe(row.latest_user_message_at),
-                latestResumingMessageAt:
-                  row.latest_resuming_message_at === null
-                    ? null
-                    : DateTime.makeUnsafe(row.latest_resuming_message_at),
+                latestRunRequestedAt: storedTimestamp(row.latest_run_requested_at),
+                latestRunStartedAt: storedTimestamp(row.latest_run_started_at),
+                latestRunCompletedAt: storedTimestamp(row.latest_run_completed_at),
+                latestUserMessageAt: storedTimestamp(row.latest_user_message_at),
+                latestResumingMessageAt: storedTimestamp(row.latest_resuming_message_at),
                 activityRunStatus: null,
                 activityRunStartedAt: null,
                 pendingRuntimeRequest: null,
@@ -845,7 +831,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
           SELECT payload_json
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
-            ${options?.includeArchived === true ? sql`` : sql`AND ${displayJsonField("payload_json", "$.archivedAt")} IS NULL`}
+            ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
             AND CASE WHEN json_valid(payload_json)
               THEN json_array_length(payload_json, '$.pullRequests') END > 0
           ORDER BY updated_at ASC, thread_id ASC
@@ -1370,9 +1356,9 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
               SELECT request.thread_id FROM orchestration_v2_projection_runtime_requests request
               WHERE request.status = 'pending'
             )
-            OR EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_subagents task
-              WHERE task.thread_id = t.thread_id AND task.origin = 'app_owned' AND task.status = 'paused'
+            OR t.thread_id IN (
+              SELECT task.thread_id FROM orchestration_v2_projection_subagents task
+              WHERE task.origin = 'app_owned' AND task.status = 'paused'
             )
             -- Same predicates as the shell's pending item and link reads, for their partial indexes.
             OR t.thread_id IN (

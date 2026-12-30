@@ -11,6 +11,7 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
@@ -586,4 +587,163 @@ it.effect("lists threads awaiting delegated admission and notifies admission wat
     Effect.scoped,
     Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
   ),
+);
+
+const isolatedOutbox = EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory));
+
+const insertStart = Effect.fnUntraced(function* (
+  name: string,
+  runPayload: string,
+  instance = "pooled",
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const threadId = ThreadId.make(`thread:${name}`);
+  const runId = RunId.make(`run:${name}`);
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+    VALUES (${runId}, ${threadId}, 1, ${instance}, ${instance}, 'starting', '2026-01-01', ${runPayload})
+  `;
+  yield* outbox.enqueue([
+    {
+      id: `start-${name}`,
+      commandId: CommandId.make(`command:${name}`),
+      threadId,
+      request: { type: "provider-turn.start", runId },
+    },
+  ]);
+  return { threadId, runId };
+});
+
+it.effect("quarantines held starts on unreadable threads until a restart that can read them", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const delegated = yield* insertStart("delegated", '{"delegatedAdmissionLimit":1}');
+    const quota = yield* insertStart(
+      "quota",
+      '{"usageLimitContinuationOfRunId":"run:limited"}',
+      "limited",
+    );
+    const ordinary = yield* insertStart("ordinary", "{}", "limited");
+    const quarantinedThreadIds = [delegated.threadId, quota.threadId, ordinary.threadId];
+    const read = (name: string) => Effect.map(outbox.get(`start-${name}`), Option.getOrThrow);
+
+    assert.deepEqual(yield* outbox.reconcileAfterProcessLoss({ quarantinedThreadIds }), {
+      cancelled: 0,
+      requeued: 0,
+    });
+    assert.isTrue(Option.isNone(yield* outbox.nextClaimableAt()));
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "quarantine-worker" })));
+
+    // The quarantined seat runs nothing, so it does not fill its provider's only slot.
+    const healthy = yield* insertStart("healthy", '{"delegatedAdmissionLimit":1}');
+    assert.isFalse(yield* outbox.awaitsDelegatedAdmission(healthy.runId));
+    assert.deepEqual([...(yield* outbox.listThreadsAwaitingDelegatedAdmission)], []);
+    assert.equal(
+      Option.getOrThrow(yield* outbox.claimNext({ workerId: "quarantine-worker" })).id,
+      "start-healthy",
+    );
+    assert.isTrue(
+      yield* outbox.succeed({ effectId: "start-healthy", workerId: "quarantine-worker" }),
+    );
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'
+      WHERE run_id = ${healthy.runId}`;
+    for (const name of ["delegated", "quota", "ordinary"])
+      assert.deepInclude(yield* read(name), { status: "pending", attemptCount: 0 }, name);
+
+    // The next restart reads the threads again: held starts survive, the ordinary one retires.
+    assert.equal((yield* outbox.reconcileAfterProcessLoss()).cancelled, 1);
+    assert.equal((yield* read("ordinary")).status, "cancelled");
+    for (const name of ["delegated", "quota"])
+      assert.deepInclude(yield* read(name), { status: "pending", attemptCount: 0 }, name);
+    const claimed = [
+      Option.getOrThrow(yield* outbox.claimNext({ workerId: "after-repair" })).id,
+      Option.getOrThrow(yield* outbox.claimNext({ workerId: "after-repair" })).id,
+    ];
+    assert.deepEqual(claimed.toSorted(), ["start-delegated", "start-quota"]);
+  }).pipe(Effect.provide(isolatedOutbox)),
+);
+
+it.effect("claims past an unreadable effect payload while the fleet drains", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    yield* insertStart("unreadable", "{}");
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET payload_json = '{not json'`;
+    yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+    const threadId = ThreadId.make("thread:answer");
+    yield* outbox.enqueue([
+      {
+        id: "answer",
+        commandId: CommandId.make("command:answer"),
+        threadId,
+        request: {
+          type: "runtime-request.respond",
+          requestId: RuntimeRequestId.make("request:answer"),
+          providerSessionId: ProviderSessionId.make("session:answer"),
+          decision: "accept",
+        },
+      },
+    ]);
+    assert.isTrue(Option.isSome(yield* outbox.nextClaimableAt()));
+    assert.equal(
+      Option.getOrThrow(yield* outbox.claimNext({ workerId: "drain-worker" })).id,
+      "answer",
+    );
+    assert.isFalse(
+      yield* outbox.hasUnclaimedProviderStart(
+        ThreadId.make("thread:unreadable"),
+        RunId.make("run:unreadable"),
+      ),
+    );
+  }).pipe(Effect.provide(isolatedOutbox)),
+);
+
+it.effect("keeps a settlement waiter registered when another one is interrupted", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    yield* insertStart("awaited", "{}");
+    const workerId = "settle-worker";
+    assert.isTrue(Option.isSome(yield* outbox.claimNext({ workerId })));
+    const wait = outbox
+      .awaitSettled("start-awaited")
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    const interrupted = yield* wait;
+    const kept = yield* wait;
+    yield* Fiber.interrupt(interrupted);
+    assert.isUndefined(kept.pollUnsafe());
+    assert.isTrue(yield* outbox.succeed({ effectId: "start-awaited", workerId }));
+    yield* Fiber.join(kept);
+    // Settled and unknown effects have nothing to wait for.
+    yield* outbox.awaitSettled("start-awaited");
+    yield* outbox.awaitSettled("never-enqueued");
+  }).pipe(Effect.provide(isolatedOutbox)),
+);
+
+it.effect("seeks a candidate thread's unsettled effects instead of its whole history", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+    yield* outbox.claimNext({ workerId: "plan-worker" }).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    const claims = statements.filter(([query]) => query.includes("AS active"));
+    assert.isNotEmpty(claims);
+    for (const [query, params] of claims) {
+      const plan = (yield* sql.unsafe<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      )).map((row) => row.detail);
+      assert.isTrue(
+        plan.some((detail) => /^SEARCH active .*thread_id=\? AND status=\?/.test(detail)),
+        JSON.stringify(plan),
+      );
+    }
+  }).pipe(Effect.provide(isolatedOutbox)),
 );

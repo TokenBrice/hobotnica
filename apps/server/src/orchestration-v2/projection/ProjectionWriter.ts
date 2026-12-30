@@ -7,7 +7,6 @@ import { applyThreadPullRequestLinkUpdate } from "../../sourceControl/threadPull
 import { isQueuedProviderThreadPlaceholder } from "@hobotnica/contracts";
 import { backgroundWorkNeedsUserAction } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
-import type * as Statement from "effect/sql/Statement";
 import {
   extractActivitySearchText,
   extractSubagentSearchText,
@@ -18,6 +17,7 @@ import {
 import { readableSearchText } from "../messageSearchIndex.ts";
 import { ProjectionStoreApplyEventError } from "./errors.ts";
 import {
+  EVENT_TOUCHES_THREAD,
   type PayloadRow,
   type ProjectionStoreV2Shape,
   ProviderBatchProjectionState,
@@ -75,30 +75,25 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
   // stale, so the upsert's guard still checks the stored row.
   let lastItem: Pick<OrchestrationV2TurnItem, "id" | "status"> | undefined;
 
-  const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
-  // Only a submission sets the output; a lifecycle write carries it as it was when read.
-  const keepRecordedRunFieldAlways = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
+  // Must match preserveRunRecordedFields. Every field is one argument pair, so the payload appears
+  // once; json_set skips a pair whose path is NULL.
+  const keepRecordedRunFields = () => {
+    const recorded = sql`orchestration_v2_projection_runs.payload_json`;
+    const pair = (path: string, whenAbsentOnly: boolean) => sql`
+      CASE WHEN json_type(${recorded}, ${path}) IS NOT NULL
+        ${whenAbsentOnly ? sql`AND json_type(excluded.payload_json, ${path}) IS NULL` : sql``}
+        THEN ${path} END,
+      ${recorded} -> ${path}`;
+    return sql`json_set(excluded.payload_json, ${sql.csv([
+      pair("$.delegatedCompletion", true),
+      pair("$.restartCancelledBackgroundWork", true),
+      pair("$.explicitQueue", true),
+      // Only a submission sets the output; a lifecycle write carries it as it was when read.
+      pair("$.output", false),
+      pair("$.rolledBackAt", false),
+      pair("$.workspace", false),
+    ])})`;
+  };
 
   const apply: ProjectionStoreV2Shape["apply"] =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -120,6 +115,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
           batch.threadTouches.delete(rewrittenThreadId);
           yield* writeThreadTouches(sql, new Map([[rewrittenThreadId, deferredUpdatedAt]]));
         }
+        let touchesThread = EVENT_TOUCHES_THREAD[event.type];
         yield* wakeGroups.apply(event);
         switch (event.type) {
           case "thread.worktree-cleanup.updated": {
@@ -263,22 +259,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
               },
               {
                 rolled_back_at: sql`coalesce(orchestration_v2_projection_runs.rolled_back_at, excluded.rolled_back_at)`,
-                payload_json: keepRecordedRunFieldAlways(
-                  keepRecordedRunFieldAlways(
-                    keepRecordedRunFieldAlways(
-                      keepRecordedRunField(
-                        keepRecordedRunField(
-                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                          "$.restartCancelledBackgroundWork",
-                        ),
-                        "$.explicitQueue",
-                      ),
-                      "$.output",
-                    ),
-                    "$.rolledBackAt",
-                  ),
-                  "$.workspace",
-                ),
+                payload_json: keepRecordedRunFields(),
               },
             );
             break;
@@ -506,10 +487,11 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
               const threadRow = threadRows[0];
               if (threadRow !== undefined) {
                 const thread = yield* decodeThreadPayload(threadRow.payload_json);
+                const ownThread = event.payload.appThreadId === event.threadId;
                 const updatedThread = {
                   ...thread,
                   activeProviderThreadId: event.payload.id,
-                  updatedAt: event.payload.updatedAt,
+                  updatedAt: ownThread ? event.occurredAt : event.payload.updatedAt,
                 };
                 const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                 yield* sql`
@@ -519,6 +501,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                     payload_json = ${updatedThreadPayloadJson}
                   WHERE thread_id = ${event.payload.appThreadId}
                 `;
+                if (ownThread) touchesThread = false;
               }
             }
             break;
@@ -742,36 +725,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
           }
         }
 
-        if (
-          event.type !== "thread.created" &&
-          event.type !== "thread.deleted" &&
-          event.type !== "thread.settled" &&
-          event.type !== "thread.unsettled" &&
-          event.type !== "thread.snoozed" &&
-          event.type !== "thread.unsnoozed" &&
-          event.type !== "thread.auto-settle-set" &&
-          event.type !== "thread.pinned" &&
-          event.type !== "thread.unpinned" &&
-          event.type !== "thread.pin-reordered" &&
-          event.type !== "thread.active-reordered" &&
-          event.type !== "thread.tags-updated" &&
-          event.type !== "thread.visited" &&
-          event.type !== "thread.visit-recorded" &&
-          event.type !== "thread.marked-unread" &&
-          event.type !== "thread.metadata-updated" &&
-          event.type !== "thread.pull-request-synced" &&
-          event.type !== "thread.issue-synced" &&
-          event.type !== "thread.pull-request-link-updated" &&
-          event.type !== "thread.checkpoint-operation.updated" &&
-          event.type !== "thread.worktree-cleanup.updated" &&
-          event.type !== "run.checkpoint.updated" &&
-          event.type !== "run.workspace-artifact.updated" &&
-          event.type !== "thread.runtime-mode-updated" &&
-          event.type !== "thread.interaction-mode-updated" &&
-          event.type !== "thread.model-selection-updated" &&
-          event.type !== "thread.provider-switched" &&
-          event.type !== "thread.guest-share-updated"
-        ) {
+        if (touchesThread) {
           const updatedAt = yield* encodeThreadUpdatedAt(event.occurredAt);
           if (batch !== undefined) batch.threadTouches.set(event.threadId, updatedAt);
           else yield* writeThreadTouches(sql, new Map([[event.threadId, updatedAt]]));

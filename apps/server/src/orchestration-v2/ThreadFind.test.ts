@@ -642,6 +642,23 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("returns no excerpts for a zero limit in either direction", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      yield* putItems([item("one", 1, "needle"), item("two", 2, "needle")]);
+      for (const bounds of [{}, { beforePosition: 10 }]) {
+        const result = yield* projection.searchThread({
+          threadId,
+          query: "needle",
+          page: { limit: 0, maxChars: 100, ...bounds },
+        });
+        assert.equal(result.totalMatches, 2);
+        assert.deepEqual(result.page?.items, []);
+        assert.deepEqual(result.navigation, []);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps navigation compact for a message with thousands of occurrences", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
