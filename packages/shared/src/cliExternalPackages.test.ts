@@ -7,11 +7,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { findInlinedExternalPackages, shouldBundleCliDependency } from "./cliBundlerExternals.ts";
 import {
-  findInlinedExternalPackages,
   isRuntimeExternalCliDependency,
   selectStagedRuntimeDependencies,
-  shouldBundleCliDependency,
 } from "./cliExternalPackages.ts";
 
 // Native bindings live in optionalDependencies; checking dependencies alone misses them.

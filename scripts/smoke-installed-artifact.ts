@@ -7,10 +7,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import ts from "typescript-legacy";
-import {
-  findInlinedExternalPackages,
-  selectStagedRuntimeDependencies,
-} from "@hobotnica/shared/cliExternalPackages";
+import { findInlinedExternalPackages } from "@hobotnica/shared/cliBundlerExternals";
+import { selectStagedRuntimeDependencies } from "@hobotnica/shared/cliExternalPackages";
 import { readClientSourceMap, verifyClientBundleBudgets } from "./lib/cockpit-budgets.ts";
 import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
 import { deriveRuntimeLockfile } from "@hobotnica/shared/stageRuntimeDeps";

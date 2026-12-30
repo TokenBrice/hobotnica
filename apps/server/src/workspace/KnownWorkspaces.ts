@@ -1,1 +1,1 @@
-export { isStrictChildOfRoot, isWithinRoot } from "./pathContainment.ts";
+export { isWithinRoot } from "./pathContainment.ts";

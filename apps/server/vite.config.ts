@@ -17,7 +17,7 @@ import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.t
 import {
   isExternalCliDependency,
   shouldBundleCliDependency,
-} from "@hobotnica/shared/cliExternalPackages";
+} from "@hobotnica/shared/cliBundlerExternals";
 
 export { shouldBundleCliDependency };
 

@@ -87,6 +87,18 @@
       ],
       "ignoreIssues": { "src/_generated/**": ["exports", "types", "duplicates"] },
     },
+    "packages/shared": {
+      "includeEntryExports": true,
+      "includeSubpathExports": true,
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!{scripts,test}/**!",
+        "!src/**/{testing,testFixtures}/**!",
+        // Build and artifact-smoke tooling, never imported by production runtime entries.
+        "!src/cliBundlerExternals.ts!",
+        "!src/taggedSourceVersion.ts!",
+      ],
+    },
     "packages/source-control-github": {
       "entry": ["graphql.config.ts"],
       "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!"],

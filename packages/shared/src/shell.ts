@@ -204,14 +204,6 @@ export function readPathFromLaunchctl(
   }
 }
 
-export function mergePathEntries(
-  preferredPath: string | undefined,
-  inheritedPath: string | undefined,
-  platform: NodeJS.Platform,
-): string | undefined {
-  return mergePathValues(preferredPath, inheritedPath, platform);
-}
-
 function envCaptureStart(name: string): string {
   return `__HOBOTNICA_ENV_${name}_START__`;
 }

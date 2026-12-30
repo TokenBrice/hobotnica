@@ -161,6 +161,10 @@
       "types": "./src/cliArgs.ts",
       "import": "./src/cliArgs.ts"
     },
+    "./cliBundlerExternals": {
+      "types": "./src/cliBundlerExternals.ts",
+      "import": "./src/cliBundlerExternals.ts"
+    },
     "./cliExternalPackages": {
       "types": "./src/cliExternalPackages.ts",
       "import": "./src/cliExternalPackages.ts"

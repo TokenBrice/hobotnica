@@ -22,7 +22,6 @@ import {
   type CommandAvailabilityChecker,
   isCommandAvailable,
   listLoginShellCandidates,
-  mergePathEntries,
   mergePathValues,
   npmShimExecutable,
   preferGitForWindowsBinary,
@@ -254,17 +253,6 @@ describe("listLoginShellCandidates", () => {
       "/opt/homebrew/bin/nu",
       "/bin/zsh",
     ]);
-  });
-});
-
-describe("mergePathEntries", () => {
-  it("prefers login-shell PATH entries and keeps inherited extras", () => {
-    expect(
-      mergePathEntries("/opt/homebrew/bin:/usr/bin", "/Users/test/.local/bin:/usr/bin", "darwin"),
-    ).toBe("/opt/homebrew/bin:/usr/bin:/Users/test/.local/bin");
-    expect(mergePathEntries("/opt/bin :/opt/bin", "/opt/bin :/usr/bin", "linux")).toBe(
-      "/opt/bin :/opt/bin:/usr/bin",
-    );
   });
 });
 
@@ -537,6 +525,15 @@ describe("readEnvironmentFromWindowsShell", () => {
 });
 
 describe("mergePathValues", () => {
+  it("prefers login-shell PATH entries and keeps inherited extras", () => {
+    expect(
+      mergePathValues("/opt/homebrew/bin:/usr/bin", "/Users/test/.local/bin:/usr/bin", "darwin"),
+    ).toBe("/opt/homebrew/bin:/usr/bin:/Users/test/.local/bin");
+    expect(mergePathValues("/opt/bin :/opt/bin", "/opt/bin :/usr/bin", "linux")).toBe(
+      "/opt/bin :/opt/bin:/usr/bin",
+    );
+  });
+
   it("sanitizes and dedupes Windows entries while preserving preferred order", () => {
     expect(
       mergePathValues(
