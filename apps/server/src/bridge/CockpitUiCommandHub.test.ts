@@ -23,6 +23,8 @@ const voiceState = (
   targetThreadId: target,
   ...extra,
 });
+const voiceLevel = (captureId: string, peak: number) =>
+  ({ type: "voiceLevel", source: "voice_control", captureId, rms: peak / 2, peak }) as const;
 const dictation = (captureId: string, text = captureId) =>
   ({
     type: "insertDictation",
@@ -213,6 +215,44 @@ it.effect("coalesces non-adjacent alternating focus and voiceStateChanged comman
     expect(received[1]).toMatchObject({ type: "focus", issuedAtMs: 200 });
     expect(received[2]).toMatchObject({ type: "voiceStateChanged", startedAtMs: 200 });
   }),
+);
+
+it.effect("coalesces only levels even when a stalled window has a full insertion queue", () =>
+  Effect.gen(function* () {
+    const hub = yield* make;
+    const resume = yield* stalledWindow(hub);
+    const state = voiceState("1", "recording", { partialText: "hello" });
+    yield* hub.dispatchVoiceState(state);
+    yield* hub.dispatchVoiceLevel(voiceLevel("1", 0.1));
+    yield* hub.dispatchFocus(focus("next"));
+    yield* hub.dispatchDraft(draft);
+    const text = Array.from({ length: 16 }, (_, i) => dictation("1", String(i)));
+    for (const command of text) expect(yield* hub.dispatchDictation(command)).toBe(true);
+    expect(yield* hub.dispatchVoiceLevel(voiceLevel("1", 0.7))).toBe(true);
+    expect(yield* hub.dispatchVoiceLevel(voiceLevel("1", 1))).toBe(true);
+    expect(yield* resume()).toEqual([state, focus("next"), draft, ...text, voiceLevel("1", 1)]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("only sends levels to a connected pinned owner and never replays them", () =>
+  Effect.gen(function* () {
+    const hub = yield* make;
+    const first = yield* ownerWindow(hub, "first");
+    const level = voiceLevel("1", 1);
+    const state = voiceState("1", "recording");
+    expect(yield* hub.dispatchVoiceLevel(level)).toBe(false);
+    yield* hub.dispatchVoiceState(state);
+    const second = yield* ownerWindow(hub, "second");
+    expect(yield* hub.dispatchVoiceLevel(level)).toBe(true);
+    expect(yield* first.received).toEqual([state, level]);
+    yield* first.disconnect;
+    expect(yield* hub.dispatchVoiceLevel(level)).toBe(false);
+    expect(yield* second.received).toEqual([]);
+    yield* second.focus;
+    expect(yield* second.received).toEqual([state]);
+    yield* hub.dispatchVoiceState(voiceState("1", "idle"));
+    expect(yield* hub.dispatchVoiceLevel(level)).toBe(false);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("never coalesces voice state across a capture boundary", () =>

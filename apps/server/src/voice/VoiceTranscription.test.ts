@@ -174,7 +174,14 @@ it.effect.each(["auto", " ", "sr"])("sends WAV multipart with language %s", (lan
 
 it.effect("rejects unsafe endpoints before dispatching either request", () =>
   Effect.gen(function* () {
-    const speech = yield* service(HttpClient.make(() => Effect.die("Unexpected network request")));
+    let opened = false;
+    const speech = yield* service(
+      HttpClient.make(() => Effect.die("Unexpected network request")),
+      (url) => {
+        opened = true;
+        return new FakeRealtimeSocket(url, undefined, undefined, true);
+      },
+    );
     for (const baseUrl of [
       "http://localhost?q",
       "http://localhost#fragment",
@@ -188,6 +195,7 @@ it.effect("rejects unsafe endpoints before dispatching either request", () =>
       );
       expect((yield* speech.testEndpoint({ baseUrl })).ok).toBe(false);
     }
+    expect(opened).toBe(false);
   }),
 );
 
@@ -273,6 +281,117 @@ it.effect.each([200, 302, 404])(
         status === 404 ? ["/stt/v1/models", "/stt/health"] : ["/stt/v1/models"],
       );
     }),
+);
+
+it.effect.each([
+  ["small", true],
+  ["backend/small", true],
+  ["whisper-small", true],
+  ["not-small", false],
+] as const)("checks the configured model against %s without needing a WebSocket", ([id, matched]) =>
+  Effect.gen(function* () {
+    const data = [
+      null,
+      { id: 2 },
+      {},
+      { id },
+      ...Array.from({ length: 64 }, (_, i) => ({ id: String(i) })),
+    ];
+    const speech = yield* service(
+      HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data }))),
+      ),
+    );
+    const result = yield* speech.testEndpoint({ ...input, model: " small " });
+    expect(result).toMatchObject({ ok: true, modelMatched: matched });
+    expect(result.loadedModels).toEqual([id, ...Array.from({ length: 63 }, (_, i) => String(i))]);
+    expect(result).not.toHaveProperty("realtimeReady");
+    expect(yield* speech.testEndpoint({ ...input, model: " " })).not.toHaveProperty("modelMatched");
+  }),
+);
+
+it.effect("waits for session.created and closes without sending audio or configuration", () =>
+  Effect.gen(function* () {
+    const opened = Promise.withResolvers<FakeRealtimeSocket>();
+    const speech = yield* service(
+      modelsClient("local"),
+      (url) => new FakeRealtimeSocket(url, undefined, opened.resolve),
+    );
+    const probe = yield* Effect.forkChild(speech.testEndpoint(input));
+    const socket = yield* Effect.promise(() => opened.promise);
+    expect(socket.url).toBe(
+      input.baseUrl.replace("http:", "ws:") + "v1/realtime?intent=transcription",
+    );
+    socket.pushJson({ type: "keepalive" });
+    yield* TestClock.adjust(250);
+    expect(socket.closed).toBe(false);
+    socket.pushJson({ type: "session.created" });
+    expect(yield* Fiber.join(probe)).toMatchObject({
+      ok: true,
+      latencyMs: 250,
+      loadedModels: ["model"],
+      realtimeReady: true,
+      realtimeDetail: "Realtime handshake ready (streaming endpoint accepted session).",
+    });
+    expect(socket.closed).toBe(true);
+    expect(socket.sent).toEqual([]);
+  }),
+);
+
+it.effect.each(["refused", "error frame", "constructor error"] as const)(
+  "keeps HTTP diagnostics when the streaming handshake fails with %s",
+  (failure) =>
+    Effect.gen(function* () {
+      const speech = yield* service(modelsClient("local"), (url) => {
+        if (failure === "constructor error") throw new Error("socket unavailable");
+        return new FakeRealtimeSocket(
+          url,
+          undefined,
+          (socket) => socket.pushJson({ type: "error" }),
+          failure === "refused",
+        );
+      });
+      expect(yield* speech.testEndpoint(input)).toMatchObject({
+        ok: true,
+        loadedModels: ["model"],
+        realtimeReady: false,
+      });
+    }),
+);
+
+it.effect("limits the handshake to three seconds after the health fallback", () =>
+  Effect.gen(function* () {
+    const opened = Promise.withResolvers<FakeRealtimeSocket>();
+    const speech = yield* service(
+      HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(null, {
+              status: request.url.endsWith("/health") ? 200 : 404,
+            }),
+          ),
+        ).pipe(Effect.delay(100)),
+      ),
+      (url) => new FakeRealtimeSocket(url, undefined, opened.resolve),
+    );
+    const probe = yield* Effect.forkChild(speech.testEndpoint(input));
+    yield* TestClock.adjust(200);
+    const socket = yield* Effect.promise(() => opened.promise);
+    yield* TestClock.adjust(2999);
+    expect(socket.closed).toBe(false);
+    yield* TestClock.adjust(1);
+    const result = yield* Fiber.join(probe);
+    expect(result).toMatchObject({
+      ok: true,
+      latencyMs: 3200,
+      realtimeReady: false,
+      realtimeDetail: "Realtime handshake unavailable; batch transcription will be used.",
+    });
+    expect(result).not.toHaveProperty("modelMatched");
+    expect(socket.closed).toBe(true);
+    expect(socket.sent).toEqual([]);
+  }),
 );
 
 it.effect("reports an unreachable service without leaking the transport error", () =>

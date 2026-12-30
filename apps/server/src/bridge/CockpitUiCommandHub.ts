@@ -8,6 +8,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 type VoiceStateCommand = Extract<CockpitUiCommand, { type: "voiceStateChanged" }>;
+type VoiceLevelCommand = Extract<CockpitUiCommand, { type: "voiceLevel" }>;
 type DictationCommand = Extract<CockpitUiCommand, { type: "insertDictation" }>;
 
 const MAX_PENDING_INSERTIONS = 16;
@@ -52,6 +53,7 @@ export interface CockpitUiCommandHubShape {
     command: VoiceStateCommand,
     owner?: VoiceOwner | null,
   ) => Effect.Effect<boolean>;
+  readonly dispatchVoiceLevel: (command: VoiceLevelCommand) => Effect.Effect<boolean>;
   /** `voice_control` text follows its capture's window and is held while no window can take it. */
   readonly dispatchDictation: (command: DictationCommand) => Effect.Effect<boolean>;
   readonly dispatchFocus: (
@@ -114,6 +116,11 @@ const isFull = (pending: ReadonlyArray<CockpitUiCommand>, type: CockpitUiCommand
 function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): boolean {
   const { pending } = subscriber;
   switch (command.type) {
+    case "voiceLevel": {
+      const previous = pending.findIndex((entry) => entry.type === "voiceLevel");
+      if (previous !== -1) pending.splice(previous, 1);
+      break;
+    }
     case "voiceStateChanged": {
       if (isTerminal(command)) break;
       // Only the latest live state of a capture matters, but never across a capture boundary.
@@ -237,6 +244,15 @@ export const make = Effect.sync(() => {
       }),
   );
 
+  const dispatchVoiceLevel = Effect.fn("CockpitUiCommandHub.dispatchVoiceLevel")(
+    (command: VoiceLevelCommand) =>
+      Effect.sync(() => {
+        const id = pins.get(command.captureId)?.subscriberId;
+        const target = id === undefined ? undefined : subscribers.get(id);
+        return target !== undefined && isOwner(target) && enqueue(target, command);
+      }),
+  );
+
   const dispatchDictation = Effect.fn("CockpitUiCommandHub.dispatchDictation")(function* (
     command: DictationCommand,
   ) {
@@ -328,6 +344,7 @@ export const make = Effect.sync(() => {
     dispatchFocus: dispatch,
     dispatchDraft: dispatch,
     dispatchVoiceState,
+    dispatchVoiceLevel,
     dispatchDictation,
     markWindowPresence,
     subscribe,

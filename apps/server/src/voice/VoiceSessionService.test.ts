@@ -257,7 +257,9 @@ it.effect("emits ready, level, transcribing and raw text on stop", () =>
       "completed",
     ]);
     expect(events.every((event) => event.captureId === ready.captureId)).toBe(true);
+    expect(events.at(-2)).toMatchObject({ type: "transcribing", transport: "batch" });
     expect(events.at(-1)).toMatchObject({
+      transport: "batch",
       text: "Hello",
       rawText: "Hello",
       cleaned: false,
@@ -383,6 +385,52 @@ const cleanup = {
   correctionCue: "исправка",
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "pinned" },
 };
+
+it.effect.each(["stop", "cancel", "duration cap"] as const)(
+  "tests the microphone with voice disabled until %s, without dictation or telemetry",
+  (end) => {
+    const logs = captureLogs();
+    return Effect.gen(function* () {
+      let streamed = false;
+      const { session, owner, write, requests, calls } = yield* setup(false, 200, {
+        voice: { cleanup },
+        streamTranscribe: () => {
+          streamed = true;
+          return Stream.empty;
+        },
+      });
+      const events = yield* Queue.unbounded<VoiceCaptureSessionEvent>();
+      const worker = yield* session.captureSession(owner, { mode: "test_mic" }).pipe(
+        Stream.tap((event) => Queue.offer(events, event)),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      const ready = yield* Queue.take(events);
+      expect(ready).toMatchObject({ type: "ready", maxDurationMs: 15_000 });
+      yield* write(Uint8Array.of(0, 128));
+      const level = yield* Queue.take(events);
+      expect(level).toMatchObject({ type: "level", peak: 1 });
+      if (end === "stop") expect(yield* session.stopCapture(owner)).toEqual({ stopping: true });
+      else if (end === "cancel")
+        expect(yield* session.cancelCapture(owner)).toEqual({ cancelled: true });
+      else {
+        yield* TestClock.adjust(14_999);
+        expect((yield* session.getStatus).activeCaptureId).toBe(ready.captureId);
+        yield* TestClock.adjust(1);
+      }
+      expect(yield* Fiber.join(worker)).toEqual([
+        ready,
+        level,
+        { type: "cancelled", captureId: ready.captureId },
+      ]);
+      expect((yield* session.getStatus).activeCaptureId).toBeNull();
+      expect(streamed).toBe(false);
+      expect(requests).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(logs.named("voice.capture.settled")).toEqual([]);
+    }).pipe(Effect.provide(logs.layer));
+  },
+);
 
 it.effect.each(["disable", "cancel"] as const)(
   "stops pending cleanup on %s after the raw text was delivered",
@@ -640,7 +688,7 @@ it.effect(
       });
       expect(yield* session.control({ action: "start" })).toMatchObject({ status: 409 });
       expect(yield* session.control({ action: "stop" })).toMatchObject({ status: "stopping" });
-      expect(yield* Queue.take(queue)).toMatchObject({ phase: "transcribing" });
+      expect(yield* Queue.take(queue)).toMatchObject({ phase: "transcribing", transport: "batch" });
       const raw = yield* Queue.take(queue);
       expect(raw).toMatchObject({
         type: "insertDictation",
@@ -738,9 +786,10 @@ it.effect(
       });
       yield* session.stopCapture(owner);
       const collected = yield* Fiber.join(worker);
-      expect(collected.at(-2)?.type).toBe("transcribing");
+      expect(collected.at(-2)).toMatchObject({ type: "transcribing", transport: "live" });
       expect(collected.at(-1)).toMatchObject({
         type: "completed",
+        transport: "live",
         text: "Хоботница world!",
         rawText: "Хоботница world!",
         cleaned: false,
@@ -943,6 +992,47 @@ it.effect("never reports a cockpit capture as ready once it was cancelled while 
   }),
 );
 
+it.effect("forwards CLI levels at most every 100 ms and reports live dialect before words", () =>
+  Effect.gen(function* () {
+    const { session, hub, write } = yield* setup(true, 200, {
+      streamTranscribe: () =>
+        Stream.concat(
+          Stream.succeed({ type: "dialect" as const, dialect: "vllm" as const }),
+          Stream.never,
+        ),
+    });
+    const queue = yield* ownerQueue(hub);
+    const started = yield* session.control({ action: "start" });
+    if (!started.ok) return yield* Effect.die("Expected a recording");
+    const { captureId } = started;
+    yield* TestClock.adjust(0);
+    yield* write(Uint8Array.of(0, 128));
+    yield* TestClock.adjust(0);
+    const initial = yield* Queue.clear(queue);
+    expect(initial.filter((e) => e.type === "voiceStateChanged").at(-1)).toMatchObject({
+      captureId,
+      phase: "recording",
+      transport: "live",
+    });
+    expect(initial.filter((e) => e.type === "voiceLevel")).toEqual([
+      { type: "voiceLevel", source: "voice_control", captureId, peak: 1, rms: Math.sqrt(0.5) },
+    ]);
+    yield* TestClock.adjust(50);
+    yield* write(Uint8Array.of(0, 64));
+    yield* TestClock.adjust(50);
+    expect(yield* Queue.clear(queue)).toEqual([]);
+    yield* write(Uint8Array.of(0, 32));
+    expect(yield* Queue.take(queue)).toEqual({
+      type: "voiceLevel",
+      source: "voice_control",
+      captureId,
+      peak: 0.25,
+      rms: 0.25,
+    });
+    yield* session.control({ action: "cancel" });
+  }),
+);
+
 it.effect(
   "forwards live dictionary-corrected partials with startedAtMs during CLI voice control",
   () =>
@@ -985,9 +1075,12 @@ it.effect(
         return yield* Effect.die("Expected initial recording voiceStateChanged with startedAtMs");
       }
       yield* write(Uint8Array.of(0, 128, 0, 64));
-      expect(yield* Queue.take(queue)).toMatchObject({
+      const updates = [yield* Queue.take(queue), yield* Queue.take(queue)];
+      expect(updates.find((event) => event.type === "voiceLevel")).toMatchObject({ peak: 1 });
+      expect(updates.find((event) => event.type === "voiceStateChanged")).toMatchObject({
         type: "voiceStateChanged",
         phase: "recording",
+        transport: "live",
         targetThreadId: "target",
         startedAtMs: readyState.startedAtMs,
         partialText: "Хоботница world",
@@ -999,6 +1092,7 @@ it.effect(
       expect(yield* Queue.take(queue)).toMatchObject({
         type: "voiceStateChanged",
         phase: "transcribing",
+        transport: "live",
       });
       expect(yield* Queue.take(queue)).toMatchObject({
         type: "insertDictation",
@@ -1118,8 +1212,11 @@ it.effect("starts the final pass on stop and releases pending realtime on offlin
     expect(yield* Deferred.isDone(released)).toBe(false);
     yield* TestClock.adjust("250 millis");
     yield* Deferred.succeed(finish, undefined);
-    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+    const events = yield* Fiber.join(worker);
+    expect(events.at(-2)).toMatchObject({ type: "transcribing", transport: "dual_pass" });
+    expect(events.at(-1)).toMatchObject({
       type: "completed",
+      transport: "dual_pass",
       text: "Hobotnica offline",
     });
     expect(yield* Deferred.isDone(released)).toBe(true);
@@ -1369,6 +1466,48 @@ const ownerQueue = (hub: CockpitUiCommandHub["Service"]) =>
     .subscribe({ ownerConnection: Symbol(), windowId: "window", focused: true })
     .pipe(Stream.toQueue({ capacity: 32 }));
 
+it.effect.each(["stop", "toggle"] as const)(
+  "CLI %s skips the newest eligible cleanup when no microphone is active",
+  (action) =>
+    Effect.gen(function* () {
+      const microphone = yield* makeMicrophone();
+      const { session, hub } = yield* setup(true, 200, {
+        capture: microphone.layer,
+        voice: { cleanup },
+        clean: () => Effect.never,
+      });
+      const queue = yield* hub.subscribe({ ownerConnection: Symbol() }).pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "voiceStateChanged" &&
+            (event.phase === "cleaning" || event.phase === "idle"),
+        ),
+        Stream.toQueue({ capacity: 4 }),
+      );
+      const record = Effect.gen(function* () {
+        expect(yield* session.control({ action: "toggle", issuedAtMs: 100 })).toMatchObject({
+          status: "recording",
+        });
+        yield* session.control({ action: "toggle" });
+        expect(yield* Queue.take(queue)).toMatchObject({ phase: "cleaning" });
+      });
+      yield* record;
+      if (action === "toggle") yield* record;
+      expect(yield* session.control({ action: "stop", issuedAtMs: 99 })).toMatchObject({
+        status: 409,
+      });
+      const captureId = action === "stop" ? "1" : "2";
+      expect(yield* session.control({ action })).toEqual({
+        ok: true,
+        status: "stopping",
+        captureId,
+      });
+      const ended = yield* Queue.take(queue);
+      expect(ended).toMatchObject({ phase: "idle", captureId });
+      expect(ended).not.toHaveProperty("errorMessage");
+    }),
+);
+
 it.effect("inserts raw text in start order without waiting for earlier cleanups", () =>
   Effect.gen(function* () {
     const microphone = yield* makeMicrophone();
@@ -1391,7 +1530,7 @@ it.effect("inserts raw text in start order without waiting for earlier cleanups"
     });
     const first = yield* record;
     const second = yield* record;
-    expect(yield* session.control({ action: "toggle" })).toEqual({
+    expect(yield* session.control({ action: "start" })).toEqual({
       ok: false,
       status: 409,
       error: "busy",
@@ -1736,7 +1875,10 @@ it.effect("logs one settlement without transcript, draft, prompt or device text"
     yield* next;
     expect((yield* next).type).toBe("partial");
     yield* session.stopCapture(owner);
-    yield* Fiber.join(worker);
+    const events = yield* Fiber.join(worker);
+    expect(events.find((event) => event.type === "completed")).toMatchObject({
+      transport: "batch",
+    });
     expect(logs.named("voice.capture.settled")).toEqual([
       [
         "voice.capture.settled",

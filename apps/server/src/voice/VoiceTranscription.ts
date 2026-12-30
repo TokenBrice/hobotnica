@@ -373,6 +373,64 @@ const readEvents = Effect.fnUntraced(function* <A>(
   }
 });
 
+const openSocket = (url: string, construct: Socket.WebSocketConstructor["Service"]) =>
+  Socket.makeWebSocket(url, {
+    openTimeout: "3 seconds",
+    highWaterMark: 256 * 1024,
+  }).pipe(Effect.provideService(Socket.WebSocketConstructor, construct));
+
+const openRealtime = Effect.fnUntraced(function* (
+  baseUrl: string,
+  construct: Socket.WebSocketConstructor["Service"],
+) {
+  const socket = yield* openSocket(
+    webSocketUrl(baseUrl, "/v1/realtime?intent=transcription"),
+    construct,
+  );
+  const readFrames = (yield* Socket.readerString(socket).pipe(
+    Effect.mapError((cause) =>
+      networkError("Could not open the local realtime speech stream.", cause),
+    ),
+  )).pipe(
+    Effect.mapError((cause) =>
+      networkError("The local realtime speech stream closed unexpectedly.", cause),
+    ),
+  );
+  return { socket, readFrames };
+});
+
+const probeRealtime = Effect.fn("VoiceTranscription.probeRealtime")(
+  function* (baseUrl: string, construct: Socket.WebSocketConstructor["Service"]) {
+    // A WebSocket constructor can throw synchronously before it emits any socket errors.
+    const { readFrames } = yield* openRealtime(baseUrl, construct).pipe(
+      Effect.catchDefect(() => Effect.fail(networkError("Could not open the realtime probe."))),
+    );
+    return yield* readEvents(readFrames, (event) =>
+      Effect.succeed(
+        event.type === "session.created" ? true : event.type === "error" ? false : undefined,
+      ),
+    );
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.succeed(false) }),
+  Effect.orElseSucceed(() => false),
+);
+
+function modelDiagnostics(body: unknown, model: string | undefined) {
+  if (!isRecord(body) || !Array.isArray(body.data)) return {};
+  const loadedModels: string[] = [];
+  for (const entry of body.data) {
+    if (isRecord(entry) && typeof entry.id === "string") loadedModels.push(entry.id);
+    if (loadedModels.length === 64) break;
+  }
+  const configured = model?.trim();
+  if (!loadedModels.length || !configured) return { loadedModels };
+  const modelMatched = loadedModels.some(
+    (id) => id === configured || id.endsWith("/" + configured) || id === "whisper-" + configured,
+  );
+  return { loadedModels, modelMatched };
+}
+
 const lookupLoopback: NodeNet.LookupFunction = (hostname, options, callback) => {
   NodeDns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
     if (error) return callback(error, "");
@@ -565,11 +623,6 @@ const make = Effect.gen(function* () {
             lastDialect = dialect;
             yield* Queue.offer(events, { type: "dialect", dialect });
           });
-          const openSocket = (url: string) =>
-            Socket.makeWebSocket(url, {
-              openTimeout: "3 seconds",
-              highWaterMark: 256 * 1024,
-            }).pipe(Effect.provideService(Socket.WebSocketConstructor, wsConstructor.value));
           const failTranscription = Effect.fnUntraced(function* (
             event: Record<string, unknown>,
             transcript: ReturnType<typeof makeTranscript>,
@@ -587,7 +640,7 @@ const make = Effect.gen(function* () {
             prompt: string | undefined,
           ) {
             const context = prompt?.slice(0, MAX_LISTEN_CONTEXT_CHARS).trim();
-            const socket = yield* openSocket(listenUrl(input, context));
+            const socket = yield* openSocket(listenUrl(input, context), wsConstructor.value);
             const opened = yield* Effect.result(Socket.readerString(socket));
             if (opened._tag === "Failure") {
               remember(
@@ -672,18 +725,7 @@ const make = Effect.gen(function* () {
           const realtime = Effect.fn("VoiceTranscription.realtime")(function* (
             prompt: string | undefined,
           ) {
-            const socket = yield* openSocket(
-              webSocketUrl(input.baseUrl, "/v1/realtime?intent=transcription"),
-            );
-            const readFrames = (yield* Socket.readerString(socket).pipe(
-              Effect.mapError((cause) =>
-                networkError("Could not open the local realtime speech stream.", cause),
-              ),
-            )).pipe(
-              Effect.mapError((cause) =>
-                networkError("The local realtime speech stream closed unexpectedly.", cause),
-              ),
-            );
+            const { socket, readFrames } = yield* openRealtime(input.baseUrl, wsConstructor.value);
             const writer = yield* socket.writer;
             const sendJson = (payload: Record<string, unknown>) =>
               writer
@@ -855,23 +897,45 @@ const make = Effect.gen(function* () {
       }),
     );
   const probe = Effect.fn("VoiceTranscription.probe")(
-    function* (baseUrl: string) {
+    function* ({ baseUrl, model }: ProbeInput) {
       const response = yield* request(baseUrl, "/v1/models");
-      if (response.status === 404) yield* request(baseUrl, "/health");
+      if (response.status === 404) {
+        yield* request(baseUrl, "/health");
+        return {};
+      }
+      // A reachable service may not expose an OpenAI-compatible model list.
+      return yield* readBody(response).pipe(
+        Effect.flatMap(decodeJson),
+        Effect.map((body) => modelDiagnostics(body, model)),
+        Effect.orElseSucceed(() => ({})),
+      );
     },
     Effect.scoped,
     Effect.timeoutOrElse({ duration: "5 seconds", orElse: timedOut }),
   );
   const testEndpoint = Effect.fn("VoiceTranscription.testEndpoint")(function* (input: ProbeInput) {
-    const start = yield* Clock.currentTimeMillis;
-    const result = yield* Effect.result(probe(input.baseUrl));
+    const start = yield* monotonicMillis;
+    const result = yield* Effect.result(probe(input));
+    const realtimeReady =
+      result._tag === "Success" && Option.isSome(wsConstructor)
+        ? yield* probeRealtime(input.baseUrl, wsConstructor.value)
+        : undefined;
     return {
       ok: result._tag === "Success",
-      latencyMs: Math.max(0, (yield* Clock.currentTimeMillis) - start),
+      latencyMs: Math.max(0, (yield* monotonicMillis) - start),
       detail:
         result._tag === "Success"
           ? "The local speech service is reachable."
           : result.failure.detail,
+      ...(result._tag === "Success" ? result.success : {}),
+      ...(realtimeReady === undefined
+        ? {}
+        : {
+            realtimeReady,
+            realtimeDetail: realtimeReady
+              ? "Realtime handshake ready (streaming endpoint accepted session)."
+              : "Realtime handshake unavailable; batch transcription will be used.",
+          }),
     };
   });
   return VoiceTranscription.of({ transcribe, streamTranscribe, testEndpoint });
