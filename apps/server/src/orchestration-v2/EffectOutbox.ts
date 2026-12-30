@@ -339,6 +339,11 @@ export interface EffectOutboxV2Shape {
   readonly reconcileAfterProcessLoss: (input?: {
     readonly quarantinedThreadIds: ReadonlyArray<ThreadId>;
   }) => Effect.Effect<{ readonly requeued: number; readonly cancelled: number }, EffectOutboxError>;
+  /**
+   * Effect ids of the provider starts the last `reconcileAfterProcessLoss` quarantined, whatever
+   * their status is now.
+   */
+  readonly quarantinedStartIds: Effect.Effect<ReadonlyArray<string>>;
   readonly claimNext: (input: {
     readonly workerId: string;
     readonly excludeRestartContinuations?: boolean;
@@ -483,6 +488,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       )
     `;
     let quarantinedEffectIds: ReadonlyArray<string> = [];
+    let quarantinedStartIds: ReadonlyArray<string> = [];
     const notQuarantined = (column: Statement.Fragment) =>
       quarantinedEffectIds.length === 0
         ? sql`1 = 1`
@@ -1151,11 +1157,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const quarantinedRows =
             quarantinedThreadIds.length === 0
               ? []
-              : yield* sql<{ readonly effect_id: string }>`
-                SELECT effect_id FROM orchestration_v2_effect_outbox
+              : yield* sql<{ readonly effect_id: string; readonly effect_type: string }>`
+                SELECT effect_id, effect_type FROM orchestration_v2_effect_outbox
                 WHERE thread_id IN ${sql.in(quarantinedThreadIds)} AND ${processBound}
               `;
           quarantinedEffectIds = quarantinedRows.map((row) => row.effect_id);
+          quarantinedStartIds = quarantinedRows.flatMap((row) =>
+            row.effect_type === "provider-turn.start" ? [row.effect_id] : [],
+          );
           const now = DateTime.formatIso(yield* DateTime.now);
           const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
@@ -1192,6 +1201,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           (cause) => new EffectOutboxError({ operation: "reconcile-process-loss", cause }),
         ),
       ),
+      quarantinedStartIds: Effect.sync(() => quarantinedStartIds),
       // The worker polls for the next effect even when there is no work to claim.
       claimNext: Effect.fnUntraced(
         function* ({ workerId, excludeRestartContinuations = false, maxRunningTitleGenerations }) {

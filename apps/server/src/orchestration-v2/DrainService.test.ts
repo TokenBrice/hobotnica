@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
@@ -381,6 +382,100 @@ it.effect("does not hold a drain open for a delegated start still awaiting admis
     const claimed = yield* workerOutbox.claimNext({ workerId: "drain" });
     assert.notEqual(Option.getOrUndefined(claimed)?.id, "start-queued");
     assert.deepInclude(yield* service.snapshot, { activeCount: 0, blockers: [] });
+  }).pipe(Effect.provide(outbox)),
+);
+
+it.effect("drains past quarantined unclaimed starts but not past live work", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const workerOutbox = yield* EffectOutbox.EffectOutboxV2;
+    const live: Array<ThreadId> = [];
+    let restarts = 0;
+    const { service, tick } = yield* makeIdleDrain({
+      liveProviderWork: Effect.succeed(live),
+      restart: () =>
+        Effect.sync(() => {
+          restarts++;
+        }).pipe(Effect.andThen(new ServerDrainError({ message: "fixture refused restart" }))),
+    });
+    const start = Effect.fnUntraced(function* (name: string, payload: string) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* insertRun(threadId, "starting", payload);
+      yield* workerOutbox.enqueue([
+        {
+          id: `start-${name}`,
+          commandId: CommandId.make(`command:${name}`),
+          threadId,
+          request: { type: "provider-turn.start", runId: RunId.make(`run:${threadId}`) },
+        },
+      ]);
+      return threadId;
+    });
+    const ordinary = yield* start("ordinary", "{}");
+    const quota = yield* start("quota", '{"usageLimitContinuationOfRunId":"run:limited"}');
+    const delegated = yield* start("delegated", '{"delegatedAdmissionLimit":1}');
+    // Claimed before the crash: its provider may have received the turn.
+    const claimed = yield* start("claimed", "{}");
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'running', attempt_count = 1
+      WHERE effect_id = 'start-claimed'`;
+    const starting = [ordinary, quota, delegated];
+    assert.deepEqual(
+      yield* workerOutbox.reconcileAfterProcessLoss({
+        quarantinedThreadIds: [...starting, claimed],
+      }),
+      { cancelled: 0, requeued: 0 },
+    );
+    // A start this process enqueued is live work, even though nothing has claimed it yet.
+    const control = yield* start("control", "{}");
+
+    assert.deepEqual((yield* service.request({})).blockers, [
+      { threadId: claimed, kind: "active_run" },
+      { threadId: claimed, kind: "leased_start" },
+      { threadId: control, kind: "active_run" },
+    ]);
+    // The quarantine covers the start only, not other work on its thread.
+    live.push(ordinary);
+    yield* workerOutbox.enqueue([
+      {
+        id: "finalize-quota",
+        commandId: CommandId.make("command:finalize-quota"),
+        threadId: quota,
+        request: {
+          type: "run.finalize",
+          runId: RunId.make("run:quota-earlier"),
+          scopeId: CheckpointScopeId.make("scope:quota-earlier"),
+        },
+      },
+    ]);
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'
+      WHERE thread_id IN (${claimed}, ${control})`;
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'cancelled'
+      WHERE effect_id IN ('start-claimed', 'start-control')`;
+    assert.deepEqual((yield* service.snapshot).blockers, [
+      { threadId: quota, kind: "active_run" },
+      { threadId: ordinary, kind: "background_command" },
+    ]);
+    yield* tick();
+    assert.equal(restarts, 0);
+
+    live.length = 0;
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+      WHERE effect_id = 'finalize-quota'`;
+    yield* tick();
+    assert.equal(restarts, 1);
+    const read = (name: string) => Effect.map(workerOutbox.get(name), Option.getOrThrow);
+    for (const name of ["start-ordinary", "start-quota", "start-delegated"])
+      assert.deepInclude(yield* read(name), { status: "pending", attemptCount: 0 }, name);
+
+    // A restart that can read the threads keeps the held starts, which count as live work again.
+    assert.equal((yield* workerOutbox.reconcileAfterProcessLoss()).cancelled, 1);
+    assert.equal((yield* read("start-ordinary")).status, "cancelled");
+    for (const name of ["start-quota", "start-delegated"])
+      assert.deepInclude(yield* read(name), { status: "pending", attemptCount: 0 }, name);
+    assert.deepEqual((yield* service.snapshot).blockers, [
+      { threadId: ordinary, kind: "active_run" },
+      { threadId: quota, kind: "active_run" },
+    ]);
   }).pipe(Effect.provide(outbox)),
 );
 
@@ -777,6 +872,73 @@ it.effect("publishes drain and staged-release changes and reads nothing while id
       "release-2:false",
     ]);
   }).pipe(Effect.provide(outbox)),
+);
+
+// Node reports some watch failures as events and throws others, such as an exhausted inotify limit.
+it.effect.each([
+  { watched: "base directory", failure: "error" },
+  { watched: "releases directory", failure: "error" },
+  { watched: "releases directory", failure: "defect" },
+] as const)(
+  "watches for staged releases again after the $watched watch fails with a $failure",
+  ({ watched, failure }) => {
+    const warnings: Array<unknown> = [];
+    const logger = Logger.make(({ message }) => {
+      warnings.push(Array.isArray(message) ? message[0] : message);
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* ServerConfig.ServerConfig;
+      const releases = path.join(baseDir, "releases");
+      const breakWatch = yield* Deferred.make<never, PlatformError.PlatformError>();
+      const armed = { "base directory": 0, "releases directory": 0 };
+      const watch: FileSystem.FileSystem["watch"] = (target, options) =>
+        Stream.unwrap(
+          Effect.sync(() => {
+            const directory = target === releases ? "releases directory" : "base directory";
+            armed[directory] += 1;
+            options?.onReady?.();
+            return directory === watched && armed[directory] === 1
+              ? Stream.fromEffect(Deferred.await(breakWatch))
+              : Stream.never;
+          }),
+        );
+      const nextChange = yield* Stream.toPull(
+        DrainService.watchReleases.pipe(
+          Stream.provideService(FileSystem.FileSystem, { ...fs, watch }),
+        ),
+      );
+      yield* nextChange;
+      const rearmed = yield* nextChange.pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* failure === "defect"
+        ? Deferred.die(breakWatch, new Error("ENOSPC"))
+        : Deferred.fail(
+            breakWatch,
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "FileSystem",
+              method: "watch",
+              pathOrDescriptor: baseDir,
+            }),
+          );
+      yield* TestClock.adjust("999 millis");
+      assert.deepEqual(armed, { "base directory": 1, "releases directory": 1 });
+      yield* TestClock.adjust("1 millis");
+      // A release staged while nothing watched is reported by the new watch.
+      yield* Fiber.join(rearmed);
+      assert.deepEqual(armed, { "base directory": 2, "releases directory": 2 });
+      assert.deepEqual(warnings, ["Could not watch for staged releases; watching again"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(
+          configTest("drain-rewatch-").pipe(Layer.provideMerge(NodeServices.layer)),
+          Logger.layer([logger]),
+        ),
+      ),
+    );
+  },
 );
 
 it.live("notices the releases directory appearing and a release staged in it", () =>

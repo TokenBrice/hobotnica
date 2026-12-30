@@ -2706,6 +2706,99 @@ it.effect(
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a shared context stays open until every tab closed with it has unloaded", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      const { broker, tabId } = yield* ready;
+      const { threadId } = scope.thread;
+      const openerContext = contexts[0]!;
+      const popupPage = makeContext().page;
+      popupPage.context = () => openerContext;
+      popupPage.beforeUnload = "listen";
+      const unload = (popupPage.unloadGate = Promise.withResolvers<void>());
+      const events = yield* manager.subscribeEvents;
+      openerContext.page.emit("popup", popupPage);
+      let event = yield* PubSub.take(events);
+      while (event.type !== "opened") event = yield* PubSub.take(events);
+      const popupTabId = event.snapshot.tabId;
+      yield* broker.invoke({ scope, tabId: popupTabId, operation: "status", input: {} });
+
+      const openerClosed = Promise.withResolvers<void>();
+      openerContext.page.once("close", () => openerClosed.resolve());
+      yield* manager.close({ threadId, tabId: popupTabId });
+      yield* manager.close({ threadId, tabId });
+      yield* Effect.promise(() => openerClosed.promise);
+      yield* Effect.yieldNow;
+      expect(popupPage.isClosed()).toBe(false);
+      expect(openerContext.close).not.toHaveBeenCalled();
+
+      unload.resolve();
+      yield* Effect.promise(() => openerContext.closing.promise);
+      expect(popupPage.unloadEvents).toEqual(["beforeunload", "pagehide", "visibilitychange"]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["succeeds", "fails"] as const)(
+  "an opener that closes during adoption leaves the shared context to its popup, whose setup then %s",
+  (outcome) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+        const { broker, tabId } = yield* ready;
+        const { threadId } = scope.thread;
+        const openerContext = contexts[0]!;
+        const popupPage = makeContext().page;
+        popupPage.context = () => openerContext;
+        const adopting = Promise.withResolvers<void>();
+        const setup = Promise.withResolvers<void>();
+        const newCDPSession = openerContext.newCDPSession;
+        openerContext.newCDPSession = async () => {
+          adopting.resolve();
+          await setup.promise;
+          return newCDPSession();
+        };
+        const events = yield* manager.subscribeEvents;
+        openerContext.page.emit("popup", popupPage);
+        let event = yield* PubSub.take(events);
+        while (event.type !== "opened") event = yield* PubSub.take(events);
+        const popupTabId = event.snapshot.tabId;
+        yield* Effect.promise(() => adopting.promise);
+
+        const openerClosed = Promise.withResolvers<void>();
+        openerContext.page.once("close", () => openerClosed.resolve());
+        yield* manager.close({ threadId, tabId });
+        yield* Effect.promise(() => openerClosed.promise);
+
+        if (outcome === "fails") {
+          expect(openerContext.close).not.toHaveBeenCalled();
+          setup.reject(new Error("The popup's session failed."));
+          // Nothing else uses the context now, so the failed adoption closes it.
+          yield* Effect.promise(() => openerContext.closing.promise);
+          expect(popupPage.isClosed()).toBe(true);
+          return;
+        }
+        setup.resolve();
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId: popupTabId,
+          operation: "status",
+          input: {},
+        });
+        expect(status.tabId).toBe(popupTabId);
+        expect(openerContext.close).not.toHaveBeenCalled();
+        expect(popupPage.isClosed()).toBe(false);
+
+        yield* manager.close({ threadId, tabId: popupTabId });
+        yield* Effect.promise(() => openerContext.closing.promise);
+        expect(popupPage.isClosed()).toBe(true);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect.each([
   { operation: "navigate" as const, input: { url: "http://localhost:5173/next" } },
   { operation: "evaluate" as const, input: { expression: "queued" } },

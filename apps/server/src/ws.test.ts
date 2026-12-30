@@ -2457,14 +2457,17 @@ it.effect.each([
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
-// The tail reads on the client's first pull, which a stalled client can delay past retention.
+// The tail reads on the client's first pull, which a stalled client can delay past retention. The
+// pass can also land inside that pull, right before the shell tail subscribes.
 it.effect.each([
-  { scope: "thread", httpSnapshotFallback: false },
-  { scope: "shell", httpSnapshotFallback: false },
-  { scope: "shell", httpSnapshotFallback: true },
+  { scope: "thread", prunes: "before the pull", httpSnapshotFallback: false },
+  { scope: "shell", prunes: "before the pull", httpSnapshotFallback: false },
+  { scope: "shell", prunes: "before the pull", httpSnapshotFallback: true },
+  { scope: "shell", prunes: "before subscribing", httpSnapshotFallback: false },
+  { scope: "shell", prunes: "before subscribing", httpSnapshotFallback: true },
 ] as const)(
-  "$scope tail resyncs when retention pruned what it had yet to read (HTTP fallback: $httpSnapshotFallback)",
-  ({ scope, httpSnapshotFallback }) =>
+  "$scope tail resyncs when retention pruned what it had yet to read $prunes (HTTP fallback: $httpSnapshotFallback)",
+  ({ scope, prunes, httpSnapshotFallback }) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -2492,26 +2495,31 @@ it.effect.each([
         afterSequence: created!.sequence,
         requestCompletionMarker: true,
       } as const;
+      let keptSequence: number | undefined;
+      const prune = Effect.gen(function* () {
+        if (keptSequence !== undefined) return;
+        const [missed] = yield* write("event:pruned-tail:1", "Missed");
+        const [kept] = yield* write("event:pruned-tail:2", "Kept");
+        keptSequence = kept!.sequence;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_metadata (
+            projection_name, schema_version, last_sequence, updated_at
+          ) VALUES (
+            ${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${missed!.sequence},
+            ${DateTime.formatIso(now)}
+          )
+        `;
+        yield* sql`DELETE FROM orchestration_events WHERE sequence = ${missed!.sequence}`;
+      });
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
       const collect = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
         Effect.gen(function* () {
-          const [missed] = yield* write("event:pruned-tail:1", "Missed");
-          const [kept] = yield* write("event:pruned-tail:2", "Kept");
-          yield* sql`
-            INSERT INTO orchestration_v2_projection_metadata (
-              projection_name, schema_version, last_sequence, updated_at
-            ) VALUES (
-              ${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${missed!.sequence},
-              ${DateTime.formatIso(now)}
-            )
-          `;
-          yield* sql`DELETE FROM orchestration_events WHERE sequence = ${missed!.sequence}`;
-          const items = yield* stream.pipe(
-            Stream.take(httpSnapshotFallback ? 2 : 3),
-            Stream.runCollect,
+          if (prunes === "before the pull") yield* prune;
+          return Array.from(
+            yield* stream.pipe(Stream.take(httpSnapshotFallback ? 2 : 3), Stream.runCollect),
           );
-          return { items: Array.from(items), keptSequence: kept!.sequence };
         });
-      const { items, keptSequence } = yield* Effect.gen(function* () {
+      const items = yield* Effect.gen(function* () {
         return scope === "thread"
           ? yield* collect(yield* subscribeOrchestrationV2Thread({ threadId, ...subscription }))
           : yield* collect(
@@ -2521,6 +2529,13 @@ it.effect.each([
               }),
             );
       }).pipe(
+        Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, {
+          ...store,
+          streamProjectedApplicationEvents: (input) =>
+            Stream.unwrap(
+              prune.pipe(Effect.orDie, Effect.as(store.streamProjectedApplicationEvents(input))),
+            ),
+        }),
         Effect.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
             listActiveSubagentThreadIds: () => Effect.succeed([]),

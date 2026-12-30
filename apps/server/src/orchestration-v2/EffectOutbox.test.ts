@@ -629,11 +629,31 @@ it.effect("quarantines held starts on unreadable threads until a restart that ca
     const ordinary = yield* insertStart("ordinary", "{}", "limited");
     const quarantinedThreadIds = [delegated.threadId, quota.threadId, ordinary.threadId];
     const read = (name: string) => Effect.map(outbox.get(`start-${name}`), Option.getOrThrow);
+    // Quarantined with its thread, but not a provider start.
+    yield* outbox.enqueue([
+      {
+        id: "stop-ordinary",
+        commandId: CommandId.make("command:stop-ordinary"),
+        threadId: ordinary.threadId,
+        request: {
+          type: "provider-turn.interrupt",
+          providerSessionId: ProviderSessionId.make("session:ordinary"),
+          providerThreadId: ProviderThreadId.make("provider-thread:ordinary"),
+          providerTurnId: ProviderTurnId.make("provider-turn:ordinary"),
+        },
+      },
+    ]);
 
+    assert.deepEqual(yield* outbox.quarantinedStartIds, []);
     assert.deepEqual(yield* outbox.reconcileAfterProcessLoss({ quarantinedThreadIds }), {
       cancelled: 0,
       requeued: 0,
     });
+    assert.deepEqual((yield* outbox.quarantinedStartIds).toSorted(), [
+      "start-delegated",
+      "start-ordinary",
+      "start-quota",
+    ]);
     assert.isTrue(Option.isNone(yield* outbox.nextClaimableAt()));
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "quarantine-worker" })));
 
@@ -654,7 +674,8 @@ it.effect("quarantines held starts on unreadable threads until a restart that ca
       assert.deepInclude(yield* read(name), { status: "pending", attemptCount: 0 }, name);
 
     // The next restart reads the threads again: held starts survive, the ordinary one retires.
-    assert.equal((yield* outbox.reconcileAfterProcessLoss()).cancelled, 1);
+    assert.equal((yield* outbox.reconcileAfterProcessLoss()).cancelled, 2);
+    assert.deepEqual(yield* outbox.quarantinedStartIds, []);
     assert.equal((yield* read("ordinary")).status, "cancelled");
     for (const name of ["delegated", "quota"])
       assert.deepInclude(yield* read(name), { status: "pending", attemptCount: 0 }, name);

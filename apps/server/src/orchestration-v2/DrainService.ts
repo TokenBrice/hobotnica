@@ -6,19 +6,23 @@ import {
   type ServerDrainState,
 } from "@hobotnica/contracts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -144,6 +148,7 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
         Effect.gen(function* () {
           const row = yield* read;
           if (row.draining !== 1) return { row, dbBlockers: [], unreadable: [] };
+          const quarantinedStartIds = yield* outbox.quarantinedStartIds;
           const rows = yield* sql<{
             readonly thread_id: string;
             readonly kind: ServerDrainState["blockers"][number]["kind"];
@@ -152,8 +157,9 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
               INDEXED BY orchestration_v2_projection_runs_recovery_idx
               WHERE ${activeRun("run")}
                 -- A delegated start still awaiting admission is not admitted during a drain and
-                -- survives the restart, so it never holds the drain open. Neither does a run whose
-                -- payload or unclaimed start is unreadable: nothing can settle it during a drain.
+                -- survives the restart, so it never holds the drain open. Neither does a quarantined
+                -- unclaimed start, which only a restart can release, nor a run whose payload or
+                -- unclaimed start is unreadable: nothing can settle it during a drain.
                 AND CASE WHEN json_valid(run.payload_json) THEN NOT (
                   run.status = 'starting'
                   AND EXISTS (
@@ -161,8 +167,15 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
                     WHERE start.thread_id = run.thread_id AND start.status = 'pending'
                       AND start.attempt_count = 0 AND start.effect_type = 'provider-turn.start'
                       AND CASE WHEN json_valid(start.payload_json) THEN
-                        json_type(run.payload_json, '$.delegatedAdmissionLimit') IS 'integer'
-                        AND json_extract(start.payload_json, '$.runId') = run.run_id
+                        json_extract(start.payload_json, '$.runId') = run.run_id
+                        AND (
+                          json_type(run.payload_json, '$.delegatedAdmissionLimit') IS 'integer'
+                          ${
+                            quarantinedStartIds.length === 0
+                              ? sql``
+                              : sql`OR start.effect_id IN ${sql.in(quarantinedStartIds)}`
+                          }
+                        )
                       ELSE 1 END
                   )
                 ) ELSE 0 END
@@ -393,13 +406,32 @@ export const makeBuildInfo = Effect.fn("DrainService.makeBuildInfo")(function* (
   );
 });
 
-/** Emits whenever `<baseDir>/releases` or an entry in it is created, replaced or removed. */
+const releaseWatchBackoff = Schedule.exponential("1 second").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+);
+
+/**
+ * Emits whenever `<baseDir>/releases` or an entry in it is created, replaced or removed. A failed
+ * watch is logged and rearmed, which emits again for anything staged in between.
+ */
 export const watchReleases = Stream.unwrap(
   Effect.gen(function* () {
     const { baseDir } = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const releases = path.join(baseDir, "releases");
+    // `watchDirectoryReplacements` outlives a failed watch without noticing later changes, so the
+    // failure ends the whole stream here. Node throws some watch errors, which arrive as defects.
+    const failed = yield* Deferred.make<never, Cause.Cause<PlatformError.PlatformError>>();
+    const reportFailure = <A>(watch: Stream.Stream<A, PlatformError.PlatformError>) =>
+      watch.pipe(
+        Stream.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.void : Deferred.fail(failed, cause),
+        ),
+        Stream.catchCause(() => Stream.empty),
+      );
     const watchContents = Stream.unwrap(
       Effect.gen(function* () {
         const registered = yield* Deferred.make<void>();
@@ -413,16 +445,26 @@ export const watchReleases = Stream.unwrap(
     ).pipe(
       Stream.as(undefined),
       // Until the first staged release there is no directory; the parent watch sees it appear.
-      Stream.catch(() => Stream.empty),
+      Stream.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Stream.empty,
+      ),
+      reportFailure,
     );
     return watchDirectoryReplacements(
       (ready) =>
-        fs
-          .watch(baseDir, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
-          .pipe(Stream.filter((event) => path.resolve(baseDir, event.path) === releases)),
+        fs.watch(baseDir, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) }).pipe(
+          Stream.filter((event) => path.resolve(baseDir, event.path) === releases),
+          reportFailure,
+        ),
       watchContents,
-    );
+    ).pipe(Stream.interruptWhen(Deferred.await(failed)));
   }),
+).pipe(
+  Stream.tapError((cause) =>
+    Effect.logWarning("Could not watch for staged releases; watching again", { cause }),
+  ),
+  Stream.retry(releaseWatchBackoff),
 );
 
 export const layer = Layer.effect(
@@ -453,6 +495,10 @@ export const layer = Layer.effect(
       watchReleases.pipe(
         Stream.debounce("250 millis"),
         Stream.runForEach(() => refresh),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => Effect.logWarning("Stopped watching for staged releases", { cause }),
+        ),
         Effect.provideContext(context),
       ),
     );

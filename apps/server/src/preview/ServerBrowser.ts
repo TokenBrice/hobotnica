@@ -333,10 +333,17 @@ const make = Effect.gen(function* () {
     for (const candidate of tabs.values()) {
       if (candidate !== excluding && candidate.page.context() === context) return true;
     }
-    for (const adopted of adoptedPages.values()) {
-      if (adopted.page.context() === context) return true;
+    for (const popup of adoptingPopups) {
+      if (popup.context() === context) return true;
     }
     return false;
+  };
+  /** Dropped tabs whose page may still be running its unload handlers. */
+  const unloadingPages = new Set<Page>();
+  const closeUnusedContext = async (context: BrowserContext) => {
+    if (!isolatedContexts.has(context) || hasOtherTabInContext(context)) return;
+    for (const page of unloadingPages) if (page.context() === context) return;
+    await context.close().catch(constVoid);
   };
   const pendingTabs = new Map<
     string,
@@ -348,6 +355,8 @@ const make = Effect.gen(function* () {
   >();
 
   const closedPendingTabs = new Set<string>();
+  /** Popups from their event until they are in `tabs`: they share their opener's context. */
+  const adoptingPopups = new Set<Page>();
   const adoptedPages = new Map<string, { readonly page: Page; readonly openerTabId: string }>();
   let hostConnectionId: string | null = null;
 
@@ -639,18 +648,17 @@ const make = Effect.gen(function* () {
       : new Promise<void>((resolve) => page.once("close", () => resolve()));
     // A renderer that never finishes unloading would outlive its tab, so force it closed.
     const forceClose = setTimeout(() => void page.close().catch(constVoid), PAGE_CLOSE_GRACE_MS);
-    void closed.then(() => clearTimeout(forceClose));
+    unloadingPages.add(page);
+    void closed.then(() => {
+      clearTimeout(forceClose);
+      unloadingPages.delete(page);
+      return closeUnusedContext(page.context());
+    });
     void page
       // A crashed page never answers `beforeunload`, so that close would not finish.
       .close({ runBeforeUnload: tab.dialog === null && tab.crash === undefined })
       .catch(() => page.close())
       .catch(constVoid);
-    const context = page.context();
-    if (isolatedContexts.has(context) && !hasOtherTabInContext(context, tab)) {
-      void closed
-        .then(() => (hasOtherTabInContext(context) ? undefined : context.close()))
-        .catch(constVoid);
-    }
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
     reportLiveTabs();
     if (closeSession) {
@@ -940,6 +948,7 @@ const make = Effect.gen(function* () {
     page.on("close", () => dropTab(tab, true));
     page.on("crash", () => reopenCrashedTab(tab));
     tabs.set(key, tab);
+    adoptingPopups.delete(page);
     reportLiveTabs();
     // An adopted popup PDF can start loading before interception attaches.
     if (
@@ -1138,6 +1147,8 @@ const make = Effect.gen(function* () {
       return;
     }
     const url = popup.url();
+    adoptingPopups.add(popup);
+    let adoptedKey: string | undefined;
 
     return runPromise(
       openTab({
@@ -1149,16 +1160,18 @@ const make = Effect.gen(function* () {
         ...(opener.control.agentId === null
           ? {}
           : { automationOwner: opener.control.agentId, reveal: false }),
-        beforePublish: (snapshot) =>
-          adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
-            page: popup,
-            openerTabId: opener.tabId,
-          }),
+        beforePublish: (snapshot) => {
+          adoptedKey = tabKey(snapshot.threadId, snapshot.tabId);
+          adoptedPages.set(adoptedKey, { page: popup, openerTabId: opener.tabId });
+        },
       }),
     ).then(
       (tab) => tab.tabId,
       async () => {
         await popup.close().catch(constVoid);
+        adoptingPopups.delete(popup);
+        if (adoptedKey !== undefined) adoptedPages.delete(adoptedKey);
+        await closeUnusedContext(popup.context());
         return undefined;
       },
     );

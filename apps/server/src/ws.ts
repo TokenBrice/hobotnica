@@ -1017,9 +1017,6 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
   },
 );
 
-// Sequences, not rows: bounds what one shell catch-up read holds in memory.
-const SHELL_CATCH_UP_WINDOW = 500;
-
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: OrchestrationV2SubscribeShellInput) {
     const sql = yield* SqlClient.SqlClient;
@@ -1148,49 +1145,17 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         skipUnchangedThreadShells,
       );
 
-    const catchUpThrough = (afterSequence: number, head: number) =>
-      Stream.paginate(afterSequence, (cursor) => {
-        const throughSequence = Math.min(cursor + SHELL_CATCH_UP_WINDOW, head);
-        return EventStore.readUnprunedPage({
-          afterSequence: cursor,
-          page: applicationEvents
-            .readApplicationEvents({ afterSequence: cursor, throughSequence })
-            .pipe(
-              Stream.filter(filterSubagentTranscript),
-              Stream.map(toShellApplicationEvent),
-              Stream.runCollect,
-            ),
-          prunedThroughSequence: applicationEvents.prunedThroughSequence,
-        }).pipe(
-          Effect.map(
-            (events) =>
-              [
-                events,
-                throughSequence >= head ? Option.none() : Option.some(throughSequence),
-              ] as const,
-          ),
-        );
-      });
-    // The event store's own tail does not check for pruning, so it only takes over at the head.
-    const eventsFrom = (
-      afterSequence: number,
-    ): Stream.Stream<ShellApplicationEvent, Stream.Error<ReturnType<typeof catchUpThrough>>> =>
-      Stream.unwrap(
-        Effect.map(applicationEvents.latestApplicationSequence, (head) =>
-          head <= afterSequence
-            ? applicationEvents.streamProjectedApplicationEvents({
-                afterSequence,
-                project: toShellApplicationEvent,
-                filter: filterSubagentTranscript,
-              })
-            : Stream.concat(
-                catchUpThrough(afterSequence, head),
-                Stream.suspend(() => eventsFrom(head)),
-              ),
+    const readLive = (afterSequence: number) =>
+      bufferShellLiveStream(
+        toShellStream(
+          applicationEvents.streamProjectedApplicationEvents({
+            afterSequence,
+            project: toShellApplicationEvent,
+            filter: filterSubagentTranscript,
+            failOnPruned: true,
+          }),
         ),
       );
-    const readLive = (afterSequence: number) =>
-      bufferShellLiveStream(toShellStream(eventsFrom(afterSequence)));
 
     const enrichmentRefreshes = Stream.fromSubscription(enrichmentChanges).pipe(
       Stream.filter((change) => change.repositoryIdentityResolved),

@@ -1004,3 +1004,102 @@ it.effect.each(["high-water", "replay"] as const)(
       }),
     ).pipe(Effect.provide(Layer.fresh(layerTest))),
 );
+
+// The tail subscribes, reads the high water, then replays up to it. Retention can pass at any point.
+it.effect.each([
+  { phase: "high-water", failOnPruned: true },
+  { phase: "replay", failOnPruned: true },
+  { phase: "replay", failOnPruned: false },
+] as const)(
+  "a tail whose missed events are pruned before its $phase read (failOnPruned: $failOnPruned)",
+  ({ phase, failOnPruned }) =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:pruned-tail");
+      const append = Effect.fnUntraced(function* (index: number) {
+        const [stored] = yield* store.appendAgentEvents({
+          events: [
+            testEvents.threadCreated({
+              id: `event:pruned-tail:${index}`,
+              occurredAt: now,
+              payload: threadFixture({
+                id: threadId,
+                projectId: ProjectId.make("project:pruned-tail"),
+                title: "Pruned tail",
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+                createdAt: now,
+              }),
+            }),
+          ],
+        });
+        return stored!;
+      });
+      const tail = (afterSequence: number) =>
+        store.streamProjectedApplicationEvents({
+          afterSequence,
+          project: ({ sequence }) => ({ sequence }),
+          failOnPruned,
+        });
+      const cursor = (yield* append(0)).sequence;
+      let pruned = false;
+      const pruneBeforeRead: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (
+          pruned ||
+          !query.includes("FROM orchestration_events") ||
+          query.includes("MAX(sequence)") !== (phase === "high-water")
+        )
+          return Effect.succeed(statement);
+        pruned = true;
+        return Effect.gen(function* () {
+          const missed = phase === "high-water" ? (yield* append(1)).sequence : cursor + 1;
+          if (phase === "high-water") yield* append(2);
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_metadata (
+              projection_name, schema_version, last_sequence, updated_at
+            ) VALUES (
+              ${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${missed},
+              ${DateTime.formatIso(now)}
+            )
+          `;
+          yield* sql`DELETE FROM orchestration_events WHERE sequence = ${missed}`;
+          return statement;
+        }).pipe(Effect.orDie);
+      };
+      if (phase === "replay") {
+        assert.equal((yield* append(1)).sequence, cursor + 1);
+        yield* append(2);
+      }
+      const result = yield* tail(cursor).pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.provideService(Statement.CurrentTransformer, pruneBeforeRead),
+        Effect.result,
+      );
+      const newest = yield* store.latestApplicationSequence;
+      if (failOnPruned) {
+        assert.equal(result._tag, "Failure");
+        if (result._tag !== "Failure") return;
+        assert.deepInclude(result.failure, {
+          _tag: "PrunedBoundaryCrossed",
+          afterSequence: cursor,
+          prunedThroughSequence: cursor + 1,
+        });
+      } else {
+        assert.equal(result._tag, "Success");
+        if (result._tag !== "Success") return;
+        assert.deepEqual(Array.from(result.success), [{ sequence: newest }]);
+      }
+
+      // A cursor at the newest event missed nothing, even below the boundary.
+      yield* sql`UPDATE orchestration_v2_projection_metadata SET last_sequence = ${newest + 10}
+        WHERE projection_name = ${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}`;
+      const pull = yield* Stream.toPull(tail(newest));
+      const live = yield* pull.pipe(Effect.forkScoped({ startImmediately: true }));
+      const next = yield* append(3);
+      yield* store.publishCommitted([next]);
+      assert.deepEqual(yield* Fiber.join(live), [{ sequence: next.sequence }]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(layerTest))),
+);

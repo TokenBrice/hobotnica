@@ -26,13 +26,18 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import {
+  LiveStreamBufferError,
+  replayAndBufferProjectedLiveEvents,
+} from "../orchestration-v2/LiveStreamBudget.ts";
 import { normalizeTurnItemJson } from "../orchestration-v2/storageCaps.ts";
 
 import {
   toPersistenceDecodeError,
   toPersistenceSqlError,
   type OrchestrationEventStoreError,
+  type PersistenceSqlError,
 } from "./Errors.ts";
 
 /** Projection metadata rows: events at or below the pruned-through sequence may be gone. */
@@ -121,7 +126,12 @@ export class OrchestrationEventStore extends Context.Service<
       readonly afterSequence?: number;
       readonly project: (event: ApplicationStoredEvent) => A;
       readonly filter?: (event: ApplicationStoredEvent) => boolean;
-    }) => Stream.Stream<A, OrchestrationEventStoreError>;
+      /**
+       * Fail with `PrunedBoundaryCrossed` when catch-up may have lost events to retention, for a
+       * reader that can resync from a snapshot. Otherwise the pruned events are skipped.
+       */
+      readonly failOnPruned?: boolean;
+    }) => Stream.Stream<A, OrchestrationEventStoreError | EventStore.PrunedBoundaryCrossed>;
   }
 >()("hobotnica/persistence/OrchestrationEventStore") {}
 
@@ -164,6 +174,7 @@ const ProjectEventPersistedRowSchema = Schema.Struct({
 });
 
 const READ_PAGE_SIZE = 500;
+const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
 
 interface ApplicationEventRow {
   readonly sequence: number;
@@ -791,20 +802,30 @@ const makeEventStore = Effect.gen(function* () {
   );
 
   // Advance over raw rows so even a full page of unknown types cannot end replay early.
-  const catchUpApplicationEvents = (input: {
-    readonly afterSequence: number;
-    readonly throughSequence: number;
-    readonly skipUnknownEventTypes?: boolean;
-  }): Stream.Stream<ApplicationStoredEvent, OrchestrationEventStoreError> =>
+  const catchUpPages = <E>(
+    input: {
+      readonly afterSequence: number;
+      readonly throughSequence: number;
+      readonly skipUnknownEventTypes?: boolean;
+    },
+    checkPage: (
+      afterSequence: number,
+      page: Effect.Effect<ReadonlyArray<ApplicationEventRow>, PersistenceSqlError>,
+    ) => Effect.Effect<ReadonlyArray<ApplicationEventRow>, E>,
+  ): Stream.Stream<ApplicationStoredEvent, E | OrchestrationEventStoreError> =>
     Stream.paginate(input.afterSequence, (afterSequence) =>
-      readApplicationRows({
+      checkPage(
         afterSequence,
-        throughSequence: input.throughSequence,
-        limit: READ_PAGE_SIZE,
-      }).pipe(
-        Effect.mapError(
-          toPersistenceSqlError("OrchestrationEventStore.readApplicationEvents:query"),
+        readApplicationRows({
+          afterSequence,
+          throughSequence: input.throughSequence,
+          limit: READ_PAGE_SIZE,
+        }).pipe(
+          Effect.mapError(
+            toPersistenceSqlError("OrchestrationEventStore.readApplicationEvents:query"),
+          ),
         ),
+      ).pipe(
         Effect.map((rows) => {
           const last = rows.at(-1);
           return [
@@ -831,35 +852,63 @@ const makeEventStore = Effect.gen(function* () {
       Stream.withSpan("OrchestrationEventStore.readApplicationEvents"),
     );
 
+  const catchUpApplicationEvents: OrchestrationEventStore["Service"]["readApplicationEvents"] = (
+    input,
+  ) => catchUpPages(input, (_afterSequence, page) => page);
+
+  const catchUpUnprunedEvents = (input: {
+    readonly afterSequence: number;
+    readonly throughSequence: number;
+  }) =>
+    // Pruning keeps each stream's newest row, so a cursor at the high water missed nothing.
+    input.throughSequence <= input.afterSequence
+      ? Stream.empty
+      : catchUpPages(input, (afterSequence, page) =>
+          EventStore.readUnprunedPage({ afterSequence, page, prunedThroughSequence }),
+        );
+
+  const replayThenLive = <A extends { readonly sequence: number }, E>(
+    input: {
+      readonly afterSequence?: number;
+      readonly project: (event: ApplicationStoredEvent) => A;
+      readonly filter?: (event: ApplicationStoredEvent) => boolean;
+    },
+    catchUp: (range: {
+      readonly afterSequence: number;
+      readonly throughSequence: number;
+    }) => Stream.Stream<ApplicationStoredEvent, E | OrchestrationEventStoreError>,
+  ) => {
+    const afterSequence = input.afterSequence ?? 0;
+    return replayAndBufferProjectedLiveEvents<
+      ApplicationStoredEvent,
+      A,
+      E | OrchestrationEventStoreError,
+      never
+    >({
+      subscribe: PubSub.subscribe(committedEvents),
+      latestSequence: latestApplicationSequence,
+      afterSequence,
+      project: input.project,
+      ...(input.filter === undefined ? {} : { filter: input.filter }),
+      replay: (throughSequence) => catchUp({ afterSequence, throughSequence }),
+    }).pipe(
+      Stream.catchIf(isLiveStreamBufferError, (cause) =>
+        Stream.fail(
+          toPersistenceSqlError("OrchestrationEventStore.streamApplicationEvents:buffer")(cause),
+        ),
+      ),
+    );
+  };
+
   const streamProjectedApplicationEvents: OrchestrationEventStore["Service"]["streamProjectedApplicationEvents"] =
     (input) =>
-      replayAndBufferProjectedLiveEvents<
-        ApplicationStoredEvent,
-        ReturnType<typeof input.project>,
-        OrchestrationEventStoreError,
-        never
-      >({
-        subscribe: PubSub.subscribe(committedEvents),
-        latestSequence: latestApplicationSequence,
-        afterSequence: input.afterSequence ?? 0,
-        project: input.project,
-        ...(input.filter === undefined ? {} : { filter: input.filter }),
-        replay: (throughSequence) =>
-          catchUpApplicationEvents({
-            afterSequence: input?.afterSequence ?? 0,
-            throughSequence,
-          }),
-      }).pipe(
-        Stream.catchTag("LiveStreamBufferError", (cause) =>
-          Stream.fail(
-            toPersistenceSqlError("OrchestrationEventStore.streamApplicationEvents:buffer")(cause),
-          ),
-        ),
-      );
+      input.failOnPruned === true
+        ? replayThenLive(input, catchUpUnprunedEvents)
+        : replayThenLive(input, catchUpApplicationEvents);
 
   const streamApplicationEvents: OrchestrationEventStore["Service"]["streamApplicationEvents"] = (
     input,
-  ) => streamProjectedApplicationEvents({ ...input, project: (event) => event });
+  ) => replayThenLive({ ...input, project: (event) => event }, catchUpApplicationEvents);
 
   return {
     appendProjectEvent,
