@@ -454,37 +454,60 @@ const BOARD_SELECTIONS: BoardRecord<BoardSelectionEntry> = {
   },
 };
 
-function storedBoards<T>(
+function readPerKeyBoards<T>(
   storage: StorageLike,
-  { prefix, legacyKey, parse }: BoardRecord<T>,
-  cleared?: ReadonlySet<string>,
-) {
+  { prefix, parse }: BoardRecord<T>,
+): Map<string, T> {
   const boards = new Map<string, T>();
-  const add = (key: string, candidate: unknown) => {
-    const entry = parse(candidate);
-    if (entry !== null) boards.set(key, entry);
-  };
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
-    if (key?.startsWith(prefix)) add(key.slice(prefix.length), safeReadJson(storage, key));
+    if (!key?.startsWith(prefix)) continue;
+    const entry = parse(safeReadJson(storage, key));
+    if (entry !== null) boards.set(key.slice(prefix.length), entry);
   }
+  return boards;
+}
+
+function readLegacyBoardRecord(
+  storage: StorageLike,
+  legacyKey: string,
+): Record<string, unknown> | null {
   const legacy = safeReadJson(storage, legacyKey);
-  let migrated = true;
-  if (
-    legacy &&
-    typeof legacy === "object" &&
-    !Array.isArray(legacy) &&
-    !("perKey" in legacy && legacy.perKey === true)
-  ) {
-    for (const [key, value] of Object.entries(legacy)) {
-      if (boards.has(key) || cleared?.has(key)) continue;
-      add(key, value);
-      const entry = boards.get(key);
-      if (entry && !safeWriteJson(storage, prefix + key, entry)) migrated = false;
-    }
-    if (migrated) storage.removeItem(legacyKey);
+  if (!legacy || typeof legacy !== "object" || Array.isArray(legacy)) return null;
+  if ("perKey" in legacy && legacy.perKey === true) {
+    storage.removeItem(legacyKey);
+    return null;
   }
-  return { boards: Object.fromEntries(boards), migrated };
+  return legacy as Record<string, unknown>;
+}
+
+function writeLegacyBoardRecord(
+  storage: StorageLike,
+  legacyKey: string,
+  entries: Record<string, unknown>,
+): void {
+  if (Object.keys(entries).length > 0) {
+    safeWriteJson(storage, legacyKey, entries);
+  } else {
+    storage.removeItem(legacyKey);
+  }
+}
+
+function storedBoards<T>(storage: StorageLike, record: BoardRecord<T>): Record<string, T> {
+  const boards = readPerKeyBoards(storage, record);
+  const legacy = readLegacyBoardRecord(storage, record.legacyKey);
+  if (legacy !== null) {
+    const remaining: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(legacy)) {
+      if (boards.has(key)) continue;
+      const entry = record.parse(value);
+      if (entry === null) continue;
+      boards.set(key, entry);
+      if (!safeWriteJson(storage, record.prefix + key, entry)) remaining[key] = value;
+    }
+    writeLegacyBoardRecord(storage, record.legacyKey, remaining);
+  }
+  return Object.fromEntries(boards);
 }
 
 function readBoards<T extends { readonly updatedAtMs: number }>(
@@ -494,7 +517,7 @@ function readBoards<T extends { readonly updatedAtMs: number }>(
   const resolved = resolveStorage(storage);
   if (!resolved) return {};
   try {
-    return pruneBoardEntriesLru(storedBoards(resolved, record).boards);
+    return pruneBoardEntriesLru(storedBoards(resolved, record));
   } catch {
     return {};
   }
@@ -512,21 +535,39 @@ function writeBoards<T extends { readonly updatedAtMs: number }>(
   if (!resolved) return false;
   try {
     const cleared = new Set<string>();
+    let wroteAny = false;
     for (const key of dirtyKeys) {
       const entry = Object.hasOwn(boards, key) ? boards[key] : undefined;
       if (entry === undefined) {
         resolved.removeItem(record.prefix + key);
         cleared.add(key);
-      } else if (!safeWriteJson(resolved, record.prefix + key, entry)) continue;
+      } else if (!safeWriteJson(resolved, record.prefix + key, entry)) {
+        continue;
+      } else {
+        wroteAny = true;
+      }
       dirtyKeys.delete(key);
     }
-    const { boards: saved, migrated } = storedBoards(resolved, record, cleared);
-    const kept = pruneBoardEntriesLru(saved);
-    for (const key of Object.keys(saved)) {
-      if (!Object.hasOwn(kept, key)) resolved.removeItem(record.prefix + key);
+    if (cleared.size > 0) {
+      const legacy = readLegacyBoardRecord(resolved, record.legacyKey);
+      if (legacy !== null) {
+        let changed = false;
+        for (const key of cleared) {
+          if (Object.hasOwn(legacy, key)) {
+            delete legacy[key];
+            changed = true;
+          }
+        }
+        if (changed) writeLegacyBoardRecord(resolved, record.legacyKey, legacy);
+      }
     }
-    // Older windows still read the v1 record. Never hydrate its copy over per-board edits or clears.
-    safeWriteJson(resolved, record.legacyKey, { ...kept, perKey: migrated });
+    if (wroteAny && resolved.length > MAX_PERSISTED_THREADS) {
+      const saved = Object.fromEntries(readPerKeyBoards(resolved, record));
+      const kept = pruneBoardEntriesLru(saved);
+      for (const key of Object.keys(saved)) {
+        if (!Object.hasOwn(kept, key)) resolved.removeItem(record.prefix + key);
+      }
+    }
     return dirtyKeys.size === 0;
   } catch {
     return false;

@@ -643,9 +643,8 @@ describe("HtmlRenderFrame interactive boards", () => {
     await selectionChanged([{ id: "a", state: "pick" }]);
     vi.advanceTimersByTime(20);
     await selectionChanged([]);
-    expect(
-      JSON.parse(localStorage.getItem(PERSISTENCE_KEYS.boards) ?? "{}")[BOARD_KEY]?.items,
-    ).toEqual([]);
+    expect(readPersistedBoardSelections(localStorage)[BOARD_KEY]?.items).toEqual([]);
+    expect(localStorage.getItem(PERSISTENCE_KEYS.boards)).toBeNull();
 
     act(() => {
       root.unmount();
@@ -726,6 +725,7 @@ describe("HtmlRenderFrame interactive boards", () => {
     act(() => {
       setTextareaValue("Keep contrast high on Option A");
     });
+    expect(readPersistedBoardOperatorNotes(localStorage)).toEqual({});
     expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
 
     const target = new EventTarget();
@@ -737,9 +737,10 @@ describe("HtmlRenderFrame interactive boards", () => {
       onReloadRequired: (state) => useCockpitStore.getState().markChunkReloadRequired(state),
     });
     target.dispatchEvent(new Event("vite:preloadError"));
-    expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toContain(
+    expect(readPersistedBoardOperatorNotes(localStorage)[BOARD_KEY]?.note).toBe(
       "Keep contrast high on Option A",
     );
+    expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
 
     // Simulate a full page reload: unmount, reset memory, and hydrate from localStorage.
     act(() => {
@@ -863,7 +864,6 @@ describe("HtmlRenderFrame interactive boards", () => {
     });
     expect(postMessageSpy.mock.calls.map(([message]) => message.method)).toEqual([
       "ui/notifications/host-context-changed",
-      "t3/notifications/shortcuts",
       "hobotnica/notifications/shortcuts",
     ]);
 
@@ -1102,7 +1102,7 @@ describe("HtmlRenderFrame interactive boards", () => {
       iframe.dispatchEvent(new Event("load"));
     });
     const postMessageSpy = vi.mocked(frameWindow.postMessage);
-    expect(postMessageSpy).toHaveBeenCalledTimes(3);
+    expect(postMessageSpy).toHaveBeenCalledTimes(2);
     postMessageSpy.mockClear();
 
     // Second load indicates navigation away from the host-initiated document.

@@ -71,8 +71,6 @@ export interface LocalAuthSession {
   readonly sessionId: AuthSessionId;
   readonly subject: "local-owner" | "local-browser";
   readonly method: ServerAuthSessionMethod;
-  /** Grants nothing. Accepted so session fixtures that still pass `scopes: []` typecheck. */
-  readonly scopes?: ReadonlyArray<never>;
   readonly expiresAt?: DateTime.Utc;
 }
 

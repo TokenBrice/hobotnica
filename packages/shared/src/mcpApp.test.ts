@@ -77,11 +77,7 @@ describe("injectMcpAppDocumentBootstrap", () => {
         }),
       );
     const themeChanged = "ui/notifications/host-context-changed";
-    const hostMethods = [
-      themeChanged,
-      "hobotnica/notifications/shortcuts",
-      "t3/notifications/shortcuts",
-    ];
+    const hostMethods = [themeChanged, "hobotnica/notifications/shortcuts"];
     for (const method of hostMethods) send(sibling, method);
     expect(window.theme).toBe("dark");
     expect(receive).not.toHaveBeenCalled();
@@ -91,7 +87,7 @@ describe("injectMcpAppDocumentBootstrap", () => {
     expect(window.theme).toBe("light");
     expect(receive).toHaveBeenCalledTimes(hostMethods.length);
     send(sibling, "app/event");
-    send(sibling, "t3/notifications/shortcuts", "1.0");
+    send(sibling, "hobotnica/notifications/shortcuts", "1.0");
     expect(receive).toHaveBeenCalledTimes(hostMethods.length + 2);
   });
 });

@@ -99,10 +99,7 @@ const BOARD_SELECTION_MAX_PER_SECOND = 10;
 export const BOARD_CLICKJACK_GUARD_MS = 500;
 const MAX_STRIP_CHIPS = 12;
 const EMPTY_BOARD_ITEMS: ReadonlyArray<BoardSelectionItem> = [];
-const OPEN_IMAGE_METHODS: ReadonlySet<unknown> = new Set([
-  "hobotnica/notifications/open-image",
-  "t3/notifications/open-image",
-]);
+const OPEN_IMAGE_METHOD = "hobotnica/notifications/open-image";
 
 // Binds board messages to the document that handed us its port: the frame window outlives it.
 interface DocumentBinding {
@@ -582,7 +579,7 @@ function HtmlRenderFrameBody({
         if (binding.ready) scheduleSelection(binding);
         return;
       }
-      if (OPEN_IMAGE_METHODS.has(method) && openImageGate() > 0) return;
+      if (method === OPEN_IMAGE_METHOD && openImageGate() > 0) return;
 
       const parsed = parseHtmlRenderBridgeMessage(event.data);
       if (parsed === null) return;
@@ -673,9 +670,7 @@ function HtmlRenderFrameBody({
       },
       "*",
     );
-    const shortcuts = buildCockpitHtmlRenderShortcutsMessage();
-    frameWindow.postMessage({ ...shortcuts, method: "t3/notifications/shortcuts" }, "*");
-    frameWindow.postMessage(shortcuts, "*");
+    frameWindow.postMessage(buildCockpitHtmlRenderShortcutsMessage(), "*");
   };
 
   const handleReload = () => {

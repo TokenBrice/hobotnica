@@ -242,8 +242,7 @@ window.addEventListener("message",function(event){
   var data=event.data,method=data&&data.method;
   if(data&&data.jsonrpc==="2.0"&&typeof method==="string"&&(
     method==="ui/notifications/host-context-changed"||
-    method.startsWith("hobotnica/notifications/")||
-    method.startsWith("t3/notifications/")
+    method.startsWith("hobotnica/notifications/")
   ))event.stopImmediatePropagation();
 },true);
 own.onmessage=function(event){var data=event.data;if(!data)return;if("alive" in data)own.postMessage({alive:data.alive});else window.dispatchEvent(new MessageEvent("message",{data:data.message,origin:data.origin,source:host}));};

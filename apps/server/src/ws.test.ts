@@ -1110,7 +1110,7 @@ const openMountedSocket = Effect.fnUntraced(function* (
     optionalServices,
     Layer.mock(LocalAuth.LocalAuth)({
       authenticateWebSocket: () =>
-        Effect.succeed({ sessionId: AuthSessionId.make("mounted-test"), scopes: [], ...session }),
+        Effect.succeed({ sessionId: AuthSessionId.make("mounted-test"), ...session }),
       awaitSessionInvalidation: () => Effect.never,
     }),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -1296,7 +1296,6 @@ it.effect.each([false, true])("buffers config until ACK (overflow: %s)", (overfl
             sessionId: AuthSessionId.make("config-test"),
             subject: "local-owner",
             method: "browser-session-cookie",
-            scopes: [],
           },
           { secretReferences: true },
         ).pipe(Layer.provide(configRpcServices)),
@@ -1436,7 +1435,6 @@ it.effect("config clients hear a staged release and a drain without polling for 
             sessionId: AuthSessionId.make("config-test"),
             subject: "local-owner",
             method: "browser-session-cookie",
-            scopes: [],
           },
           { secretReferences: true },
         ).pipe(Layer.provide(configRpcServices)),
@@ -1593,7 +1591,6 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
             sessionId: AuthSessionId.make("config-test"),
             subject: "local-owner",
             method: "browser-session-cookie",
-            scopes: [],
           },
           { secretReferences: true },
         ).pipe(Layer.provide(configRpcServices)),
@@ -1951,7 +1948,6 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard read
             sessionId: AuthSessionId.make("config-test"),
             subject: "local-owner",
             method: "browser-session-cookie",
-            scopes: [],
           },
           { secretReferences: true },
         ).pipe(Layer.provide(configRpcServices)),
@@ -2150,7 +2146,6 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
             sessionId: AuthSessionId.make("worktree-skills-test"),
             subject: "local-owner",
             method: "browser-session-cookie",
-            scopes: [],
           },
           { secretReferences: true },
         ).pipe(Layer.provide(services)),

@@ -410,9 +410,40 @@ describe("localPersistence", () => {
     const dirty = new Set(Object.keys(notes));
     writePersistedBoardOperatorNotes(notes, storage, dirty);
     expect(dirty.size).toBe(0);
+    expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
     expect(readPersistedBoardOperatorNotes(storage)).toEqual(notes);
     writePersistedBoardOperatorNotes({}, storage, new Set(["0"]));
     expect(readPersistedBoardOperatorNotes(storage)).not.toHaveProperty("0");
     expect(readPersistedBoardOperatorNotes(storage)).not.toHaveProperty("valid");
+  });
+
+  it("writes per-key v2 board notes without dual-writing v1 or scanning storage on edit", () => {
+    const storage = makeMemoryStorage();
+    let keyScans = 0;
+    const tracked: StorageLike = {
+      get length() {
+        return storage.length;
+      },
+      key(index) {
+        keyScans += 1;
+        return storage.key(index);
+      },
+      getItem: (key) => storage.getItem(key),
+      setItem: (key, value) => storage.setItem(key, value),
+      removeItem: (key) => storage.removeItem(key),
+    };
+    const entry = { note: "Keep contrast", updatedAtMs: 42 };
+    expect(writePersistedBoardOperatorNotes({ "thread-1::att-1": entry }, tracked)).toBe(true);
+    expect(keyScans).toBe(0);
+    expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({ "thread-1::att-1": entry });
+
+    // Stale v1 dual-write records with perKey: true are removed on read without overriding v2 notes.
+    storage.setItem(
+      PERSISTENCE_KEYS.boardNotes,
+      JSON.stringify({ "thread-1::att-1": { note: "Stale", updatedAtMs: 1 }, perKey: true }),
+    );
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({ "thread-1::att-1": entry });
+    expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
   });
 });

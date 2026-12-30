@@ -71,16 +71,16 @@ Server tests that launch Chromium are named `*.browser.test.ts`. CI runs them in
 
 ## Server test projects
 
-Vitest 5.1.1 drops CLI `--exclude` across declared `test.projects`. The server declares five
-disjoint projects selected with `--project`. The four CI shards combine `parallel`, `isolated` and
-`serial`, with at most four workers locally and two on CI. New files default to `isolated` unless
-they match the dedicated `browser` or `transfer` project, or are listed in one of the two manifests
-under `apps/server/src/testUtils/`. `parallel` runs only files in `parallelServerTests.json` with
-`isolate: false`, so each worker reuses one module graph across files; files with module-level
-`vi.mock` or `vi.stubEnv`, or that import a testkit which registers hooks at import, must stay out of
-it (enforced statically by `serverCiJobs.test.ts`). Only files in `serialServerTests.json` (each
-with a reason) run in the sequential `serial` project; the list is
-empty today. Every other ordinary file runs in `isolated`.
+Vitest 5.1.1 drops CLI `--exclude` across declared `test.projects`. The server declares four
+disjoint projects selected with `--project`: `parallel`, `isolated`, `browser`, and `transfer` (the
+empty `serial` project is retired). The four CI shards combine `parallel` and `isolated`, with at
+most four workers locally and two on CI. Ordinary server tests default to `parallel`
+(`isolate: false`, so each worker reuses one module graph across files) unless they match the
+dedicated `browser` or `transfer` project, or are opted out in
+`apps/server/src/testUtils/isolatedServerTests.json`. Files with module-level `vi.mock`,
+`vi.stubEnv`, prototype/global spies, `process.env` writes, `process.chdir`, or helpers that
+register hooks at import belong in `isolatedServerTests.json` so they run in `isolated`
+(`isolate: true`), enforced statically by `serverCiJobs.test.ts`.
 The cockpit defaults to `cockpit-shared` (`isolate: false`, with singleton resets and a timer/listener
 leak guard in `testSharedSetup.ts`), keeping only listed module-mocking/singleton-hook files and
 `*.isolated.test.{ts,tsx}` suites in `cockpit-isolated`. `cockpit-node` runs the

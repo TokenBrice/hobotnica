@@ -216,10 +216,7 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
       return null;
     }
 
-    if (
-      record.method === "hobotnica/notifications/open-image" ||
-      record.method === "t3/notifications/open-image"
-    ) {
+    if (record.method === "hobotnica/notifications/open-image") {
       const clickedSrc =
         typeof params.src === "string" ? normalizeSafeLightboxImageUrl(params.src) : null;
       if (clickedSrc === null) return null;
@@ -256,10 +253,7 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
         : { kind: "open-image", images: [{ src: clickedSrc, name: clickedName }], index: 0 };
     }
 
-    if (
-      record.method === "hobotnica/notifications/keydown" ||
-      record.method === "t3/notifications/keydown"
-    ) {
+    if (record.method === "hobotnica/notifications/keydown") {
       if (
         params.repeat !== true &&
         params.isComposing !== true &&
@@ -281,53 +275,6 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
       return null;
     }
     return null;
-  }
-
-  // Direct cockpit event fallback envelope (`{ type: "open-link" | "open-image" | "size-changed" | "keydown" }`).
-  if (typeof record.type === "string") {
-    if (
-      record.type === "open-link" &&
-      typeof record.url === "string" &&
-      isSafeExternalHttpUrl(record.url)
-    ) {
-      return { kind: "open-link", url: record.url };
-    }
-    if (
-      record.type === "size-changed" &&
-      typeof record.height === "number" &&
-      Number.isFinite(record.height) &&
-      record.height > 0
-    ) {
-      return { kind: "size-changed", height: clampHtmlFrameHeight(record.height) };
-    }
-    if (record.type === "open-image" && typeof record.src === "string") {
-      const normalizedSrc = normalizeSafeLightboxImageUrl(record.src);
-      if (normalizedSrc === null) return null;
-      const name =
-        typeof record.name === "string" && record.name.trim().length > 0
-          ? record.name.trim()
-          : "Image";
-      return { kind: "open-image", images: [{ src: normalizedSrc, name }], index: 0 };
-    }
-    if (
-      record.type === "keydown" &&
-      record.repeat !== true &&
-      record.isComposing !== true &&
-      typeof record.key === "string" &&
-      typeof record.code === "string"
-    ) {
-      const shortcut: ForwardedShortcutEvent = {
-        key: record.key,
-        code: record.code,
-        altKey: record.altKey === true,
-        ctrlKey: record.ctrlKey === true,
-        metaKey: record.metaKey === true,
-        shiftKey: record.shiftKey === true,
-      };
-      if (isForwardedCockpitShortcut(shortcut)) {
-        return { kind: "keydown", shortcut };
-      }
-    }
   }
 
   return null;

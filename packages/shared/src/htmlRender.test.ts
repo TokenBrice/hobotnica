@@ -517,6 +517,7 @@ describe("cockpit htmlRenderBridge method parity", () => {
       expect(MCP_APP_DOCUMENT_MESSAGE).toBe("t3-mcp-app-document");
       expect(frameSource + bridgeSource).toContain("MCP_APP_DOCUMENT_MESSAGE");
       expect(bridgeSource).toContain("@hobotnica/shared/wireConstants");
+      expect(frameSource + bridgeSource).not.toContain("t3/notifications/");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

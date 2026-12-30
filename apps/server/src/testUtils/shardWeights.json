@@ -400,6 +400,7 @@
   "src/provider/providerCompatibility.test.ts": 0.028,
   "src/provider/providerStatusCache.test.ts": 0.001,
   "src/provider/userInputAttachments.test.ts": 7.611,
+  "src/pullRequest/PullRequestCache.test.ts": 0.007,
   "src/pullRequest/PullRequestReadCache.test.ts": 0.906,
   "src/pullRequest/PullRequestService.test.ts": 2.197,
   "src/pullRequest/PullRequestWatchService.test.ts": 0.005,
