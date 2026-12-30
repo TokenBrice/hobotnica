@@ -34,7 +34,9 @@ describe("fleet labels across interface languages", () => {
     expect(deriveWaveDisplayLabel(named)).toBe("Night shift");
     expect(deriveWaveDisplayLabel(roster)).toBe("Wave 4");
     expect(formatWaveLabel(roster)).toBe("Wave 4");
-    expect(formatRunLedger(LEDGER)).toBe("5 покретања · 9s · 900 токена (делимично) · 2 паузирана");
+    expect(formatRunLedger(LEDGER)).toBe(
+      "5 покретања · 9 с · 900 токена (делимично) · 2 паузирана",
+    );
 
     await setLanguage("en");
     expect(formatWaveLabel(generic)).toBe("Wave 3");
