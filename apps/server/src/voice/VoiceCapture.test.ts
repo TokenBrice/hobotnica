@@ -241,10 +241,30 @@ it.effect("reports a spawn failure and frees the slot", () =>
   ),
 );
 
+it.effect("redacts device IDs and filesystem paths from failure stderr logs", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture, close } = yield* setup({
+        stderr: [
+          encode(
+            "pw-record: cannot open alsa_input.usb-Razer_Kraken-00 at /run/user/1000/pipewire-0\n",
+          ),
+        ],
+      });
+      const handle = yield* capture.startCapture({ ...input, deviceId: "my-custom-mic" });
+      yield* close;
+      expect((yield* Effect.flip(handle.result)).code).toBe("capture_failed");
+      expect(logs).toEqual([
+        stderrWarning(handle.captureId, "pw-record: cannot open <device> at <path>"),
+      ]);
+    }),
+  ),
+);
+
 it.effect("rejects unsafe targets without spawning", () =>
   Effect.gen(function* () {
     const { capture, commands } = yield* setup();
-    for (const deviceId of ["-bad", "foo\nbar", "x".repeat(257)]) {
+    for (const deviceId of ["-bad", "foo\nbar", "foo\u200bbar", "x".repeat(257)]) {
       expect((yield* Effect.flip(capture.startCapture({ ...input, deviceId }))).code).toBe(
         "invalid_device",
       );

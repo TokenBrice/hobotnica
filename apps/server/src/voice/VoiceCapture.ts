@@ -79,7 +79,16 @@ const validDevice = (id: string) =>
   id.trim().length > 0 &&
   id.length <= 256 &&
   !id.trimStart().startsWith("-") &&
-  !/\p{Cc}/u.test(id);
+  !/[\p{Cc}\p{Cf}]/u.test(id);
+
+function redactStderrDetails(raw: string, deviceId: string | null): string {
+  let redacted = deviceId ? raw.replaceAll(deviceId, "<device>") : raw;
+  redacted = redacted.replace(/\b(?:alsa|bluez)_(?:input|output)\.[^\s'":,;]+/gu, "<device>");
+  redacted = redacted.replace(/(?:^|[\s'"=(])\/(?:[^\s'":,;]+\/)*[^\s'":,;]+/gu, (match) =>
+    match.startsWith("/") ? "<path>" : `${match[0]}<path>`,
+  );
+  return redacted;
+}
 
 const STDERR_TAIL_BYTES = 512;
 const STDERR_LOG_BYTES = 256;
@@ -275,7 +284,10 @@ const make = Effect.gen(function* () {
       yield* terminate(child);
       // stdout can close before the last stderr bytes arrive, and a descendant can hold stderr open.
       yield* Fiber.join(stderrReader).pipe(Effect.timeoutOption("250 millis"));
-      const stderr = sanitizeStderrSnippet(new TextDecoder().decode(stderrTail), STDERR_LOG_BYTES);
+      const stderr = sanitizeStderrSnippet(
+        redactStderrDetails(new TextDecoder().decode(stderrTail), input.deviceId),
+        STDERR_LOG_BYTES,
+      );
       if (!stderr) return;
       yield* Effect.logWarning("voice.capture.stderr", { captureId: slot.captureId, stderr });
     });

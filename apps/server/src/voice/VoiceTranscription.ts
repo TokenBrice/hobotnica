@@ -34,7 +34,9 @@ interface TranscriptionInput extends SpeechInput {
 export interface StreamTranscriptionInput extends SpeechInput {
   readonly pcmChunks: Stream.Stream<Uint8Array>;
 }
+export type StreamTranscriptionDialect = "openai" | "vllm" | "whisperlivekit";
 export type StreamTranscriptionEvent =
+  | { readonly type: "dialect"; readonly dialect: StreamTranscriptionDialect }
   | { readonly type: "partial"; readonly text: string }
   | { readonly type: "final"; readonly text: string };
 interface ProbeInput {
@@ -61,7 +63,8 @@ const MAX_TRANSCRIPT_TEXT_BYTES = 64 * 1024;
 const MAX_WS_WIRE_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_REJECTIONS = 64;
 const COMMIT_IDLE_MS = 5000;
-const COMMIT_MAX_MS = 12000;
+export const REALTIME_COMMIT_MAX_MS = 12000;
+const COMMIT_MAX_MS = REALTIME_COMMIT_MAX_MS;
 const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 // 100 ms of 16 kHz mono s16le PCM per realtime WebSocket frame.
 const REALTIME_CHUNK_BYTES = 3200;
@@ -316,7 +319,6 @@ const make = Effect.gen(function* () {
           let committed = false;
           let configured = false;
           let idleDeadline = 0;
-          let audioSent = false;
           let promptSent = false;
           const { key, prompt } = promptFor(input);
           const handshake = yield* Effect.sleep("4 seconds").pipe(
@@ -339,7 +341,6 @@ const make = Effect.gen(function* () {
             let staged = 0;
             const flush = Effect.fnUntraced(function* (bytes: Uint8Array) {
               if (!bytes.byteLength) return;
-              audioSent = true;
               yield* sendJson({ type: "input_audio_buffer.append", audio: encodeBase64(bytes) });
             });
             yield* input.pcmChunks.pipe(
@@ -410,11 +411,12 @@ const make = Effect.gen(function* () {
           });
 
           const configureSession = Effect.fnUntraced(function* (
-            dialect: "openai" | "vllm" | "whisperlivekit",
+            dialect: StreamTranscriptionDialect,
           ) {
             if (configured) return;
             configured = true;
             yield* Fiber.interrupt(handshake);
+            yield* Queue.offer(events, { type: "dialect", dialect });
             const language = input.language.trim();
             promptSent = dialect !== "vllm" && !!prompt;
             if (dialect === "openai") {
@@ -443,11 +445,12 @@ const make = Effect.gen(function* () {
               yield* sendJson({ type: "input_audio_buffer.commit" });
             }
             yield* startSender(dialect === "openai").pipe(
-              Effect.catch((error) => Queue.fail(events, error)),
+              Effect.catchCause((cause) => Queue.failCause(events, cause)),
               Effect.forkScoped,
             );
           });
 
+          let committedItemId: string | null = null;
           while (true) {
             for (const frame of yield* readFrames) {
               const frameBytes = Buffer.byteLength(frame);
@@ -475,6 +478,11 @@ const make = Effect.gen(function* () {
                         : "openai",
                   );
                   break;
+                case "input_audio_buffer.committed":
+                  if (committed && typeof parsed.item_id === "string" && parsed.item_id) {
+                    committedItemId = parsed.item_id;
+                  }
+                  break;
                 case "transcription.delta":
                 case "transcription.text.delta":
                 case "conversation.item.input_audio_transcription.delta":
@@ -497,17 +505,26 @@ const make = Effect.gen(function* () {
                     committedSegments.push(parsed.transcript.trim());
                     activeBuffer = "";
                   } else if (committed) {
-                    return yield* emptyTranscript();
+                    activeBuffer = "";
                   }
-                  if (committed) {
+                  if (
+                    committed &&
+                    (committedItemId === null || parsed.item_id === committedItemId)
+                  ) {
                     yield* finalize();
                     return;
                   }
+                  if (committed) idleDeadline = (yield* monotonicMillis) + COMMIT_IDLE_MS;
                   yield* emitPartial();
                   break;
                 case "error": {
                   const detail = extractErrorDetail(parsed);
-                  if (promptSent && !audioSent && /prompt|context/i.test(detail))
+                  if (
+                    promptSent &&
+                    !activeBuffer &&
+                    committedSegments.length === 0 &&
+                    /prompt|context/i.test(detail)
+                  )
                     rememberRejection(key);
                   return yield* new VoiceTranscriptionError({ code: "http_error", detail });
                 }

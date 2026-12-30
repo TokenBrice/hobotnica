@@ -286,17 +286,64 @@ export function deriveLegacyProjectOverrides(
 
 type VoiceCleanupSettings = ServerSettings["voice"]["cleanup"];
 
-// Consent names one recipient, so it never carries over to another provider instance or model.
+function parseConsentMs(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || value.length === 0 || value.trim() !== value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function voiceCleanupRecipientSignature(
+  settings: Pick<ServerSettings, "textGenerators" | "providerInstances">,
+  selection: VoiceCleanupSettings["modelSelection"],
+): string | null {
+  if (!selection) return null;
+  const instanceId = selection.instanceId;
+  const textGen = Object.hasOwn(settings.textGenerators, instanceId)
+    ? settings.textGenerators[instanceId]
+    : undefined;
+  const provider = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+  const providerConfig = Predicate.isObject(provider?.config)
+    ? (provider.config as Record<string, unknown>)
+    : undefined;
+  const providerEndpoint = providerConfig
+    ? [providerConfig.baseUrl, providerConfig.apiBaseUrl, providerConfig.endpoint]
+        .filter((value): value is string => typeof value === "string")
+        .join("|")
+    : "";
+  return JSON.stringify([
+    instanceId,
+    selection.model,
+    textGen ? [textGen.kind, textGen.baseUrl] : null,
+    provider ? [provider.driver, providerEndpoint] : null,
+  ]);
+}
+
+// Consent names one recipient (instance, model, and backing endpoint), so it never carries over.
 function mergeVoiceCleanupPatch(
-  current: VoiceCleanupSettings,
+  currentSettings: Pick<ServerSettings, "voice" | "textGenerators" | "providerInstances">,
+  nextEndpoints: Pick<ServerSettings, "textGenerators" | "providerInstances">,
   patch: NonNullable<ServerSettingsPatch["voice"]>["cleanup"],
 ): VoiceCleanupSettings {
-  const next = { ...current, ...patch };
+  const current = currentSettings.voice.cleanup;
+  const next = patch === undefined ? current : { ...current, ...patch };
   const recipientChanged =
-    next.modelSelection?.instanceId !== current.modelSelection?.instanceId ||
-    next.modelSelection?.model !== current.modelSelection?.model;
-  const freshConsent = patch?.consentedAt != null && patch.consentedAt !== current.consentedAt;
-  return recipientChanged && !freshConsent ? { ...next, enabled: false, consentedAt: null } : next;
+    voiceCleanupRecipientSignature(nextEndpoints, next.modelSelection) !==
+    voiceCleanupRecipientSignature(currentSettings, current.modelSelection);
+  const nextMs = parseConsentMs(patch?.consentedAt);
+  const currentMs = parseConsentMs(current.consentedAt);
+  const freshConsent =
+    nextMs !== null &&
+    patch?.consentedAt !== current.consentedAt &&
+    (currentMs === null || nextMs > currentMs);
+  if (recipientChanged && !freshConsent) {
+    return { ...next, enabled: false, consentedAt: null };
+  }
+  if (patch?.consentedAt !== undefined && patch.consentedAt !== null && nextMs === null) {
+    return { ...next, enabled: false, consentedAt: null };
+  }
+  return next;
 }
 
 /** Cleanup sends transcripts to a model, so it stays off without a chosen model and consent. */
@@ -304,10 +351,26 @@ export function enforceVoiceCleanupConsent<S extends Pick<ServerSettings, "voice
   settings: S,
 ): S {
   const { cleanup } = settings.voice;
-  if (!cleanup.enabled || (cleanup.modelSelection && cleanup.consentedAt)) return settings;
+  const validConsent = parseConsentMs(cleanup.consentedAt) !== null;
+  if (!cleanup.enabled || (cleanup.modelSelection && validConsent)) {
+    if (cleanup.consentedAt !== null && !validConsent) {
+      return {
+        ...settings,
+        voice: { ...settings.voice, cleanup: { ...cleanup, enabled: false, consentedAt: null } },
+      };
+    }
+    return settings;
+  }
   return {
     ...settings,
-    voice: { ...settings.voice, cleanup: { ...cleanup, enabled: false } },
+    voice: {
+      ...settings.voice,
+      cleanup: {
+        ...cleanup,
+        enabled: false,
+        ...(validConsent ? {} : { consentedAt: null }),
+      },
+    },
   };
 }
 
@@ -422,17 +485,28 @@ export function applyServerSettingsPatch(
       },
     };
   }
+  const nextTextGenerators =
+    textGeneratorsPatch !== undefined
+      ? mergeSettingsEntries(current.textGenerators, textGeneratorsPatch)
+      : current.textGenerators;
+  const nextProviderInstances =
+    patch.providerInstances !== undefined ? patch.providerInstances : current.providerInstances;
+  const nextVoiceCleanup = mergeVoiceCleanupPatch(
+    current,
+    { textGenerators: nextTextGenerators, providerInstances: nextProviderInstances },
+    voicePatch?.cleanup,
+  );
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
     voice:
-      voicePatch === undefined
+      voicePatch === undefined && nextVoiceCleanup === current.voice.cleanup
         ? current.voice
         : {
             ...current.voice,
             ...voicePatch,
-            local: { ...current.voice.local, ...voicePatch.local },
-            cleanup: mergeVoiceCleanupPatch(current.voice.cleanup, voicePatch.cleanup),
+            local: { ...current.voice.local, ...voicePatch?.local },
+            cleanup: nextVoiceCleanup,
           },
     favorites,
     providerModelPreferences: nextModelPreferences,
@@ -542,9 +616,7 @@ export function applyServerSettingsPatch(
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),
-    ...(textGeneratorsPatch !== undefined
-      ? { textGenerators: mergeSettingsEntries(current.textGenerators, textGeneratorsPatch) }
-      : {}),
+    ...(textGeneratorsPatch !== undefined ? { textGenerators: nextTextGenerators } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

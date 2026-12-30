@@ -254,6 +254,24 @@ const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Sche
 const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServerSettings);
 const decodeLegacyProviderSettingsExit = Schema.decodeUnknownExit(LegacyProviderSettings);
 
+const LEGACY_VOICE_DEFAULT_MODEL = "mistralai/Voxtral-Mini-4B-Realtime-2602";
+
+function hasImplicitLegacyVoiceModel(parsed: unknown): boolean {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const voice = (parsed as Record<string, unknown>).voice;
+  if (voice === null || typeof voice !== "object" || Array.isArray(voice)) return false;
+  const voiceRecord = voice as Record<string, unknown>;
+  const local = voiceRecord.local;
+  const localRecord =
+    local !== null && typeof local === "object" && !Array.isArray(local)
+      ? (local as Record<string, unknown>)
+      : undefined;
+  const configured =
+    voiceRecord.enabled === true ||
+    (localRecord !== undefined && typeof localRecord.baseUrl === "string");
+  return configured && (localRecord === undefined || !Object.hasOwn(localRecord, "model"));
+}
+
 /**
  * A settings file as the server reads it: its settings, or the defaults when the file or its
  * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
@@ -267,9 +285,26 @@ function decodeSettingsFile(raw: string) {
     : Exit.isFailure(legacy)
       ? legacy.cause
       : undefined;
-  const settings: ServerSettings =
+  const migratedVoiceDefault =
+    Exit.isSuccess(parsed) &&
+    Exit.isSuccess(decoded) &&
+    failure === undefined &&
+    hasImplicitLegacyVoiceModel(parsed.value);
+  const decodedSettings =
     Exit.isSuccess(decoded) && failure === undefined
-      ? enforceVoiceCleanupConsent(decoded.value)
+      ? migratedVoiceDefault
+        ? {
+            ...decoded.value,
+            voice: {
+              ...decoded.value.voice,
+              local: { ...decoded.value.voice.local, model: LEGACY_VOICE_DEFAULT_MODEL },
+            },
+          }
+        : decoded.value
+      : undefined;
+  const settings: ServerSettings =
+    decodedSettings !== undefined
+      ? enforceVoiceCleanupConsent(decodedSettings)
       : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
         {
           ...DEFAULT_SERVER_SETTINGS,
@@ -277,7 +312,12 @@ function decodeSettingsFile(raw: string) {
           enableAgentBrowserAccess: false,
           defaultRuntimeMode: "approval-required",
         };
-  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
+  return {
+    settings,
+    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
+    failure,
+    migratedVoiceDefault,
+  };
 }
 
 /**
@@ -393,6 +433,41 @@ export function stripDefaultServerSettings(
         if (stripped !== undefined) {
           next[key] = stripped;
         }
+      }
+    }
+
+    // Keep voice.local.model explicit whenever voice is configured so future default-model
+    // changes cannot silently switch existing installations.
+    const currentVoice = currentRecord.voice;
+    const defaultVoice = defaultsRecord.voice;
+    if (
+      currentVoice !== null &&
+      typeof currentVoice === "object" &&
+      !Array.isArray(currentVoice) &&
+      defaultVoice !== null &&
+      typeof defaultVoice === "object" &&
+      !Array.isArray(defaultVoice) &&
+      next.voice !== null &&
+      typeof next.voice === "object" &&
+      !Array.isArray(next.voice)
+    ) {
+      const voiceRecord = currentVoice as Record<string, unknown>;
+      const defaultVoiceRecord = defaultVoice as Record<string, unknown>;
+      const local = voiceRecord.local as Record<string, unknown> | undefined;
+      const defaultLocal = defaultVoiceRecord.local as Record<string, unknown> | undefined;
+      if (
+        local &&
+        typeof local.model === "string" &&
+        (voiceRecord.enabled === true || local.baseUrl !== defaultLocal?.baseUrl)
+      ) {
+        const nextVoice = next.voice as Record<string, unknown>;
+        const nextLocal =
+          nextVoice.local !== null &&
+          typeof nextVoice.local === "object" &&
+          !Array.isArray(nextVoice.local)
+            ? (nextVoice.local as Record<string, unknown>)
+            : {};
+        next.voice = { ...nextVoice, local: { ...nextLocal, model: local.model } };
       }
     }
 
@@ -562,6 +637,7 @@ export const loadAndMigrateSettingsFromDisk = Effect.fn("serverSettings.loadSett
     let settings = DEFAULT_SERVER_SETTINGS;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
+    let migratedVoiceDefault = false;
     let parseFailure = Option.none<unknown>();
     let legacyGitHubMigrationError: ServerSettingsError | undefined;
 
@@ -570,6 +646,7 @@ export const loadAndMigrateSettingsFromDisk = Effect.fn("serverSettings.loadSett
       const rawContents = yield* readRawConfig;
       setLoadedContents(rawContents);
       const file = decodeSettingsFile(rawContents);
+      migratedVoiceDefault = file.migratedVoiceDefault;
       const lastValid = getLastValid();
       if (file.failure !== undefined && lastValid !== undefined) {
         yield* Effect.logWarning("failed to parse settings.json, keeping the last valid settings", {
@@ -678,7 +755,10 @@ export const loadAndMigrateSettingsFromDisk = Effect.fn("serverSettings.loadSett
     let migrationPostponed = false;
     if (
       canRewrite &&
-      (migrated !== loaded || legacyProviders !== undefined || hasLegacySourceControl)
+      (migrated !== loaded ||
+        legacyProviders !== undefined ||
+        hasLegacySourceControl ||
+        migratedVoiceDefault)
     ) {
       // The legacy file and secrets stay usable, so the next load migrates the newer edit.
       if (yield* changedSinceLoad) {

@@ -319,6 +319,7 @@ it.effect("streams PCM over vLLM /v1/realtime dialect and emits live partials an
     expect(Buffer.from(String(appends[1]?.audio), "base64").byteLength).toBe(400);
     expect(fake?.sent.at(-1)).toEqual({ type: "input_audio_buffer.commit", final: true });
     expect(events).toEqual([
+      { type: "dialect", dialect: "vllm" },
       { type: "partial", text: "Hel" },
       { type: "partial", text: "Hello world" },
       { type: "final", text: "Hello world!" },
@@ -386,6 +387,7 @@ it.effect("streams PCM over OpenAI / Speaches / WhisperLiveKit /v1/realtime dial
     });
     expect(fake?.sent.at(-1)).toEqual({ type: "input_audio_buffer.commit" });
     expect(events).toEqual([
+      { type: "dialect", dialect: "openai" },
       { type: "partial", text: "Fix" },
       { type: "partial", text: "Fix the bug." },
       { type: "partial", text: "Fix the bug. Now" },
@@ -444,6 +446,7 @@ it.effect("uses 16 kHz top-level session.update with language and prompt for Whi
     expect(fake?.sent[1]).toEqual({ type: "input_audio_buffer.commit" });
     expect(fake?.sent.at(-1)).toEqual({ type: "input_audio_buffer.commit", final: true });
     expect(events).toEqual([
+      { type: "dialect", dialect: "whisperlivekit" },
       { type: "partial", text: "Live" },
       { type: "final", text: "Live text" },
     ]);
@@ -503,7 +506,10 @@ it.effect.each([1000, 1011])("rejects a partial transcript on post-commit close 
       ),
     );
     expect(failure.code).toBe("network_error");
-    expect(seen).toEqual([{ type: "partial", text: "truncated" }]);
+    expect(seen).toEqual([
+      { type: "dialect", dialect: "vllm" },
+      { type: "partial", text: "truncated" },
+    ]);
   }),
 );
 
@@ -521,6 +527,7 @@ it.effect("ignores premature done and replaces earlier segments with the full te
       },
     );
     expect(yield* Stream.runCollect(stream)).toEqual([
+      { type: "dialect", dialect: "vllm" },
       { type: "partial", text: "One" },
       { type: "final", text: "One two" },
     ]);
@@ -692,7 +699,7 @@ it.effect(
             (socket) => socket.pushJson({ type: "session.created", id: "wlk", session: {} }),
           ),
       );
-      const prompted = { ...input, prompt: "hint", pcmChunks: Stream.make(new Uint8Array(4)) };
+      const prompted = { ...input, prompt: "hint", pcmChunks: Stream.make(new Uint8Array(3200)) };
       const disabled = { ...prompted, sendPrompt: false };
       yield* Stream.runDrain(speech.streamTranscribe(disabled));
       yield* speech.transcribe(disabled);
@@ -704,5 +711,43 @@ it.effect(
       yield* speech.transcribe({ ...prompted, model: "other" });
       expect(wsPrompts).toEqual([undefined, "hint", undefined]);
       expect(httpPrompts).toEqual([null, null, "hint", "hint"]);
+    }),
+);
+
+it.effect(
+  "waits for the committed OpenAI item_id and preserves prior committed segments on empty trailing silence",
+  () =>
+    Effect.gen(function* () {
+      const speech = yield* service(
+        HttpClient.make(() => Effect.die("unused")),
+        (url) =>
+          new FakeRealtimeSocket(
+            url,
+            (payload, socket) => {
+              if (payload.type === "input_audio_buffer.commit") {
+                socket.pushJson({ type: "input_audio_buffer.committed", item_id: "item-b" });
+                socket.pushJson({
+                  type: "conversation.item.input_audio_transcription.completed",
+                  item_id: "item-a",
+                  transcript: "First sentence.",
+                });
+                socket.pushJson({
+                  type: "conversation.item.input_audio_transcription.completed",
+                  item_id: "item-b",
+                  transcript: "   ",
+                });
+              }
+            },
+            (socket) => socket.pushJson({ type: "session.created", session: {} }),
+          ),
+      );
+      const events = yield* Stream.runCollect(
+        speech.streamTranscribe({ ...input, pcmChunks: Stream.make(new Uint8Array(4)) }),
+      );
+      expect(events.find((event) => event.type === "dialect")).toEqual({
+        type: "dialect",
+        dialect: "openai",
+      });
+      expect(events.at(-1)).toEqual({ type: "final", text: "First sentence." });
     }),
 );

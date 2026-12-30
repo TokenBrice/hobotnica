@@ -1023,6 +1023,16 @@ describe("voice cleanup consent", () => {
     { modelSelection: { ...modelSelection, model: "second" }, enabled: true },
     { modelSelection: { ...modelSelection, model: "second" }, enabled: true, consentedAt },
     { modelSelection: { ...modelSelection, model: "second" }, consentedAt: null },
+    {
+      modelSelection: { ...modelSelection, model: "second" },
+      enabled: true,
+      consentedAt: "   ",
+    },
+    {
+      modelSelection: { ...modelSelection, model: "second" },
+      enabled: true,
+      consentedAt: "2026-08-01T00:00:00.000Z",
+    },
   ])("resets consent when the recipient changes: %o", (patch) => {
     expect(cleanupAfter(patch)).toMatchObject({
       enabled: false,
@@ -1050,6 +1060,39 @@ describe("voice cleanup consent", () => {
       enabled: true,
       consentedAt,
     });
+  });
+
+  it("resets consent when the backing text generator endpoint changes", () => {
+    const genId = ProviderInstanceId.make("gen_local");
+    const withGen = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      textGenerators: {
+        [genId]: {
+          kind: "openaiCompatible",
+          baseUrl: "http://127.0.0.1:8080/v1",
+          apiKey: "",
+          enabled: true,
+        },
+      },
+      voice: {
+        cleanup: {
+          enabled: true,
+          consentedAt,
+          modelSelection: { instanceId: genId, model: "local-llm" },
+        },
+      },
+    });
+    expect(withGen.voice.cleanup.enabled).toBe(true);
+    const repointed = applyServerSettingsPatch(withGen, {
+      textGenerators: {
+        [genId]: {
+          kind: "openaiCompatible",
+          baseUrl: "https://remote.example/v1",
+          apiKey: "",
+          enabled: true,
+        },
+      },
+    });
+    expect(repointed.voice.cleanup).toMatchObject({ enabled: false, consentedAt: null });
   });
 
   it("cannot be enabled without consent and a model", () => {

@@ -3625,6 +3625,24 @@ it.effect("persists and reloads all voice settings including custom shortcuts at
   }).pipe(Effect.provide(layerServerSettings().pipe(Layer.provideMerge(layerNodePlatform)))),
 );
 
+it.effect("preserves the previous implicit Voxtral model for sparse legacy voice settings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const service = yield* ServerSettingsModule.ServerSettingsService;
+    yield* fs.writeFileString(config.settingsPath, JSON.stringify({ voice: { enabled: true } }));
+
+    yield* service.start;
+    const loaded = yield* service.getSettings;
+    assert.equal(loaded.voice.local.model, "mistralai/Voxtral-Mini-4B-Realtime-2602");
+
+    const persisted = JSON.parse(yield* fs.readFileString(config.settingsPath)) as {
+      voice?: { local?: { model?: string } };
+    };
+    assert.equal(persisted.voice?.local?.model, "mistralai/Voxtral-Mini-4B-Realtime-2602");
+  }).pipe(Effect.provide(layerServerSettings().pipe(Layer.provideMerge(layerNodePlatform)))),
+);
+
 it.effect("keeps the last valid settings when an edit does not parse", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

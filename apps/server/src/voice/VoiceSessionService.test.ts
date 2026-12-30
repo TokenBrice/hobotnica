@@ -718,7 +718,7 @@ it.effect.each([
   }),
 );
 
-it.effect("interrupts realtime that stalls for 5 seconds before the batch fallback", () =>
+it.effect("interrupts realtime that stalls for 15 seconds before the batch fallback", () =>
   Effect.gen(function* () {
     let requestsAtRelease: number | undefined;
     const setupResult = yield* setup(true, 200, {
@@ -736,7 +736,7 @@ it.effect("interrupts realtime that stalls for 5 seconds before the batch fallba
     yield* next;
     yield* session.stopCapture(owner);
     expect((yield* next).type).toBe("transcribing");
-    yield* TestClock.adjust("4999 millis");
+    yield* TestClock.adjust("14999 millis");
     expect(requestsAtRelease).toBeUndefined();
     expect(requests).toEqual([]);
     yield* TestClock.adjust("1 millis");
@@ -816,7 +816,10 @@ it.effect("logs one settlement without transcript, draft, prompt or device text"
       voice: { cleanup },
       streamTranscribe: () =>
         Stream.concat(
-          Stream.succeed({ type: "partial" as const, text: "Hello" }),
+          Stream.make(
+            { type: "dialect" as const, dialect: "whisperlivekit" as const },
+            { type: "partial" as const, text: "Hello" },
+          ),
           Stream.die("Hello defect"),
         ),
     });
@@ -833,7 +836,7 @@ it.effect("logs one settlement without transcript, draft, prompt or device text"
         "voice.capture.settled",
         {
           source: "cockpit",
-          dialect: null,
+          dialect: "whisperlivekit",
           path: "batch",
           fallbackCode: "defect",
           cleanupOutcome: "cleaned",

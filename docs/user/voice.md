@@ -89,7 +89,7 @@ Project spellings take priority. Hobotnica combines up to 100 entries, appends t
 
 Cleanup starts off. Choose **Cleanup model** in **Settings -> Voice**. Select a text-generation-capable provider and model, or choose a configured [text generator](./text-generation.md), enter its exact model ID if needed and choose **Save**. Read the notice before switching on **Enable transcript cleanup**.
 
-Audio goes to the local speech service. With cleanup enabled and consent recorded, the pinned model can receive the raw transcript, spelling hints and up to 4,096 characters of the current draft for in-app recordings. The model may be remote. The local speech service can also receive that draft context as a recognition prompt when no dictionary prompt is available. Cleanup runs in an empty directory outside the repository and never falls back to a different provider or model. If the model is unavailable, times out or returns no text, you get the raw transcript.
+Audio goes to the local speech service. With cleanup enabled and consent recorded, the pinned model can receive the raw transcript, spelling hints and up to 4,096 characters of the current draft for in-app recordings. The model may be remote. Cleanup runs in an empty directory outside the repository and never falls back to a different provider or model. If the model is unavailable, times out or returns no text, you get the raw transcript.
 
 Set **Correction cue** to a phrase you say before correcting yourself, such as `actually` or `исправка`, and choose **Save**. Clear and save to remove it.
 

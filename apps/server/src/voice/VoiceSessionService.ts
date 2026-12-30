@@ -20,6 +20,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -62,7 +63,8 @@ function buildProjectContextHints(
   return hints;
 }
 
-const REALTIME_FINAL_TIMEOUT = "5 seconds";
+// Keep headroom above VoiceTranscription's 12 s post-commit cap for PCM drain; silent stalls still fail at 5 s inside VoiceTranscription.
+const REALTIME_FINAL_TIMEOUT = Duration.millis(VoiceTranscription.REALTIME_COMMIT_MAX_MS + 3_000);
 
 type FallbackReason = Exclude<VoiceCaptureSettledTelemetry["fallbackCode"], null>;
 type RealtimeFinal =
@@ -245,6 +247,10 @@ const make = Effect.gen(function* () {
     ).pipe(
       Stream.runForEach((event) =>
         Effect.gen(function* () {
+          if (event.type === "dialect") {
+            settlement.dialect = event.dialect;
+            return;
+          }
           if (event.type === "final") {
             yield* Deferred.succeed(realtimeFinal, { ok: true, text: event.text });
             return;

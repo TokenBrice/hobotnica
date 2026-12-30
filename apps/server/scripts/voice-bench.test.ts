@@ -131,6 +131,13 @@ it.effect(
       mode.clips[0]!.spuriousPer100Words--;
       mode.fallbackCount++;
       expect(compareBenchmarks(baseline, candidate).pass).toBe(false);
+      mode.fallbackCount--;
+      expect(compareBenchmarks(baseline, candidate, { minEnClips: 5 }).pass).toBe(false);
+      const twoModeBaseline = {
+        ...baseline,
+        modes: [...baseline.modes, { ...baseline.modes[0]!, mode: "batch" as const }],
+      };
+      expect(() => compareBenchmarks(twoModeBaseline, candidate)).toThrow("Unpaired");
     }),
 );
 

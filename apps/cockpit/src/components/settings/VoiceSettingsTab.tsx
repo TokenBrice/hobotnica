@@ -827,7 +827,11 @@ function CleanupSettings({ voice: { cleanup }, saving, runPatch }: VoiceGroupPro
           void runPatch("voice", {
             voice: {
               cleanup: enabled
-                ? { enabled, consentedAt: cleanup.consentedAt ?? new Date().toISOString() }
+                ? {
+                    enabled,
+                    modelSelection: cleanup.modelSelection,
+                    consentedAt: cleanup.consentedAt ?? new Date().toISOString(),
+                  }
                 : { enabled },
             },
           })

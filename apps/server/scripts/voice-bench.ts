@@ -261,9 +261,12 @@ function bootstrap(deltas: number[]) {
 export function compareBenchmarks(
   baseline: Benchmark,
   candidate: Benchmark,
-  { maxVramMiB = defaultBudget } = {},
+  { maxVramMiB = defaultBudget, minEnClips = 1 } = {},
 ) {
   const vram = candidate.peakVramMiB !== null && candidate.peakVramMiB <= maxVramMiB;
+  if (baseline.modes.length !== candidate.modes.length) {
+    throw new Error("Unpaired benchmark modes or clips");
+  }
   const modes = candidate.modes.map((result) => {
     const before = baseline.modes.find((m) => m.mode === result.mode);
     if (!before || before.clips.length !== result.clips.length)
@@ -286,7 +289,7 @@ export function compareBenchmarks(
     const frDelta = mean(fr);
     const spuriousDelta = mean(periods);
     const gates = {
-      enImprovement: enCi95[1] < 0,
+      enImprovement: en.length >= minEnClips && enCi95[1] < 0,
       french: frDelta <= 2,
       punctuation: spuriousDelta <= 0,
       latency:
@@ -351,7 +354,7 @@ function parseOptions(argv: readonly string[]) {
 }
 type Options = ReturnType<typeof parseOptions>;
 
-const now = Effect.map(Clock.currentTimeNanos, (ns) => Number(ns) / 1e6);
+const now = Effect.map(Clock.monotonicTimeNanos, (ns) => Number(ns) / 1e6);
 
 export function pacedPcm(pcm: Uint8Array, onChunk: (ms: number, end: number) => void) {
   return Stream.unwrap(
@@ -509,17 +512,56 @@ async function gpuQuery(query: string) {
   return stdout.trim().split("\n").filter(Boolean);
 }
 
+async function collectProcessTree(rootPid: number): Promise<Set<number>> {
+  const tree = new Set<number>([rootPid]);
+  try {
+    const entries = await NodeFSP.readdir("/proc");
+    const childrenByParent = new Map<number, number[]>();
+    await Promise.all(
+      entries.map(async (name) => {
+        if (!/^\d+$/.test(name)) return;
+        const pid = Number(name);
+        const stat = await NodeFSP.readFile(`/proc/${name}/stat`, "utf8").catch(() => null);
+        if (!stat) return;
+        const closeParen = stat.lastIndexOf(")");
+        if (closeParen === -1) return;
+        const fields = stat.slice(closeParen + 2).split(" ");
+        const ppid = Number(fields[1]);
+        if (!Number.isInteger(ppid)) return;
+        const siblings = childrenByParent.get(ppid);
+        if (siblings) siblings.push(pid);
+        else childrenByParent.set(ppid, [pid]);
+      }),
+    );
+    const queue = [rootPid];
+    while (queue.length > 0) {
+      const current = queue.pop()!;
+      for (const childPid of childrenByParent.get(current) ?? []) {
+        if (tree.has(childPid)) continue;
+        tree.add(childPid);
+        queue.push(childPid);
+      }
+    }
+  } catch {
+    // Non-Linux or transient /proc read error: fall back to root PID only.
+  }
+  return tree;
+}
+
 function monitorGpu(pid: number) {
   let peakVramMiB: number | null = null;
   let minFreeVramMiB: number | null = null;
   let probeErrors = 0;
   async function sample() {
     try {
-      const [apps, devices] = await Promise.all([
+      const [tree, apps, devices] = await Promise.all([
+        collectProcessTree(pid),
         gpuQuery("--query-compute-apps=pid,used_gpu_memory"),
         gpuQuery("--query-gpu=memory.free"),
       ]);
-      const usage = apps.map((line) => line.split(",").map(Number)).filter(([id]) => id === pid);
+      const usage = apps
+        .map((line) => line.split(",").map(Number))
+        .filter(([id]) => id !== undefined && tree.has(id));
       const used = usage.reduce((sum, row) => sum + row[1]!, 0);
       if (usage.length && Number.isFinite(used)) peakVramMiB = Math.max(peakVramMiB ?? 0, used);
       const free = Math.min(...devices.map(Number));
@@ -566,9 +608,9 @@ async function waitReady(baseUrl: string, signal: AbortSignal) {
 async function run(options: Options, clips: Clip[]) {
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error("Benchmark interrupted"));
-  // exec replaces the shell so the one ChildProcess PID owns the GPU allocation.
+  // Preserve shell syntax (e.g. `CUDA_VISIBLE_DEVICES=0 wlk ...`) and monitor/terminate the exact spawned process tree.
   const child = options.spawn
-    ? NodeChildProcess.spawn("/bin/sh", ["-c", `exec ${options.spawn}`], {
+    ? NodeChildProcess.spawn("/bin/sh", ["-c", options.spawn], {
         stdio: ["ignore", 2, 2],
       })
     : undefined;
@@ -595,8 +637,18 @@ async function run(options: Options, clips: Clip[]) {
     return { modes, peakVramMiB: gpu?.peakVramMiB ?? null, gpu };
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGTERM");
-      const timer = NodeTimers.setTimeout(() => child.kill("SIGKILL"), 3000);
+      const pids = await collectProcessTree(child.pid);
+      const signalTree = (signal: NodeJS.Signals) => {
+        for (const targetPid of pids) {
+          try {
+            process.kill(targetPid, signal);
+          } catch {
+            // Child already exited.
+          }
+        }
+      };
+      signalTree("SIGTERM");
+      const timer = NodeTimers.setTimeout(() => signalTree("SIGKILL"), 3000);
       await new Promise<void>((resolve) => child.once("exit", () => resolve()));
       NodeTimers.clearTimeout(timer);
     }
@@ -628,7 +680,9 @@ FR delta <= 2 points, no increase in spurious breaks or p95 latency, and no erro
   const clips = await loadManifest(options.manifest);
   const { spawn: command, out, compare: _compare, modes: _modes, ...settings } = options;
   const report = { ...settings, ...(await run(options, clips)) };
-  const comparison = baseline ? compareBenchmarks(baseline, report, options) : undefined;
+  const comparison = baseline
+    ? compareBenchmarks(baseline, report, { ...options, minEnClips: 5 })
+    : undefined;
   const json = JSON.stringify({ ...report, comparison }, null, 2) + "\n";
   if (out) {
     await NodeFSP.writeFile(out, json, { mode: 0o600 });

@@ -204,7 +204,15 @@ describe("SettingsModal voice", () => {
     expect(updateSettings).toHaveBeenCalledTimes(callsBeforeTextClick);
     await act(async () => toggle.click());
     expect(updateSettings).toHaveBeenLastCalledWith({
-      patch: { voice: { cleanup: { enabled: true, consentedAt: expect.any(String) } } },
+      patch: {
+        voice: {
+          cleanup: {
+            enabled: true,
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            consentedAt: expect.any(String),
+          },
+        },
+      },
     });
     act(() =>
       useCockpitStore.setState({
