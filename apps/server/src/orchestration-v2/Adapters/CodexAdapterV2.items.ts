@@ -5,7 +5,6 @@ import {
 import { SKILL_MENTION_PATTERN } from "@hobotnica/shared/composerInlineTokens";
 import type { OrchestrationV2PlanStep, OrchestrationV2Subagent } from "@hobotnica/contracts";
 import * as CodexSchema from "effect-codex-app-server/schema";
-import { MCP_APP_RESOURCE_SCHEME } from "@hobotnica/shared/mcpApp";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import { trimText, type CodexDynamicToolItem } from "./codexItemProjection.ts";
 import type { ActiveCodexTurnContext, CodexSubagentThreadContext } from "./CodexAdapterV2.types.ts";
@@ -39,12 +38,6 @@ export function codexNativeSubagentDetail(task: OrchestrationV2Subagent): string
     : `${header}\n\nResult:\n${task.result}`;
 }
 
-export function codexMcpAppResourceUri(item: CodexDynamicToolItem): string | undefined {
-  if (item.type !== "mcpToolCall") return undefined;
-  const uri = item.mcpAppUi?.resourceUri ?? item.mcpAppResourceUri ?? item.appContext?.resourceUri;
-  return typeof uri === "string" && uri.startsWith(MCP_APP_RESOURCE_SCHEME) ? uri : undefined;
-}
-
 export function codexNativeItemRef(nativeItemId: string) {
   return strongNativeRef(CODEX_PROVIDER, nativeItemId);
 }
@@ -64,6 +57,55 @@ export function codexPlanStepStatus(
     case "pending":
       return "pending";
   }
+}
+
+type CodexTurnItemState =
+  | "itemPositions"
+  | "fileChangeKindsByItem"
+  | "messagePhases"
+  | "asyncMessageIds"
+  | "runningCompactionItemIds"
+  | "runningWebSearchItems";
+
+/** A Codex turn's context with none of its items seen yet. */
+export function makeCodexTurnContext(
+  turn: Omit<ActiveCodexTurnContext, CodexTurnItemState>,
+): ActiveCodexTurnContext {
+  return {
+    ...turn,
+    itemPositions: new Map(),
+    fileChangeKindsByItem: new Map(),
+    messagePhases: new Map(),
+    asyncMessageIds: new Set(),
+    runningCompactionItemIds: new Set(),
+    runningWebSearchItems: new Map(),
+  };
+}
+
+/** The context of a turn that runs on the app thread itself, not in a subagent. */
+export function makeCodexRootTurnContext(input: {
+  readonly turnInput: ActiveCodexTurnContext["input"];
+  readonly nativeTurnId: string;
+  readonly providerTurnId: ActiveCodexTurnContext["providerTurnId"];
+  readonly startedAt: ActiveCodexTurnContext["startedAt"];
+}): ActiveCodexTurnContext {
+  const { turnInput, startedAt } = input;
+  return makeCodexTurnContext({
+    input: turnInput,
+    projectionAppThread: turnInput.appThread,
+    projectionThreadId: turnInput.threadId,
+    projectionRunId: turnInput.runId,
+    nativeTurnId: input.nativeTurnId,
+    providerThread: turnInput.providerThread,
+    providerTurnId: input.providerTurnId,
+    providerTurnOrdinal: turnInput.providerTurnOrdinal,
+    providerNodeId: turnInput.rootNodeId,
+    providerNodeStartedAt: startedAt,
+    itemParentNodeId: turnInput.rootNodeId,
+    rootNodeId: turnInput.rootNodeId,
+    subagent: null,
+    startedAt,
+  });
 }
 
 /** Where a Codex turn's provider items sit in the projection. */

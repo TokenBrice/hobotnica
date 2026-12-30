@@ -302,7 +302,6 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
             input.status,
             input.completedAt,
           );
-          yield* ops.terminalizeMcpAppCaptures(input.context, input.nativeTurnId);
         }
         const unfinishedToolStatus: "cancelled" | "interrupted" | "failed" =
           input.status === "interrupted" || input.status === "failed" ? input.status : "cancelled";

@@ -58,7 +58,6 @@ import {
   wakeResult,
   STALE_TASK_NOTIFICATION_RESULT_TEXT,
   staleTaskNotificationResult,
-  makeChangeSignal,
   yieldTicks,
   makeWakeHarnessWithOptions,
   makeWakeHarness,
@@ -67,7 +66,7 @@ import {
   startScheduleWakeupTurn,
   makeSubagentTaskStartedFrame,
 } from "./ClaudeAdapterV2.testkit.ts";
-import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
+import { makeChangeSignal, provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();

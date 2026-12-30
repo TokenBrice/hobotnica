@@ -37,6 +37,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import { makeChangeSignal } from "./adapterTestServices.testkit.ts";
 import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
@@ -64,7 +65,6 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import type { ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -1067,6 +1067,7 @@ const writeReplayTaskOutputFiles = Effect.fn("ClaudeReplay.writeTaskOutputFiles"
     path,
     null,
     yield* HostProcess.Platform,
+    yield* HostProcess.UserId,
   );
   for (const frame of frames) {
     if (frame.type !== "system" || frame.subtype !== "task_started") continue;
@@ -1453,21 +1454,6 @@ export const staleTaskNotificationResult = makeResultFrame({
   numTurns: 0,
   origin: { kind: "task-notification" },
   terminalReason: null,
-});
-
-// Harnesses notify after every recorded event, continuation, or prompt, so a
-// wait re-checks exactly when the state it reads changes. Subscribing before
-// the first check means a change that lands in between is not lost.
-export const makeChangeSignal = Effect.gen(function* () {
-  const changes = yield* PubSub.unbounded<void>();
-  const until = (predicate: () => boolean): Effect.Effect<void> =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const subscription = yield* PubSub.subscribe(changes);
-        while (!predicate()) yield* PubSub.take(subscription);
-      }),
-    );
-  return { notify: PubSub.publish(changes, undefined), until };
 });
 
 // Fixed quiet windows for asserting that nothing happens after input the

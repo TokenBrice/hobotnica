@@ -35,6 +35,7 @@ import {
 } from "../testkit/ProviderReplayHarness.ts";
 import type { ProviderReplayGate } from "@hobotnica/provider-testing/replayGate";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import { makeChangeSignal } from "./adapterTestServices.testkit.ts";
 import { CODEX_DRIVER_KIND } from "./codexIdentity.ts";
 
 export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
@@ -44,7 +45,6 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as FileSystem from "effect/FileSystem";
-import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import packageJson from "../../../package.json" with { type: "json" };
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
@@ -619,21 +619,6 @@ export function withReplayRequestId(
     ? { ...entry, frame: { ...entry.frame, id } }
     : entry;
 }
-
-// The harness notifies after every recorded event or continuation, so a wait
-// re-checks exactly when the state it reads changes. Subscribing before the
-// first check means a change that lands in between is not lost.
-const makeChangeSignal = Effect.gen(function* () {
-  const changes = yield* PubSub.unbounded<void>();
-  const until = (predicate: () => boolean): Effect.Effect<void> =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const subscription = yield* PubSub.subscribe(changes);
-        while (!predicate()) yield* PubSub.take(subscription);
-      }),
-    );
-  return { notify: PubSub.publish(changes, undefined), until };
-});
 
 export const makeCodexReplayHarness = (
   transcript: CodexReplay.CodexAppServerReplayTranscript,

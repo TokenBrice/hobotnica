@@ -56,7 +56,8 @@ import {
   queryRunnerError,
 } from "./claudeQueryErrors.ts";
 import {
-  customClaudeConfigDir,
+  claudeConfigDir,
+  claudeSdkConfigDir,
   readClaudeSessionTail,
   readClaudeSubagentMessages,
 } from "./claudeTranscriptFiles.ts";
@@ -556,12 +557,6 @@ function claudeSteersPastResume(
   });
 }
 
-const claudeConfigDirOf = (
-  path: Path.Path,
-  environment: NodeJS.ProcessEnv,
-  homeDirectory: string,
-) => path.resolve(environment.CLAUDE_CONFIG_DIR ?? path.join(homeDirectory, ".claude"));
-
 // The SDK reads CLAUDE_CONFIG_DIR from process.env. Isolate custom homes in a
 // worker so concurrent providers keep the server's environment.
 const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
@@ -745,9 +740,7 @@ export const layerQueryRunner: Layer.Layer<
               messages.findIndex((message) => message.uuid === input.resumeSessionAt) + 1,
             );
       const tail = yield* readClaudeSessionTail({
-        configDir:
-          customClaudeConfigDir(path, input.environment, input.cwd) ??
-          path.join(yield* HostProcess.HomeDirectory, ".claude"),
+        configDir: yield* claudeConfigDir(path, input.environment, input.cwd),
         sessionId: input.sessionId,
       }).pipe(
         Effect.flatMap((messages) =>
@@ -1301,8 +1294,8 @@ export const layerQueryRunner: Layer.Layer<
         const hostEnvironment = yield* HostProcess.Environment;
         const homeDirectory = yield* HostProcess.HomeDirectory;
         const usesHostConfig =
-          claudeConfigDirOf(path, input.environment, homeDirectory) ===
-          claudeConfigDirOf(path, hostEnvironment, homeDirectory);
+          claudeSdkConfigDir(path, input.environment, homeDirectory) ===
+          claudeSdkConfigDir(path, hostEnvironment, homeDirectory);
         const fork: Effect.Effect<
           ForkSessionResult & { readonly headMessageId?: string },
           unknown

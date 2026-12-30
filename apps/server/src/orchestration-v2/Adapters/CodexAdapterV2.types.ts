@@ -215,7 +215,6 @@ export interface PendingCodexRootTurn {
   readonly hasPrompt?: boolean;
   readonly admitted: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   readonly earlyEvents?: Array<PendingCodexEarlyTurnEvent>;
-  terminal?: PendingCodexRootTurnTerminal | undefined;
   requestRuntimeRestart?: boolean;
   stop?: Fiber.Fiber<void, ProviderAdapter.ProviderAdapterV2Error>;
 }

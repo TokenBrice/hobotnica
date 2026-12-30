@@ -28,7 +28,11 @@ import {
   decodeCodexChildModel,
   type CodexChildSelection,
 } from "./CodexAdapterV2.threads.ts";
-import { codexNativeItemRef, codexUserMessageText } from "./CodexAdapterV2.items.ts";
+import {
+  codexNativeItemRef,
+  codexUserMessageText,
+  makeCodexTurnContext,
+} from "./CodexAdapterV2.items.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
 export const makeCodexSubagents = (ctx: CodexSessionContext) => {
@@ -191,7 +195,7 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
               driver: CODEX_PROVIDER,
               nativeItemId: `${turn.nativeTurnId}:thread-root`,
             });
-      const activeContext: ActiveCodexTurnContext = {
+      const activeContext = makeCodexTurnContext({
         input: subagent.parentContext.input,
         projectionAppThread: subagent.childThread,
         projectionThreadId: subagent.childThreadId,
@@ -206,13 +210,7 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
         rootNodeId: providerNodeId,
         subagent,
         startedAt: turn.startedAt,
-        itemPositions: new Map(),
-        fileChangeKindsByItem: new Map(),
-        messagePhases: new Map(),
-        asyncMessageIds: new Set(),
-        runningCompactionItemIds: new Set(),
-        runningWebSearchItems: new Map(),
-      };
+      });
       ops.beginTurnTokenUsage(activeContext);
       ops.endSessionApprovalsOnModeChange(activeContext);
       yield* Ref.update(activeTurns, (current) => {

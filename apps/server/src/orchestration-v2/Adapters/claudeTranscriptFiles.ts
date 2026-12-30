@@ -9,10 +9,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { queryRunnerError } from "./claudeQueryErrors.ts";
 
 // Holds many ordinary turns. A larger last record, such as one with images, takes the full read.
-export const CLAUDE_TRANSCRIPT_TAIL_BYTES = 1024 * 1024;
+const CLAUDE_RESUME_HISTORY_TAIL_BYTES = 1024 * 1024;
+// Transcript lines can exceed 100 KB; the tail only has to reach this process's last message.
+export const CLAUDE_STALE_CHECK_TAIL_BYTES = 2 * 1024 * 1024;
+// A long terminal exchange pushes that message out of the tail; one wider read looks for it.
+export const CLAUDE_STALE_CHECK_WIDE_TAIL_BYTES = 32 * 1024 * 1024;
 
 const SAFE_FILE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -40,6 +45,28 @@ export function customClaudeConfigDir(
   return configured ? path.resolve(cwd ?? "", configured) : undefined;
 }
 
+const defaultClaudeConfigDir = (path: Path.Path, homeDirectory: string) =>
+  path.join(homeDirectory, ".claude");
+
+/** The Claude home the CLI uses when launched with this environment and working directory. */
+export const claudeConfigDir = Effect.fnUntraced(function* (
+  path: Path.Path,
+  environment: NodeJS.ProcessEnv,
+  cwd: string | null | undefined,
+) {
+  return (
+    customClaudeConfigDir(path, environment, cwd) ??
+    defaultClaudeConfigDir(path, yield* HostProcess.HomeDirectory)
+  );
+});
+
+/** The Claude home the SDK reads inside a process with this environment: it does not trim the value. */
+export const claudeSdkConfigDir = (
+  path: Path.Path,
+  environment: NodeJS.ProcessEnv,
+  homeDirectory: string,
+) => path.resolve(environment.CLAUDE_CONFIG_DIR ?? defaultClaudeConfigDir(path, homeDirectory));
+
 const parseEntries = (contents: string): Array<SessionStoreEntry> =>
   contents.split("\n").flatMap((line) => Option.toArray(decodeEntry(line)));
 
@@ -49,17 +76,36 @@ const storeOf = (entries: Array<SessionStoreEntry>): SessionStore => ({
   load: () => Promise.resolve(entries),
 });
 
-/** Claude names a project folder after the resolved, possibly hashed, cwd, so look for the file in each. */
+/**
+ * Where a session file would be in each project folder, unchecked. Claude names a project folder
+ * after the resolved, possibly hashed, cwd, so callers look in each and choose between copies.
+ */
+export const claudeProjectFileCandidates = Effect.fnUntraced(function* (input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly configDir: string;
+  readonly segments: ReadonlyArray<string>;
+}) {
+  const { fileSystem, path } = input;
+  const projects = path.join(input.configDir, "projects");
+  return (yield* fileSystem.readDirectory(projects)).map((project) =>
+    path.join(projects, project, ...input.segments),
+  );
+});
+
 const findProjectFile = Effect.fn("claudeTranscriptFiles.findProjectFile")(function* (
   configDir: string,
   segments: ReadonlyArray<string>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const projects = path.join(configDir, "projects");
   const found: Array<string> = [];
-  for (const project of yield* fileSystem.readDirectory(projects)) {
-    const candidate = path.join(projects, project, ...segments);
+  for (const candidate of yield* claudeProjectFileCandidates({
+    fileSystem,
+    path,
+    configDir,
+    segments,
+  })) {
     if (yield* fileSystem.exists(candidate)) found.push(candidate);
   }
   return found;
@@ -104,7 +150,7 @@ export const readClaudeSessionTail = Effect.fn("claudeTranscriptFiles.readSessio
     const [file, ...others] = yield* findProjectFile(input.configDir, [`${input.sessionId}.jsonl`]);
     // The SDK picks between copies by working directory; leave that to it.
     if (file === undefined || others.length > 0) return undefined;
-    const { text } = yield* readClaudeFileTail(file, CLAUDE_TRANSCRIPT_TAIL_BYTES);
+    const { text } = yield* readClaudeFileTail(file, CLAUDE_RESUME_HISTORY_TAIL_BYTES);
     const entries = parseEntries(text);
     if (entries.length === 0) return undefined;
     const messages = yield* Effect.tryPromise({

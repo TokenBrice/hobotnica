@@ -10,8 +10,6 @@ import {
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Option from "effect/Option";
 import {
-  CLAUDE_TRANSCRIPT_TAIL_BYTES,
-  CLAUDE_TRANSCRIPT_WIDE_TAIL_BYTES,
   claudeAbsorbedSteerUuids,
   claudeTranscriptHasUnseenMessages,
   getNativeConversationHeadId,
@@ -50,7 +48,13 @@ import { isDelegatedAppThread } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { readClaudeFileTail } from "./claudeTranscriptFiles.ts";
+import {
+  CLAUDE_STALE_CHECK_TAIL_BYTES,
+  CLAUDE_STALE_CHECK_WIDE_TAIL_BYTES,
+  claudeConfigDir,
+  claudeProjectFileCandidates,
+  readClaudeFileTail,
+} from "./claudeTranscriptFiles.ts";
 import { claudeTaskOutputRoot } from "./ClaudeTaskOutputTail.ts";
 import * as Stream from "effect/Stream";
 import {
@@ -139,21 +143,18 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     return false;
   });
 
-  const claudeProjectsDir = Effect.gen(function* () {
-    const configuredDir = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim() ?? "";
-    return path.join(
-      configuredDir.length > 0
-        ? path.resolve(session.cwd, configuredDir)
-        : path.join(yield* HostProcess.HomeDirectory, ".claude"),
-      "projects",
-    );
+  const claudeTranscriptCandidates = Effect.fnUntraced(function* (nativeThreadId: string) {
+    return yield* claudeProjectFileCandidates({
+      fileSystem,
+      path,
+      configDir: yield* claudeConfigDir(path, adapterOptions.environment, session.cwd),
+      segments: [`${nativeThreadId}.jsonl`],
+    });
   });
 
   const locateClaudeTranscript = Effect.fnUntraced(function* (nativeThreadId: string) {
-    const projectsDir = yield* claudeProjectsDir;
     let newest: { readonly path: string; readonly mtime: number } | undefined;
-    for (const project of yield* fileSystem.readDirectory(projectsDir)) {
-      const candidate = path.join(projectsDir, project, `${nativeThreadId}.jsonl`);
+    for (const candidate of yield* claudeTranscriptCandidates(nativeThreadId)) {
       const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
       if (Option.isNone(info) || info.value.type !== "File") continue;
       const mtime = Option.getOrUndefined(info.value.mtime)?.getTime() ?? 0;
@@ -176,7 +177,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     function* (nativeThreadId: string) {
       const transcriptPath = yield* locateClaudeTranscript(nativeThreadId);
       if (transcriptPath === undefined) return [];
-      const { lines } = yield* readTail(transcriptPath, CLAUDE_TRANSCRIPT_TAIL_BYTES);
+      const { lines } = yield* readTail(transcriptPath, CLAUDE_STALE_CHECK_TAIL_BYTES);
       return claudeAbsorbedSteerUuids(lines);
     },
     // Opening a file can be uninterruptible. Bound the join, not the read's cleanup, so a stalled
@@ -203,7 +204,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       live.transcriptPath ??= yield* locateClaudeTranscript(live.nativeThreadId);
       const transcriptPath = live.transcriptPath;
       if (transcriptPath === undefined) return false;
-      for (const maxBytes of [CLAUDE_TRANSCRIPT_TAIL_BYTES, CLAUDE_TRANSCRIPT_WIDE_TAIL_BYTES]) {
+      for (const maxBytes of [CLAUDE_STALE_CHECK_TAIL_BYTES, CLAUDE_STALE_CHECK_WIDE_TAIL_BYTES]) {
         const tail = yield* readTail(transcriptPath, maxBytes);
         const missed = claudeTranscriptHasUnseenMessages(tail.lines, live.emittedMessageUuids);
         if (missed !== undefined) return missed;
@@ -588,6 +589,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
         path,
         resolvedTurnCwd,
         hostPlatform,
+        yield* HostProcess.UserId,
       ),
       emittedMessageUuids: new Set(),
       transcriptPath: undefined,
@@ -763,7 +765,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
 
   return {
     liveProcessRunsBackgroundWork,
-    claudeProjectsDir,
+    claudeTranscriptCandidates,
     recordedSteersAtStop,
     routedCatalogFor,
     applySelectionLive,
@@ -772,7 +774,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
   } satisfies Pick<
     ClaudeOps,
     | "liveProcessRunsBackgroundWork"
-    | "claudeProjectsDir"
+    | "claudeTranscriptCandidates"
     | "recordedSteersAtStop"
     | "routedCatalogFor"
     | "applySelectionLive"
@@ -845,18 +847,16 @@ export function makeClaudeQueryShutdown(ctx: ClaudeSessionContext) {
 }
 
 export function makeClaudeTranscriptState(ctx: ClaudeSessionContext) {
-  const { fileSystem, path } = ctx.adapter;
+  const { fileSystem } = ctx.adapter;
 
   // Metadata-only transcripts cannot be resumed or recreated; fail resumeThread to trigger a fresh session and handoff.
   const claudeTranscriptState = Effect.fn("ClaudeAdapterV2.claudeTranscriptState")(function* (
     nativeThreadId: string,
   ) {
-    const projectsDir = yield* ctx.ops.claudeProjectsDir;
     // Any message in any transcript copy means Claude may still resume it.
     let found = false;
     let unreadable = false;
-    for (const project of yield* fileSystem.readDirectory(projectsDir)) {
-      const transcriptPath = path.join(projectsDir, project, `${nativeThreadId}.jsonl`);
+    for (const transcriptPath of yield* ctx.ops.claudeTranscriptCandidates(nativeThreadId)) {
       // Stray files beside the project dirs fail with ENOTDIR.
       if (!(yield* fileSystem.exists(transcriptPath).pipe(Effect.orElseSucceed(() => false)))) {
         continue;

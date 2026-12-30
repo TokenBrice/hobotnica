@@ -83,7 +83,6 @@ import { makeCodexCommands } from "./CodexAdapterV2.commands.ts";
 import { makeCodexSubagents } from "./CodexAdapterV2.subagents.ts";
 import { makeCodexText } from "./CodexAdapterV2.text.ts";
 import { makeCodexImages } from "./CodexAdapterV2.images.ts";
-import { makeCodexMcpApps } from "./CodexAdapterV2.mcpApps.ts";
 import { makeCodexItemArtifacts } from "./CodexAdapterV2.itemArtifacts.ts";
 import { makeCodexPlans } from "./CodexAdapterV2.plans.ts";
 import { makeCodexRequests } from "./CodexAdapterV2.requests.ts";
@@ -263,7 +262,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         registerOps(makeCodexSessionEvents(ctx));
         registerOps(makeCodexTurnRegistry(ctx));
         registerOps(makeCodexCommands(ctx));
-        registerOps(makeCodexMcpApps(ctx));
         registerOps(makeCodexSubagents(ctx));
         registerOps(yield* makeCodexText(ctx));
         registerOps(makeCodexItemArtifacts(ctx));
@@ -338,7 +336,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           events,
           runningCommandItemsByTurn,
           runningDynamicToolsByTurn,
-          pendingMcpAppCaptures,
           imageTurns,
           subagentThreads,
           activeTurns,
@@ -379,9 +376,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (items.size > 0) {
                 return true;
               }
-            }
-            if ((yield* Ref.get(pendingMcpAppCaptures)).size > 0) {
-              return true;
             }
             for (const state of imageTurns.values()) {
               if (state.running.size > 0 || state.saved.size > 0) return true;

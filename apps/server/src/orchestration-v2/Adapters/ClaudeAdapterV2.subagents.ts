@@ -42,7 +42,7 @@ import {
   isClaudeTranscriptConversationLine,
 } from "./ClaudeAdapterV2.transcript.ts";
 import type { SDKMessage, SDKAssistantMessage } from "@anthropic-ai/claude-agent-sdk";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { claudeMcpToolName } from "@hobotnica/shared/mcpApp";
 import type { WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 import {
   mergeClaudeWorkflowProgress,
@@ -70,7 +70,12 @@ import {
   parentToolUseIdFromSdkMessage,
 } from "./ClaudeAdapterV2.tools.ts";
 import { mcpToolPresentation } from "@hobotnica/provider-core/server/mcpToolPresentation";
-import { customClaudeConfigDir, isSafeClaudeFileId } from "./claudeTranscriptFiles.ts";
+import {
+  claudeConfigDir,
+  claudeProjectFileCandidates,
+  customClaudeConfigDir,
+  isSafeClaudeFileId,
+} from "./claudeTranscriptFiles.ts";
 import { isClaudeNonSubagentTask } from "./ClaudeAdapterV2.background.ts";
 import * as Clock from "effect/Clock";
 import * as Schedule from "effect/Schedule";
@@ -685,27 +690,22 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
   ) {
     const cwd = context.input.runtimePolicy.cwd;
     if (cwd === null || !isSafeClaudeFileId(taskId)) return undefined;
-    const configDir = customClaudeConfigDir(path, adapterOptions.environment, cwd);
-    const projectsDir = path.join(
-      configDir ?? path.join(yield* HostProcess.HomeDirectory, ".claude"),
-      "projects",
-    );
-    // Claude names the project folder after the resolved, possibly hashed, cwd; find the session instead.
-    let found: string | undefined;
-    for (const project of yield* fileSystem
-      .readDirectory(projectsDir)
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))) {
-      const candidate = path.join(projectsDir, project, context.nativeThreadId, "subagents");
-      if (
-        yield* fileSystem
-          .exists(path.join(candidate, `agent-${taskId}.jsonl`))
-          .pipe(Effect.orElseSucceed(() => false))
-      ) {
-        found = candidate;
-        break;
+    const { environment } = adapterOptions;
+    const candidates = yield* claudeProjectFileCandidates({
+      fileSystem,
+      path,
+      configDir: yield* claudeConfigDir(path, environment, cwd),
+      segments: [context.nativeThreadId, "subagents", `agent-${taskId}.jsonl`],
+    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const candidate of candidates) {
+      if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        return {
+          transcriptDir: path.dirname(candidate),
+          configDir: customClaudeConfigDir(path, environment, cwd),
+        };
       }
     }
-    return found === undefined ? undefined : { transcriptDir: found, configDir };
+    return undefined;
   });
 
   const readSubagentTranscriptEffort = Effect.fnUntraced(function* (
@@ -1698,14 +1698,6 @@ export const claudeToolRequester = Effect.fnUntraced(function* (
     : null;
 });
 
-const claudeMcpToolPrefix = (serverName: string) => {
-  const name = serverName.replace(/[^a-zA-Z0-9_-]/gu, "_");
-  // Claude also collapses underscores in the names of claude.ai connectors.
-  return `mcp__${
-    serverName.startsWith("claude.ai ") ? name.replace(/_+/gu, "_").replace(/^_|_$/gu, "") : name
-  }__`;
-};
-
 /**
  * Who an MCP elicitation belongs to. The SDK names only the server, so an open call to that server
  * decides; without one, everything still running could be asking. Null when several turns could.
@@ -1715,7 +1707,7 @@ export const claudeElicitationRequester = Effect.fnUntraced(function* (
   serverName: string,
 ) {
   const { active, candidates, requesterFor } = yield* readClaudeRequesters(ctx);
-  const prefix = claudeMcpToolPrefix(serverName);
+  const prefix = claudeMcpToolName(serverName, "");
   const callingThreadIds = new Set(
     [...ctx.state.subagentToolCalls.values()].flatMap(({ toolName, threadId }) =>
       toolName.startsWith(prefix) ? [threadId] : [],

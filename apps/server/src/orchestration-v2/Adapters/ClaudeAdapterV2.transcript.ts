@@ -11,11 +11,6 @@ import {
   claudeMessagesBeforeTrailingAborts,
 } from "./claudeQueryRunner.ts";
 
-// Transcript lines can exceed 100 KB; the tail only has to reach this process's last message.
-export const CLAUDE_TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
-// A long terminal exchange pushes that message out of the tail; one wider read looks for it.
-export const CLAUDE_TRANSCRIPT_WIDE_TAIL_BYTES = 32 * 1024 * 1024;
-
 /** Whether a live process missed messages a terminal `claude --resume` appended to its session.
  * Anchors on the last message the process emitted; Claude flushes the file after streaming, so
  * an emitted message can be missing from it. Lines with no anchor before them prove nothing:

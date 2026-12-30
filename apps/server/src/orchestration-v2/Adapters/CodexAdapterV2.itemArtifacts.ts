@@ -2,7 +2,7 @@ import {
   providerItemEnvelope,
   providerItemIds,
 } from "@hobotnica/provider-core/server/itemEnvelope";
-import type { OrchestrationV2ExecutionNode, OrchestrationV2TurnItem } from "@hobotnica/contracts";
+import type { OrchestrationV2TurnItem } from "@hobotnica/contracts";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -123,37 +123,21 @@ export const makeCodexItemArtifacts = (ctx: CodexSessionContext) => {
       const projection = yield* projectCodexDynamicToolItem(item).pipe(
         Effect.provideService(Digest.Digest, digest),
       );
-      const node: OrchestrationV2ExecutionNode = {
-        id: nodeId,
-        threadId: context.projectionThreadId,
-        runId: context.projectionRunId,
-        parentNodeId: context.itemParentNodeId,
-        rootNodeId: context.rootNodeId,
-        kind: "tool_call",
-        status: status.node,
-        countsForRun: false,
-        providerThreadId: context.providerThread.id,
-        providerTurnId: context.providerTurnId,
-        nativeItemRef: codexNativeItemRef(item.id),
-        runtimeRequestId: null,
-        checkpointScopeId: null,
-        startedAt,
-        completedAt,
-      };
-      const turnItem: OrchestrationV2TurnItem = {
-        id: turnItemId,
-        threadId: context.projectionThreadId,
-        runId: context.projectionRunId,
+      const { node, turnItemFields } = providerItemEnvelope({
+        placement: codexItemPlacement(context),
         nodeId,
-        providerThreadId: context.providerThread.id,
-        providerTurnId: context.providerTurnId,
+        turnItemId,
+        kind: "tool_call",
+        status: status.turnItem,
+        nodeStatus: status.node,
         nativeItemRef: codexNativeItemRef(item.id),
-        parentItemId: null,
         ordinal,
-        title: projection.title ?? null,
         startedAt,
         completedAt,
         updatedAt,
+      });
+      const turnItem: OrchestrationV2TurnItem = {
+        ...turnItemFields,
         type: "dynamic_tool",
         ...projection,
       };

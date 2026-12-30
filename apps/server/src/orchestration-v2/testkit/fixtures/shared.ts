@@ -73,11 +73,6 @@ export const TURN_INTERRUPT_RECOVERY_PROMPT =
   "Respond with exactly: interrupt recovery fixture complete";
 export const MESSAGE_STEERING_STEER_PROMPT =
   "Actually, respond with exactly: steering fixture observed";
-export const THREAD_ROLLBACK_FIRST_PROMPT =
-  "Respond with exactly: rollback fixture first turn complete";
-export const THREAD_ROLLBACK_SECOND_PROMPT =
-  "Respond with exactly: rollback fixture second turn complete";
-export const THREAD_ROLLBACK_AFTER_PROMPT = "Repeat the conversation verbatim.";
 export const THREAD_FORK_NATIVE_SOURCE_PROMPT =
   "Respond with the following text: source fork seed ok";
 export const THREAD_FORK_NATIVE_TARGET_PROMPT = "Respond with the following text: fork native ok";
@@ -176,11 +171,6 @@ export type OrchestratorFixtureInputStep =
   | {
       readonly type: "answer_next_user_input_request";
       readonly answers: ProviderUserInputAnswers;
-    }
-  | {
-      readonly type: "rollback";
-      readonly checkpointScopeSuffix: string;
-      readonly checkpointSuffix: string;
     }
   | {
       readonly type: "advance_clock";
@@ -806,8 +796,6 @@ export function materializeFixtureInput(input: {
             steps.push({ type: "await_thread_idle", threadId: targetThreadId });
           }
           break;
-        case "rollback":
-          return yield* Effect.die("checkpoint.rollback has been removed");
       }
     }
 

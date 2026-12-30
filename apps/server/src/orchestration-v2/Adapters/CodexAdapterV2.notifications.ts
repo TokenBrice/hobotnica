@@ -41,11 +41,7 @@ import {
 } from "./CodexAdapterV2.failures.ts";
 import { codexTimestamp } from "./CodexAdapterV2.threads.ts";
 import { recordEarlyRootTerminal } from "./CodexAdapterV2.turnRegistry.ts";
-import {
-  nonEmptyText,
-  codexPlanStepStatus,
-  codexMcpAppResourceUri,
-} from "./CodexAdapterV2.items.ts";
+import { nonEmptyText, codexPlanStepStatus } from "./CodexAdapterV2.items.ts";
 import { providerGoalFromCodex } from "./CodexAdapterV2.goals.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
@@ -978,11 +974,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
 
       if (payload.item.type === "mcpToolCall" || payload.item.type === "dynamicToolCall") {
         yield* ops.clearRunningDynamicTool(payload.turnId, payload.item.id);
-        const appResourceUri = codexMcpAppResourceUri(payload.item);
-        if (appResourceUri !== undefined && payload.item.type === "mcpToolCall") {
-          yield* ops.captureMcpApp(context, payload.turnId, payload.item, appResourceUri);
-          return;
-        }
         const artifacts = yield* ops.buildDynamicToolArtifacts(context, payload.item);
         yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         if (settled) {

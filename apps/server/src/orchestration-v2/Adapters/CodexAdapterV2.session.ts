@@ -29,7 +29,6 @@ import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import type * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import type * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Schema from "effect/Schema";
@@ -357,16 +356,6 @@ export interface CodexOps {
     nativeTurnId: string,
   ) => Effect.Effect<void>;
 
-  readonly captureMcpApp: (
-    context: ActiveCodexTurnContext,
-    nativeTurnId: string,
-    item: Extract<CodexDynamicToolItem, { type: "mcpToolCall" }>,
-    resourceUri: string,
-  ) => Effect.Effect<void>;
-  readonly terminalizeMcpAppCaptures: (
-    context: ActiveCodexTurnContext,
-    nativeTurnId: string,
-  ) => Effect.Effect<void>;
   readonly buildFileChangeArtifacts: (
     context: ActiveCodexTurnContext,
     item: Extract<CodexSchema.V2ItemCompletedNotification__ThreadItem, { type: "fileChange" }>,
@@ -660,11 +649,6 @@ export function makeCodexStartupContext(
   });
 }
 
-interface PendingMcpAppCapture {
-  readonly item: Extract<CodexDynamicToolItem, { readonly type: "mcpToolCall" }>;
-  readonly fiber: Fiber.Fiber<void>;
-}
-
 export function makeCodexSessionState(ctx: CodexStartupContext) {
   const {
     adapter: { adapterOptions },
@@ -755,9 +739,6 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
     const resumingThreads = new Set<ThreadId>();
     // Setting a goal passes through cleared and paused states; publish only the result.
     const goalUpdatesHeld = new Set<string>();
-    const pendingMcpAppCaptures = yield* Ref.make(
-      new Map<string, ReadonlyMap<string, PendingMcpAppCapture>>(),
-    );
     // Coalesce token bursts to avoid a database write per token.
     const reasoningParts = new Map<
       string,
@@ -811,7 +792,6 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
       startingMcpServers,
       resumingThreads,
       goalUpdatesHeld,
-      pendingMcpAppCaptures,
       reasoningParts,
     };
   });

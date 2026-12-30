@@ -12,6 +12,7 @@ import type {
   PendingCodexRootTurn,
   PendingCodexRootTurnTerminal,
 } from "./CodexAdapterV2.types.ts";
+import { makeCodexRootTurnContext } from "./CodexAdapterV2.items.ts";
 import { codexTimestamp } from "./CodexAdapterV2.threads.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
@@ -79,26 +80,12 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
     const context: ActiveCodexTurnContext = {
       ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
       ...(input.hasPrompt ? { promptPending: true } : {}),
-      input: input.turnInput,
-      projectionAppThread: input.turnInput.appThread,
-      projectionThreadId: input.turnInput.threadId,
-      projectionRunId: input.turnInput.runId,
-      nativeTurnId: input.nativeTurnId,
-      providerThread: input.turnInput.providerThread,
-      providerTurnId,
-      providerTurnOrdinal: input.turnInput.providerTurnOrdinal,
-      providerNodeId: input.turnInput.rootNodeId,
-      providerNodeStartedAt: input.startedAt,
-      itemParentNodeId: input.turnInput.rootNodeId,
-      rootNodeId: input.turnInput.rootNodeId,
-      subagent: null,
-      startedAt: input.startedAt,
-      itemPositions: new Map(),
-      fileChangeKindsByItem: new Map(),
-      messagePhases: new Map(),
-      asyncMessageIds: new Set(),
-      runningCompactionItemIds: new Set(),
-      runningWebSearchItems: new Map(),
+      ...makeCodexRootTurnContext({
+        turnInput: input.turnInput,
+        nativeTurnId: input.nativeTurnId,
+        providerTurnId,
+        startedAt: input.startedAt,
+      }),
     };
     const nativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
     const continuation =

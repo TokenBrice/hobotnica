@@ -14,6 +14,7 @@ import * as Ref from "effect/Ref";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import type { ActiveCodexTurnContext } from "./CodexAdapterV2.types.ts";
+import { makeCodexRootTurnContext } from "./CodexAdapterV2.items.ts";
 import { getNativeThreadId } from "./CodexAdapterV2.protocol.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
@@ -93,31 +94,15 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
   ) {
     const now = yield* DateTime.now;
     const nativeId = `goal-command:${turnInput.attemptId}`;
-    const context: ActiveCodexTurnContext = {
-      input: turnInput,
-      projectionAppThread: turnInput.appThread,
-      projectionThreadId: turnInput.threadId,
-      projectionRunId: turnInput.runId,
+    const context = makeCodexRootTurnContext({
+      turnInput,
       nativeTurnId: nativeId,
-      providerThread: turnInput.providerThread,
       providerTurnId: idAllocator.derive.providerTurn({
         driver: CODEX_PROVIDER,
         nativeTurnId: nativeId,
       }),
-      providerTurnOrdinal: turnInput.providerTurnOrdinal,
-      providerNodeId: turnInput.rootNodeId,
-      providerNodeStartedAt: now,
-      itemParentNodeId: turnInput.rootNodeId,
-      rootNodeId: turnInput.rootNodeId,
-      subagent: null,
       startedAt: now,
-      itemPositions: new Map(),
-      fileChangeKindsByItem: new Map(),
-      messagePhases: new Map(),
-      asyncMessageIds: new Set(),
-      runningCompactionItemIds: new Set(),
-      runningWebSearchItems: new Map(),
-    };
+    });
     const providerTurn = {
       id: context.providerTurnId,
       providerThreadId: turnInput.providerThread.id,

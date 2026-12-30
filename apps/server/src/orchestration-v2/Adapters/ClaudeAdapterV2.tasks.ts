@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { resolveClaudeHomePath } from "../../provider/Drivers/ClaudeHome.ts";
+import { claudeConfigDir } from "./claudeTranscriptFiles.ts";
 
 export function claudeTodoSteps(input: unknown): ReadonlyArray<OrchestrationV2PlanStep> {
   const value =
@@ -159,10 +159,7 @@ export const readClaudeTaskList = Effect.fnUntraced(
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const configDirOverride = input.environment.CLAUDE_CONFIG_DIR?.trim();
-    const configDir = configDirOverride
-      ? path.resolve(input.cwd ?? ".", configDirOverride)
-      : yield* resolveClaudeHomePath({ homePath: "" });
+    const configDir = yield* claudeConfigDir(path, input.environment, input.cwd);
     const listId = input.environment.CLAUDE_CODE_TASK_LIST_ID?.trim() || input.nativeThreadId;
     const directory = path.join(configDir, "tasks", listId.replace(/[^a-zA-Z0-9_-]/g, "-"));
     const tasks = new Map<string, Omit<OrchestrationV2PlanStep, "id">>();

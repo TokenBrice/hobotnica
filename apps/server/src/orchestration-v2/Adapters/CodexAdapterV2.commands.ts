@@ -35,7 +35,6 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
   const {
     runningCommandItemsByTurn,
     runningDynamicToolsByTurn,
-    pendingMcpAppCaptures,
     imageTurns,
     unknownOutcomeCommandItemsByTurn,
     settledTurns,
@@ -104,9 +103,6 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
     Effect.fnUntraced(function* (nativeTurnId: string) {
       const commands = (yield* Ref.get(runningCommandItemsByTurn)).get(nativeTurnId);
       if (commands !== undefined && commands.size > 0) {
-        return true;
-      }
-      if ((yield* Ref.get(pendingMcpAppCaptures)).has(nativeTurnId)) {
         return true;
       }
       const images = imageTurns.get(nativeTurnId);

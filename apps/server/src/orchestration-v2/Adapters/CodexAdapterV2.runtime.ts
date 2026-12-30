@@ -572,7 +572,6 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
                 completedAt,
                 true,
               );
-              yield* ops.terminalizeMcpAppCaptures(context, context.nativeTurnId);
               yield* Ref.update(runningCommandItemsByTurn, (current) => {
                 const updated = new Map(current);
                 updated.delete(context.nativeTurnId);
