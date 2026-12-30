@@ -303,7 +303,6 @@ export class ThreadLaunchService extends Context.Service<
       | Orchestrator.OrchestratorV2Error
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
-    readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
     readonly prepareDurableRun: (
       input: ThreadLaunchPreparationInput,
     ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
@@ -354,7 +353,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const projectFiles = yield* ProjectFileLoader.make;
+  const projectFiles = yield* ProjectFileLoader.ProjectFileLoader;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -2018,11 +2017,10 @@ const make = Effect.gen(function* () {
     Effect.uninterruptible,
   );
 
-  const prepareRun = Effect.fn("ThreadLaunchService.prepareRun")(function* (
+  const prepareDurableRun = Effect.fn("ThreadLaunchService.prepareDurableRun")(function* (
     input: ThreadLaunchPreparationInput,
-    durable: boolean,
   ) {
-    const afterSequence = durable ? yield* threads.getThreadEventSequence(input.threadId) : 0;
+    const afterSequence = yield* threads.getThreadEventSequence(input.threadId);
     const scheduled = yield* Effect.gen(function* () {
       const { thread, runs } = yield* threads.getThreadRecords(input.threadId, ["runs"], {
         runIds: [input.runId],
@@ -2031,24 +2029,22 @@ const make = Effect.gen(function* () {
       const workspacePreparation = run?.workspacePreparation;
       if (run?.status !== "preparing" || workspacePreparation === undefined) return false;
       if (yield* reservePreparation(input.commandId)) {
-        yield* scheduleRunPreparation(input, thread, run, workspacePreparation, durable).pipe(
+        yield* scheduleRunPreparation(input, thread, run, workspacePreparation, true).pipe(
           Effect.onError(() => releasePreparation(input.commandId)),
         );
       }
       return true;
     }).pipe(Effect.exit);
     if (Exit.isFailure(scheduled)) {
-      if (durable && Cause.hasInterruptsOnly(scheduled.cause))
-        return yield* Effect.failCause(scheduled.cause);
+      if (Cause.hasInterruptsOnly(scheduled.cause)) return yield* Effect.failCause(scheduled.cause);
       yield* failPreparedRun(
         input,
         input.threadId,
         input.runId,
         Cause.squash(scheduled.cause),
-        durable,
+        true,
       );
     } else if (!scheduled.value) return;
-    if (!durable) return;
     yield* threads
       .streamStoredEventsFrom({
         threadId: input.threadId,
@@ -2138,12 +2134,7 @@ const make = Effect.gen(function* () {
     isNonGitProject,
     worktreesDirectory: taskFolders.worktreesDirectory,
     retryPreparation,
-    prepareRun: Effect.fn("ThreadLaunchService.scheduleRun")((input) =>
-      prepareRun(input, false).pipe(Effect.orDie),
-    ),
-    prepareDurableRun: Effect.fn("ThreadLaunchService.prepareDurableRun")((input) =>
-      prepareRun(input, true),
-    ),
+    prepareDurableRun,
   });
 });
 

@@ -172,31 +172,50 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
-export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
-  "wave.member.launch",
-  "wave.member.prepare",
-  "run.workspace.prepare",
-  "provider-runtime.continue",
-  "provider-session.detach",
-  "run.finalize",
-  "run.finalize.recheck",
-  "preview.cleanup",
-  "thread.settle-cleanup",
-  "attachment.cleanup",
-  "thread-content.purge",
-  "thread-title.generate",
-  "delegated-tasks.stop",
-] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+export const PROCESS_LOSS_EFFECT_RECOVERY = {
+  "wave.member.launch": "replay_safe",
+  "wave.member.prepare": "replay_safe",
+  "run.workspace.prepare": "replay_safe",
+  "provider-runtime.continue": "replay_safe",
+  "provider-session.detach": "replay_safe",
+  "provider-session.apply-model-selection": "process_bound",
+  "provider-session.apply-thread-title": "process_bound",
+  "provider-turn.start": "process_bound",
+  "provider-turn.interrupt": "process_bound",
+  "provider-turn.steer": "process_bound",
+  "provider-turn.restart": "process_bound",
+  "runtime-request.respond": "process_bound",
+  "run.finalize": "replay_safe",
+  "run.finalize.recheck": "replay_safe",
+  "preview.cleanup": "replay_safe",
+  "thread.settle-cleanup": "replay_safe",
+  "attachment.cleanup": "replay_safe",
+  "thread-content.purge": "replay_safe",
+  "thread-title.generate": "replay_safe",
+  "delegated-tasks.stop": "replay_safe",
+} as const satisfies Record<OrchestrationEffectRequestV2["type"], "process_bound" | "replay_safe">;
 
-export const PROCESS_BOUND_EFFECT_TYPES = [
-  "provider-session.apply-model-selection",
-  "provider-session.apply-thread-title",
-  "provider-turn.start",
-  "provider-turn.interrupt",
-  "provider-turn.steer",
-  "provider-turn.restart",
-  "runtime-request.respond",
-] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+type EffectTypeForRecovery<K extends "process_bound" | "replay_safe"> = {
+  [
+    T in keyof typeof PROCESS_LOSS_EFFECT_RECOVERY
+  ]: (typeof PROCESS_LOSS_EFFECT_RECOVERY)[T] extends K ? T : never;
+}[keyof typeof PROCESS_LOSS_EFFECT_RECOVERY];
+
+export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS: ReadonlyArray<
+  EffectTypeForRecovery<"replay_safe">
+> = (
+  Object.keys(PROCESS_LOSS_EFFECT_RECOVERY) as Array<keyof typeof PROCESS_LOSS_EFFECT_RECOVERY>
+).filter(
+  (type): type is EffectTypeForRecovery<"replay_safe"> =>
+    PROCESS_LOSS_EFFECT_RECOVERY[type] === "replay_safe",
+);
+
+export const PROCESS_BOUND_EFFECT_TYPES: ReadonlyArray<EffectTypeForRecovery<"process_bound">> = (
+  Object.keys(PROCESS_LOSS_EFFECT_RECOVERY) as Array<keyof typeof PROCESS_LOSS_EFFECT_RECOVERY>
+).filter(
+  (type): type is EffectTypeForRecovery<"process_bound"> =>
+    PROCESS_LOSS_EFFECT_RECOVERY[type] === "process_bound",
+);
 
 export const OrchestrationEffectStatusV2 = Schema.Literals([
   "pending",

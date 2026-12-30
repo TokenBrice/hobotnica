@@ -355,6 +355,7 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
     displayJsonField: support.displayJsonField,
     isolateDisplayRow: support.isolateDisplayRow,
     CONVERSATION_INDEX_EXCLUDED_TYPES: support.CONVERSATION_INDEX_EXCLUDED_TYPES,
+    lastExecutedRunWhere: support.lastExecutedRunWhere,
     controlReadError,
     ...forkHistory,
     ...recovery,

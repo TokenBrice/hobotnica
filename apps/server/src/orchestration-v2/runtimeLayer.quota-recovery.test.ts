@@ -1879,5 +1879,102 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
           );
         }),
     );
+
+    it.effect(
+      "holds an unprepared worktree queued run on a project-disabled instance without scheduling workspace preparation",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const events = yield* EventSink.EventSinkV2;
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const threadId = ThreadId.make("queue-resume-disabled-unprepared-worktree-thread");
+          const queuedModelSelection = {
+            instanceId: alternateInstanceId,
+            model: "gpt-5.5",
+          } satisfies ModelSelection;
+
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`${threadId}:create`),
+              threadId,
+              projectId: queueResumeDisabledInstanceProjectId,
+              title: "Queue resume disabled unprepared worktree",
+              modelSelection,
+            }),
+          );
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:message:active`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message:active`),
+              text: "Active",
+              dispatchMode: { type: "defer_start" },
+            }),
+          );
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:message:queued`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message:queued`),
+              text: "Queued",
+              modelSelection: queuedModelSelection,
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
+
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          const activeRun = before.runs.find((run) => run.status !== "queued")!;
+          const queuedRun = before.runs.find((run) => run.status === "queued")!;
+          const queuedRootNode = before.nodes.find((node) => node.id === queuedRun.rootNodeId)!;
+          const now = yield* DateTime.now;
+          yield* events.write({
+            events: [
+              testEvents.runUpdated({
+                id: `${threadId}:active-completed`,
+                threadId,
+                runId: activeRun.id,
+                occurredAt: now,
+                payload: { ...activeRun, status: "completed", completedAt: now },
+              }),
+              testEvents.runUpdated({
+                id: `${threadId}:queued-needs-workspace`,
+                threadId,
+                runId: queuedRun.id,
+                occurredAt: now,
+                payload: {
+                  ...queuedRun,
+                  workspacePreparation: { type: "worktree", baseRef: "main" },
+                },
+              }),
+              testEvents.nodeUpdated({
+                id: `${threadId}:queued-root-no-scope`,
+                threadId,
+                runId: queuedRun.id,
+                nodeId: queuedRootNode.id,
+                occurredAt: now,
+                payload: { ...queuedRootNode, checkpointScopeId: null },
+              }),
+            ],
+          });
+
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make(`${threadId}:resume`),
+            threadId,
+          });
+
+          const resumed = yield* orchestrator.getThreadProjection(threadId);
+          const resumedQueuedRun = resumed.runs.find((run) => run.id === queuedRun.id);
+          assert.equal(resumedQueuedRun?.status, "queued");
+          assert.isTrue(resumedQueuedRun?.queueHeld);
+          const prepareEffect = yield* outbox.get(
+            `effect:command:queued-workspace-preparation:${queuedRun.id}`,
+          );
+          assert.isTrue(
+            Option.isNone(prepareEffect),
+            "must not enqueue workspace preparation for a disabled provider instance",
+          );
+        }),
+    );
   },
 );

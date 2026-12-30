@@ -1,5 +1,6 @@
 import { isDelegatedTaskLifecyclePaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { delegatedChildStopCommandId, delegatedTasksOwnedRunIds } from "./orchestrator/helpers.ts";
+import { threadHasStoppableWork } from "./orchestrator/runControl.ts";
 import {
   decodeDelegatedTaskRow,
   lifecycleHasActiveWork,
@@ -37,6 +38,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type ProviderSessionId,
+  type PublicOrchestrationV2Command,
   resolveProjectProviderInstanceEnabled,
   RunId,
   type RuntimeRequestId,
@@ -45,7 +47,6 @@ import {
   type TurnItemId,
 } from "@hobotnica/contracts";
 import { delegatedTaskProgress } from "@hobotnica/provider-core/server/subagentProjection";
-import { derivePendingBackgroundWork } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -64,15 +65,14 @@ import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
-import { makeReadSupport } from "./projection/readSupport.ts";
-import { makeWindowReads } from "./projection/windowReads.ts";
-import {
-  decodeTurnItemPayload,
-  encodeIdList,
-  shellStatusFromStoredRunStatus,
-} from "./projection/helpers.ts";
+import { decodeTurnItemPayload } from "./projection/helpers.ts";
 
-import { ACTIVE_RUN_STATUSES, isActiveRun } from "./CommandPolicy.ts";
+import {
+  ACTIVE_RUN_STATUSES,
+  isActiveRun,
+  isTerminalRunStatus,
+  type TerminalRunStatus,
+} from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
@@ -102,34 +102,20 @@ export interface ThreadManagementProvenance {
 }
 
 export function withCreationProvenance(
-  command: OrchestrationV2Command,
+  command: PublicOrchestrationV2Command,
   provenance: ThreadManagementProvenance,
-): OrchestrationV2Command {
+): PublicOrchestrationV2Command {
   switch (command.type) {
-    case "thread.create": {
-      // Only the server stamps a link's origin or folds in a first message, so a client cannot.
-      const {
-        linkOrigin: _linkOrigin,
-        delegatedFrom: _delegatedFrom,
-        initialMessage: _initialMessage,
-        workflowRun: _workflowRun,
-        ...rest
-      } = command;
-      return { ...rest, ...provenance };
-    }
+    case "thread.create":
     case "message.dispatch":
     case "thread.fork":
-    case "delegated_task.request":
       return { ...command, ...provenance };
     default:
       return command;
   }
 }
 
-export type ThreadManagementTerminalRunStatus = Extract<
-  OrchestrationV2Run["status"],
-  "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
->;
+export type ThreadManagementTerminalRunStatus = TerminalRunStatus;
 
 export interface ThreadManagementSendInput {
   readonly projectId: ProjectId;
@@ -561,19 +547,7 @@ export class ThreadManagementService extends Context.Service<
   ThreadManagementServiceShape
 >()("hobotnica/orchestration-v2/ThreadManagementService") {}
 
-export { ACTIVE_RUN_STATUSES } from "./CommandPolicy.ts";
-
-export function isTerminalRunStatus(
-  status: OrchestrationV2Run["status"],
-): status is ThreadManagementTerminalRunStatus {
-  return (
-    status === "completed" ||
-    status === "failed" ||
-    status === "cancelled" ||
-    status === "interrupted" ||
-    status === "rolled_back"
-  );
-}
+export { ACTIVE_RUN_STATUSES, isTerminalRunStatus } from "./CommandPolicy.ts";
 
 export function latestRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
@@ -624,8 +598,6 @@ const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const readSupport = makeReadSupport({ sql });
-  const { presentedShellRunId } = makeWindowReads({ sql, ...readSupport });
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -1766,57 +1738,6 @@ const make = Effect.gen(function* () {
     return { matched, unmatched: input.taskIds.filter((taskId) => !matchedIds.has(taskId)) };
   });
 
-  // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.
-  const childNeedsStop = (
-    child: ProjectionRecords<"runs" | "providerThreads" | "turnItems" | "subagents">,
-  ): boolean => {
-    if (child.thread.deletedAt !== null) return false;
-    const latestRun = child.runs.findLast((run) => run.status !== "queued");
-    const hasStoppableRun = child.runs.some(
-      (run) =>
-        run.status === "preparing" ||
-        run.status === "starting" ||
-        run.status === "running" ||
-        run.status === "queued" ||
-        run.delegatedCompletion?.delivery != null,
-    );
-    const hasPendingRecovery =
-      latestRun !== undefined &&
-      (latestRun.status === "cancelled" ||
-        (latestRun.status === "failed" &&
-          (latestRun.restartContinuationOfRunId !== undefined ||
-            child.thread.limitRecovery?.runId !== latestRun.id ||
-            child.thread.limitRecovery.autoResume !== false)));
-    const hasPendingSubagent = child.subagents.some((task) => {
-      const lifecycle = decodeDelegatedTaskRow(task);
-      if (task.origin === "provider_native")
-        return task.runId !== null && lifecycleHasActiveWork(lifecycle);
-      return (
-        task.origin === "app_owned" &&
-        (lifecycleHasActiveWork(lifecycle) ||
-          (task.runId !== null &&
-            (lifecycle.delivery._tag === "Unset" || lifecycle.delivery._tag === "Owed")))
-      );
-    });
-    return (
-      hasStoppableRun ||
-      hasPendingRecovery ||
-      child.thread.limitRecovery?.autoResume === true ||
-      (child.thread.pullRequests ?? []).some((link) => link.watch !== undefined) ||
-      derivePendingBackgroundWork({
-        latestRun,
-        providerThreads: child.providerThreads,
-        turnItems: child.turnItems,
-        activeProviderThreadId: child.thread.activeProviderThreadId,
-        runs: child.runs,
-      }).length > 0 ||
-      child.turnItems.some(
-        (item) => item.type === "link_request" && item.linkStatus === "pending",
-      ) ||
-      hasPendingSubagent
-    );
-  };
-
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
@@ -1917,7 +1838,7 @@ const make = Effect.gen(function* () {
               turnItemStatuses: ["pending", "running", "waiting"],
             },
           );
-          shouldStop = childNeedsStop(child);
+          shouldStop = threadHasStoppableWork(child);
           hasAppOwnedChildren = child.subagents.some(
             (childTask) => childTask.origin === "app_owned",
           );
@@ -2037,52 +1958,9 @@ const make = Effect.gen(function* () {
     listProjectThreads,
     getInactiveThreadStatuses: Effect.fn("ThreadManagementService.getInactiveThreadStatuses")(
       function* (threadIds) {
-        // The active index has ruled out activity and background work. Use the shell's run
-        // selection to skip hidden compactions, rolled-back turns and held queues.
-        const listError = (cause: unknown) =>
-          new ThreadManagementProjectThreadsListError({ cause });
-        const rows = yield* sql<{
-          id: string;
-          status: string | null;
-          presented_id: string | null;
-          failed_id: string | null;
-        }>`
-          SELECT requested.value AS id, presented.status, presented.run_id AS presented_id,
-            (
-              SELECT CASE WHEN candidate.status = 'failed' THEN candidate.run_id END
-              FROM orchestration_v2_projection_runs candidate
-                INDEXED BY orchestration_v2_projection_runs_last_executed_idx
-              WHERE candidate.thread_id = requested.value
-                AND candidate.status <> 'queued'
-                AND candidate.status <> 'rolled_back'
-                AND NOT (candidate.status = 'cancelled' AND json_extract(candidate.payload_json, '$.startedAt') IS NULL)
-                AND NOT (
-                  candidate.status = 'cancelled'
-                  AND ${readSupport.displayJsonField("candidate.payload_json", "$.startedAt")} IS NULL
-                )
-              ORDER BY candidate.completed_at IS NULL DESC, candidate.completed_at DESC,
-                candidate.ordinal DESC, candidate.run_id DESC
-              LIMIT 1
-            ) AS failed_id
-          FROM json_each(${encodeIdList(threadIds)}) AS requested
-          LEFT JOIN orchestration_v2_projection_runs presented
-            ON presented.run_id = ${presentedShellRunId(sql.literal("requested.value"))}
-        `.pipe(NodeSqliteClient.readOnly, Effect.mapError(listError));
-        const statuses = new Map<ThreadId, OrchestrationV2ShellThreadStatus>();
-        const ambiguous: ThreadId[] = [];
-        for (const row of rows) {
-          const id = ThreadId.make(row.id);
-          // ProjectionShell can override the presented run with a usage-limited failure.
-          if (row.failed_id !== null && row.failed_id !== row.presented_id) ambiguous.push(id);
-          else statuses.set(id, shellStatusFromStoredRunStatus(row.status));
-        }
-        if (ambiguous.length > 0) {
-          const snapshot = yield* orchestrator
-            .getShellSnapshot({ threadIds: ambiguous })
-            .pipe(Effect.mapError(listError));
-          for (const shell of snapshot.threads) statuses.set(shell.id, shell.status);
-        }
-        return statuses;
+        return yield* orchestrator
+          .getInactiveThreadStatuses(threadIds)
+          .pipe(Effect.mapError((cause) => new ThreadManagementProjectThreadsListError({ cause })));
       },
     ),
     sendToThread,

@@ -39,6 +39,18 @@ export interface IdleCompactionWindow {
   readonly startMs: number;
 }
 
+// A removed or steered queued message leaves a cancelled run that never started.
+export function latestIdleCompactionRun<
+  R extends Pick<IdleCompactionRecords["runs"][number], "status" | "startedAt" | "ordinal">,
+>(runs: ReadonlyArray<R>): R | null {
+  return runs
+    .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
+    .reduce<R | null>(
+      (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
+      null,
+    );
+}
+
 export function idleCompactionWindow(
   {
     thread,
@@ -54,13 +66,7 @@ export function idleCompactionWindow(
   if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
   if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
   if (!isListedThreadLineage(thread.lineage)) return null;
-  // A removed or steered queued message leaves a cancelled run that never started.
-  const latestRun = runs
-    .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
-    .reduce<(typeof runs)[number] | null>(
-      (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
-      null,
-    );
+  const latestRun = latestIdleCompactionRun(runs);
   if (latestRun?.status !== "completed" || latestRun.completedAt === null) return null;
   const message = messages.find((candidate) => candidate.id === latestRun.userMessageId);
   // Never compact a compaction, so one idle spell compacts at most once.

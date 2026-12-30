@@ -2,6 +2,7 @@ import { threadErrorSummary } from "@hobotnica/shared/orchestrationV2ThreadError
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 import type {
   OrchestrationV2PendingOperatorAction,
+  OrchestrationV2ShellThreadStatus,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
@@ -77,6 +78,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     isIdleCompactionMessage,
     isSilentShellRun,
     isolateDisplayRow,
+    lastExecutedRunWhere,
     presentedShellRunId,
     sql,
   } = ctx;
@@ -1588,6 +1590,51 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
       )
       .pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
 
+  const getInactiveThreadStatuses: ProjectionStoreV2Shape["getInactiveThreadStatuses"] = Effect.fn(
+    "ProjectionStore.getInactiveThreadStatuses",
+  )(function* (threadIds) {
+    // The active index has ruled out activity and background work. Use the shell's run
+    // selection to skip hidden compactions, rolled-back turns and held queues.
+    const rows = yield* sql<{
+      id: string;
+      status: string | null;
+      presented_id: string | null;
+      failed_id: string | null;
+    }>`
+      SELECT requested.value AS id, presented.status, presented.run_id AS presented_id,
+        (
+          SELECT CASE WHEN candidate.status = 'failed' THEN candidate.run_id END
+          FROM orchestration_v2_projection_runs candidate
+            INDEXED BY orchestration_v2_projection_runs_last_executed_idx
+          WHERE candidate.thread_id = requested.value
+            AND ${lastExecutedRunWhere("candidate")}
+            AND NOT (
+              candidate.status = 'cancelled'
+              AND ${displayJsonField("candidate.payload_json", "$.startedAt")} IS NULL
+            )
+          ORDER BY candidate.completed_at IS NULL DESC, candidate.completed_at DESC,
+            candidate.ordinal DESC, candidate.run_id DESC
+          LIMIT 1
+        ) AS failed_id
+      FROM json_each(${encodeIdList(threadIds)}) AS requested
+      LEFT JOIN orchestration_v2_projection_runs presented
+        ON presented.run_id = ${presentedShellRunId(sql.literal("requested.value"))}
+    `.pipe(Effect.mapError(shellSnapshotReadError));
+    const statuses = new Map<ThreadId, OrchestrationV2ShellThreadStatus>();
+    const ambiguous: ThreadId[] = [];
+    for (const row of rows) {
+      const id = ThreadId.make(row.id);
+      // ProjectionShell can override the presented run with a usage-limited failure.
+      if (row.failed_id !== null && row.failed_id !== row.presented_id) ambiguous.push(id);
+      else statuses.set(id, shellStatusFromStoredRunStatus(row.status));
+    }
+    if (ambiguous.length > 0) {
+      const snapshot = yield* getShellSnapshot({ threadIds: ambiguous });
+      for (const shell of snapshot.threads) statuses.set(shell.id, shell.status);
+    }
+    return statuses;
+  });
+
   return {
     getSettlementCandidates,
     getThreadsWithPullRequests,
@@ -1595,6 +1642,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     readShellSnapshot,
     getPullRequestSnapshot,
     getShellSnapshot,
+    getInactiveThreadStatuses,
     listActiveSubagentThreadIds,
     listActiveShellIndex,
     listPendingOperatorActions,

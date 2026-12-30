@@ -43,7 +43,7 @@ import {
   OrchestratorProjectionError,
 } from "../orchestration-v2/orchestrator/errors.ts";
 import { EventSinkStreamError } from "../orchestration-v2/EventSink.ts";
-import { LiveStreamBufferError } from "../orchestration-v2/LiveStreamBudget.ts";
+import { LiveStreamBufferError } from "../lib/LiveStreamBudget.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";

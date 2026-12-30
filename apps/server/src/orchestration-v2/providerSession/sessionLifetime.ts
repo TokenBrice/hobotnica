@@ -18,6 +18,8 @@ import * as Scope from "effect/Scope";
 import { providerSessionsTotal, withMetrics } from "../../observability/Metrics.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type * as ProjectionStore from "../ProjectionStore.ts";
+import { runContinuationParentId } from "../CommandPolicy.ts";
+import { resolveOwningDelegatedTask } from "../orchestrator/helpers.ts";
 import {
   isLoadKeyFor,
   sessionKey,
@@ -805,10 +807,14 @@ export const makeSessionLifetime = ({
         runStatuses: [],
         includeLatestRun: true,
       });
-      // Follow-up tasks name their run; the initial task is the node the child forked from.
-      const taskId =
-        runs.at(-1)?.delegatedTaskId ??
-        (thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : undefined);
+      const latest = runs.at(-1);
+      const allRuns =
+        latest !== undefined &&
+        latest.delegatedTaskId === undefined &&
+        runContinuationParentId(latest) !== undefined
+          ? (yield* projectionStore.getThreadRecords(threadId, ["runs"])).runs
+          : runs;
+      const taskId = resolveOwningDelegatedTask(latest, { thread, runs: allRuns });
       const parentThreadId = thread.lineage.parentThreadId;
       if (parentThreadId === null || taskId === undefined) return undefined;
       const task = (yield* projectionStore.getThreadRecords(parentThreadId, ["subagents"], {

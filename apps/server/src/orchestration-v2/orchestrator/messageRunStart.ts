@@ -15,6 +15,7 @@ import {
   latestProviderTurnForAttempt,
 } from "@hobotnica/contracts";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { modelSwitchSince } from "../modelSwitch.ts";
 import { contextBoundaryOrdinal } from "../contextBoundary.ts";
 import * as DateTime from "effect/DateTime";
@@ -56,16 +57,18 @@ import {
   consumedProviderHandoffTransfer,
   contextSourcePointForRun,
   forkTransferSupersededEvent,
-  isHandoffSourceRun,
-  lastDeliveredRunForProviderThread,
   nextRunOrdinal,
   pendingForkTransferForThread,
   providerThreadForRun,
   rootProviderThreadsForProvider,
-  sessionsReleasedByFreshContext,
-  uniqueSessions,
   wakeWorkStartedAt,
 } from "./helpers.ts";
+import {
+  canResumeProviderAcrossInstances,
+  planProviderSwitchHandoff,
+  planReleasableSessions,
+  providerSwitchPlanProjection,
+} from "./providerBindingPlan.ts";
 import type { OrchestratorServices } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { QueuedRuns } from "./queuedRuns.ts";
@@ -187,7 +190,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     const ordinal = nextRunOrdinal(projection);
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
-    const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
@@ -196,19 +198,9 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     const providerSwitchPlan = isProviderSwitch
       ? yield* providerSwitchService
           .plan({
-            projection: {
-              ...projection,
-              thread: {
-                ...projection.thread,
-                ...(quotaSwitch === undefined
-                  ? {}
-                  : { activeProviderThreadId: activeProviderThread.id }),
-                modelSelection: {
-                  ...projection.thread.modelSelection,
-                  instanceId: activeProviderThread.providerInstanceId,
-                },
-              },
-            },
+            projection: providerSwitchPlanProjection(projection, activeProviderThread, {
+              overrideActiveProviderThreadId: quotaSwitch !== undefined,
+            }),
             targetModelSelection: modelSelection,
           })
           .pipe(mapDispatchError(command))
@@ -216,20 +208,18 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     if (quotaSwitch !== undefined && providerSwitchPlan?.transition.type === "reject") {
       return yield* reject(command, "invalid", providerSwitchPlan.transition.reason);
     }
-    const canResumeAcrossInstances =
-      !freshContext &&
-      isProviderSwitch &&
-      activeProviderThread.nativeThreadRef !== null &&
-      providerSwitchPlan?.transition.type === "restart_and_resume";
-    const releasableSessions = uniqueSessions([
-      ...projection.providerSessions.filter(
-        (session) =>
-          providerSwitchPlan?.releaseProviderSessionIds.includes(session.id) &&
-          session.status !== "stopped" &&
-          session.status !== "error",
-      ),
-      ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
-    ]);
+    const canResumeAcrossInstances = canResumeProviderAcrossInstances({
+      freshContext,
+      activeProviderThread,
+      switchPlan: providerSwitchPlan,
+      instanceChanged: isProviderSwitch,
+    });
+    const releasableSessions = planReleasableSessions({
+      projection,
+      switchPlan: providerSwitchPlan,
+      freshContext,
+      activeProviderThread,
+    });
     const sessionsToDetach: Array<OrchestrationV2ProviderSession> = [];
     for (const detaching of releasableSessions) {
       if (yield* sessionHasBackgroundWork(detaching, projection.providerThreads)) {
@@ -432,7 +422,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
             };
       const checkpointScope = yield* rootScope(
         providerThread.id,
-        projection.thread.worktreePath ?? process.cwd(),
+        projection.thread.worktreePath ?? (yield* HostProcess.WorkingDirectory),
       );
       const promptOrdinal = yield* nextTurnItemOrdinal(projection);
       yield* emitEvent({
@@ -680,22 +670,17 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
               createdAt: now,
             })
             .pipe(mapDispatchError(command));
-    const targetLastCompletedRun =
-      targetProviderThread === undefined
-        ? undefined
-        : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
-    const providerSwitchCoveredRuns =
-      !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
-        ? []
-        : projection.runs.filter(
-            (run) =>
-              isHandoffSourceRun(run) &&
-              run.ordinal >= contextBoundary &&
-              run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
-              run.ordinal <= latestHandoffRun.ordinal,
-          );
-    const providerSwitchNeedsFullContext =
-      targetProviderThread === undefined || targetProviderThread.nativeThreadRef === null;
+    const {
+      latestHandoffRun,
+      targetLastCompletedRun,
+      coveredRuns: providerSwitchCoveredRuns,
+      needsFullContext: providerSwitchNeedsFullContext,
+    } = planProviderSwitchHandoff({
+      projection,
+      targetProviderThread,
+      contextBoundary,
+      skipHandoff: !isProviderSwitch || canResumeAcrossInstances,
+    });
     const providerSwitchItems =
       providerSwitchCoveredRuns.length === 0
         ? []
@@ -757,7 +742,9 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
 
     const checkpointScope = yield* rootScope(
       providerThread.id,
-      existingProviderSession?.cwd ?? projection.thread.worktreePath ?? process.cwd(),
+      existingProviderSession?.cwd ??
+        projection.thread.worktreePath ??
+        (yield* HostProcess.WorkingDirectory),
     );
     const contextHandoffId = portableForkHandoff?.id ?? providerSwitchHandoff?.id ?? null;
     const owner = { ...scope, providerThreadId: providerThread.id };

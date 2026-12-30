@@ -7,6 +7,7 @@ import {
   type ThreadId,
 } from "@hobotnica/contracts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
+import { RUN_CONTINUATION_FIELDS } from "./CommandPolicy.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
@@ -36,6 +37,9 @@ export const timeoutStopCommandId = (task: TaskTimeoutAttempt) =>
 export const make = (sql: SqlClient.SqlClient) => {
   const runnable = sql`('idle', 'pending', 'running', 'waiting')`;
   const active = sql`('idle', 'pending', 'running', 'waiting', 'paused')`;
+  const continuationFieldsSql = sql.csv(
+    RUN_CONTINUATION_FIELDS.map((field) => sql`json_extract(run.payload_json, ${`$.${field}`})`),
+  );
   const pause = (now: number) => sql`
     CASE WHEN timeout_at IS NULL THEN remaining_ms ELSE max(0, timeout_at - ${now}) END
   `;
@@ -267,11 +271,7 @@ export const make = (sql: SqlClient.SqlClient) => {
                   AND (
                     json_extract(run.payload_json, '$.delegatedTaskId') = task.task_id
                     OR (run.ordinal = 1 AND json_extract(thread.payload_json, '$.forkedFrom.nodeId') = task.task_id)
-                    OR (task.child_run_id IS NOT NULL AND task.child_run_id IN (
-                      json_extract(run.payload_json, '$.restartContinuationOfRunId'),
-                      json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'),
-                      json_extract(run.payload_json, '$.manualContinuationOfRunId')
-                    ))
+                    OR (task.child_run_id IS NOT NULL AND task.child_run_id IN (${continuationFieldsSql}))
                   )
               )
             RETURNING task_id

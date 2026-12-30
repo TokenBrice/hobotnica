@@ -1,4 +1,4 @@
-import * as KeyedLock from "../../lib/KeyedLock.ts";
+import type * as KeyedLock from "../../lib/KeyedLock.ts";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
@@ -80,6 +80,7 @@ export const makeReleaseRecords = ({
   projectionStore,
   sessions,
   sessionOpen,
+  statusLock,
   releaseRecordRetries,
 }: {
   readonly eventSink: EventSink.EventSinkV2["Service"];
@@ -87,21 +88,13 @@ export const makeReleaseRecords = ({
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
   readonly sessions: Ref.Ref<Map<string, LiveSessionEntry>>;
   readonly sessionOpen: KeyedLock.KeyedLock<ProviderSessionId>;
+  readonly statusLock: KeyedLock.KeyedLock<ProviderSessionId>;
   readonly releaseRecordRetries: FiberSet.FiberSet<unknown, unknown>;
 }) => {
   // Opening can itself release a runtime. Serialize its initial attachment with
   // release writes on an independent lock, never re-entering sessionOpen.
-  let statusLock: KeyedLock.KeyedLock<ProviderSessionId> | undefined;
-  const withStatusLock = Effect.fnUntraced(function* <A, E>(
-    id: ProviderSessionId,
-    write: Effect.Effect<A, E>,
-  ) {
-    if (!statusLock) {
-      const lock = yield* KeyedLock.make<ProviderSessionId>();
-      statusLock ??= lock;
-    }
-    return yield* statusLock.withLock(id, write);
-  });
+  const withStatusLock = <A, E>(id: ProviderSessionId, write: Effect.Effect<A, E>) =>
+    statusLock.withLock(id, write);
   const writeThreadEvents = Effect.fn("ProviderSessionManager.writeProviderSessionEvents")(
     function* (input: {
       readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;

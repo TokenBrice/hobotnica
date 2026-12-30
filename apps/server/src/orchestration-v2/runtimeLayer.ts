@@ -7,6 +7,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as CommandPolicy from "./CommandPolicy.ts";
@@ -233,6 +234,7 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
       layerEventSink,
       ProjectionStore.layer,
       IdAllocator.layer,
+      ProjectFileLoader.layer,
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
 );

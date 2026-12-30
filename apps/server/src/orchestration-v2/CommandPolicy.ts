@@ -145,6 +145,41 @@ export function resolveMessageDispatchIntent(
 
 export { ACTIVE_RUN_STATUSES };
 
+export const RUN_CONTINUATION_FIELDS = [
+  "restartContinuationOfRunId",
+  "usageLimitContinuationOfRunId",
+  "manualContinuationOfRunId",
+  "turnLimitContinuationOfRunId",
+] as const;
+
+export function runContinuationParentId(
+  run: Pick<OrchestrationV2Run, (typeof RUN_CONTINUATION_FIELDS)[number]>,
+) {
+  return (
+    run.restartContinuationOfRunId ??
+    run.usageLimitContinuationOfRunId ??
+    run.manualContinuationOfRunId ??
+    run.turnLimitContinuationOfRunId
+  );
+}
+
+export type TerminalRunStatus = Extract<
+  OrchestrationV2Run["status"],
+  "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
+>;
+
+export function isTerminalRunStatus(
+  status: OrchestrationV2Run["status"],
+): status is TerminalRunStatus {
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "interrupted" ||
+    status === "rolled_back"
+  );
+}
+
 /** A run that still owns the thread's provider turn. */
 export function isActiveRun(run: OrchestrationV2Run): boolean {
   return ACTIVE_RUN_STATUSES.some((status) => status === run.status);

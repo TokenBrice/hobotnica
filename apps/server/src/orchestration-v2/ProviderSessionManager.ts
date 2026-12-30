@@ -131,6 +131,7 @@ export const layerWithOptions = (
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const sessionOpen = yield* KeyedLock.make<ProviderSessionId>();
+      const statusLock = yield* KeyedLock.make<ProviderSessionId>();
       const threadAttachment = yield* KeyedLock.make<string>();
       const credentials = yield* makeMcpCredentials({
         options,
@@ -149,6 +150,7 @@ export const layerWithOptions = (
         projectionStore,
         sessions,
         sessionOpen,
+        statusLock,
         releaseRecordRetries,
       });
       const lifetime = makeSessionLifetime({

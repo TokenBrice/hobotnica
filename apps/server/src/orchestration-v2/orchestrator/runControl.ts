@@ -34,6 +34,7 @@ import {
   derivePendingBackgroundWork,
   pendingBackgroundTurnItems,
 } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -408,7 +409,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         runId: run.id,
         rootNodeId: rootNode.id,
         providerThreadId: providerThread.id,
-        fallbackCwd: projection.thread.worktreePath ?? process.cwd(),
+        fallbackCwd: projection.thread.worktreePath ?? (yield* HostProcess.WorkingDirectory),
         now,
       }).pipe(mapDispatchError(command));
       const emitEvent = emit(events, command);
@@ -2458,5 +2459,56 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     dispatchThreadStop,
   };
 };
+
+/** Mirrors what `thread.stop` changes; a clause missing here leaves that work running. */
+export function threadHasStoppableWork(
+  projection: ProjectionRecords<"runs" | "providerThreads" | "turnItems" | "subagents">,
+): boolean {
+  if (projection.thread.deletedAt !== null) return false;
+  const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+  const hasStoppableRun = projection.runs.some(
+    (run) =>
+      run.status === "preparing" ||
+      run.status === "starting" ||
+      run.status === "running" ||
+      run.status === "queued" ||
+      run.delegatedCompletion?.delivery != null,
+  );
+  const hasPendingRecovery =
+    latestRun !== undefined &&
+    (latestRun.status === "cancelled" ||
+      (latestRun.status === "failed" &&
+        (latestRun.restartContinuationOfRunId !== undefined ||
+          projection.thread.limitRecovery?.runId !== latestRun.id ||
+          projection.thread.limitRecovery.autoResume !== false)));
+  const hasPendingSubagent = projection.subagents.some((task) => {
+    const lifecycle = decodeDelegatedTaskRow(task);
+    if (task.origin === "provider_native")
+      return task.runId !== null && lifecycleHasActiveWork(lifecycle);
+    return (
+      task.origin === "app_owned" &&
+      (lifecycleHasActiveWork(lifecycle) ||
+        (task.runId !== null &&
+          (lifecycle.delivery._tag === "Unset" || lifecycle.delivery._tag === "Owed")))
+    );
+  });
+  return (
+    hasStoppableRun ||
+    hasPendingRecovery ||
+    projection.thread.limitRecovery?.autoResume === true ||
+    (projection.thread.pullRequests ?? []).some((link) => link.watch !== undefined) ||
+    derivePendingBackgroundWork({
+      latestRun,
+      providerThreads: projection.providerThreads,
+      turnItems: projection.turnItems,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs: projection.runs,
+    }).length > 0 ||
+    projection.turnItems.some(
+      (item) => item.type === "link_request" && item.linkStatus === "pending",
+    ) ||
+    hasPendingSubagent
+  );
+}
 
 export type RunControl = ReturnType<typeof makeRunControl>;

@@ -21,6 +21,7 @@ import {
   OrchestratorProjectionError,
 } from "./orchestrator/errors.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import { isTerminalRunStatus } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
@@ -158,7 +159,7 @@ export const layer = Layer.effectDiscard(
               ({ event }) =>
                 event.type === "run.updated" &&
                 event.payload.id === runId &&
-                ThreadManagementService.isTerminalRunStatus(event.payload.status),
+                isTerminalRunStatus(event.payload.status),
             ),
             Stream.runHead,
             Effect.flatMap((ended) =>

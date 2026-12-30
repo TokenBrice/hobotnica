@@ -1,4 +1,4 @@
-import { readDelegatedForkHistory } from "../ContextHandoffService.ts";
+import type { readDelegatedForkHistory } from "../ContextHandoffService.ts";
 import * as TaskTimeouts from "../TaskTimeouts.ts";
 import * as WakeGroups from "../WakeGroups.ts";
 import { ChildWorkspaceArtifact } from "@hobotnica/contracts";
@@ -527,6 +527,12 @@ export interface ProjectionStoreV2Shape {
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>;
+  readonly getInactiveThreadStatuses: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<
+    ReadonlyMap<ThreadId, OrchestrationV2ShellThreadStatus>,
+    ProjectionStoreV2Error
+  >;
   readonly listActiveSubagentThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
@@ -878,7 +884,7 @@ export interface ProviderBatchProjection {
 }
 export class ProviderBatchProjectionState extends Context.Reference<
   ProviderBatchProjection | undefined
->("t3/orchestration-v2/ProjectionStore/ProviderBatchProjectionState", {
+>("hobotnica/orchestration-v2/ProjectionStore/ProviderBatchProjectionState", {
   defaultValue: () => undefined,
 }) {}
 

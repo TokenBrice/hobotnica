@@ -36,7 +36,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
-import { LIVE_STREAM_MAX_ITEMS } from "./LiveStreamBudget.ts";
+import { LIVE_STREAM_MAX_ITEMS } from "../lib/LiveStreamBudget.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";

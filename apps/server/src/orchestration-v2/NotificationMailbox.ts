@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
+import { isTerminalRunStatus } from "./CommandPolicy.ts";
 
 export function isBufferedProviderNotification(
   message: Pick<
@@ -40,7 +41,7 @@ export function isUndeliveredMailboxSteer(
   return (
     run !== undefined &&
     run.userMessageId !== message.id &&
-    (["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(run.status) ||
+    (isTerminalRunStatus(run.status) ||
       latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.status ===
         "completed")
   );

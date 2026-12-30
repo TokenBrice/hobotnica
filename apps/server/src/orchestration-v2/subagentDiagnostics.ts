@@ -9,15 +9,8 @@ import {
   type SubagentPlanProgress,
   type SubagentTokenUsage,
 } from "@hobotnica/contracts";
+import { EFFORT_OPTION_ID_ORDER, EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
 
-const EFFORT_OPTION_IDS = [
-  "effort",
-  "thought_level",
-  "reasoningEffort",
-  "reasoning_effort",
-  "reasoning",
-  "thinking_level",
-] as const;
 const REASONING_ID_WORDS = new Set(["effort", "reasoning", "thinking", "thought"]);
 
 // An agent's own reasoning control can have any ID, such as a model's `hydrogen_thinking`.
@@ -43,12 +36,10 @@ export function extractEffortFromModelSelection(
   const options = modelSelection?.options;
   if (options === undefined || options.length === 0) return null;
   const candidates = [
-    ...EFFORT_OPTION_IDS.flatMap((optionId) => options.filter((option) => option.id === optionId)),
-    ...options.filter(
-      (option) =>
-        !(EFFORT_OPTION_IDS as ReadonlyArray<string>).includes(option.id) &&
-        namesReasoning(option.id),
+    ...EFFORT_OPTION_ID_ORDER.flatMap((optionId) =>
+      options.filter((option) => option.id === optionId),
     ),
+    ...options.filter((option) => !EFFORT_OPTION_IDS.has(option.id) && namesReasoning(option.id)),
   ];
   for (const option of candidates) {
     if (typeof option.value !== "string") continue;

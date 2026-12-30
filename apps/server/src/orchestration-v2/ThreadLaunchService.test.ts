@@ -20,7 +20,6 @@ import {
   EnvironmentId,
   GitCommandError,
   MessageId,
-  RunId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -48,6 +47,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { mockGit, type MockedGit } from "../testUtils/mockGit.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -288,6 +288,7 @@ function makeHarness(options: HarnessOptions = {}) {
         layerReceipts,
         layerOrchestrator,
         ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+        ProjectFileLoader.layer.pipe(Layer.provide(NodeServices.layer)),
         NodeServices.layer,
         IdAllocator.layer,
         options.getLaunchSettings === undefined
@@ -1159,7 +1160,7 @@ it.effect.each(["Session length", undefined])(
       const child = storedEvents.flatMap(({ event }) =>
         event.type === "run.created" ? [event.payload] : [],
       )[0]!;
-      yield* launches.prepareRun({ commandId, threadId: child.threadId, runId: child.id });
+      yield* launches.prepareDurableRun({ commandId, threadId: child.threadId, runId: child.id });
       assert.equal(
         (yield* preparationSettled(child.threadId)).thread.branch,
         title ? "team/session-length" : "generated-branch",
@@ -1985,35 +1986,6 @@ it.effect.each(durablePreparationCases)(
         assert.equal(released[0]?.status, "starting");
       }).pipe(Effect.provide(harness.layer));
     }),
-);
-
-it.effect("returns from prepareRun without retrying a scheduling failure", () =>
-  Effect.gen(function* () {
-    const rejected = yield* Deferred.make<void>();
-    let rejectedWrites = 0;
-    const harness = makeHarness({
-      dispatch: (command, dispatch) =>
-        command.type !== "prepared-run.fail"
-          ? dispatch(command)
-          : Effect.suspend(() => {
-              rejectedWrites += 1;
-              return Deferred.succeed(rejected, undefined).pipe(
-                Effect.andThen(Effect.die("SQLITE_FULL: database or disk is full")),
-              );
-            }),
-    });
-    yield* Effect.gen(function* () {
-      const launches = yield* ThreadLaunch.ThreadLaunchService;
-      yield* launches.prepareRun({
-        commandId: CommandId.make("command:prepare:missing-thread"),
-        threadId: ThreadId.make("thread:prepare:missing-thread"),
-        runId: RunId.make("run:prepare:missing-thread"),
-      });
-      yield* Deferred.await(rejected);
-      yield* TestClock.adjust("1 second");
-      assert.equal(rejectedWrites, 1);
-    }).pipe(Effect.provide(harness.layer));
-  }),
 );
 
 it.effect("fails a run whose preparation failure could not be stored until storage recovers", () =>

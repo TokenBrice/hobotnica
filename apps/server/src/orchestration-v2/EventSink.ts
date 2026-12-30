@@ -31,7 +31,10 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
-import { LiveStreamBufferError, replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
+import {
+  LiveStreamBufferError,
+  replayAndBufferProjectedLiveEvents,
+} from "../lib/LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectRunLedger, runLedgerChangedThreads } from "./RunLedger.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
@@ -89,7 +92,7 @@ interface ProviderBatchPublication {
   eventCount: number;
 }
 const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefined>(
-  "t3/orchestration-v2/EventSink/CurrentProviderBatch",
+  "hobotnica/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
 // A run leaving `starting`/`running`, or a deleted thread, may free a delegated admission slot.
@@ -1669,6 +1672,16 @@ const layerBase: Layer.Layer<
       threadViewers.isViewed,
     );
 
+    const mapWriteError = (eventCount: number, commandId?: CommandId) =>
+      Effect.mapError(
+        (cause: unknown) =>
+          new EventSinkWriteError({
+            eventCount,
+            ...(commandId === undefined ? {} : { commandId }),
+            cause,
+          }),
+      );
+
     return EventSinkV2.of({
       withDelegatedHistoryFence,
       pausedDelegatedTasks: projectionStore.listPausedDelegatedTasks,
@@ -1689,102 +1702,36 @@ const layerBase: Layer.Layer<
       withProviderBatch,
       write: (input) =>
         protectHistoryBoundary(input.events, writeEffect({ ...input, effects: [] })).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                eventCount: input.events.length,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                cause,
-              }),
-          ),
+          mapWriteError(input.events.length, input.commandId),
         ),
       writeWithEffects: (input) =>
         protectHistoryBoundary(input.events, writeEffect(input)).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                eventCount: input.events.length,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                cause,
-              }),
-          ),
+          mapWriteError(input.events.length, input.commandId),
         ),
       writeIfRunCurrent: (input) =>
         protectHistoryBoundary(input.events, writeIfRunCurrentEffect(input)).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                eventCount: input.events.length,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                cause,
-              }),
-          ),
+          mapWriteError(input.events.length, input.commandId),
         ),
       writeIfProviderThreadOwner: (input) =>
         writeIfProviderThreadOwnerEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                eventCount: input.events.length,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                cause,
-              }),
-          ),
+          mapWriteError(input.events.length, input.commandId),
         ),
       writeIfProviderThreadUnchanged: (input) =>
-        writeIfProviderThreadUnchangedEffect(input).pipe(
-          Effect.mapError(
-            (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
-          ),
-        ),
+        writeIfProviderThreadUnchangedEffect(input).pipe(mapWriteError(input.events.length)),
       writeIfTurnItemUnchanged: (input) =>
-        writeIfTurnItemUnchangedEffect(input).pipe(
-          Effect.mapError(
-            (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
-          ),
-        ),
+        writeIfTurnItemUnchangedEffect(input).pipe(mapWriteError(input.events.length)),
       writeIfSubagentUnchanged: (input) =>
-        writeIfSubagentUnchangedEffect(input).pipe(
-          Effect.mapError(
-            (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
-          ),
-        ),
+        writeIfSubagentUnchangedEffect(input).pipe(mapWriteError(input.events.length)),
       commitCommand: (input) =>
         protectHistoryBoundary(input.events, commitCommandEffect(input)).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                commandId: input.commandId,
-                eventCount: input.events.length,
-                cause,
-              }),
-          ),
+          mapWriteError(input.events.length, input.commandId),
         ),
       commitRejectedCommand: (input) =>
-        commitRejectedCommandEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                commandId: input.commandId,
-                eventCount: 0,
-                cause,
-              }),
-          ),
-        ),
+        commitRejectedCommandEffect(input).pipe(mapWriteError(0, input.commandId)),
       commitProjectCommand: (input) =>
-        commitProjectCommandEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({ commandId: input.commandId, eventCount: 1, cause }),
-          ),
-        ),
+        commitProjectCommandEffect(input).pipe(mapWriteError(1, input.commandId)),
       commitRejectedProjectCommand: (input) =>
-        commitRejectedProjectCommandEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({ commandId: input.commandId, eventCount: 0, cause }),
-          ),
-        ),
+        commitRejectedProjectCommandEffect(input).pipe(mapWriteError(0, input.commandId)),
       listen,
       stream: (input) =>
         stream(input).pipe(

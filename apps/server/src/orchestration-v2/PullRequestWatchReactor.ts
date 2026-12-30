@@ -49,7 +49,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { isTerminalRunStatus } from "./ThreadManagementService.ts";
+import { isTerminalRunStatus } from "./CommandPolicy.ts";
 import {
   combinePullRequestWatchWakes,
   hasPendingAgentPullRequestEnd,

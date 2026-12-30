@@ -1,5 +1,6 @@
 import {
-  isRuntimeModeAbove,
+  INTERACTION_MODE_RANK,
+  RUNTIME_MODE_RANK,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ThreadId,
@@ -24,7 +25,7 @@ export interface DispatchModeLimitValue extends DispatchModes {
 }
 
 export const DispatchModeLimit = Context.Reference<DispatchModeLimitValue | undefined>(
-  "t3/orchestration-v2/DispatchModeLimit",
+  "hobotnica/orchestration-v2/DispatchModeLimit",
   { defaultValue: () => undefined },
 );
 
@@ -34,15 +35,13 @@ export const unrecordedContinuationModes = {
   interactionMode: "plan",
 } as const satisfies DispatchModes;
 
-const interactionModeRank: Record<ProviderInteractionMode, number> = { plan: 0, default: 1 };
-
 export const exceededDispatchModeLimit = (
   limit: DispatchModes,
   modes: DispatchModes,
 ): "runtime" | "interaction" | undefined =>
-  isRuntimeModeAbove(modes.runtimeMode, limit.runtimeMode)
+  RUNTIME_MODE_RANK[modes.runtimeMode] > RUNTIME_MODE_RANK[limit.runtimeMode]
     ? "runtime"
-    : interactionModeRank[modes.interactionMode] > interactionModeRank[limit.interactionMode]
+    : INTERACTION_MODE_RANK[modes.interactionMode] > INTERACTION_MODE_RANK[limit.interactionMode]
       ? "interaction"
       : undefined;
 

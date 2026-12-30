@@ -31,7 +31,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
+import { LiveStreamBufferError } from "../lib/LiveStreamBudget.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { ProjectionStoreSetupError } from "./projection/errors.ts";

@@ -466,3 +466,32 @@ it("calls tool output inline only for the tool that ran, not for text naming one
   ])
     assert.isFalse(isInlineWorkOutput(payload(ordinary)), JSON.stringify(ordinary));
 });
+
+it.effect(
+  "getInactiveThreadStatuses uses the last-executed partial index and skips rolled-back runs",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json) VALUES
+      ('run:inactive:1', ${threadId}, 1, 'codex', 'completed', '2026-10-01T00:00:00Z', '{}'),
+      ('run:inactive:2', ${threadId}, 2, 'codex', 'rolled_back', '2026-10-01T00:00:00Z', '{}')`;
+      const traced = traceSqlStatements();
+      const statuses = yield* store
+        .getInactiveThreadStatuses([threadId])
+        .pipe(Effect.withTracer(traced.tracer));
+      assert.equal(statuses.get(threadId), "completed");
+      const query = traced.statements.find((statement) =>
+        statement.includes("orchestration_v2_projection_runs_last_executed_idx"),
+      );
+      assert.isDefined(query);
+      const plan = yield* queryPlan(query);
+      assert.isTrue(
+        plan.some((detail) =>
+          detail.includes("orchestration_v2_projection_runs_last_executed_idx"),
+        ),
+        `Expected partial index in query plan, got:\n${plan.join("\n")}`,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);

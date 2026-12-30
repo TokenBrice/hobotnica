@@ -44,6 +44,12 @@ export const makeReadSupport = (ctx: Deps) => {
     `(${DEFERRED_WORK_ITEM_TYPES.map((type) => `'${type}'`).join(", ")})`,
   );
 
+  // SQLite satisfies orchestration_v2_projection_runs_last_executed_idx only for this exact WHERE predicate.
+  const lastExecutedRunWhere = (alias: string) =>
+    sql.literal(
+      `${alias}.status <> 'queued' AND ${alias}.status <> 'rolled_back' AND NOT (${alias}.status = 'cancelled' AND json_extract(${alias}.payload_json, '$.startedAt') IS NULL)`,
+    );
+
   // Other node indexes also start with thread_id. Without this hint SQLite reads a thread's live
   // nodes through one of them and fetches every node of the thread to check its status. The
   // query must filter on the same status list as that index.
@@ -69,6 +75,7 @@ export const makeReadSupport = (ctx: Deps) => {
     isolateDisplayRow,
     CONVERSATION_INDEX_EXCLUDED_TYPES,
     LIVE_NODES_INDEX,
+    lastExecutedRunWhere,
     nodesOwningProviderThreads,
     controlReadError,
   };

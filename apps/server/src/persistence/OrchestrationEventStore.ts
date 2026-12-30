@@ -30,7 +30,7 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import {
   LiveStreamBufferError,
   replayAndBufferProjectedLiveEvents,
-} from "../orchestration-v2/LiveStreamBudget.ts";
+} from "../lib/LiveStreamBudget.ts";
 import { normalizeTurnItemJson } from "../orchestration-v2/storageCaps.ts";
 
 import {

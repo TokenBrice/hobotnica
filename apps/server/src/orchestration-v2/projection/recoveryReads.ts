@@ -42,10 +42,13 @@ import type { ProjectionServices } from "./context.ts";
 import type { ReadSupport } from "./readSupport.ts";
 
 type Deps = Pick<ProjectionServices, "sql"> &
-  Pick<ReadSupport, "LIVE_NODES_INDEX" | "displayJsonField" | "isolateDisplayRow">;
+  Pick<
+    ReadSupport,
+    "LIVE_NODES_INDEX" | "displayJsonField" | "isolateDisplayRow" | "lastExecutedRunWhere"
+  >;
 
 export const makeRecoveryReads = (ctx: Deps) => {
-  const { sql, LIVE_NODES_INDEX, displayJsonField, isolateDisplayRow } = ctx;
+  const { sql, LIVE_NODES_INDEX, displayJsonField, isolateDisplayRow, lastExecutedRunWhere } = ctx;
 
   const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
     function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
@@ -77,13 +80,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
             SELECT latest.run_id FROM orchestration_v2_projection_runs latest
               INDEXED BY orchestration_v2_projection_runs_last_executed_idx
             WHERE latest.thread_id = t.thread_id
-              AND latest.status <> 'queued'
-              AND latest.status <> 'rolled_back'
-              -- SQLite satisfies this exact predicate from the forced partial index.
-              AND NOT (
-                latest.status = 'cancelled'
-                AND json_extract(latest.payload_json, '$.startedAt') IS NULL
-              )
+              AND ${lastExecutedRunWhere("latest")}
             -- latestExecutedRun: the run that ended last (runRanAfter).
             ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,
               latest.ordinal DESC, latest.run_id DESC

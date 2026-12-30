@@ -110,6 +110,7 @@ import {
   delegatedTaskTerminalStatus,
   metadataUpdateContinuation,
   queuedRunModelSelection,
+  resolveOwningDelegatedTask,
   usageLimitHoldsQueue,
   worktreeSetupPending,
 } from "./orchestrator/helpers.ts";
@@ -364,6 +365,12 @@ export interface OrchestratorV2Shape {
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, OrchestratorV2Error>;
+  readonly getInactiveThreadStatuses: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<
+    ReadonlyMap<ThreadId, import("@hobotnica/contracts").OrchestrationV2ShellThreadStatus>,
+    OrchestratorV2Error
+  >;
   readonly listActiveSubagentThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     OrchestratorV2Error
@@ -1745,20 +1752,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         const current = latestExecutedRun(child.runs.filter((run) => !monitors.has(run.id)));
         if (current !== null) {
-          let source = current;
-          const seen = new Set<RunId>();
-          while (source.delegatedTaskId === undefined && !seen.has(source.id)) {
-            seen.add(source.id);
-            const parentId = child.messages.find(
-              (message) => message.runId === source.id && message.delegatedCompletion !== undefined,
-            )?.delegatedCompletion?.parentRunId;
-            const parent = child.runs.find((run) => run.id === parentId);
-            if (parent === undefined) break;
-            source = parent;
-          }
-          const owner =
-            source.delegatedTaskId ??
-            (child.thread.forkedFrom?.type === "node" ? child.thread.forkedFrom.nodeId : undefined);
+          const owner = resolveOwningDelegatedTask(current, {
+            thread: child.thread,
+            runs: child.runs,
+            messages: child.messages,
+          });
           if (owner !== undefined && owner !== input.taskId) return yield* Effect.fail(superseded);
         }
         yield* input.stopDescendants(dispatch);
@@ -2074,6 +2072,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     getShellSnapshot: Effect.fn("OrchestratorV2.getShellSnapshot")(function (options) {
       return projectionStore.getShellSnapshot(options).pipe(Effect.mapError(shellProjectionError));
     }),
+    getInactiveThreadStatuses: Effect.fn("OrchestratorV2.getInactiveThreadStatuses")(
+      function (threadIds) {
+        return projectionStore
+          .getInactiveThreadStatuses(threadIds)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     listActiveSubagentThreadIds: Effect.fn("OrchestratorV2.listActiveSubagentThreadIds")(
       function () {
         return projectionStore

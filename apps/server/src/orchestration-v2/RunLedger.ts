@@ -100,8 +100,7 @@ export const upsertRunLedger = (sql: Sql, runId?: RunId) => sql`
   ON CONFLICT(run_id) DO UPDATE SET
     parent_thread_id = excluded.parent_thread_id, wave_id = excluded.wave_id,
     provider_instance_id = excluded.provider_instance_id, model = excluded.model,
-    status = CASE WHEN orchestration_v2_run_ledger.status = 'paused' AND excluded.status = 'failed'
-      THEN 'paused' ELSE excluded.status END,
+    status = excluded.status,
     started_at = excluded.started_at, completed_at = excluded.completed_at,
     duration_ms = excluded.duration_ms, turn_count = excluded.turn_count, usage_status = excluded.usage_status,
     input_tokens = excluded.input_tokens, cached_input_tokens = excluded.cached_input_tokens,

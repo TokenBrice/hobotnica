@@ -23,7 +23,7 @@ import {
   lifecycleHasActiveWork,
 } from "./orchestrator/delegatedTaskReducer.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { delegatedTaskOwnsRun } from "./orchestrator/helpers.ts";
+import { delegatedTaskOwnsRun, resolveOwningDelegatedTask } from "./orchestrator/helpers.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class DelegatedTaskQuestionReactor extends Context.Service<
@@ -266,8 +266,7 @@ const make = Effect.gen(function* () {
         runs.find((run) => run.id === event.runId) ??
         runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
       const taskId =
-        run?.delegatedTaskId ??
-        (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined);
+        run === undefined ? undefined : resolveOwningDelegatedTask(run, { thread: child, runs });
       if (run === undefined || taskId === undefined) return;
       const parent = yield* projections.getThreadRecords(parentThreadId, ["subagents", "runs"], {
         subagentIds: [taskId],

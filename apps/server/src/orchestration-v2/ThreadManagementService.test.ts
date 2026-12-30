@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ThreadProjection,
   ProjectId,
   ProviderInstanceId,
+  PublicOrchestrationV2Command,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -28,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Scheduler from "effect/Scheduler";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -40,6 +42,7 @@ import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { DispatchModeLimit, type DispatchModes } from "./DispatchModeLimit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import { OrchestratorCommandPreviouslyRejectedError } from "./orchestrator/errors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -56,8 +59,11 @@ import {
   subagentFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 
-it("stamps authoritative provenance on commands that create threads or messages", () => {
-  const command: OrchestrationV2Command = commands.threadCreate({
+const decodePublicCommand = Schema.decodeUnknownSync(PublicOrchestrationV2Command);
+
+it("stamps authoritative provenance on public commands after PublicOrchestrationV2Command drops server-only fields", () => {
+  const command = decodePublicCommand({
+    type: "thread.create",
     createdBy: "agent",
     creationSource: "mcp",
     commandId: CommandId.make("command:thread-management:create"),
@@ -67,23 +73,31 @@ it("stamps authoritative provenance on commands that create threads or messages"
     modelSelection: {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5-codex",
-    }, // A client cannot claim a linked environment's origin, or a parent there.
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    // Server-only fields stripped by PublicOrchestrationV2Command before provenance stamping.
     linkOrigin: { sessionId: "forged", label: "Somewhere else" },
     delegatedFrom: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       threadId: ThreadId.make("thread:elsewhere"),
       title: "Somewhere else",
-    }, // A client's message goes through intake; only the server folds one into the creation.
+    },
     initialMessage: {
       messageId: MessageId.make("message:thread-management:forged"),
       text: "Forged",
       attachments: [],
-    }, // Nor a workflow run it is a step of.
+    },
     workflowRun: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       runId: "run-1",
       workflow: "fix",
       step: "write",
+    },
+    importedNativeThread: {
+      ref: { driver: "codex", nativeId: "native-forged", strength: "strong" },
     },
   });
 
@@ -99,6 +113,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("importedNativeThread");
 });
 
 // Delegated waits share reads for as long as the layer lives, so it must outlive the build.
@@ -126,7 +141,17 @@ it.effect(
       Effect.provide(
         ThreadManagementServiceTestkit.layer.pipe(
           Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
-          Layer.provide(Layer.mock(Orchestrator.OrchestratorV2)({})),
+          Layer.provide(
+            Layer.unwrap(
+              Effect.gen(function* () {
+                const projections = yield* ProjectionStore.ProjectionStoreV2;
+                return Layer.mock(Orchestrator.OrchestratorV2)({
+                  getInactiveThreadStatuses: (ids) =>
+                    projections.getInactiveThreadStatuses(ids).pipe(Effect.orDie),
+                });
+              }),
+            ).pipe(Layer.provide(ProjectionStore.layer)),
+          ),
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(layerReceiptsTest),
           Layer.provideMerge(SqliteTestkit.layerMemory),

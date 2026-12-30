@@ -20,6 +20,7 @@ import {
 } from "@hobotnica/contracts";
 import { outputRequestProblem } from "../runOutput.ts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -1387,19 +1388,21 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
               modelSelection,
             }).pipe(
               Effect.flatMap((resolvedCwd) =>
-                makeRootRunScope({
-                  idAllocator,
-                  threadId: command.threadId,
-                  runId,
-                  rootNodeId,
-                  providerThreadId: queuedProviderThread.id,
-                  cwd:
-                    resolvedCwd ??
-                    selectedProviderSession?.cwd ??
-                    projection.thread.worktreePath ??
-                    process.cwd(),
-                  createdAt: now,
-                }),
+                Effect.flatMap(HostProcess.WorkingDirectory, (workingDirectory) =>
+                  makeRootRunScope({
+                    idAllocator,
+                    threadId: command.threadId,
+                    runId,
+                    rootNodeId,
+                    providerThreadId: queuedProviderThread.id,
+                    cwd:
+                      resolvedCwd ??
+                      selectedProviderSession?.cwd ??
+                      projection.thread.worktreePath ??
+                      workingDirectory,
+                    createdAt: now,
+                  }),
+                ),
               ),
               mapDispatchError(command),
             );

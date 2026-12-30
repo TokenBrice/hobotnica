@@ -1191,9 +1191,7 @@ export const layerWithOptions = (
         effect: EffectOutbox.OrchestrationEffectV2,
         cause: Cause.Cause<unknown>,
       ) =>
-        EffectOutbox.REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS.some(
-          (effectType) => effectType === effect.request.type,
-        )
+        EffectOutbox.PROCESS_LOSS_EFFECT_RECOVERY[effect.request.type] === "replay_safe"
           ? requeueClaim(effect, cause)
           : terminalizeClaim(effect, cause);
 

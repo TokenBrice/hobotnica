@@ -17,11 +17,11 @@ import {
   type OrchestrationV2TurnItem,
   ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
-  resolveProviderInstanceEnabled,
   type ProviderSessionId,
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { modelSwitchSince } from "../modelSwitch.ts";
 import { contextBoundaryOrdinal } from "../contextBoundary.ts";
@@ -50,9 +50,7 @@ import {
   dispatchProviderThread,
   followsCurrentConversation,
   forkTransferSupersededEvent,
-  isHandoffSourceRun,
   isStalePullRequestWatchWake,
-  lastDeliveredRunForProviderThread,
   mayStartSubagentFollowup,
   nextQueuedRun,
   nextRunOrdinal,
@@ -61,12 +59,17 @@ import {
   queuedRunCancellationEvents,
   queuedRunModelSelection,
   rootProviderThreadsForProvider,
-  sessionsReleasedByFreshContext,
-  uniqueSessions,
   usageLimitHoldsQueue,
   wakeWorkStartedAt,
   worktreeSetupPending,
 } from "./helpers.ts";
+import {
+  canResumeProviderAcrossInstances,
+  isQueuedInstanceDisabledForProject,
+  planProviderSwitchHandoff,
+  planReleasableSessions,
+  providerSwitchPlanProjection,
+} from "./providerBindingPlan.ts";
 import { messageProvenanceFields } from "./runStart.ts";
 import {
   type NewDomainEvent,
@@ -522,6 +525,40 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       ) {
         return;
       }
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const instanceDisabledForProject = isQueuedInstanceDisabledForProject(
+        settings,
+        projection.thread.projectId,
+        queuedRun.providerInstanceId,
+      );
+      const holdQueuedRuns = Effect.fnUntraced(function* (
+        skipWakeRunIds: ReadonlySet<RunId> = new Set(),
+      ) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents(
+          projection.runs
+            .filter((run) => run.status === "queued" && !skipWakeRunIds.has(run.id))
+            .map((run) => {
+              const { steerWhenReadyRunId: _, ...rest } = run;
+              return {
+                type: "run.updated" as const,
+                threadId,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...rest,
+                  queueHeld: true,
+                  ...(run.drainHeld ? { drainHeld: false } : {}),
+                },
+              };
+            }),
+        );
+      });
+      if (instanceDisabledForProject) {
+        yield* holdQueuedRuns();
+        return false;
+      }
       // prepared-run.release records the scope and the provider start together. Recovery
       // can hold that start after preparation already succeeded.
       const rootNode = projection.nodes.find((candidate) => candidate.id === queuedRun.rootNodeId);
@@ -585,60 +622,25 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
           : undefined;
       const worktreeMissing = worktreeSetupPending(projection);
-      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-      const projectOverride =
-        settings.projectSettingsOverrides[projection.thread.projectId]?.providerInstances?.[
-          queuedRun.providerInstanceId
-        ]?.enabled;
-      const machineInstance = Object.hasOwn(
-        settings.providerInstances,
-        queuedRun.providerInstanceId,
-      )
-        ? settings.providerInstances[queuedRun.providerInstanceId]
-        : undefined;
-      const instanceDisabledForProject =
-        projectOverride !== undefined
-          ? !projectOverride
-          : machineInstance !== undefined && !resolveProviderInstanceEnabled(machineInstance);
       const providerFailed =
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabledForProject || providerFailed) {
+      if (worktreeMissing || providerFailed) {
         // A buffered wake prompts nothing: it replays output the CLI already produced.
-        const wakes =
-          worktreeMissing || instanceDisabledForProject
-            ? []
-            : queuedRunsInDeliveryOrder(projection).filter((run) => {
-                const message = projection.messages.find(
-                  (candidate) => candidate.id === run.userMessageId,
-                );
-                return (
-                  run.queueHeld !== true &&
-                  message !== undefined &&
-                  isBufferedProviderNotification(message)
-                );
-              });
-        const now = yield* DateTime.now;
-        yield* writeSystemEvents(
-          projection.runs
-            .filter((run) => run.status === "queued" && !wakes.some((wake) => wake.id === run.id))
-            .map((run) => {
-              const { steerWhenReadyRunId: _, ...rest } = run;
-              return {
-                type: "run.updated" as const,
-                threadId,
-                runId: run.id,
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...rest,
-                  queueHeld: true,
-                  ...(run.drainHeld ? { drainHeld: false } : {}),
-                },
-              };
-            }),
-        );
+        const wakes = worktreeMissing
+          ? []
+          : queuedRunsInDeliveryOrder(projection).filter((run) => {
+              const message = projection.messages.find(
+                (candidate) => candidate.id === run.userMessageId,
+              );
+              return (
+                run.queueHeld !== true &&
+                message !== undefined &&
+                isBufferedProviderNotification(message)
+              );
+            });
+        yield* holdQueuedRuns(new Set(wakes.map((wake) => wake.id)));
         return wakes.length > 0;
       }
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
@@ -769,30 +771,18 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           ? yield* providerSwitchService
               .plan({
                 projection: switchFromActiveProvider
-                  ? {
-                      ...projection,
-                      thread: {
-                        ...projection.thread,
-                        modelSelection: {
-                          ...projection.thread.modelSelection,
-                          instanceId: activeProviderThread.providerInstanceId,
-                        },
-                      },
-                    }
+                  ? providerSwitchPlanProjection(projection, activeProviderThread)
                   : projection,
                 targetModelSelection: queuedRun.modelSelection,
               })
               .pipe(mapQueuedStartError)
           : null;
-      const releasableSessions = uniqueSessions([
-        ...projection.providerSessions.filter(
-          (session) =>
-            switchPlan?.releaseProviderSessionIds.includes(session.id) &&
-            session.status !== "stopped" &&
-            session.status !== "error",
-        ),
-        ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
-      ]);
+      const releasableSessions = planReleasableSessions({
+        projection,
+        switchPlan,
+        freshContext,
+        activeProviderThread,
+      });
       const busySessionIds = new Set<ProviderSessionId>();
       for (const session of releasableSessions) {
         if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
@@ -828,40 +818,30 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       const sessionsToDetach = releasableSessions.filter(
         (session) => !busySessionIds.has(session.id),
       );
-      const canResumeAcrossInstances =
-        !freshContext &&
-        switchPlan?.instanceChanged === true &&
-        switchPlan.transition.type === "restart_and_resume" &&
-        activeProviderThread !== undefined &&
-        activeProviderThread.nativeThreadRef !== null;
+      const canResumeAcrossInstances = canResumeProviderAcrossInstances({
+        freshContext,
+        activeProviderThread,
+        switchPlan,
+        instanceChanged: switchPlan?.instanceChanged === true,
+      });
       const deliveryProviderThread = canResumeAcrossInstances
         ? {
             ...queuedProviderThread,
-            status: activeProviderThread.status,
-            nativeThreadRef: activeProviderThread.nativeThreadRef,
-            nativeConversationHeadRef: activeProviderThread.nativeConversationHeadRef,
-            nativeMetadata: activeProviderThread.nativeMetadata,
+            status: activeProviderThread!.status,
+            nativeThreadRef: activeProviderThread!.nativeThreadRef,
+            nativeConversationHeadRef: activeProviderThread!.nativeConversationHeadRef,
+            nativeMetadata: activeProviderThread!.nativeMetadata,
           }
         : queuedProviderThread;
-      const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
-      const targetLastCompletedRun = lastDeliveredRunForProviderThread(
-        projection,
-        queuedProviderThread.id,
-      );
-      const coveredRuns =
-        freshContext ||
-        canResumeAcrossInstances ||
-        latestHandoffRun === undefined ||
-        latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId
-          ? []
-          : projection.runs.filter(
-              (run) =>
-                isHandoffSourceRun(run) &&
-                run.ordinal >= contextBoundary &&
-                run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
-                run.ordinal <= latestHandoffRun.ordinal,
-            );
-      const needsFullContext = deliveryProviderThread.nativeThreadRef === null;
+      const { latestHandoffRun, targetLastCompletedRun, coveredRuns, needsFullContext } =
+        planProviderSwitchHandoff({
+          projection,
+          targetProviderThread: queuedProviderThread,
+          deliveryProviderThread,
+          targetProviderInstanceId: queuedRun.providerInstanceId,
+          contextBoundary,
+          skipHandoff: freshContext || canResumeAcrossInstances,
+        });
       const transferId =
         coveredRuns.length === 0
           ? null
@@ -901,16 +881,21 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
               }),
               now,
             }).pipe(mapQueuedStartError);
-      const executionCwd =
+      const executionCwd: string =
         storedCheckpointScope !== undefined &&
+        projection.thread.worktreePath !== null &&
         storedCheckpointScope.cwd === projection.thread.worktreePath
           ? storedCheckpointScope.cwd
           : yield* resolveRuntimeCwd(runtimePolicy, {
               thread: projection.thread,
               modelSelection: queuedRun.modelSelection,
             }).pipe(
-              Effect.map(
-                (resolvedCwd) => resolvedCwd ?? projection.thread.worktreePath ?? process.cwd(),
+              Effect.flatMap((resolvedCwd) =>
+                resolvedCwd != null
+                  ? Effect.succeed(resolvedCwd)
+                  : projection.thread.worktreePath !== null
+                    ? Effect.succeed(projection.thread.worktreePath)
+                    : HostProcess.WorkingDirectory,
               ),
               mapQueuedStartError,
             );

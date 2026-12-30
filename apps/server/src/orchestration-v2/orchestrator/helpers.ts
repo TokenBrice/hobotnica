@@ -53,7 +53,7 @@ import {
   TrimmedNonEmptyString,
 } from "@hobotnica/contracts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "../contextBoundary.ts";
-import { isPlaceholderThreadTitle } from "../placeholderThreadTitle.ts";
+import { runContinuationParentId } from "../CommandPolicy.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "../pullRequestWatch.ts";
 import { delegatedWakeDetail } from "../runOutput.ts";
 import * as DateTime from "effect/DateTime";
@@ -291,45 +291,71 @@ export function withoutPreparationResult(
   return rest;
 }
 
-export function delegatedTaskOwnsRun(
-  task: Pick<OrchestrationV2Subagent, "id" | "cancelledRunId" | "pause">,
-  source: Pick<
-    OrchestrationV2Run,
-    | "id"
-    | "ordinal"
-    | "delegatedTaskId"
-    | "restartContinuationOfRunId"
-    | "usageLimitContinuationOfRunId"
-    | "manualContinuationOfRunId"
-    | "turnLimitContinuationOfRunId"
+// An agent may create a thread with neither a title nor a prompt; its name is then a placeholder
+// that the first message should replace, unlike a title the caller chose.
+export const isPlaceholderThreadTitle = (title: string): boolean => / thread \d+$/u.test(title);
+
+type RunOwnershipFields = Pick<
+  OrchestrationV2Run,
+  | "id"
+  | "ordinal"
+  | "delegatedTaskId"
+  | "restartContinuationOfRunId"
+  | "usageLimitContinuationOfRunId"
+  | "manualContinuationOfRunId"
+  | "turnLimitContinuationOfRunId"
+>;
+
+function rootContinuationRun(
+  source: RunOwnershipFields,
+  runs: ReadonlyArray<RunOwnershipFields>,
+  messages?: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "runId" | "delegatedCompletion">
   >,
-  runs: ReadonlyArray<
-    Pick<
-      OrchestrationV2Run,
-      | "id"
-      | "ordinal"
-      | "delegatedTaskId"
-      | "restartContinuationOfRunId"
-      | "usageLimitContinuationOfRunId"
-      | "manualContinuationOfRunId"
-      | "turnLimitContinuationOfRunId"
-    >
-  > = [],
-): boolean {
+): RunOwnershipFields {
   let rootRun = source;
   const seen = new Set<RunId>([rootRun.id]);
   while (true) {
     const priorId =
-      rootRun.restartContinuationOfRunId ??
-      rootRun.usageLimitContinuationOfRunId ??
-      rootRun.manualContinuationOfRunId ??
-      rootRun.turnLimitContinuationOfRunId;
+      runContinuationParentId(rootRun) ??
+      (rootRun.delegatedTaskId === undefined
+        ? messages?.find(
+            (message) => message.runId === rootRun.id && message.delegatedCompletion !== undefined,
+          )?.delegatedCompletion?.parentRunId
+        : undefined);
     if (priorId === undefined || seen.has(priorId)) break;
     const prior = runs.find((candidate) => candidate.id === priorId);
     if (prior === undefined) break;
     seen.add(prior.id);
     rootRun = prior;
   }
+  return rootRun;
+}
+
+export function resolveOwningDelegatedTask(
+  source: RunOwnershipFields | undefined,
+  context: {
+    readonly thread: Pick<OrchestrationV2AppThread, "forkedFrom">;
+    readonly runs: ReadonlyArray<RunOwnershipFields>;
+    readonly messages?: ReadonlyArray<
+      Pick<OrchestrationV2ConversationMessage, "runId" | "delegatedCompletion">
+    >;
+  },
+): NodeId | undefined {
+  const originalTaskId =
+    context.thread.forkedFrom?.type === "node" ? context.thread.forkedFrom.nodeId : undefined;
+  if (source === undefined) return originalTaskId;
+  if (source.delegatedTaskId !== undefined) return source.delegatedTaskId;
+  const rootRun = rootContinuationRun(source, context.runs, context.messages);
+  return rootRun.delegatedTaskId ?? (rootRun.ordinal === 1 ? originalTaskId : undefined);
+}
+
+export function delegatedTaskOwnsRun(
+  task: Pick<OrchestrationV2Subagent, "id" | "cancelledRunId" | "pause">,
+  source: RunOwnershipFields,
+  runs: ReadonlyArray<RunOwnershipFields> = [],
+): boolean {
+  const rootRun = rootContinuationRun(source, runs);
   return (
     source.delegatedTaskId === task.id ||
     rootRun.delegatedTaskId === task.id ||
