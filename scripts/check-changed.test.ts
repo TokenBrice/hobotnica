@@ -777,7 +777,7 @@ describe("planChecks test selection", () => {
       stems: orchestrationStems(
         "Orchestrator",
         "DelegatedCompletionDelivery",
-        "SteeringCompletion.integration",
+        "SteeringCompletion",
         "ThreadStop",
         "WaveCoordinator",
       ),
@@ -844,6 +844,67 @@ describe("planChecks test selection", () => {
         assert.deepStrictEqual(vitestArgs(plan, root).sort(), tests.sort());
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    {
+      source: `${orchestration}/FoundationPersistence.testkit.ts`,
+      expected: [
+        "FoundationPersistence.compaction-workers.test.ts",
+        "FoundationPersistence.guards-recovery.test.ts",
+        "FoundationPersistence.outbox.test.ts",
+        "FoundationPersistence.provider-batches.test.ts",
+      ],
+    },
+    {
+      source: `${orchestration}/projection/windowReads.ts`,
+      expected: [
+        "ProjectionStore.records-reads.test.ts",
+        "ProjectionStore.recovery-forks.test.ts",
+        "ProjectionStore.shells-activity.test.ts",
+        "ProjectionStore.timeline-paging.test.ts",
+      ],
+    },
+    {
+      source: `${orchestration}/providerSession/sessionLifetime.ts`,
+      expected: [
+        "ProviderSessionManager.lifecycle-idle.test.ts",
+        "ProviderSessionManager.mcp-credentials.test.ts",
+        "ProviderSessionManager.release-requests.test.ts",
+        "ProviderSessionManager.threads-workspaces.test.ts",
+      ],
+    },
+    {
+      source: `${orchestration}/orchestrator/messageRunStart.ts`,
+      expected: [
+        "SteeringCompletion.ordering-deferred.integration.test.ts",
+        "SteeringCompletion.queue-promotion.integration.test.ts",
+        "SteeringCompletion.stop-goals.integration.test.ts",
+        "SteeringCompletion.wakes-delivery.integration.test.ts",
+        "WaveCoordinator.paging-admission.test.ts",
+        "WaveCoordinator.pause-resume.test.ts",
+        "WaveCoordinator.rosters-status.test.ts",
+        "WaveCoordinator.settlement-recovery.test.ts",
+      ],
+    },
+    {
+      source: `${orchestration}/runtimeLayer.ts`,
+      expected: [
+        "runtimeLayer.data-plane.test.ts",
+        "runtimeLayer.deletion-questions.test.ts",
+        "runtimeLayer.pr-watches.test.ts",
+        "runtimeLayer.queue-settlement.test.ts",
+        "runtimeLayer.quota-recovery.test.ts",
+      ],
+    },
+  ])("selects every split orchestration-v2 sibling test for $source", ({ source, expected }) =>
+    Effect.gen(function* () {
+      const expectedPaths = expected.map((file) => `${orchestration}/${file}`);
+      for (const file of [source, ...expectedPaths]) {
+        assert.isTrue(NodeFS.existsSync(NodePath.join(repoRoot, file)), file);
+      }
+      assert.includeMembers(vitestArgs(yield* planFor([source])), expectedPaths);
+    }),
   );
 
   it("names only test files that exist", () => {

@@ -613,7 +613,7 @@ const RELATED_TEST_STEMS: ReadonlyArray<
     [
       "Orchestrator",
       "DelegatedCompletionDelivery",
-      "SteeringCompletion.integration",
+      "SteeringCompletion",
       "ThreadStop",
       "WaveCoordinator",
     ],
