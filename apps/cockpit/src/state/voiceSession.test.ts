@@ -12,6 +12,7 @@ import {
   notifyVoiceDisconnect,
   notifyVoiceRuntimeReset,
   registerVoicePaneTarget,
+  remoteVoiceDraftKey,
   setVoiceShortcutRecorderActive,
 } from "./voiceBridge.ts";
 import {
@@ -349,6 +350,21 @@ describe("voice session", () => {
     runFrames();
     expect(field.value).toBe("Ћ One two three four five!");
     expect(field.selectionStart).toBe(field.value.length);
+  });
+
+  it("leaves the caret alone when a final lands during IME composition", () => {
+    const runFrames = stubFrames();
+    const { handlers } = setup();
+    const field = mountField("thread-a");
+    field.focus();
+    handlers.onValue(ready);
+    field.dataset.composing = "true";
+    const select = vi.spyOn(field, "setSelectionRange");
+    handlers.onValue(completed);
+    delete field.dataset.composing;
+    runFrames();
+    expect(draft()).toBe("Ћ Џ!");
+    expect(select).not.toHaveBeenCalled();
   });
 
   it("restores the caret in the pane that shows the draft now", () => {
@@ -694,17 +710,128 @@ describe("voice session", () => {
     expect(draft()).toBe("Ћ old! fresh");
   });
 
-  it("does not complete a newer capture with the dictation of an older one", () => {
+  it("inserts unrelated dictation without completing the recording", () => {
     setup();
     cancelRecording();
     notifyRemoteVoiceState({ ...remote, captureId: "r2", partialText: "live" }, "thread-a");
     deliverRemoteDictation("thread-b", { text: "old", mode: "append", captureId: "r1" });
-    deliverRemoteDictation("thread-a", { text: "older", mode: "append", captureId: "r0" });
     expect(draft("thread-b")).toBe("old");
     expect(getVoiceSnapshot()).toMatchObject({ phase: "recording", captureId: "r2" });
     deliverRemoteDictation("thread-a", { text: "live words", mode: "append", captureId: "r2" });
-    expect(draft()).toBe("Ћ old! live words older");
+    expect(draft()).toBe("Ћ old! live words");
     expect(getVoiceSnapshot().phase).toBe("idle");
+  });
+
+  const second = { ...remote, captureId: "r2", partialText: "second" };
+  const deliver = (captureId: string, text: string) =>
+    deliverRemoteDictation("thread-a", { text, mode: "append", captureId });
+
+  it.each(["normal", "reconnect", "no partial"])(
+    "keeps overlapping CLI dictation in capture order (%s)",
+    (scenario) => {
+      original.updateThreadDraft("thread-a", (current) => ({ ...current, text: "Base." }));
+      const first = scenario === "no partial" ? remote : { ...remote, partialText: "one" };
+      notifyRemoteVoiceState(first, "thread-a");
+      notifyRemoteVoiceState({ ...remote, phase: "cleaning" }, "thread-a");
+      notifyRemoteVoiceState(second, "thread-a");
+      if (scenario !== "no partial") expect(draft()).toBe("Base. one second");
+      if (scenario === "reconnect") {
+        notifyVoiceDisconnect();
+        expect(getVoiceSnapshot().phase).toBe("idle");
+        expect(remoteVoiceDraftKey("r1")).toBe("thread-a");
+        expect(remoteVoiceDraftKey("r2")).toBe("thread-a");
+        notifyRemoteVoiceState(second, "thread-b");
+        notifyRemoteVoiceState({ ...remote, phase: "cleaning", partialText: "one" }, "thread-b");
+        expect(draft()).toBe("Base. one second");
+      }
+      deliver("r1", "First.");
+      expect(getVoiceSnapshot()).toMatchObject({ captureId: "r2", phase: "recording" });
+      expect(draft()).toBe("Base. First. second");
+      notifyRemoteVoiceState({ ...second, partialText: "second phrase" }, "thread-a");
+      expect(draft()).toBe("Base. First. second phrase");
+      deliver("r2", "Second.");
+      expect(draft()).toBe("Base. First. Second.");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("Base. First.");
+    },
+  );
+
+  it("rebases the later span even when both captures start with identical words", () => {
+    notifyRemoteVoiceState({ ...remote, partialText: "go" }, "thread-a");
+    notifyRemoteVoiceState({ ...remote, phase: "cleaning" }, "thread-a");
+    notifyRemoteVoiceState({ ...second, partialText: "go" }, "thread-a");
+    deliver("r1", "go go now.");
+    deliver("r2", "Go home.");
+    expect(draft()).toBe("go go now. Go home.");
+  });
+
+  it("rebases pending frames and preserves the newer recording's caret", () => {
+    const runFrames = stubFrames();
+    const field = mountField("thread-a");
+    field.focus();
+    notifyRemoteVoiceState({ ...remote, partialText: "one" }, "thread-a");
+    notifyRemoteVoiceState({ ...remote, phase: "cleaning" }, "thread-a");
+    notifyRemoteVoiceState(second, "thread-a");
+    runFrames();
+    runFrames();
+    expect(draft()).toBe("one second");
+    expect(field.selectionStart).toBe(field.value.length);
+    deliver("r1", "First.");
+    runFrames();
+    expect(draft()).toBe("First. second");
+    expect(field.selectionStart).toBe(field.value.length);
+    cancelRecording();
+    expect(draft()).toBe("First.");
+  });
+
+  it("keeps an earlier failed capture with undo and reports its error while recording", () => {
+    notifyRemoteVoiceState({ ...remote, partialText: "first" }, "thread-a");
+    notifyRemoteVoiceState({ ...remote, phase: "transcribing" }, "thread-a");
+    notifyRemoteVoiceState(second, "thread-a");
+    notifyRemoteVoiceState({ ...remote, phase: "error", errorMessage: "lost" }, "thread-a");
+    expect(getVoiceSnapshot()).toMatchObject({ captureId: "r2", phase: "recording" });
+    expect(useCockpitStore.getState().lastError).toBe("lost");
+    expect(draft()).toBe("first second");
+    expect(useCockpitStore.getState().lastDictationUndo?.previousText).toBe("second");
+    deliver("r2", "Second.");
+    expect(draft()).toBe("first Second.");
+  });
+
+  it("allows CLI controls and live text while an in-app stream is finalizing", async () => {
+    const { handlers, unsubscribe, stopVoiceCapture } = setup();
+    handlers.onValue(ready);
+    handlers.onValue({ type: "partial", captureId: "a", text: "one" });
+    handlers.onValue({
+      type: "transcribing",
+      captureId: "a",
+      durationMs: 10,
+      truncatedByCap: false,
+    });
+    notifyRemoteVoiceState(second, "thread-a");
+    expect(getVoiceSnapshot()).toMatchObject({ remote: true, captureId: "r2", phase: "recording" });
+    expect(draft()).toBe("Ћ one second!");
+    await stopRecording();
+    expect(stopVoiceCapture).toHaveBeenCalledWith({ captureId: "r2" });
+    handlers.onValue({ type: "cleaning", captureId: "a", rawText: "one" });
+    handlers.onValue(completed);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(draft()).toBe("Ћ Џ second!");
+    expect(getVoiceSnapshot()).toMatchObject({ captureId: "r2", phase: "recording" });
+    deliver("r2", "Two");
+    expect(draft()).toBe("Ћ Џ Two!");
+  });
+
+  it("deduplicates replayed state and finals for the most recent 32 captures", () => {
+    notifyRemoteVoiceState(remote, "thread-a");
+    deliver("r1", "First.");
+    notifyVoiceDisconnect();
+    notifyRemoteVoiceState({ ...remote, partialText: "stale" }, "thread-a");
+    deliver("r1", "First.");
+    expect(draft()).toBe("First.");
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    for (let i = 0; i < 32; i++) deliver(String(i), "next");
+    deliver("r1", "again");
+    expect(draft()).toBe("First." + " next".repeat(32) + " again");
   });
 
   it("drops late events of a cancelled capture", () => {

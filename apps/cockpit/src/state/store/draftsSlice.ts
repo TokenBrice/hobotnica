@@ -4,7 +4,7 @@ import {
   formatGitHobotnicaDraftMarkdown,
 } from "../gitHobotnicaDraft.ts";
 import {
-  isPersistableDraft,
+  resolveStorage,
   prunePersistedDrafts,
   removePersistedDraft,
   writePersistedDraft,
@@ -65,8 +65,6 @@ export function createDraftsSlice(ctx: StoreContext) {
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let livePersistTimer: ReturnType<typeof setTimeout> | null = null;
   const dirtyDraftKeys = new Set<string>();
-  // Only a key this window has not stored yet can push storage over its limit.
-  const knownPersistedDraftKeys = new Set<string>();
   const uploadRunToken = new Map<string, { draftKey: string; projectId: string | undefined }>();
   // Owners of drafts whose thread row has left the shell, for a project removed in a later frame.
   const departedDraftProjects = new Map<string, string>();
@@ -78,11 +76,20 @@ export function createDraftsSlice(ctx: StoreContext) {
     livePersistTimer = null;
   };
 
+  // Pruning and other windows can evict drafts previously written by this window.
+  const storageSize = () => {
+    try {
+      return resolveStorage(storage)?.length;
+    } catch {
+      return undefined;
+    }
+  };
+
   const flushPersistedDrafts = () => {
     clearPersistTimers();
     if (dirtyDraftKeys.size === 0) return;
     const { draftsByThreadId } = get();
-    let addedKey = false;
+    const before = storageSize();
     for (const threadId of dirtyDraftKeys) {
       const draft = Object.hasOwn(draftsByThreadId, threadId)
         ? draftsByThreadId[threadId]
@@ -91,16 +98,9 @@ export function createDraftsSlice(ctx: StoreContext) {
         draft === undefined
           ? removePersistedDraft(threadId, storage)
           : writePersistedDraft(threadId, draft, storage);
-      if (!saved) continue;
-      dirtyDraftKeys.delete(threadId);
-      if (draft === undefined || !isPersistableDraft(draft)) {
-        knownPersistedDraftKeys.delete(threadId);
-      } else if (!knownPersistedDraftKeys.has(threadId)) {
-        knownPersistedDraftKeys.add(threadId);
-        addedKey = true;
-      }
+      if (saved) dirtyDraftKeys.delete(threadId);
     }
-    if (addedKey) prunePersistedDrafts(storage);
+    if (before === undefined || (storageSize() ?? Infinity) > before) prunePersistedDrafts(storage);
   };
 
   const schedulePersistedDraftsWrite = (threadId: string) => {

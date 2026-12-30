@@ -1308,6 +1308,46 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
     store.getState().reset();
   });
 
+  it("routes an untargeted final to its new-thread draft after another recording starts", async () => {
+    const { store, ws } = await connectedStore();
+    const requestId = ws.findRequests("cockpit.subscribeUiCommands")[0]!.id;
+    const send = (command: Record<string, unknown>) =>
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId,
+        values: [{ source: "voice_control", targetThreadId: null, ...command }],
+      });
+    send({ type: "voiceStateChanged", captureId: "a", phase: "recording" });
+    send({ type: "voiceStateChanged", captureId: "a", phase: "transcribing" });
+    store.getState().selectThread("thread-2");
+    send({ type: "voiceStateChanged", captureId: "b", phase: "recording" });
+    const final = { type: "insertDictation", mode: "append", receivedAt: T0 };
+    send({ ...final, captureId: "a", text: "First." });
+    send({ ...final, captureId: "b", text: "Second." });
+    expect(store.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe("First.");
+    expect(store.getState().draftsByThreadId["thread-2"]?.text).toBe("Second.");
+    store.getState().reset();
+  });
+
+  it("prunes again when an evicted draft is written back", () => {
+    const { createStore, storage } = makeStoreHarness();
+    const store = createStore();
+    const save = (key: string) => {
+      store.getState().updateThreadDraft(key, (draft) => ({ ...draft, text: key }));
+      store.getState().flushUnsavedWork();
+    };
+    for (let i = 0; i <= 100; i++) {
+      vi.setSystemTime(i);
+      save(String(i));
+    }
+    expect(storage.length).toBe(100);
+    vi.setSystemTime(101);
+    save("0");
+    expect(storage.length).toBe(100);
+    expect(readPersistedDrafts(storage)["0"]?.text).toBe("0");
+    store.getState().reset();
+  });
+
   it("validates CLI voice state before forwarding it", () => {
     const command = {
       type: "voiceStateChanged",

@@ -1335,7 +1335,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const remote = command.source === "voice_control";
         const draftKey =
           command.targetThreadId ??
-          (remote ? remoteVoiceDraftKey() : null) ??
+          (remote ? remoteVoiceDraftKey(command.captureId) : null) ??
           get().activeThreadId ??
           NEW_THREAD_DRAFT_KEY;
         const dictation = {

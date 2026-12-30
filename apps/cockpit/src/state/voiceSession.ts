@@ -9,6 +9,7 @@ export {
   pressHotkey,
   queueSubmitAfterVoice,
   releaseHotkey,
+  remoteCaptureDraftKey,
   remoteState,
   skipCleanup,
   startFromPane,

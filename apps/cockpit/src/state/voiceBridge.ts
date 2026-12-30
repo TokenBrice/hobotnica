@@ -16,7 +16,7 @@ export interface RemoteDictationInput {
 
 type VoiceActions = Pick<
   typeof import("./voiceSession.ts"),
-  | "getVoiceSnapshot"
+  | "remoteCaptureDraftKey"
   | "remoteState"
   | "pressHotkey"
   | "releaseHotkey"
@@ -47,9 +47,22 @@ interface QueuedOperation {
 }
 // Operations waiting for the lazy voice session, in arrival order.
 let queue: QueuedOperation[] = [];
-// Owner of a remote capture until the lazy voice session has loaded and can answer for it.
-let pendingRemoteOwner: { readonly captureId: string | null; readonly draftKey: string } | null =
-  null;
+// Preserve each owner while lazy loading, even across a disconnect and replay.
+const pendingRemoteOwners = new Map<string | null, string>();
+let pendingActiveId: string | null = null;
+const deliveredCaptureIds = new Set<string>();
+
+export function wasDelivered(captureId: string | null | undefined) {
+  return !!captureId && deliveredCaptureIds.has(captureId);
+}
+
+export function markDelivered(captureId: string | null | undefined) {
+  if (!captureId) return;
+  deliveredCaptureIds.add(captureId);
+  if (deliveredCaptureIds.size > 32)
+    deliveredCaptureIds.delete(deliveredCaptureIds.values().next().value!);
+}
+
 const targets = new Map<string, VoicePaneTarget>();
 
 export function registerVoiceBridge(next: VoiceHooks) {
@@ -68,9 +81,8 @@ export function setVoiceShortcutRecorderActive(active: boolean) {
 export function resetVoiceBridgeForTest(): void {
   recordingShortcut = false;
   pressed = undefined;
-  loading = undefined;
-  queue = [];
-  pendingRemoteOwner = null;
+  abandonQueue(false);
+  deliveredCaptureIds.clear();
   targets.clear();
 }
 
@@ -91,26 +103,30 @@ export function cancelActiveVoiceCapture(): boolean {
 
 export function notifyVoiceRuntimeReset(): void {
   pressed = undefined;
-  abandonQueue();
+  abandonQueue(false);
+  deliveredCaptureIds.clear();
   hooks?.onRuntimeReset();
 }
 
 /** The server may keep a CLI capture running, but its state events are lost until the socket is back. */
 export function notifyVoiceDisconnect(): void {
-  pendingRemoteOwner = null;
+  pendingActiveId = null;
   if (loading || hooks?.actions) withVoice((actions) => actions.suspendRemoteCapture());
 }
 
-function abandonQueue() {
+function abandonQueue(runFallbacks: boolean) {
   const abandoned = queue;
   queue = [];
   loading = undefined;
-  pendingRemoteOwner = null;
-  for (const { fallback } of abandoned) fallback?.();
+  pendingRemoteOwners.clear();
+  pendingActiveId = null;
+  if (runFallbacks) for (const { fallback } of abandoned) fallback?.();
 }
 
 function drainQueue(actions: VoiceActions) {
   for (let next = queue.shift(); next; next = queue.shift()) next.run(actions);
+  pendingRemoteOwners.clear();
+  pendingActiveId = null;
 }
 
 function withVoice(run: QueuedOperation["run"], fallback?: QueuedOperation["fallback"]) {
@@ -122,10 +138,12 @@ function withVoice(run: QueuedOperation["run"], fallback?: QueuedOperation["fall
   loading = pending;
   void pending.then(
     (actions) => {
-      if (loading === pending) drainQueue(actions);
+      if (loading !== pending) return;
+      loading = undefined;
+      drainQueue(actions);
     },
     () => {
-      if (loading === pending) abandonQueue();
+      if (loading === pending) abandonQueue(true);
     },
   );
 }
@@ -134,31 +152,29 @@ export function notifyRemoteVoiceState(
   command: WireCockpitUiVoiceStateCommand,
   activeThreadId: string | null,
 ) {
+  const { phase, captureId } = command;
+  if (wasDelivered(captureId)) return;
+  if (phase === "idle" && !loading && !hooks?.actions) return;
   const key = command.targetThreadId ?? activeThreadId ?? NEW_THREAD_DRAFT_KEY;
-  if (!hooks?.actions) trackPendingRemoteOwner(command, key);
-  if (command.phase === "idle" && !loading && !hooks?.actions) return;
-  withVoice((actions) => {
-    pendingRemoteOwner = null;
-    actions.remoteState(command, key);
-  });
-}
-
-function trackPendingRemoteOwner(
-  { phase, captureId }: WireCockpitUiVoiceStateCommand,
-  draftKey: string,
-) {
-  const same = pendingRemoteOwner?.captureId === captureId;
-  if (phase === "idle" || phase === "error") {
-    if (same || captureId === null) pendingRemoteOwner = null;
-  } else if (pendingRemoteOwner === null || (!same && phase === "recording")) {
-    pendingRemoteOwner = { captureId, draftKey };
+  if (!hooks?.actions) {
+    if (phase === "idle" || phase === "error") {
+      pendingRemoteOwners.delete(captureId ?? pendingActiveId);
+    } else {
+      if (!pendingRemoteOwners.has(captureId)) pendingRemoteOwners.set(captureId, key);
+      if (phase === "recording" || !pendingRemoteOwners.has(pendingActiveId))
+        pendingActiveId = captureId;
+    }
   }
+  withVoice((actions) => actions.remoteState(command, key));
 }
 
-export function remoteVoiceDraftKey() {
-  if (pendingRemoteOwner !== null) return pendingRemoteOwner.draftKey;
-  const snapshot = hooks?.actions?.getVoiceSnapshot();
-  return snapshot?.remote && snapshot.phase !== "error" ? snapshot.ownerDraftKey : null;
+export function remoteVoiceDraftKey(captureId?: string | null) {
+  return (
+    pendingRemoteOwners.get(captureId ?? pendingActiveId) ??
+    hooks?.actions?.remoteCaptureDraftKey(captureId) ??
+    pendingRemoteOwners.get(pendingActiveId) ??
+    null
+  );
 }
 
 export function deliverRemoteDictation(
@@ -166,9 +182,10 @@ export function deliverRemoteDictation(
   input: RemoteDictationInput,
   applyDictation?: CockpitStoreState["applyExternalDictation"],
 ) {
-  if (!input.captureId || pendingRemoteOwner?.captureId === input.captureId)
-    pendingRemoteOwner = null;
-  const applyDirectly = () =>
+  pendingRemoteOwners.delete(input.captureId ?? pendingActiveId);
+  const applyDirectly = () => {
+    if (wasDelivered(input.captureId)) return;
+    markDelivered(input.captureId);
     applyDictation?.({
       draftKey,
       text: input.text,
@@ -176,6 +193,7 @@ export function deliverRemoteDictation(
       rawText: input.rawText,
       cleaned: input.cleaned,
     });
+  };
   if (!loading && !hooks?.actions) return applyDirectly();
   withVoice(
     (actions) => actions.deliverRemoteDictation(draftKey, input, applyDictation),

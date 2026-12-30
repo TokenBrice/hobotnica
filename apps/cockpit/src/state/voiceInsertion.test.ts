@@ -141,6 +141,8 @@ describe("live voice insertion", () => {
       "check the file and test",
       "and test",
     ],
+    ["edited prefix", "open file", "open the file", "open the file and test", "and test"],
+    ["normalized edit", "open file", "Open the file", "open the file, and test", "and test"],
     ["revised word", "check the file", "check that file", "Check the files and test", "and test"],
     ["cut-off word", "say hel", "say hey", "say hello world", "world"],
     ["dropped filler", "um check the file", "check a file", "Check the file. And test", "And test"],
@@ -157,6 +159,16 @@ describe("live voice insertion", () => {
       expect(previousText).toBe(edited);
     },
   );
+
+  it("aligns a revised 900-word transcript through the entire band", () => {
+    const words = Array.from({ length: 900 }, (_, i) => `word${i}`).join(" ");
+    const first = live("", 0, `start ${words}`);
+    const edited = `edited ${words}`;
+    const revised = `begin ${"extra ".repeat(24)}${words} and finish`;
+    expect(applyLiveVoiceTranscript(first.nextAnchor, edited, revised).text).toBe(
+      `${edited} and finish`,
+    );
+  });
 
   it("continues at the edited live words instead of the end of the draft", () => {
     const first = live("Fix  please", 4, "the bug");

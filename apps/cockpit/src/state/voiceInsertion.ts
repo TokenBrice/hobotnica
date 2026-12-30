@@ -8,6 +8,7 @@ export interface LiveVoiceAnchor {
   readonly liveEnd: number;
   /** Transcript already owned by the user after an edit inside the live words. */
   readonly frozenPrefix: string;
+  readonly editedPrefix?: string;
   readonly lastRenderedText: string | null;
   readonly lastPartialText: string;
 }
@@ -42,32 +43,42 @@ function tokenize(text: string) {
     .filter(({ word }) => word !== "");
 }
 
-/** Banded edit distance from all of `left` to every prefix of `right`. */
+const alignmentRows = () =>
+  [new Float64Array(2 * ALIGN_BAND + 1), new Float64Array(2 * ALIGN_BAND + 1)] as const;
+
+/** Column j is stored at j - i + ALIGN_BAND in row i. Only the two active bands are needed. */
 function prefixDistances<T>(
   left: ArrayLike<T>,
   right: ArrayLike<T>,
   substitution: (a: T, b: T) => number,
-): number[] {
-  let row = Array.from({ length: right.length + 1 }, (_, j) => (j <= ALIGN_BAND ? j : Infinity));
-  for (let i = 1; i <= left.length; i += 1) {
-    const next = Array.from<number>({ length: right.length + 1 }).fill(Infinity);
-    if (i <= ALIGN_BAND) next[0] = i;
+  rows = alignmentRows(),
+) {
+  let [row, next] = rows;
+  row.fill(Infinity);
+  for (let j = 0; j <= Math.min(right.length, ALIGN_BAND); j++) row[j + ALIGN_BAND] = j;
+  for (let i = 1; i <= left.length; i++) {
+    next.fill(Infinity);
+    if (i <= ALIGN_BAND) next[ALIGN_BAND - i] = i;
     const last = Math.min(right.length, i + ALIGN_BAND);
-    for (let j = Math.max(1, i - ALIGN_BAND); j <= last; j += 1) {
-      next[j] = Math.min(
-        row[j]! + 1,
-        next[j - 1]! + 1,
-        row[j - 1]! + substitution(left[i - 1]!, right[j - 1]!),
+    for (let j = Math.max(1, i - ALIGN_BAND); j <= last; j++) {
+      const k = j - i + ALIGN_BAND;
+      next[k] = Math.min(
+        (row[k + 1] ?? Infinity) + 1,
+        (next[k - 1] ?? Infinity) + 1,
+        row[k]! + substitution(left[i - 1]!, right[j - 1]!),
       );
     }
-    row = next;
+    [row, next] = [next, row];
   }
   return row;
 }
 
-function wordCost(a: string, b: string): number {
+function wordCost(a: string, b: string, rows: ReturnType<typeof alignmentRows>): number {
   if (a === b) return 0;
-  const letters = prefixDistances(a, b, (x, y) => (x === y ? 0 : 1)).at(-1)!;
+  if (Math.abs(b.length - a.length) > ALIGN_BAND) return 1;
+  const letters = prefixDistances(a, b, (x, y) => (x === y ? 0 : 1), rows)[
+    b.length - a.length + ALIGN_BAND
+  ]!;
   return Math.min(1, letters / Math.max(a.length, b.length));
 }
 
@@ -79,32 +90,47 @@ function textAfterWords(text: string, tokens: ReturnType<typeof tokenize>, count
 }
 
 /** The part of `transcript` that follows `frozenPrefix`, or null when they no longer line up. */
-function stripFrozenPrefix(transcript: string, frozenPrefix: string): string | null {
+function stripFrozenPrefix(
+  transcript: string,
+  frozenPrefix: string,
+  editedPrefix?: string,
+): string | null {
+  if (!frozenPrefix) return transcript.trim();
+  const tokens = tokenize(transcript);
+  if (editedPrefix) {
+    const edited = tokenize(editedPrefix);
+    if (edited.length && edited.every(({ word }, index) => tokens[index]?.word === word))
+      return textAfterWords(transcript, tokens, edited.length);
+  }
   const frozen = tokenize(frozenPrefix);
   if (!frozen.length) return transcript.trim();
-  const tokens = tokenize(transcript);
   let shared = 0;
   while (shared < frozen.length && frozen[shared]!.word === tokens[shared]?.word) shared += 1;
   if (shared === frozen.length) return textAfterWords(transcript, tokens, shared);
-  const rest = frozen.length - shared;
+  const letterRows = alignmentRows();
   const distances = prefixDistances(
     frozen.slice(shared).map(({ word }) => word),
     tokens.slice(shared).map(({ word }) => word),
-    wordCost,
+    (a, b) => wordCost(a, b, letterRows),
   );
   let best = 0;
   for (let j = 1; j < distances.length; j += 1) {
     const gain = distances[best]! - distances[j]!;
-    if (gain > 0 || (gain === 0 && Math.abs(j - rest) <= Math.abs(best - rest))) best = j;
+    if (gain > 0 || (gain === 0 && Math.abs(j - ALIGN_BAND) <= Math.abs(best - ALIGN_BAND)))
+      best = j;
   }
   if (distances[best]! > frozen.length * MAX_ALIGN_COST_PER_WORD) return null;
-  return textAfterWords(transcript, tokens, shared + best);
+  return textAfterWords(transcript, tokens, frozen.length + best - ALIGN_BAND);
 }
 
-function wordsAfterFrozenPrefix(transcript: string, frozenPrefix: string, rawText?: string) {
+function wordsAfterFrozenPrefix(
+  transcript: string,
+  { frozenPrefix, editedPrefix }: LiveVoiceAnchor,
+  rawText?: string,
+) {
   const aligned =
-    stripFrozenPrefix(transcript, frozenPrefix) ??
-    (rawText?.trim() ? stripFrozenPrefix(rawText, frozenPrefix) : null);
+    stripFrozenPrefix(transcript, frozenPrefix, editedPrefix) ??
+    (rawText?.trim() ? stripFrozenPrefix(rawText, frozenPrefix, editedPrefix) : null);
   if (aligned !== null) return aligned;
   // Nothing lines up: skip as many words as the draft already holds instead of repeating them.
   const source = rawText?.trim() ? rawText : transcript;
@@ -131,10 +157,18 @@ export function createLiveVoiceAnchor(input: {
   };
 }
 
-function insertWords(text: string, start: number, end: number, transcript: string) {
+function insertWords(
+  text: string,
+  start: number,
+  end: number,
+  transcript: string,
+  followedByCapture: boolean,
+) {
   const before = text.slice(0, start);
   const after = text.slice(end);
-  const words = trimRedundantPeriod(transcript.trim(), after);
+  const words = followedByCapture
+    ? transcript.trim()
+    : trimRedundantPeriod(transcript.trim(), after);
   if (!words) return { text, liveStart: start, liveEnd: end, cursorOffset: start };
   const prefix = before + separator(before, words);
   const inserted = prefix + words;
@@ -150,7 +184,11 @@ const splitsWord = (left: string, right: string) =>
   WORD_CHAR.test(left.at(-1) ?? "") && WORD_CHAR.test(right.charAt(0));
 
 /** Moves the anchor over edits made since the last render, freezing it only if they touched the live words. */
-function reconcileAnchor(anchor: LiveVoiceAnchor, currentText: string): LiveVoiceAnchor {
+export function reconcileAnchor(
+  anchor: LiveVoiceAnchor,
+  currentText: string,
+  otherCapture?: "before" | "after",
+): LiveVoiceAnchor {
   const { baselineText, selectionStart, selectionEnd, liveStart, liveEnd } = anchor;
   const rendered = anchor.lastRenderedText ?? baselineText;
   if (currentText === rendered) return anchor;
@@ -166,7 +204,8 @@ function reconcileAnchor(anchor: LiveVoiceAnchor, currentText: string): LiveVoic
     const typed = currentText.slice(0, start);
     if (splitsWord(typed, live)) return null;
     // Leave our own separator out of the baseline, but keep any spacing the user typed.
-    const bare = liveStart > selectionStart ? typed.replace(/ $/u, "") : typed;
+    const bare =
+      liveStart > selectionStart || otherCapture === "before" ? typed.replace(/ $/u, "") : typed;
     const nextHead = bare + separator(bare, live) === typed ? bare : typed;
     return {
       ...anchor,
@@ -182,7 +221,8 @@ function reconcileAnchor(anchor: LiveVoiceAnchor, currentText: string): LiveVoic
     if (!currentText.startsWith(rendered.slice(0, liveEnd))) return null;
     const typed = currentText.slice(liveEnd);
     if (splitsWord(live, typed)) return null;
-    const separated = rendered.length - liveEnd > tail.length;
+    const separated =
+      rendered.length - liveEnd > tail.length || (otherCapture === "after" && !head && !selected);
     const bare = separated ? typed.replace(/^ /u, "") : typed;
     const nextTail = separator(live, bare) + bare === typed ? bare : typed;
     return {
@@ -192,7 +232,10 @@ function reconcileAnchor(anchor: LiveVoiceAnchor, currentText: string): LiveVoic
     };
   };
   // With no live words, text typed at the caret belongs before the words still to come.
-  const shifted = live ? (editedAfter() ?? editedBefore()) : (editedBefore() ?? editedAfter());
+  const shifted =
+    otherCapture === "after" || (otherCapture === undefined && live)
+      ? (editedAfter() ?? editedBefore())
+      : (editedBefore() ?? editedAfter());
   if (shifted) return shifted;
 
   const suffix = rendered.slice(liveEnd);
@@ -204,6 +247,7 @@ function reconcileAnchor(anchor: LiveVoiceAnchor, currentText: string): LiveVoic
     liveStart: caret,
     liveEnd: caret,
     frozenPrefix: anchor.lastPartialText,
+    editedPrefix: currentText.slice(liveStart, caret),
     lastRenderedText: anchor.lastRenderedText === null ? null : currentText,
     lastPartialText: anchor.lastPartialText,
   };
@@ -214,6 +258,7 @@ export function applyLiveVoiceTranscript(
   currentText: string,
   transcript: string,
   rawText?: string,
+  followedByCapture = false,
 ): {
   readonly text: string;
   readonly cursorOffset: number;
@@ -227,7 +272,8 @@ export function applyLiveVoiceTranscript(
     active.baselineText,
     active.selectionStart,
     active.selectionEnd,
-    wordsAfterFrozenPrefix(transcript, active.frozenPrefix, rawText),
+    wordsAfterFrozenPrefix(transcript, active, rawText),
+    followedByCapture,
   );
   return {
     text,

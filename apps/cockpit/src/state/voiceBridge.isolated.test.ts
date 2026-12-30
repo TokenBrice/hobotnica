@@ -65,7 +65,7 @@ it("completes a dictation that arrives before the voice session has loaded", asy
   });
 });
 
-it("applies queued dictation directly when the runtime resets before the session loads", async () => {
+it("discards queued dictation when the runtime resets before the session loads", async () => {
   const applyDictation = vi.fn();
   notifyRemoteVoiceState(recording, "thread-a");
   deliverRemoteDictation(
@@ -75,13 +75,17 @@ it("applies queued dictation directly when the runtime resets before the session
   );
   deliverRemoteDictation("thread-a", { text: "second", mode: "append" }, applyDictation);
   notifyVoiceRuntimeReset();
-  expect(applyDictation.mock.calls.map(([input]) => input.text)).toEqual(["first", "second"]);
+  expect(applyDictation).not.toHaveBeenCalled();
   await loadVoiceSession();
-  expect(applyDictation).toHaveBeenCalledTimes(2);
+  expect(applyDictation).not.toHaveBeenCalled();
 });
 
 it("keeps a newer pending capture when an older dictation arrives", () => {
+  notifyRemoteVoiceState(recording, "thread-a");
+  notifyRemoteVoiceState({ ...recording, phase: "cleaning" }, "thread-b");
   notifyRemoteVoiceState({ ...recording, captureId: "b" }, "thread-b");
+  expect(remoteVoiceDraftKey("a")).toBe("thread-a");
+  expect(remoteVoiceDraftKey("b")).toBe("thread-b");
   deliverRemoteDictation("thread-a", { text: "old", mode: "append", captureId: "a" }, vi.fn());
   expect(remoteVoiceDraftKey()).toBe("thread-b");
 });
