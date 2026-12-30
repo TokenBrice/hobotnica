@@ -732,34 +732,38 @@ export const make = Effect.gen(function* () {
   const threadSweeps = yield* FiberSet.make<void>();
   const threadSweepSlots = yield* Semaphore.make(8);
   // One sweep per thread at a time; events during a running sweep coalesce into one more pass.
-  const threadSweepStates = new Map<ThreadId, "queued" | "running" | "rerun">();
+  const threadSweepStates = new Map<ThreadId, { state: "queued" | "running" | "rerun" }>();
   const sweepThread = Effect.fn("ThreadSettlementServiceV2.sweepThread")(
-    function* (threadId: ThreadId) {
+    function* (threadId: ThreadId, entry: { state: "queued" | "running" | "rerun" }) {
       while (true) {
         yield* Effect.sync(() => {
-          threadSweepStates.set(threadId, "running");
+          entry.state = "running";
         }).pipe(Effect.andThen(runSweep(null, threadId)), threadSweepSlots.withPermits(1));
-        if (threadSweepStates.get(threadId) !== "rerun") {
+        if (entry.state !== "rerun") {
+          if (threadSweepStates.get(threadId) === entry) threadSweepStates.delete(threadId);
           return;
         }
       }
     },
-    (effect, threadId) =>
+    (effect, threadId, entry) =>
       effect.pipe(
         Effect.ensuring(
           Effect.sync(() => {
-            threadSweepStates.delete(threadId);
+            if (threadSweepStates.get(threadId) === entry) threadSweepStates.delete(threadId);
           }),
         ),
       ),
   );
   const enqueueThread = (threadId: ThreadId) =>
     Effect.suspend(() => {
-      const state = threadSweepStates.get(threadId);
-      if (state === "running") threadSweepStates.set(threadId, "rerun");
-      if (state !== undefined) return Effect.void;
-      threadSweepStates.set(threadId, "queued");
-      return sweepThread(threadId).pipe(FiberSet.run(threadSweeps), Effect.asVoid);
+      const entry = threadSweepStates.get(threadId);
+      if (entry !== undefined) {
+        if (entry.state === "running") entry.state = "rerun";
+        return Effect.void;
+      }
+      const next: { state: "queued" | "running" | "rerun" } = { state: "queued" };
+      threadSweepStates.set(threadId, next);
+      return sweepThread(threadId, next).pipe(FiberSet.run(threadSweeps), Effect.asVoid);
     });
 
   const processEvent = (event: OrchestrationV2DomainEvent) => {

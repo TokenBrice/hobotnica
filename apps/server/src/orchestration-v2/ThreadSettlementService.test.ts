@@ -39,6 +39,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scheduler from "effect/Scheduler";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -2967,5 +2968,72 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           assert.equal(yield* Ref.get(sweepCalls), 2);
         }).pipe(Effect.provide(fixture.layer));
       }),
+  );
+
+  it.effect("runs a follow-up sweep when an event arrives right after the sweep decision", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const threads = Array.from({ length: 30 }, (_, index) =>
+        makeThread(`coalesce-decision-window-${index}`),
+      );
+      const sweepCounts = new Map<ThreadId, number>();
+      const firstReadStarted = new Map<ThreadId, Deferred.Deferred<void>>();
+      for (const thread of threads) {
+        firstReadStarted.set(thread.id, yield* Deferred.make<void>());
+      }
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot(threads),
+        projections: {
+          getSettlementCandidates: (threadId?: ThreadId) =>
+            Effect.gen(function* () {
+              if (threadId === undefined) return [];
+              const count = (sweepCounts.get(threadId) ?? 0) + 1;
+              sweepCounts.set(threadId, count);
+              if (count === 1) {
+                const index = threads.findIndex((candidate) => candidate.id === threadId);
+                yield* Deferred.succeed(firstReadStarted.get(threadId)!, undefined);
+                for (let step = 0; step < index; step++) yield* Effect.yieldNow;
+              }
+              return [];
+            }),
+        } as unknown as ProjectionStore.ProjectionStoreV2Shape,
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+        for (const [index, thread] of threads.entries()) {
+          const initialId = EventId.make(`evt:initial:${index}`);
+          const followUpId = EventId.make(`evt:follow-up:${index}`);
+          yield* fixture.publishEvent({
+            id: initialId,
+            type: "run.background-work-cancelled",
+            threadId: thread.id,
+            occurredAt: DateTime.makeUnsafe(NOW),
+            payload: {},
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* Deferred.await(firstReadStarted.get(thread.id)!);
+          yield* fixture.publishEvent({
+            id: followUpId,
+            type: "run.background-work-cancelled",
+            threadId: thread.id,
+            occurredAt: DateTime.makeUnsafe(NOW),
+            payload: {},
+          } as unknown as OrchestrationV2DomainEvent);
+          // Wait until the event loop has observed the follow-up event before draining sweeps.
+          while ((yield* Queue.take(fixture.observedEvents)) !== followUpId) {
+            // Consume earlier event IDs.
+          }
+          // Let processEvent finish enqueuing before draining threadSweeps.
+          for (let step = 0; step < 8; step++) yield* Effect.yieldNow;
+          yield* reactor.drain;
+          assert.equal(
+            sweepCounts.get(thread.id),
+            2,
+            `follow-up sweep was dropped at yield offset ${index}`,
+          );
+        }
+      }).pipe(Effect.provide(fixture.layer), Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
+    }),
   );
 });

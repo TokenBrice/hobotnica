@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type OrchestrationV2Run,
   type ServerProvider,
+  type WorktreeCleanupState,
   ProjectId,
   ProviderTurnId,
   ThreadId,
@@ -33,6 +34,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1469,6 +1471,298 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.isFalse(resumed.runs[2]?.queueHeld);
       }
     }),
+  );
+
+  it.effect.each(["pending", "completed"] as const)(
+    "excludes %s worktree-fenced threads from limit recovery candidates and wake times",
+    (fenceStatus) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make(`recovery:fenced:${fenceStatus}`);
+        const projectId = ProjectId.make(`recovery:project:fenced:${fenceStatus}`);
+        const now = yield* DateTime.now;
+        yield* seedProject({
+          projectId,
+          title: "Fenced recovery project",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(now),
+        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId,
+            title: "Fenced limited thread",
+            modelSelection,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message`),
+            text: "Work on this.",
+            dispatchMode: { type: "defer_start" },
+          }),
+        );
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        yield* events.write({
+          commandId: CommandId.make(`${threadId}:failure`),
+          events: [
+            testEvents.runUpdated({
+              id: `${threadId}:run-failed`,
+              threadId,
+              occurredAt: now,
+              payload: { ...run, status: "failed", completedAt: now },
+            }),
+            testEvents.turnItemUpdated({
+              id: `${threadId}:error`,
+              occurredAt: now,
+              payload: turnItemFixture({
+                id: TurnItemId.make(`${threadId}:error`),
+                type: "error",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                ordinal: 2,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt,
+                },
+              }),
+            }),
+          ],
+        });
+        const initialShell = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        const arm = limitRecoveryCommand(initialShell, true, DateTime.toEpochMillis(now));
+        assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: arm.commandId,
+          threadId,
+          limitRecovery: arm.limitRecovery,
+        });
+
+        const afterReset = DateTime.add(now, { minutes: 2 });
+        assert.isDefined(
+          (yield* projections.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoSwitch: false,
+            autoResume: true,
+          })).find((candidate) => candidate.id === threadId),
+        );
+        assert.isDefined(
+          (yield* projections.getLimitRecoveryCandidates({
+            now,
+            autoSwitch: true,
+            autoResume: false,
+          })).find((candidate) => candidate.id === threadId),
+        );
+        assert.equal(yield* projections.getLimitRecoveryWakeAt(now), Date.parse(resetAt));
+
+        const worktreeCleanupState: WorktreeCleanupState =
+          fenceStatus === "pending"
+            ? {
+                status: "pending",
+                root: "/managed/fenced",
+                deleteBranch: false,
+                checkouts: [],
+                branches: [],
+              }
+            : {
+                status: "completed",
+                root: "/managed/fenced",
+                deleteBranch: false,
+                checkouts: [],
+                branches: [],
+                reconciled: true,
+              };
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:fence:${fenceStatus}`),
+              type: "thread.worktree-cleanup.updated",
+              threadId,
+              occurredAt: now,
+              payload: { worktreeCleanupState },
+            },
+          ],
+        });
+
+        assert.isUndefined(
+          (yield* projections.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoSwitch: false,
+            autoResume: true,
+          })).find((candidate) => candidate.id === threadId),
+        );
+        assert.isUndefined(
+          (yield* projections.getLimitRecoveryCandidates({
+            now,
+            autoSwitch: true,
+            autoResume: false,
+          })).find((candidate) => candidate.id === threadId),
+        );
+        assert.isNull(yield* projections.getLimitRecoveryWakeAt(now));
+      }).pipe(Effect.provide(makeLayerTest())),
+  );
+
+  it.effect(
+    "keeps a transiently refused usage-limit continuation retryable with the same command ID and deduplicates replays",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("recovery:transient-refusal");
+        const projectId = ProjectId.make("recovery:project:transient-refusal");
+        const now = yield* DateTime.now;
+        yield* seedProject({
+          projectId,
+          title: "Transient refusal project",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(now),
+        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId,
+            title: "Transient refusal thread",
+            modelSelection,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message`),
+            text: "Work on this.",
+            dispatchMode: { type: "defer_start" },
+          }),
+        );
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        yield* events.write({
+          commandId: CommandId.make(`${threadId}:failure`),
+          events: [
+            testEvents.runUpdated({
+              id: `${threadId}:run-failed`,
+              threadId,
+              occurredAt: now,
+              payload: { ...run, status: "failed", completedAt: now },
+            }),
+            testEvents.turnItemUpdated({
+              id: `${threadId}:error`,
+              occurredAt: now,
+              payload: turnItemFixture({
+                id: TurnItemId.make(`${threadId}:error`),
+                type: "error",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                ordinal: 2,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt,
+                },
+              }),
+            }),
+          ],
+        });
+        const initialShell = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        const arm = limitRecoveryCommand(initialShell, true, DateTime.toEpochMillis(now));
+        assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: arm.commandId,
+          threadId,
+          limitRecovery: arm.limitRecovery,
+        });
+        const armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        yield* TestClock.adjust("1 minute");
+        const resume = limitRecoveryCommand(
+          armedShell,
+          true,
+          DateTime.toEpochMillis(yield* DateTime.now),
+        );
+        assert(resume?.type === "message.dispatch" && resume.commandId.startsWith("limit-resume:"));
+
+        // Fence the thread so the real orchestrator refuses the first resume attempt as busy.
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:fence`),
+              type: "thread.worktree-cleanup.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                worktreeCleanupState: {
+                  status: "pending",
+                  root: "/managed/transient",
+                  deleteBranch: false,
+                  checkouts: [],
+                  branches: [],
+                },
+              },
+            },
+          ],
+        });
+
+        const refusal = yield* orchestrator.dispatch(resume).pipe(Effect.flip);
+        assert.equal(refusal._tag, "OrchestratorDispatchError");
+        if (refusal._tag === "OrchestratorDispatchError") {
+          assert.equal(refusal.reason, "busy");
+        }
+        assert.isTrue(Option.isNone(yield* receipts.getByCommandId(resume.commandId)));
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        // Clear the transient fence and retry the exact same limit-resume command ID.
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_remove(payload_json, '$.worktreeCleanupState')
+          WHERE thread_id = ${threadId}
+        `;
+        const firstAccepted = yield* orchestrator.dispatch(resume);
+        assert.isUndefined(firstAccepted.replayed);
+        const storedReceipt = Option.getOrThrow(yield* receipts.getByCommandId(resume.commandId));
+        assert.equal(storedReceipt.status, "accepted");
+
+        const afterRetry = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(afterRetry.runs, 2);
+        assert.equal(afterRetry.runs[1]?.usageLimitContinuationOfRunId, run.id);
+
+        // Replaying the exact same command ID deduplicates against the accepted receipt.
+        const replay = yield* orchestrator.dispatch(resume);
+        assert.isTrue(replay.replayed);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+      }).pipe(Effect.provide(makeLayerTest())),
   );
 });
 

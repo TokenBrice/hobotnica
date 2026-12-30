@@ -142,7 +142,11 @@ type WaveLookup = {
   readonly members: Effect.Success<ReturnType<WaveCoordinatorService["members"]>>;
 };
 
-type DispatchCommand = OrchestratorDispatchCommand & { readonly delegationFingerprint?: string };
+type DispatchCommand = OrchestratorDispatchCommand & {
+  readonly delegationFingerprint?: string;
+  /** Wave stops only interrupt an active run if it still belongs to these parent tasks. */
+  readonly onlyIfOwnedByTaskIds?: ReadonlyArray<NodeId>;
+};
 type ReceiptCommand = (OrchestrationV2ServerCommand | DelegationReceiptCommand) & {
   readonly delegationFingerprint?: string;
 };
@@ -578,7 +582,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
-    command: OrchestratorDispatchCommand,
+    command: DispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
   ): Effect.fn.Return<
     {
@@ -1011,10 +1015,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ]);
         }
         break;
-      case "thread.stop":
-        cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
-        yield* cancelQueuedWaveSeats(command, events, effects);
+      case "thread.stop": {
+        const stopResult = yield* dispatchThreadStop(
+          command,
+          events,
+          effects,
+          command.onlyIfOwnedByTaskIds,
+        );
+        if (!stopResult.skipWaveSeatCancel) {
+          cancelUnsettledEffects = stopResult.cancelUnsettledEffects;
+          yield* cancelQueuedWaveSeats(command, events, effects);
+        }
         break;
+      }
       case "queued-message.promote-to-steer":
         cancelUnsettledEffects = yield* dispatchQueuedMessagePromoteToSteer(
           command,
@@ -1390,7 +1403,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /** `sideChatIds` are the live side chats a delete cascades to, read under their locks. */
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
-    command: OrchestratorDispatchCommand,
+    command: DispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
@@ -1559,6 +1572,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             command.type === "thread.quota.switch" ||
             command.type === "wave.member.launch" ||
+            (command.type === "message.dispatch" &&
+              command.usageLimitContinuationOfRunId !== undefined) ||
             (command.type === "thread.delegatedTask.resume" && command.automatic === true) ||
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError"
@@ -1805,6 +1820,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
     );
 
+  // Scoped child stops re-read parent tasks under both locks (parent first, then child).
+  const dispatch: OrchestratorV2Shape["dispatch"] = Effect.fnUntraced(function* (command) {
+    return yield* command.type === "thread.stop" && command.onlyIfOwnedByTaskIds !== undefined
+      ? withSubagentParentLock(
+          command.threadId,
+          threadDispatch.withLock(command.threadId, dispatchWithReceiptEffect(command)),
+        )
+      : dispatchWithReceipt(command);
+  });
+
   return OrchestratorV2.of({
     getStoppingRestart: runControlContext.getStoppingRestart,
     resumeQueuedRun,
@@ -1838,7 +1863,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: dispatchWithReceipt,
+    dispatch,
     hasOutstandingDelegationBarrier,
     latestThreadEventSequence: eventSink
       .latestSequence()

@@ -1923,12 +1923,13 @@ const make = Effect.gen(function* () {
           );
         }
         if (shouldStop) {
+          const taskIds = tasks.map((task) => task.id);
           yield* dispatch({
             type: "thread.stop",
             commandId: delegatedChildStopCommandId(input.commandId, threadId),
             threadId,
             stopDelegatedTasks: false,
-            ...(waveStop ? { cancelQueuedTaskIds: tasks.map((task) => task.id) } : {}),
+            ...(waveStop ? { cancelQueuedTaskIds: taskIds, onlyIfOwnedByTaskIds: taskIds } : {}),
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           });
         }
@@ -1961,7 +1962,10 @@ const make = Effect.gen(function* () {
             ["runs", "messages", "subagents"],
             { messageRoles: ["user"] },
           );
-          const childOwnerRunIds = delegatedTasksOwnedRunIds(tasks, child);
+          const childOwnerRunIds = delegatedTasksOwnedRunIds(
+            currentTasks.filter((task) => stoppedTaskIds.has(task.id)),
+            child,
+          );
           if (
             child.subagents.some(
               (childTask) =>

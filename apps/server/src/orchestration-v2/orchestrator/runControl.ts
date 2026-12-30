@@ -67,6 +67,7 @@ import {
   type OrchestratorDispatchCommand,
   WORKSPACE_PREPARATION_INPUT,
   cancelledAppOwnedTask,
+  delegatedTasksOwnedRunIds,
   delegatedTasksStopEffect,
   hasLiveRun,
   nativeSubagentRef,
@@ -2225,10 +2226,32 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     },
   );
 
+  const runBelongsToOwnedRuns = (
+    run: OrchestrationV2Run,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    ownedRunIds: ReadonlySet<RunId>,
+  ): boolean => {
+    let current: OrchestrationV2Run | undefined = run;
+    const seen = new Set<RunId>();
+    while (current !== undefined && !seen.has(current.id)) {
+      if (ownedRunIds.has(current.id)) return true;
+      seen.add(current.id);
+      const priorId: RunId | undefined =
+        current.restartContinuationOfRunId ??
+        current.usageLimitContinuationOfRunId ??
+        current.manualContinuationOfRunId ??
+        current.turnLimitContinuationOfRunId;
+      if (priorId === undefined) break;
+      current = runs.find((candidate) => candidate.id === priorId);
+    }
+    return false;
+  };
+
   const dispatchThreadStop = Effect.fn("Orchestrator.dispatchThreadStop")(function* (
     command: Extract<OrchestratorDispatchCommand, { readonly type: "thread.stop" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    onlyIfOwnedByTaskIds?: ReadonlyArray<NodeId>,
   ) {
     const projection = yield* projectionStore
       .getThreadRecords(command.threadId, ["runs", "providerThreads", "turnItems", "subagents"], {
@@ -2240,7 +2263,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
         ),
       );
-    if (projection.thread.deletedAt !== null) return undefined;
+    if (projection.thread.deletedAt !== null) return {};
     // Queued after the interrupt, since a thread's effects run in order.
     const limit = yield* DispatchModeLimit;
     const stopDelegatedTasks =
@@ -2280,6 +2303,65 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       }).length > 0
         ? latestRun
         : undefined);
+    const executed = latestExecutedRun(projection.runs);
+    if (onlyIfOwnedByTaskIds !== undefined) {
+      const parentThreadId =
+        projection.thread.lineage.relationshipToParent === "subagent"
+          ? projection.thread.lineage.parentThreadId
+          : null;
+      const parentTasks =
+        parentThreadId === null
+          ? []
+          : (yield* projectionStore
+              .getThreadRecords(parentThreadId, ["subagents"], {
+                subagentIds: onlyIfOwnedByTaskIds,
+              })
+              .pipe(mapDispatchError(command))).subagents;
+      const { messages } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["messages"], { messageRoles: ["user"] })
+        .pipe(mapDispatchError(command));
+      const ownedRunIds = delegatedTasksOwnedRunIds(parentTasks, {
+        thread: projection.thread,
+        runs: projection.runs,
+        messages,
+        subagents: projection.subagents,
+      });
+      const hasActiveParentTask = parentTasks.some((task) =>
+        lifecycleHasActiveWork(decodeDelegatedTaskRow(task)),
+      );
+      const ownsTarget =
+        target !== undefined
+          ? runBelongsToOwnedRuns(target, projection.runs, ownedRunIds)
+          : executed !== null
+            ? runBelongsToOwnedRuns(executed, projection.runs, ownedRunIds) && hasActiveParentTask
+            : hasActiveParentTask;
+      if (!ownsTarget) {
+        // The seat moved on to unrelated work; cancel only owned queued runs.
+        const cancelledTasks = command.cancelQueuedTaskIds ?? onlyIfOwnedByTaskIds;
+        const cancelOriginalRun =
+          projection.thread.forkedFrom?.type === "node" &&
+          cancelledTasks.includes(projection.thread.forkedFrom.nodeId);
+        for (const run of projection.runs) {
+          if (run.status !== "queued") continue;
+          if (
+            run.delegatedTaskId === undefined
+              ? cancelOriginalRun && run.ordinal === 1
+              : cancelledTasks.includes(run.delegatedTaskId)
+          ) {
+            yield* dispatchQueuedRunCancel(
+              {
+                type: "queued-run.cancel",
+                commandId: command.commandId,
+                threadId: projection.thread.id,
+                runId: run.id,
+              },
+              events,
+            );
+          }
+        }
+        return { skipWaveSeatCancel: true as const };
+      }
+    }
     if (target !== undefined) {
       const interrupted = yield* interruptRunIsolated(
         {
@@ -2297,7 +2379,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       if (Exit.isSuccess(interrupted)) {
         yield* cancelIdleOrphans({ command, events, projection });
         yield* stopDelegatedTasks;
-        return interrupted.value;
+        return interrupted.value === undefined ? {} : { cancelUnsettledEffects: interrupted.value };
       }
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
         threadId: command.threadId,
@@ -2308,7 +2390,6 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     const now = yield* DateTime.now;
     // Record that Stop reached the turn it could not interrupt and the thread's last executed
     // run, so a late tool call from their agent starts nothing.
-    const executed = latestExecutedRun(projection.runs);
     const reached = new Map<RunId, OrchestrationV2Run>();
     if (target !== undefined) reached.set(target.id, target);
     if (executed !== null && !hasLiveRun({ runs: [executed] })) reached.set(executed.id, executed);
@@ -2355,7 +2436,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     });
     yield* cancelIdleOrphans({ command, events, projection });
     yield* stopDelegatedTasks;
-    return undefined;
+    return {};
   });
 
   return {

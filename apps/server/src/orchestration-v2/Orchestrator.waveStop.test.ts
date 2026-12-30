@@ -11,8 +11,10 @@ import {
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -110,6 +112,93 @@ it.layer(layerTest)("delegated work scoping", (it) => {
       assert.isTrue(isStopped(yield* latestRunStatus(seatDelegate.childThreadId!)));
       assert.isTrue(isStopped(yield* latestRunStatus(active)));
     }),
+  );
+
+  it.effect(
+    "wave.stop spares a direct user follow-up started after the parent read and before child dispatch",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed("wave-stop-delayed-race");
+        const { wave } = yield* orchestrator.dispatch(
+          request(parent, "delayed-race", "all_settled", 2),
+        );
+        const waveId = wave!.waveId;
+        const settled = childId(yield* launch(parent.threadId, waveId, 0));
+        const active = childId(yield* launch(parent.threadId, waveId, 1));
+        const seatDelegate = yield* delegate(active, "delayed race: work the running seat needs");
+
+        const parentReadReached = yield* Deferred.make<void>();
+        const releaseStop = yield* Deferred.make<void>();
+        let gatedFirstRead = false;
+        const gatedOrchestrator: Orchestrator.OrchestratorV2Shape = {
+          ...orchestrator,
+          getThreadRecords: (threadId, fields, filter) =>
+            Effect.gen(function* () {
+              const records = yield* orchestrator.getThreadRecords(threadId, fields, filter);
+              if (
+                !gatedFirstRead &&
+                threadId === parent.threadId &&
+                fields.length === 1 &&
+                fields[0] === "subagents" &&
+                filter === undefined
+              ) {
+                gatedFirstRead = true;
+                yield* Deferred.succeed(parentReadReached, undefined);
+                yield* Deferred.await(releaseStop);
+              }
+              return records;
+            }),
+        };
+
+        const stopFiber = yield* ThreadManagementService.ThreadManagementService.use((threads) =>
+          threads.stopDelegatedTasks({
+            threadId: parent.threadId,
+            commandId: CommandId.make("command:wave-stop-delayed-race"),
+            waveId,
+          }),
+        ).pipe(
+          Effect.provide(
+            ThreadManagementServiceTestkit.layer.pipe(
+              Layer.provide(Layer.succeed(Orchestrator.OrchestratorV2, gatedOrchestrator)),
+            ),
+            { local: true },
+          ),
+          Effect.forkChild,
+        );
+
+        // Seat 0 settles and receives a direct ordinal-2 user message AFTER the parent read
+        // and BEFORE the wave stop dispatches thread.stop to seat 0.
+        yield* Effect.raceFirst(
+          Deferred.await(parentReadReached),
+          Fiber.join(stopFiber).pipe(
+            Effect.andThen(Effect.die("stopDelegatedTasks exited before reading parent tasks")),
+          ),
+        );
+        yield* finish(settled);
+        yield* userMessage(settled, "Look into something else");
+        const userDelegate = yield* delegate(settled, "delayed race: work the user asked for");
+
+        yield* Deferred.succeed(releaseStop, undefined);
+        yield* Fiber.join(stopFiber);
+
+        const settledRecords = yield* orchestrator.getThreadRecords(settled, ["runs", "turnItems"]);
+        assert.lengthOf(settledRecords.runs, 2);
+        assert.equal(settledRecords.runs[0]?.status, "completed");
+        const followUpRun = settledRecords.runs[1]!;
+        assert.equal(followUpRun.ordinal, 2);
+        assert.equal(followUpRun.status, "starting");
+        assert.isFalse(
+          settledRecords.turnItems.some(
+            (item) =>
+              item.runId === followUpRun.id &&
+              (item.type === "run_interrupt_request" || item.type === "run_interrupt_result"),
+          ),
+        );
+        assert.isFalse(isStopped(yield* latestRunStatus(userDelegate.childThreadId!)));
+        assert.isTrue(isStopped(yield* latestRunStatus(seatDelegate.childThreadId!)));
+        assert.isTrue(isStopped(yield* latestRunStatus(active)));
+      }),
   );
 
   it.effect.each(["thread.stop", "run.interrupt"] as const)(

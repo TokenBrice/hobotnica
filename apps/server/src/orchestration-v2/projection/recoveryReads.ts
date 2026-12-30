@@ -113,6 +113,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
             )
             AND t.archived_at IS NULL
             AND ${displayJsonField("t.payload_json", "$.settledOverride")} IS NOT 'settled'
+            AND ${displayJsonField("t.payload_json", "$.worktreeCleanupState")} IS NULL
             AND json_valid(item.payload_json)
             AND ${displayJsonField("item.payload_json", "$.failure.class")} = 'usage_limit'
             AND (
@@ -273,6 +274,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
             SELECT ${displayJsonField("payload_json", "$.limitRecovery.resetAt")} AS reset_at
             FROM orchestration_v2_projection_threads
             WHERE deleted_at IS NULL
+              AND ${displayJsonField("payload_json", "$.worktreeCleanupState")} IS NULL
               AND ${displayJsonField("payload_json", "$.limitRecovery.autoResume")} = 1
           )
         `;
