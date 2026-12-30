@@ -4,6 +4,7 @@ import type * as Schema from "effect/Schema";
 
 import {
   TEST_FILE_PATTERN,
+  chainRoot,
   findAncestor,
   findVariable,
   getStaticPropertyName,
@@ -11,6 +12,7 @@ import {
   isIdentifier,
   isUnshadowedGlobal,
   unwrapExpression,
+  unwrapNode,
 } from "../utils.ts";
 
 const COMPILER_METHODS = new Set<keyof typeof Schema>([
@@ -91,17 +93,6 @@ const isModuleSchemaReference = (sourceCode: SourceCode, node: unknown): boolean
   );
 };
 
-// The identifier a chain such as `Schema.String.check(...).pipe(...)` starts from.
-const chainRoot = (
-  node: unknown,
-): (ESTree.Node & { readonly type: "Identifier"; readonly name: string }) | undefined => {
-  const expression = Option.getOrUndefined(unwrapExpression(node));
-  if (expression?.type === "Identifier") return expression;
-  if (expression?.type === "MemberExpression") return chainRoot(expression.object);
-  if (expression?.type === "CallExpression") return chainRoot(expression.callee);
-  return undefined;
-};
-
 const isStaticSchemaExpr = (sourceCode: SourceCode, node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return false;
@@ -150,7 +141,7 @@ const isStaticSchemaExpr = (sourceCode: SourceCode, node: unknown): boolean => {
 };
 
 const isInlineStaticSchema = (sourceCode: SourceCode, node: unknown): boolean => {
-  const expression = Option.getOrUndefined(unwrapExpression(node));
+  const expression = unwrapNode(node);
   return (
     expression?.type === "CallExpression" &&
     chainRoot(expression)?.name === "Schema" &&

@@ -1,7 +1,7 @@
 import type { ProviderDriverKind, ServerProvider } from "@hobotnica/contracts";
 
-import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
-import type { ServerProviderDraft } from "@hobotnica/provider-core/server/snapshotProbe";
+import type { ProviderInstance } from "./driver.ts";
+import type { ServerProviderDraft } from "./snapshotProbe.ts";
 
 export const withInstanceIdentity =
   (input: {

@@ -1,8 +1,7 @@
 import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
-import * as Option from "effect/Option";
 
 import { effectMemberName, hasEffectModuleImport, isPipeCall } from "../effectImports.ts";
-import { TEST_FILE_PATTERN, unwrapExpression } from "../utils.ts";
+import { TEST_FILE_PATTERN, unwrapNode } from "../utils.ts";
 
 const EFFECT_RUNTIME_METHODS = new Set([
   "runCallback",
@@ -59,7 +58,7 @@ export default defineRule({
         }
 
         if (!isPipeCall(sourceCode, node)) return;
-        const callee = Option.getOrUndefined(unwrapExpression(node.callee));
+        const callee = unwrapNode(node.callee);
         const steps = callee?.type === "Identifier" ? node.arguments.slice(1) : node.arguments;
         for (const step of steps) {
           const pipedRunner = manualRunnerName(sourceCode, step);

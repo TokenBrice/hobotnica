@@ -3,10 +3,11 @@ import * as Option from "effect/Option";
 
 import {
   DETERMINISTIC_TEST_FILE_PATTERN,
-  FUNCTION_TYPES,
   isAstNode,
+  isFunctionNode,
   isIdentifier,
   isMember,
+  isTrueLiteral,
   memberName,
   someDescendant,
   unwrapExpression,
@@ -39,9 +40,9 @@ const isTickPromise = (node: unknown): boolean => {
   }
   const [executor] = value.arguments;
   if (isTimerReference(executor)) return true;
-  if (!isAstNode(executor) || !FUNCTION_TYPES.has(executor.type)) return false;
+  if (!isAstNode(executor) || !isFunctionNode(executor)) return false;
   return someDescendant(
-    (executor as ESTree.ArrowFunctionExpression).body,
+    executor.body,
     (child) => child.type === "CallExpression" && isTimerReference(child.callee),
   );
 };
@@ -179,15 +180,6 @@ const isCounterTest = (loop: LoopNode): boolean => {
       updatesCounter(advances, name.value.name)
     );
   });
-};
-
-const isTrueLiteral = (test: ESTree.Expression): boolean => {
-  const expression = unwrapExpression(test);
-  return (
-    Option.isSome(expression) &&
-    expression.value.type === "Literal" &&
-    expression.value.value === true
-  );
 };
 
 // A loop polls when a predicate decides whether it continues: a conditional exit in the body,

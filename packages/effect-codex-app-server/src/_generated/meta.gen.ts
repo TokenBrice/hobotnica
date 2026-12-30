@@ -26,12 +26,7 @@ export const CLIENT_REQUEST_METHODS = {
   "turn/steer": "turn/steer",
   "turn/interrupt": "turn/interrupt",
   "model/list": "model/list",
-  "mcpServer/oauth/login": "mcpServer/oauth/login",
-  "mcpServerStatus/list": "mcpServerStatus/list",
-  "mcpServer/resource/read": "mcpServer/resource/read",
-  "mcpServer/tool/call": "mcpServer/tool/call",
   "account/rateLimits/read": "account/rateLimits/read",
-  "feedback/upload": "feedback/upload",
   "config/read": "config/read",
   "account/read": "account/read",
   "thread/settings/update": "thread/settings/update",
@@ -68,7 +63,6 @@ export const SERVER_NOTIFICATION_METHODS = {
   "item/agentMessage/delta": "item/agentMessage/delta",
   "item/plan/delta": "item/plan/delta",
   "item/commandExecution/outputDelta": "item/commandExecution/outputDelta",
-  "mcpServer/oauthLogin/completed": "mcpServer/oauthLogin/completed",
   "mcpServer/startupStatus/updated": "mcpServer/startupStatus/updated",
   "account/rateLimits/updated": "account/rateLimits/updated",
   "item/reasoning/summaryTextDelta": "item/reasoning/summaryTextDelta",
@@ -104,12 +98,7 @@ export interface ClientRequestParamsByMethod {
   readonly "turn/steer": CodexSchema.V2TurnSteerParams;
   readonly "turn/interrupt": CodexSchema.V2TurnInterruptParams;
   readonly "model/list": CodexSchema.V2ModelListParams;
-  readonly "mcpServer/oauth/login": CodexSchema.V2McpServerOauthLoginParams;
-  readonly "mcpServerStatus/list": CodexSchema.V2ListMcpServerStatusParams;
-  readonly "mcpServer/resource/read": CodexSchema.V2McpResourceReadParams;
-  readonly "mcpServer/tool/call": CodexSchema.V2McpServerToolCallParams;
   readonly "account/rateLimits/read": CodexSchema.V2NullableGetAccountRateLimitsParams;
-  readonly "feedback/upload": CodexSchema.V2FeedbackUploadParams;
   readonly "config/read": CodexSchema.V2ConfigReadParams;
   readonly "account/read": CodexSchema.V2GetAccountParams;
   readonly "thread/settings/update": CodexSchema.ThreadSettingsUpdateParams;
@@ -138,12 +127,7 @@ export interface ClientRequestResponsesByMethod {
   readonly "turn/steer": CodexSchema.V2TurnSteerResponse;
   readonly "turn/interrupt": CodexSchema.V2TurnInterruptResponse;
   readonly "model/list": CodexSchema.V2ModelListResponse;
-  readonly "mcpServer/oauth/login": CodexSchema.V2McpServerOauthLoginResponse;
-  readonly "mcpServerStatus/list": CodexSchema.V2ListMcpServerStatusResponse;
-  readonly "mcpServer/resource/read": CodexSchema.V2McpResourceReadResponse;
-  readonly "mcpServer/tool/call": CodexSchema.V2McpServerToolCallResponse;
   readonly "account/rateLimits/read": CodexSchema.V2GetAccountRateLimitsResponse;
-  readonly "feedback/upload": CodexSchema.V2FeedbackUploadResponse;
   readonly "config/read": CodexSchema.V2ConfigReadResponse;
   readonly "account/read": CodexSchema.V2GetAccountResponse;
   readonly "thread/settings/update": CodexSchema.ThreadSettingsUpdateResponse;
@@ -191,7 +175,6 @@ export interface ServerNotificationParamsByMethod {
   readonly "item/agentMessage/delta": CodexSchema.V2AgentMessageDeltaNotification;
   readonly "item/plan/delta": CodexSchema.V2PlanDeltaNotification;
   readonly "item/commandExecution/outputDelta": CodexSchema.V2CommandExecutionOutputDeltaNotification;
-  readonly "mcpServer/oauthLogin/completed": CodexSchema.V2McpServerOauthLoginCompletedNotification;
   readonly "mcpServer/startupStatus/updated": CodexSchema.V2McpServerStatusUpdatedNotification;
   readonly "account/rateLimits/updated": CodexSchema.V2AccountRateLimitsUpdatedNotification;
   readonly "item/reasoning/summaryTextDelta": CodexSchema.V2ReasoningSummaryTextDeltaNotification;
@@ -222,12 +205,7 @@ export const CLIENT_REQUEST_PARAMS = {
   "turn/steer": CodexSchema.V2TurnSteerParams,
   "turn/interrupt": CodexSchema.V2TurnInterruptParams,
   "model/list": CodexSchema.V2ModelListParams,
-  "mcpServer/oauth/login": CodexSchema.V2McpServerOauthLoginParams,
-  "mcpServerStatus/list": CodexSchema.V2ListMcpServerStatusParams,
-  "mcpServer/resource/read": CodexSchema.V2McpResourceReadParams,
-  "mcpServer/tool/call": CodexSchema.V2McpServerToolCallParams,
   "account/rateLimits/read": CodexSchema.V2NullableGetAccountRateLimitsParams,
-  "feedback/upload": CodexSchema.V2FeedbackUploadParams,
   "config/read": CodexSchema.V2ConfigReadParams,
   "account/read": CodexSchema.V2GetAccountParams,
   "thread/settings/update": CodexSchema.ThreadSettingsUpdateParams,
@@ -256,12 +234,7 @@ export const CLIENT_REQUEST_RESPONSES = {
   "turn/steer": CodexSchema.V2TurnSteerResponse,
   "turn/interrupt": CodexSchema.V2TurnInterruptResponse,
   "model/list": CodexSchema.V2ModelListResponse,
-  "mcpServer/oauth/login": CodexSchema.V2McpServerOauthLoginResponse,
-  "mcpServerStatus/list": CodexSchema.V2ListMcpServerStatusResponse,
-  "mcpServer/resource/read": CodexSchema.V2McpResourceReadResponse,
-  "mcpServer/tool/call": CodexSchema.V2McpServerToolCallResponse,
   "account/rateLimits/read": CodexSchema.V2GetAccountRateLimitsResponse,
-  "feedback/upload": CodexSchema.V2FeedbackUploadResponse,
   "config/read": CodexSchema.V2ConfigReadResponse,
   "account/read": CodexSchema.V2GetAccountResponse,
   "thread/settings/update": CodexSchema.ThreadSettingsUpdateResponse,
@@ -309,7 +282,6 @@ export const SERVER_NOTIFICATION_PARAMS = {
   "item/agentMessage/delta": CodexSchema.V2AgentMessageDeltaNotification,
   "item/plan/delta": CodexSchema.V2PlanDeltaNotification,
   "item/commandExecution/outputDelta": CodexSchema.V2CommandExecutionOutputDeltaNotification,
-  "mcpServer/oauthLogin/completed": CodexSchema.V2McpServerOauthLoginCompletedNotification,
   "mcpServer/startupStatus/updated": CodexSchema.V2McpServerStatusUpdatedNotification,
   "account/rateLimits/updated": CodexSchema.V2AccountRateLimitsUpdatedNotification,
   "item/reasoning/summaryTextDelta": CodexSchema.V2ReasoningSummaryTextDeltaNotification,

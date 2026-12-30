@@ -1,7 +1,4 @@
 import { defineRule } from "@oxlint/plugins";
-import * as Option from "effect/Option";
-
-import { getStaticStringValue } from "../utils.ts";
 
 const NODE_MODULE_ALIASES = new Map([
   ["assert/strict", "Assert"],
@@ -33,13 +30,6 @@ const expectedNamespaceAlias = (source: string) => {
     .join("")}`;
 };
 
-const identifierName = (node: unknown): string | undefined => {
-  if (typeof node !== "object" || node === null) return undefined;
-  if (!("type" in node) || node.type !== "Identifier") return undefined;
-  if (!("name" in node) || typeof node.name !== "string") return undefined;
-  return node.name;
-};
-
 export default defineRule({
   meta: {
     type: "problem",
@@ -51,17 +41,15 @@ export default defineRule({
     if (!context.sourceCode.text.includes("node:")) return {};
     return {
       ImportDeclaration(node) {
-        const source = Option.getOrUndefined(getStaticStringValue(node.source));
-        if (source === undefined || !source.startsWith("node:")) return;
+        const source = node.source.value;
+        if (!source.startsWith("node:")) return;
 
         const expectedAlias = expectedNamespaceAlias(source);
         const namespaceImport =
           node.specifiers.length === 1 && node.specifiers[0]?.type === "ImportNamespaceSpecifier"
             ? node.specifiers[0]
             : undefined;
-        const actualAlias = identifierName(namespaceImport?.local);
-
-        if (actualAlias === expectedAlias) return;
+        if (namespaceImport?.local.name === expectedAlias) return;
 
         context.report({
           node,

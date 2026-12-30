@@ -3,9 +3,13 @@ import * as Effect from "effect/Effect";
 import { limitTitleMessage } from "./threadTitleContext.ts";
 import type { BranchNamingOptions, ChatAttachment } from "@hobotnica/contracts";
 
-import type { TranscriptCleanupInput } from "./textGeneration.ts";
 import { limitSection } from "./textGenerationUtils.ts";
-import type { TextGenerationPolicy } from "@hobotnica/provider-core/server/textGenerationPolicy";
+import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
+import type {
+  ChangeProducer,
+  ThreadTitleForkSource,
+  TranscriptCleanupInput,
+} from "./textGenerationTypes.ts";
 
 const EARLIER_CONTENT_TRUNCATION_MARKER = "[Earlier content truncated]\n\n";
 
@@ -84,11 +88,6 @@ export interface PrContentPromptInput {
 }
 
 /** A model and the harness it ran in, credited with making a change. */
-export interface ChangeProducer {
-  readonly model: string;
-  readonly harness?: string | undefined;
-}
-
 export function buildPrContentPrompt(input: PrContentPromptInput) {
   const changeRequestTemplate = input.changeRequestTemplate?.trim();
   const threadContext = input.threadContext?.trim();
@@ -259,11 +258,6 @@ export interface ThreadTitlePromptInput {
 }
 
 /** The thread a fork branched from, and its conversation up to the fork point. */
-export interface ThreadTitleForkSource {
-  title: string;
-  history: string;
-}
-
 // The UI shows the project beside the title; naming it lets small models actually omit it.
 function avoidRule(projectTitle: string | undefined, others: string): string {
   const name = projectTitle?.trim();

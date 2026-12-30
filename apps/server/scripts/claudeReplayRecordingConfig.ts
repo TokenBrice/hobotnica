@@ -1,12 +1,14 @@
-export type ClaudeRecordingQueryMode =
-  | "streaming"
-  | "restart"
-  | "resume_at_cursor"
-  | "fork_session"
-  | "fork_session_prior_turn"
-  | "active_steering"
-  | "interrupt"
-  | "interrupt_restart";
+export const CLAUDE_RECORDING_QUERY_MODES = [
+  "streaming",
+  "restart",
+  "fork_session",
+  "fork_session_prior_turn",
+  "active_steering",
+  "interrupt",
+  "interrupt_restart",
+] as const;
+
+export type ClaudeRecordingQueryMode = (typeof CLAUDE_RECORDING_QUERY_MODES)[number];
 
 export function validateClaudeReplayRecordingSelection(input: {
   readonly scenario: string;

@@ -97,25 +97,10 @@ const DefinitionOverrides: Record<string, Schema.Json> = {
   HookEventName: { type: "string" },
   // Newer custom Codex binaries emit partial answers before additional tools or text.
   MessagePhase: {
-    description:
-      'Classifies an assistant message as interim commentary or final answer text.\n\nProviders do not emit this consistently, so callers must treat `None` as "phase unknown" and keep compatibility behavior for legacy models.',
     oneOf: [
-      {
-        type: "string",
-        enum: ["commentary"],
-        description:
-          "Mid-turn assistant text (for example preamble/progress narration).\n\nAdditional tool calls or assistant output may follow before turn completion.",
-      },
-      {
-        type: "string",
-        enum: ["partial_answer"],
-        description: "Stable answer text that may be followed by more assistant output or tools.",
-      },
-      {
-        type: "string",
-        enum: ["final_answer"],
-        description: "The assistant's terminal answer text for the current turn.",
-      },
+      { type: "string", enum: ["commentary"] },
+      { type: "string", enum: ["partial_answer"] },
+      { type: "string", enum: ["final_answer"] },
     ],
   },
 };
@@ -308,30 +293,48 @@ function isJsonSchemaNode(value: Schema.Json | undefined): value is JsonSchemaNo
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-// Visit only schema positions so fields literally named properties stay untouched.
+// Visits only schema positions so fields literally named properties or description stay untouched.
+function mapSubschemas(
+  value: JsonSchemaNode,
+  transform: (schema: Schema.Json) => Schema.Json,
+): Record<string, Schema.Json> {
+  const node: Record<string, Schema.Json> = { ...value };
+  for (const key of ["items", "additionalProperties"]) {
+    const child = node[key];
+    if (isJsonSchemaNode(child)) node[key] = transform(child);
+  }
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    const child = node[key];
+    if (Array.isArray(child)) node[key] = child.map(transform);
+  }
+  for (const key of ["properties", "definitions"]) {
+    const child = node[key];
+    if (isJsonSchemaNode(child)) {
+      node[key] = Object.fromEntries(
+        Object.entries(child).map(([name, schema]) => [name, transform(schema)]),
+      );
+    }
+  }
+  return node;
+}
+
+// Nothing reads upstream prose at runtime. Runs after hash-consing, which would otherwise merge
+// and rename definitions that differ only in prose.
+function stripDescriptions(value: Schema.Json): Schema.Json {
+  if (!isJsonSchemaNode(value)) {
+    return value;
+  }
+  const { description: _description, ...node } = mapSubschemas(value, stripDescriptions);
+  return node;
+}
+
 // Close Codex structs that omit additionalProperties; Effect otherwise imports open records.
 // Fold shared fields into each object alternative because Effect cannot intersect them.
 function adaptSchemaForEffect(value: Schema.Json): Schema.Json {
   if (!isJsonSchemaNode(value)) {
     return value;
   }
-  const node: Record<string, Schema.Json> = { ...value };
-  for (const key of ["items", "additionalProperties"]) {
-    const child = node[key];
-    if (isJsonSchemaNode(child)) node[key] = adaptSchemaForEffect(child);
-  }
-  for (const key of ["anyOf", "oneOf", "allOf"]) {
-    const child = node[key];
-    if (Array.isArray(child)) node[key] = child.map(adaptSchemaForEffect);
-  }
-  for (const key of ["properties", "definitions"]) {
-    const child = node[key];
-    if (isJsonSchemaNode(child)) {
-      node[key] = Object.fromEntries(
-        Object.entries(child).map(([name, schema]) => [name, adaptSchemaForEffect(schema)]),
-      );
-    }
-  }
+  const node = mapSubschemas(value, adaptSchemaForEffect);
 
   const { properties } = node;
   if (
@@ -844,7 +847,7 @@ const generateFiles = Effect.fn("generateFiles")(function* () {
   while (pending.length > 0) {
     const name = pending.pop()!;
     if (name in components) continue;
-    components[name] = mapComponentRefs(aggregateSchemas[name]!, canonical);
+    components[name] = stripDescriptions(mapComponentRefs(aggregateSchemas[name]!, canonical));
     const refs = new Set<string>();
     collectComponentRefs(components[name], refs);
     pending.push(...refs);

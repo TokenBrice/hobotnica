@@ -1,11 +1,11 @@
 export type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
-} from "@hobotnica/provider-core/server/maintenance";
+} from "./maintenance.ts";
 import type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
-} from "@hobotnica/provider-core/server/maintenance";
+} from "./maintenance.ts";
 import {
   ProviderDriverKind,
   type ServerProvider,

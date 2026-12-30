@@ -8,7 +8,14 @@ import {
   hasEffectModuleImport,
   previousPipeStep,
 } from "../effectImports.ts";
-import { getStaticPropertyName, unwrapExpression } from "../utils.ts";
+import {
+  type FunctionNode,
+  getStaticPropertyName,
+  isExpressionWrapper,
+  isFunctionNode,
+  outermostWrapper,
+  unwrapNode,
+} from "../utils.ts";
 
 const REPLACING_OPERATORS = new Set(["mapError", "catch", "catchCause", "catchIf", "orElse"]);
 const TAP_OPERATORS = new Set(["tapError", "tapCause"]);
@@ -16,22 +23,8 @@ const TAP_OPERATORS = new Set(["tapError", "tapCause"]);
 const MESSAGE =
   "This handler replaces the failure with a new error and drops the original. Take the handler's parameter and pass it as `cause`, or log it first with `Effect.tapError`.";
 
-type FunctionNode = ESTree.ArrowFunctionExpression | ESTree.Function;
-
-const isFunction = (node: ESTree.Node): node is FunctionNode =>
-  node.type === "ArrowFunctionExpression" ||
-  node.type === "FunctionExpression" ||
-  node.type === "FunctionDeclaration";
-
-const isTransparentWrapper = (node: ESTree.Node): boolean =>
-  node.type === "ParenthesizedExpression" ||
-  node.type === "TSAsExpression" ||
-  node.type === "TSSatisfiesExpression" ||
-  node.type === "TSNonNullExpression" ||
-  node.type === "TSTypeAssertion";
-
 const isStaticLiteralValue = (node: unknown): boolean => {
-  const value = Option.getOrUndefined(unwrapExpression(node));
+  const value = unwrapNode(node);
   if (value === undefined) return false;
   if (value.type === "Literal") return true;
   if (value.type === "Identifier" && value.name === "undefined") return true;
@@ -44,7 +37,7 @@ type CauseArgument = "kept" | "static" | "absent";
 const causeArgument = (node: ESTree.NewExpression): CauseArgument => {
   let result: CauseArgument = "absent";
   for (const rawArgument of node.arguments) {
-    const argument = Option.getOrUndefined(unwrapExpression(rawArgument));
+    const argument = unwrapNode(rawArgument);
     if (argument?.type !== "ObjectExpression") continue;
     let cause: CauseArgument = "absent";
     for (const property of argument.properties) {
@@ -63,10 +56,7 @@ const enclosingReplacingCall = (
   sourceCode: Parameters<typeof effectCallName>[0],
   owner: FunctionNode,
 ): ESTree.CallExpression | undefined => {
-  let current: ESTree.Node = owner;
-  while (current.parent !== null && isTransparentWrapper(current.parent)) {
-    current = current.parent;
-  }
+  const current = outermostWrapper(owner);
   const parent = current.parent;
   if (parent === null) return undefined;
 
@@ -78,10 +68,7 @@ const enclosingReplacingCall = (
 
   // `Effect.catchTags({ Tag: handler })` (data-last or data-first).
   if (parent.type === "Property" && parent.value === current) {
-    let handlers: ESTree.Node = parent.parent;
-    while (handlers.parent !== null && isTransparentWrapper(handlers.parent)) {
-      handlers = handlers.parent;
-    }
+    const handlers = outermostWrapper(parent.parent);
     const call = handlers.parent;
     if (
       call?.type === "CallExpression" &&
@@ -134,7 +121,7 @@ export default defineRule({
       let failed = false;
       while (current.parent !== null) {
         const parent: ESTree.Node = current.parent;
-        if (isFunction(parent)) {
+        if (isFunctionNode(parent)) {
           return returned ||
             failed ||
             (parent.type === "ArrowFunctionExpression" && parent.body === current)
@@ -152,7 +139,7 @@ export default defineRule({
           !failed &&
           parent.type !== "ConditionalExpression" &&
           parent.type !== "LogicalExpression" &&
-          !isTransparentWrapper(parent)
+          !isExpressionWrapper(parent)
         ) {
           return undefined;
         }

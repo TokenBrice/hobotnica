@@ -39,29 +39,11 @@ export type ApplyPatchApprovalParams = {
   readonly reason?: string | null;
 };
 export const ApplyPatchApprovalParams = Schema.Struct({
-  callId: Schema.String.annotate({
-    description:
-      "Use to correlate this with [codex_protocol::protocol::PatchApplyBeginEvent] and [codex_protocol::protocol::PatchApplyEndEvent].",
-  }),
+  callId: Schema.String,
   conversationId: ApplyPatchApprovalParams__ThreadId,
   fileChanges: Schema.Record(Schema.String, ApplyPatchApprovalParams__FileChange),
-  grantRoot: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "When set, the agent is asking the user to allow writes under this root for the remainder of the session (unclear if this is honored today).",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  reason: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Optional explanatory reason (e.g. request for extra write access).",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  grantRoot: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  reason: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "ApplyPatchApprovalParams", identifier: "ApplyPatchApprovalParams" });
 
 export type ApplyPatchApprovalResponse__NetworkPolicyRuleAction = "allow" | "deny";
@@ -98,53 +80,27 @@ export type ExecCommandApprovalResponse__ReviewDecision =
   | "abort";
 export const ExecCommandApprovalResponse__ReviewDecision = Schema.Union(
   [
-    Schema.Literal("approved").annotate({
-      description: "User has approved this command and the agent should execute it.",
-    }),
+    Schema.Literal("approved"),
     Schema.Struct({
       approved_execpolicy_amendment: Schema.Struct({
         proposed_execpolicy_amendment: Schema.Array(Schema.String),
       }),
-    }).annotate({
-      title: "ApprovedExecpolicyAmendmentReviewDecision",
-      description:
-        "User has approved this command and wants to apply the proposed execpolicy amendment so future matching commands are permitted.",
-    }),
-    Schema.Literal("approved_for_session").annotate({
-      description:
-        "User has approved this request and wants future prompts in the same session-scoped approval cache to be automatically approved for the remainder of the session.",
-    }),
-    Schema.Literal("approved_mcp_policy_amendment").annotate({
-      description:
-        "User has approved this MCP tool call and wants to amend its policy so matching future calls are automatically approved across sessions.",
-    }),
+    }).annotate({ title: "ApprovedExecpolicyAmendmentReviewDecision" }),
+    Schema.Literal("approved_for_session"),
+    Schema.Literal("approved_mcp_policy_amendment"),
     Schema.Struct({
       network_policy_amendment: Schema.Struct({
         network_policy_amendment: ApplyPatchApprovalResponse__NetworkPolicyAmendment,
       }),
-    }).annotate({
-      title: "NetworkPolicyAmendmentReviewDecision",
-      description:
-        "User chose to persist a network policy rule (allow/deny) for future requests to the same host.",
-    }),
+    }).annotate({ title: "NetworkPolicyAmendmentReviewDecision" }),
     Schema.Struct({ denied: Schema.Struct({ rejection: Schema.String }) }).annotate({
       title: "DeniedReviewDecision",
-      description:
-        "User has denied this command and the agent should not execute it, but it should continue the session and try something else.",
     }),
-    Schema.Literal("timed_out").annotate({
-      description: "Automatic approval review timed out before reaching a decision.",
-    }),
-    Schema.Literal("abort").annotate({
-      description:
-        "User has denied this command and the agent should not do anything until the user's next command.",
-    }),
+    Schema.Literal("timed_out"),
+    Schema.Literal("abort"),
   ],
   { mode: "oneOf" },
-).annotate({
-  description: "User's decision in response to an ExecApprovalRequest.",
-  identifier: "ExecCommandApprovalResponse__ReviewDecision",
-});
+).annotate({ identifier: "ExecCommandApprovalResponse__ReviewDecision" });
 
 export type ApplyPatchApprovalResponse = {
   readonly decision: ExecCommandApprovalResponse__ReviewDecision;
@@ -155,8 +111,6 @@ export const ApplyPatchApprovalResponse = Schema.Struct({
 
 export type ClientRequest__AbsolutePathBuf = string;
 export const ClientRequest__AbsolutePathBuf = Schema.String.annotate({
-  description:
-    "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
   identifier: "ClientRequest__AbsolutePathBuf",
 });
 
@@ -193,14 +147,11 @@ export const ClientRequest__ClientInfo = Schema.Struct({
 
 export type ClientRequest__ModeKind = "plan" | "default";
 export const ClientRequest__ModeKind = Schema.Literals(["plan", "default"]).annotate({
-  description: "Initial collaboration mode to use when the TUI starts.",
   identifier: "ClientRequest__ModeKind",
 });
 
 export type V2TurnStartParams__ReasoningEffort = string;
-export const V2TurnStartParams__ReasoningEffort = Schema.String.annotate({
-  description: "A non-empty reasoning effort value advertised by the model.",
-}).check(
+export const V2TurnStartParams__ReasoningEffort = Schema.String.check(
   Schema.isMinLength(1).annotate({
     expected: "a value with a length of at least 1",
     identifier: "V2TurnStartParams__ReasoningEffort",
@@ -218,10 +169,7 @@ export const ClientRequest__Settings = Schema.Struct({
   reasoning_effort: Schema.optionalKey(
     Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]),
   ),
-}).annotate({
-  description: "Settings for a collaboration mode.",
-  identifier: "ClientRequest__Settings",
-});
+}).annotate({ identifier: "ClientRequest__Settings" });
 
 export type ClientRequest__CollaborationMode = {
   readonly mode: ClientRequest__ModeKind;
@@ -230,10 +178,7 @@ export type ClientRequest__CollaborationMode = {
 export const ClientRequest__CollaborationMode = Schema.Struct({
   mode: ClientRequest__ModeKind,
   settings: ClientRequest__Settings,
-}).annotate({
-  description: "Collaboration mode for a Codex session.",
-  identifier: "ClientRequest__CollaborationMode",
-});
+}).annotate({ identifier: "ClientRequest__CollaborationMode" });
 
 export type ClientRequest__ImageDetail = "auto" | "low" | "high" | "original";
 export const ClientRequest__ImageDetail = Schema.Literals([
@@ -295,11 +240,7 @@ export const ClientRequest__FunctionCallOutputContentItem = Schema.Union(
     }).annotate({ title: "EncryptedContentFunctionCallOutputContentItem" }),
   ],
   { mode: "oneOf" },
-).annotate({
-  description:
-    "Responses API compatible content items that can be returned by a tool call. This is a subset of ContentItem with the types we support as function call outputs.",
-  identifier: "ClientRequest__FunctionCallOutputContentItem",
-});
+).annotate({ identifier: "ClientRequest__FunctionCallOutputContentItem" });
 
 export type ClientRequest__FunctionCallOutputBody =
   | string
@@ -314,23 +255,9 @@ export type ClientRequest__GetAccountRateLimitsParams = {
   readonly supportsLunaReserve?: boolean;
 };
 export const ClientRequest__GetAccountRateLimitsParams = Schema.Struct({
-  excludeResetCreditDetails: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "Skip the separate reset-credit detail lookup for background usage polls. The usage response still includes the available count; omitted/false preserves detailed reads.",
-    }),
-  ),
-  supportsLunaReserve: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "The client supports automatic Luna Reserve fallback. For eligible ChatGPT CLI users, allow the backend to record experiment exposure after ordinary usage is blocked.",
-    }),
-  ),
-}).annotate({
-  description:
-    "Usage-read capabilities of the requesting client, never inferred from its experiment arm.",
-  identifier: "ClientRequest__GetAccountRateLimitsParams",
-});
+  excludeResetCreditDetails: Schema.optionalKey(Schema.Boolean),
+  supportsLunaReserve: Schema.optionalKey(Schema.Boolean),
+}).annotate({ identifier: "ClientRequest__GetAccountRateLimitsParams" });
 
 export type ClientRequest__InitializeCapabilities = {
   readonly experimentalApi?: boolean;
@@ -341,99 +268,26 @@ export type ClientRequest__InitializeCapabilities = {
   readonly requestAttestation?: boolean;
 };
 export const ClientRequest__InitializeCapabilities = Schema.Struct({
-  experimentalApi: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description: "Opt into receiving experimental API methods and fields.",
-      default: false,
-    }),
-  ),
-  explicitGatewayOauth: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "Use explicit gateway OAuth login instead of automatic browser authorization. Applies to this app-server's gateway runtime; later connections cannot undo it.",
-    }),
-  ),
+  experimentalApi: Schema.optionalKey(Schema.Boolean.annotate({ default: false })),
+  explicitGatewayOauth: Schema.optionalKey(Schema.Boolean),
   extensions: Schema.optionalKey(
     Schema.Union([
-      Schema.Record(Schema.String, Schema.Json.annotate({ expected: "JSON value" })).annotate({
-        description: "MCP extension settings declared by the app-server client.",
-      }),
+      Schema.Record(Schema.String, Schema.Json.annotate({ expected: "JSON value" })),
       Schema.Null,
     ]),
   ),
-  mcpServerOpenaiFormElicitation: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "Legacy opt-in for the `openai/form` MCP extension.\n\nNew clients should declare `openai/form` in [`Self::extensions`].",
-    }),
-  ),
+  mcpServerOpenaiFormElicitation: Schema.optionalKey(Schema.Boolean),
   optOutNotificationMethods: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(Schema.String).annotate({
-        description:
-          "Exact notification method names that should be suppressed for this connection (for example `thread/started`).",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(Schema.String), Schema.Null]),
   ),
-  requestAttestation: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description: "Opt into `attestation/generate` requests for upstream `x-oai-attestation`.",
-      default: false,
-    }),
-  ),
-}).annotate({
-  description: "Client-declared capabilities negotiated during initialize.",
-  identifier: "ClientRequest__InitializeCapabilities",
-});
-
-export type ClientRequest__McpResourceReadTarget = {
-  readonly connectorId: string;
-  readonly linkId: string | null;
-};
-export const ClientRequest__McpResourceReadTarget = Schema.Struct({
-  connectorId: Schema.String,
-  linkId: Schema.Union([
-    Schema.String.annotate({
-      description: "Null explicitly requests no-auth access, subject to the app's resource policy.",
-    }),
-    Schema.Null,
-  ]),
-}).annotate({ identifier: "ClientRequest__McpResourceReadTarget" });
-
-export type ClientRequest__McpServerOauthClientRegistration = "auto" | "cimd" | "dcr";
-export const ClientRequest__McpServerOauthClientRegistration = Schema.Literals([
-  "auto",
-  "cimd",
-  "dcr",
-]).annotate({ identifier: "ClientRequest__McpServerOauthClientRegistration" });
-
-export type ClientRequest__McpServerStatusDetail = "full" | "toolsAndAuthOnly";
-export const ClientRequest__McpServerStatusDetail = Schema.Literals([
-  "full",
-  "toolsAndAuthOnly",
-]).annotate({ identifier: "ClientRequest__McpServerStatusDetail" });
+  requestAttestation: Schema.optionalKey(Schema.Boolean.annotate({ default: false })),
+}).annotate({ identifier: "ClientRequest__InitializeCapabilities" });
 
 export type ClientRequest__MessagePhase = "commentary" | "partial_answer" | "final_answer";
 export const ClientRequest__MessagePhase = Schema.Union(
-  [
-    Schema.Literal("commentary").annotate({
-      description:
-        "Mid-turn assistant text (for example preamble/progress narration).\n\nAdditional tool calls or assistant output may follow before turn completion.",
-    }),
-    Schema.Literal("partial_answer").annotate({
-      description: "Stable answer text that may be followed by more assistant output or tools.",
-    }),
-    Schema.Literal("final_answer").annotate({
-      description: "The assistant's terminal answer text for the current turn.",
-    }),
-  ],
+  [Schema.Literal("commentary"), Schema.Literal("partial_answer"), Schema.Literal("final_answer")],
   { mode: "oneOf" },
-).annotate({
-  description:
-    'Classifies an assistant message as interim commentary or final answer text.\n\nProviders do not emit this consistently, so callers must treat `None` as "phase unknown" and keep compatibility behavior for legacy models.',
-  identifier: "ClientRequest__MessagePhase",
-});
+).annotate({ identifier: "ClientRequest__MessagePhase" });
 
 export type ClientRequest__NetworkAccess = "restricted" | "enabled";
 export const ClientRequest__NetworkAccess = Schema.Literals(["restricted", "enabled"]).annotate({
@@ -445,10 +299,7 @@ export const ClientRequest__Personality = Schema.Literals([
   "none",
   "friendly",
   "pragmatic",
-]).annotate({
-  description: "Deprecated: `friendly` and `pragmatic` no longer select a style.",
-  identifier: "ClientRequest__Personality",
-});
+]).annotate({ identifier: "ClientRequest__Personality" });
 
 export type ClientRequest__SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 export const ClientRequest__SandboxMode = Schema.Literals([
@@ -467,17 +318,8 @@ export type ClientRequest__TextElement = {
   readonly placeholder?: string | null;
 };
 export const ClientRequest__TextElement = Schema.Struct({
-  byteRange: Schema.suspend(
-    (): Schema.Codec<ClientRequest__ByteRange> => ClientRequest__ByteRange,
-  ).annotate({ description: "Byte range in the parent `text` buffer that this element occupies." }),
-  placeholder: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Optional human-readable placeholder for the element, displayed in the UI.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  byteRange: ClientRequest__ByteRange,
+  placeholder: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ identifier: "ClientRequest__TextElement" });
 
 export type ClientRequest__ThreadGoalStatus =
@@ -514,10 +356,7 @@ export type ClientRequest__ThreadSectionAppearance = {
 export const ClientRequest__ThreadSectionAppearance = Schema.Struct({
   color: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   icon: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-}).annotate({
-  description: "Extensible visual presentation for a custom thread section.",
-  identifier: "ClientRequest__ThreadSectionAppearance",
-});
+}).annotate({ identifier: "ClientRequest__ThreadSectionAppearance" });
 
 export type ClientRequest__ThreadSortKey =
   | "created_at"
@@ -562,18 +401,7 @@ export const ClientRequest__ThreadStartSource = Schema.Literals(["startup", "cle
 
 export type ClientRequest__TurnItemsView = "notLoaded" | "summary" | "full";
 export const ClientRequest__TurnItemsView = Schema.Union(
-  [
-    Schema.Literal("notLoaded").annotate({
-      description: "`items` was not loaded for this turn. The field is intentionally empty.",
-    }),
-    Schema.Literal("summary").annotate({
-      description: "`items` contains only a display summary for this turn.",
-    }),
-    Schema.Literal("full").annotate({
-      description:
-        "`items` contains every ThreadItem available from persisted app-server history for this turn.",
-    }),
-  ],
+  [Schema.Literal("notLoaded"), Schema.Literal("summary"), Schema.Literal("full")],
   { mode: "oneOf" },
 ).annotate({ identifier: "ClientRequest__TurnItemsView" });
 
@@ -636,10 +464,7 @@ export type CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind 
 export const CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind = Schema.Literals([
   "command",
   "writeStdin",
-]).annotate({
-  description: "Distinguishes a command approval from input sent to an existing terminal.",
-  identifier: "CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind",
-});
+]).annotate({ identifier: "CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind" });
 
 export type CommandExecutionRequestApprovalParams__NetworkApprovalProtocol =
   | "http"
@@ -679,86 +504,33 @@ export type CommandExecutionRequestApprovalParams = {
   readonly turnId: string;
 };
 export const CommandExecutionRequestApprovalParams = Schema.Struct({
-  approvalId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Unique identifier for this specific approval callback.\n\nFor regular shell/unified_exec approvals, this is null.\n\nFor zsh-exec-bridge subcommand approvals, multiple callbacks can belong to one parent `itemId`, so `approvalId` is a distinct opaque callback id (a UUID) used to disambiguate routing. Stdin approvals also use a distinct callback id; inspect `kind` to distinguish them.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  command: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "The command to be executed." }),
-      Schema.Null,
-    ]),
-  ),
+  approvalId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  command: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   commandActions: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(CommandExecutionRequestApprovalParams__CommandAction).annotate({
-        description: "Best-effort parsed command actions for friendly display.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(CommandExecutionRequestApprovalParams__CommandAction), Schema.Null]),
   ),
-  cwd: Schema.optionalKey(
-    Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null]).annotate({
-      description: "The command's working directory.",
-    }),
-  ),
-  environmentId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "Environment in which the command will run." }),
-      Schema.Null,
-    ]),
-  ),
+  cwd: Schema.optionalKey(Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null])),
+  environmentId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   itemId: Schema.String,
   kind: Schema.optionalKey(
     Schema.suspend(
       (): Schema.Codec<CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind> =>
         CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind,
-    ).annotate({
-      description: "Kind of action under review. Defaults to `command` for older servers.",
-      default: "command",
-    }),
+    ).annotate({ default: "command" }),
   ),
   networkApprovalContext: Schema.optionalKey(
-    Schema.Union([
-      CommandExecutionRequestApprovalParams__NetworkApprovalContext,
-      Schema.Null,
-    ]).annotate({ description: "Optional context for a managed-network approval prompt." }),
+    Schema.Union([CommandExecutionRequestApprovalParams__NetworkApprovalContext, Schema.Null]),
   ),
   proposedExecpolicyAmendment: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(Schema.String).annotate({
-        description:
-          "Optional proposed execpolicy amendment to allow similar commands without prompting.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(Schema.String), Schema.Null]),
   ),
   proposedNetworkPolicyAmendments: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(ApplyPatchApprovalResponse__NetworkPolicyAmendment).annotate({
-        description:
-          "Optional proposed network policy amendments (allow/deny host) for future requests.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(ApplyPatchApprovalResponse__NetworkPolicyAmendment), Schema.Null]),
   ),
-  reason: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Optional explanatory reason (e.g. request for network access).",
-      }),
-      Schema.Null,
-    ]),
+  reason: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  startedAtMs: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
   ),
-  startedAtMs: Schema.Number.annotate({
-    description: "Unix timestamp (in milliseconds) when this approval request started.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
   threadId: Schema.String,
   turnId: Schema.String,
 }).annotate({
@@ -790,34 +562,20 @@ export type CommandExecutionRequestApprovalParams__CommandExecutionApprovalDecis
   | "cancel";
 export const CommandExecutionRequestApprovalParams__CommandExecutionApprovalDecision = Schema.Union(
   [
-    Schema.Literal("accept").annotate({ description: "User approved the command." }),
-    Schema.Literal("acceptForSession").annotate({
-      description:
-        "User approved the command and future prompts in the same session-scoped approval cache should run without prompting.",
-    }),
+    Schema.Literal("accept"),
+    Schema.Literal("acceptForSession"),
     Schema.Struct({
       acceptWithExecpolicyAmendment: Schema.Struct({
         execpolicy_amendment: Schema.Array(Schema.String),
       }),
-    }).annotate({
-      title: "AcceptWithExecpolicyAmendmentCommandExecutionApprovalDecision",
-      description:
-        "User approved the command, and wants to apply the proposed execpolicy amendment so future matching commands can run without prompting.",
-    }),
+    }).annotate({ title: "AcceptWithExecpolicyAmendmentCommandExecutionApprovalDecision" }),
     Schema.Struct({
       applyNetworkPolicyAmendment: Schema.Struct({
         network_policy_amendment: ApplyPatchApprovalResponse__NetworkPolicyAmendment,
       }),
-    }).annotate({
-      title: "ApplyNetworkPolicyAmendmentCommandExecutionApprovalDecision",
-      description: "User chose a persistent network policy rule (allow/deny) for this host.",
-    }),
-    Schema.Literal("decline").annotate({
-      description: "User denied the command. The agent will continue the turn.",
-    }),
-    Schema.Literal("cancel").annotate({
-      description: "User denied the command. The turn will also be immediately interrupted.",
-    }),
+    }).annotate({ title: "ApplyNetworkPolicyAmendmentCommandExecutionApprovalDecision" }),
+    Schema.Literal("decline"),
+    Schema.Literal("cancel"),
   ],
   { mode: "oneOf" },
 ).annotate({
@@ -982,10 +740,7 @@ export const ExecCommandApprovalParams__ParsedCommand = Schema.Union(
     Schema.Struct({
       cmd: Schema.String,
       name: Schema.String,
-      path: Schema.String.annotate({
-        description:
-          "(Best effort) Path to the file being read by the command. When possible, this is an absolute path, though when relative, it should be resolved against the `cwd`` that will be used to run the command to derive the absolute path.",
-      }),
+      path: Schema.String,
       type: Schema.Literal("read").annotate({ title: "ReadParsedCommandType" }),
     }).annotate({ title: "ReadParsedCommand" }),
     Schema.Struct({
@@ -1017,16 +772,8 @@ export type ExecCommandApprovalParams = {
   readonly reason?: string | null;
 };
 export const ExecCommandApprovalParams = Schema.Struct({
-  approvalId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "Identifier for this specific approval callback." }),
-      Schema.Null,
-    ]),
-  ),
-  callId: Schema.String.annotate({
-    description:
-      "Use to correlate this with [codex_protocol::protocol::ExecCommandBeginEvent] and [codex_protocol::protocol::ExecCommandEndEvent].",
-  }),
+  approvalId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  callId: Schema.String,
   command: Schema.Array(Schema.String),
   conversationId: ApplyPatchApprovalParams__ThreadId,
   cwd: Schema.String,
@@ -1050,28 +797,12 @@ export type FileChangeRequestApprovalParams = {
   readonly turnId: string;
 };
 export const FileChangeRequestApprovalParams = Schema.Struct({
-  grantRoot: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "[UNSTABLE] When set, the agent is asking the user to allow writes under this root for the remainder of the session (unclear if this is honored today).",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  grantRoot: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   itemId: Schema.String,
-  reason: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Optional explanatory reason (e.g. request for extra write access).",
-      }),
-      Schema.Null,
-    ]),
+  reason: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  startedAtMs: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
   ),
-  startedAtMs: Schema.Number.annotate({
-    description: "Unix timestamp (in milliseconds) when this approval request started.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
   threadId: Schema.String,
   turnId: Schema.String,
 }).annotate({
@@ -1086,17 +817,10 @@ export type FileChangeRequestApprovalResponse__FileChangeApprovalDecision =
   | "cancel";
 export const FileChangeRequestApprovalResponse__FileChangeApprovalDecision = Schema.Union(
   [
-    Schema.Literal("accept").annotate({ description: "User approved the file changes." }),
-    Schema.Literal("acceptForSession").annotate({
-      description:
-        "User approved the file changes and future changes to the same files should run without prompting.",
-    }),
-    Schema.Literal("decline").annotate({
-      description: "User denied the file changes. The agent will continue the turn.",
-    }),
-    Schema.Literal("cancel").annotate({
-      description: "User denied the file changes. The turn will also be immediately interrupted.",
-    }),
+    Schema.Literal("accept"),
+    Schema.Literal("acceptForSession"),
+    Schema.Literal("decline"),
+    Schema.Literal("cancel"),
   ],
   { mode: "oneOf" },
 ).annotate({ identifier: "FileChangeRequestApprovalResponse__FileChangeApprovalDecision" });
@@ -1472,11 +1196,7 @@ export const McpServerElicitationRequestParams__McpElicitationSchema = Schema.St
   ),
   required: Schema.optionalKey(Schema.Union([Schema.Array(Schema.String), Schema.Null])),
   type: McpServerElicitationRequestParams__McpElicitationObjectType,
-}).annotate({
-  description:
-    "Typed form schema for MCP `elicitation/create` requests.\n\nThis matches the `requestedSchema` shape from the MCP 2025-11-25 `ElicitRequestFormParams` schema.",
-  identifier: "McpServerElicitationRequestParams__McpElicitationSchema",
-});
+}).annotate({ identifier: "McpServerElicitationRequestParams__McpElicitationSchema" });
 
 export type McpServerElicitationRequestParams =
   | {
@@ -1521,15 +1241,7 @@ export const McpServerElicitationRequestParams = Schema.Union(
     Schema.Struct({
       serverName: Schema.String,
       threadId: Schema.String,
-      turnId: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Active Codex turn when this elicitation was observed, if app-server could correlate one.\n\nThis is nullable because MCP models elicitation as a standalone server-to-client request identified by the MCP server request id. It may be triggered during a turn, but turn context is app-server correlation rather than part of the protocol identity of the elicitation itself.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      turnId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
       message: Schema.String,
       mode: Schema.Literal("form"),
@@ -1538,15 +1250,7 @@ export const McpServerElicitationRequestParams = Schema.Union(
     Schema.Struct({
       serverName: Schema.String,
       threadId: Schema.String,
-      turnId: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Active Codex turn when this elicitation was observed, if app-server could correlate one.\n\nThis is nullable because MCP models elicitation as a standalone server-to-client request identified by the MCP server request id. It may be triggered during a turn, but turn context is app-server correlation rather than part of the protocol identity of the elicitation itself.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      turnId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
       message: Schema.String,
       mode: Schema.Literal("openai/form"),
@@ -1555,15 +1259,7 @@ export const McpServerElicitationRequestParams = Schema.Union(
     Schema.Struct({
       serverName: Schema.String,
       threadId: Schema.String,
-      turnId: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Active Codex turn when this elicitation was observed, if app-server could correlate one.\n\nThis is nullable because MCP models elicitation as a standalone server-to-client request identified by the MCP server request id. It may be triggered during a turn, but turn context is app-server correlation rather than part of the protocol identity of the elicitation itself.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      turnId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
       message: Schema.String,
       mode: Schema.Literal("openaiForm"),
@@ -1572,15 +1268,7 @@ export const McpServerElicitationRequestParams = Schema.Union(
     Schema.Struct({
       serverName: Schema.String,
       threadId: Schema.String,
-      turnId: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Active Codex turn when this elicitation was observed, if app-server could correlate one.\n\nThis is nullable because MCP models elicitation as a standalone server-to-client request identified by the MCP server request id. It may be triggered during a turn, but turn context is app-server correlation rather than part of the protocol identity of the elicitation itself.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      turnId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
       elicitationId: Schema.String,
       message: Schema.String,
@@ -1610,20 +1298,9 @@ export type McpServerElicitationRequestResponse = {
   readonly content?: Schema.Json;
 };
 export const McpServerElicitationRequestResponse = Schema.Struct({
-  _meta: Schema.optionalKey(
-    Schema.Json.annotate({
-      expected: "JSON value",
-      description: "Optional client metadata for form-mode action handling.",
-    }),
-  ),
+  _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
   action: McpServerElicitationRequestResponse__McpServerElicitationAction,
-  content: Schema.optionalKey(
-    Schema.Json.annotate({
-      expected: "JSON value",
-      description:
-        "Structured user input for accepted elicitations, mirroring RMCP `CreateElicitationResult`.\n\nThis is nullable because decline/cancel responses have no content.",
-    }),
-  ),
+  content: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
 }).annotate({
   title: "McpServerElicitationRequestResponse",
   identifier: "McpServerElicitationRequestResponse",
@@ -1655,20 +1332,10 @@ export const PermissionsRequestApprovalParams__AdditionalFileSystemPermissions =
     ]),
   ),
   read: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({
-        description: "This will be removed in favor of `entries`.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(ApplyPatchApprovalParams__ThreadId), Schema.Null]),
   ),
   write: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({
-        description: "This will be removed in favor of `entries`.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(ApplyPatchApprovalParams__ThreadId), Schema.Null]),
   ),
 }).annotate({ identifier: "PermissionsRequestApprovalParams__AdditionalFileSystemPermissions" });
 
@@ -1704,10 +1371,9 @@ export const PermissionsRequestApprovalParams = Schema.Struct({
   itemId: Schema.String,
   permissions: PermissionsRequestApprovalParams__RequestPermissionProfile,
   reason: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  startedAtMs: Schema.Number.annotate({
-    description: "Unix timestamp (in milliseconds) when this approval request started.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
+  startedAtMs: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
+  ),
   threadId: Schema.String,
   turnId: Schema.String,
 }).annotate({
@@ -1734,15 +1400,7 @@ export const PermissionsRequestApprovalResponse = Schema.Struct({
         PermissionsRequestApprovalResponse__PermissionGrantScope,
     ).annotate({ default: "turn" }),
   ),
-  strictAutoReview: Schema.optionalKey(
-    Schema.Union([
-      Schema.Boolean.annotate({
-        description:
-          "Review every subsequent command in this turn before normal sandboxed execution.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  strictAutoReview: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
 }).annotate({
   title: "PermissionsRequestApprovalResponse",
   identifier: "PermissionsRequestApprovalResponse",
@@ -1753,19 +1411,8 @@ export type ServerNotification__ActivePermissionProfile = {
   readonly id: string;
 };
 export const ServerNotification__ActivePermissionProfile = Schema.Struct({
-  extends: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Parent profile identifier from the selected permissions profile's `extends` setting, when present.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  id: Schema.String.annotate({
-    description:
-      "Identifier from `default_permissions` or the implicit built-in default, such as `:workspace` or a user-defined `[permissions.<id>]` profile.",
-  }),
+  extends: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  id: Schema.String,
 }).annotate({ identifier: "ServerNotification__ActivePermissionProfile" });
 
 export type ServerNotification__AgentMessageDelivery = "async";
@@ -1833,10 +1480,7 @@ export const ServerNotification__CodexErrorInfo = Schema.Union(
           ]),
         ),
       }),
-    }).annotate({
-      title: "ResponseStreamConnectionFailedCodexErrorInfo",
-      description: "Failed to connect to the response SSE stream.",
-    }),
+    }).annotate({ title: "ResponseStreamConnectionFailedCodexErrorInfo" }),
     Schema.Struct({
       responseStreamDisconnected: Schema.Struct({
         httpStatusCode: Schema.optionalKey(
@@ -1852,11 +1496,7 @@ export const ServerNotification__CodexErrorInfo = Schema.Union(
           ]),
         ),
       }),
-    }).annotate({
-      title: "ResponseStreamDisconnectedCodexErrorInfo",
-      description:
-        "The response SSE stream disconnected in the middle of a turn before completion.",
-    }),
+    }).annotate({ title: "ResponseStreamDisconnectedCodexErrorInfo" }),
     Schema.Struct({
       responseTooManyFailedAttempts: Schema.Struct({
         httpStatusCode: Schema.optionalKey(
@@ -1872,24 +1512,13 @@ export const ServerNotification__CodexErrorInfo = Schema.Union(
           ]),
         ),
       }),
-    }).annotate({
-      title: "ResponseTooManyFailedAttemptsCodexErrorInfo",
-      description: "Reached the retry limit for responses.",
-    }),
+    }).annotate({ title: "ResponseTooManyFailedAttemptsCodexErrorInfo" }),
     Schema.Struct({
       activeTurnNotSteerable: Schema.Struct({ turnKind: ServerNotification__NonSteerableTurnKind }),
-    }).annotate({
-      title: "ActiveTurnNotSteerableCodexErrorInfo",
-      description:
-        "Returned when `turn/start` or `turn/steer` is submitted while the current active turn cannot accept same-turn steering, for example `/review` or manual `/compact`.",
-    }),
+    }).annotate({ title: "ActiveTurnNotSteerableCodexErrorInfo" }),
   ],
   { mode: "oneOf" },
-).annotate({
-  description:
-    "This translation layer make sure that we expose codex error code in camel case.\n\nWhen an upstream HTTP status is available (for example, from the Responses API or a provider), it is forwarded in `httpStatusCode` on the relevant `codexErrorInfo` variant.",
-  identifier: "ServerNotification__CodexErrorInfo",
-});
+).annotate({ identifier: "ServerNotification__CodexErrorInfo" });
 
 export type ServerNotification__CollabAgentStatus =
   | "pendingInit"
@@ -2188,11 +1817,7 @@ export type ServerNotification__McpAppUi = {
 export const ServerNotification__McpAppUi = Schema.Struct({
   preferredModelDisplayMode: ServerNotification__McpAppDisplayMode,
   resourceUri: Schema.String,
-}).annotate({
-  description:
-    "UI resource and display preference for model invocations, captured from the tool descriptor.",
-  identifier: "ServerNotification__McpAppUi",
-});
+}).annotate({ identifier: "ServerNotification__McpAppUi" });
 
 export type ServerNotification__McpServerStartupFailureReason = "reauthenticationRequired";
 export const ServerNotification__McpServerStartupFailureReason = Schema.Literal(
@@ -2278,30 +1903,9 @@ export type ServerNotification__MisalignmentErrorDetails = {
   readonly steer?: ServerNotification__McpToolCallError | null;
 };
 export const ServerNotification__MisalignmentErrorDetails = Schema.Struct({
-  detailedExplanation: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "A substantive localized explanation is required before offering continuation.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  errorType: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Open-ended classification; clients must accept categories added by Responses.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  steer: Schema.optionalKey(
-    Schema.Union([ServerNotification__McpToolCallError, Schema.Null]).annotate({
-      description:
-        "Instruction to submit as the next turn's user input if continuation is confirmed.",
-    }),
-  ),
+  detailedExplanation: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  errorType: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  steer: Schema.optionalKey(Schema.Union([ServerNotification__McpToolCallError, Schema.Null])),
 }).annotate({ identifier: "ServerNotification__MisalignmentErrorDetails" });
 
 export type ServerNotification__ModelRerouteReason = "highRiskCyberActivity";
@@ -2386,30 +1990,14 @@ export const ServerNotification__RateLimitSnapshot = Schema.Struct({
   ),
   limitId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   limitName: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  normalModelSlug: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Normal model whose display name and reasoning options describe this quota alias.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  normalModelSlug: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   planType: Schema.optionalKey(Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null])),
   primary: Schema.optionalKey(Schema.Union([ServerNotification__RateLimitWindow, Schema.Null])),
   rateLimitReachedType: Schema.optionalKey(
     Schema.Union([ServerNotification__RateLimitReachedType, Schema.Null]),
   ),
   secondary: Schema.optionalKey(Schema.Union([ServerNotification__RateLimitWindow, Schema.Null])),
-  spendControlReached: Schema.optionalKey(
-    Schema.Union([
-      Schema.Boolean.annotate({
-        description:
-          "Backend-reported spend-control state. `None` is unavailable, not a sparse-update recovery.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  spendControlReached: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
 }).annotate({ identifier: "ServerNotification__RateLimitSnapshot" });
 
 export type ServerNotification__SubAgentSource =
@@ -2485,18 +2073,11 @@ export type ServerNotification__ThreadSection = {
 };
 export const ServerNotification__ThreadSection = Schema.Struct({
   appearance: Schema.optionalKey(
-    Schema.Union([ClientRequest__ThreadSectionAppearance, Schema.Null]).annotate({
-      description: "Optional appearance synchronized across clients.",
-    }),
+    Schema.Union([ClientRequest__ThreadSectionAppearance, Schema.Null]),
   ),
-  id: Schema.String.annotate({
-    description: "Opaque UUIDv7 identity that remains stable when the section is renamed.",
-  }),
-  name: Schema.String.annotate({ description: "The current user-visible section name." }),
-}).annotate({
-  description: "An independently persisted, user-visible thread section.",
-  identifier: "ServerNotification__ThreadSection",
-});
+  id: Schema.String,
+  name: Schema.String,
+}).annotate({ identifier: "ServerNotification__ThreadSection" });
 
 export type ServerNotification__ThreadActiveFlag = "waitingOnApproval" | "waitingOnUserInput";
 export const ServerNotification__ThreadActiveFlag = Schema.Literals([
@@ -2544,10 +2125,7 @@ export const ServerNotification__TurnError = Schema.Struct({
   ),
   message: Schema.String,
   misalignment: Schema.optionalKey(
-    Schema.Union([ServerNotification__MisalignmentErrorDetails, Schema.Null]).annotate({
-      description:
-        "Optional public explanation and continuation instruction for a misalignment block.",
-    }),
+    Schema.Union([ServerNotification__MisalignmentErrorDetails, Schema.Null]),
   ),
 }).annotate({ identifier: "ServerNotification__TurnError" });
 
@@ -2581,10 +2159,7 @@ export const V2ItemCompletedNotification__UserInput = Schema.Union(
     Schema.Struct({
       text: Schema.String,
       text_elements: Schema.optionalKey(
-        Schema.Array(ClientRequest__TextElement).annotate({
-          description: "UI-defined spans within `text` used to render or persist special elements.",
-          default: [],
-        }),
+        Schema.Array(ClientRequest__TextElement).annotate({ default: [] }),
       ),
       type: Schema.Literal("text").annotate({ title: "TextUserInputType" }),
     }).annotate({ title: "TextUserInput" }),
@@ -2860,11 +2435,7 @@ export const ServerNotification__ThreadItem = Schema.Union(
       id: Schema.String,
       text: Schema.String,
       type: Schema.Literal("plan").annotate({ title: "PlanThreadItemType" }),
-    }).annotate({
-      title: "PlanThreadItem",
-      description:
-        "EXPERIMENTAL - proposed plan item content. The completed plan item is authoritative and may not match the concatenation of `PlanDelta` text.",
-    }),
+    }).annotate({ title: "PlanThreadItem" }),
     Schema.Struct({
       content: Schema.optionalKey(Schema.Array(Schema.String).annotate({ default: [] })),
       id: Schema.String,
@@ -2872,67 +2443,30 @@ export const ServerNotification__ThreadItem = Schema.Union(
       type: Schema.Literal("reasoning").annotate({ title: "ReasoningThreadItemType" }),
     }).annotate({ title: "ReasoningThreadItem" }),
     Schema.Struct({
-      aggregatedOutput: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description: "The command's output, aggregated from stdout and stderr.",
-          }),
-          Schema.Null,
-        ]),
-      ),
-      command: Schema.String.annotate({ description: "The command to be executed." }),
-      commandActions: Schema.Array(CommandExecutionRequestApprovalParams__CommandAction).annotate({
-        description:
-          "A best-effort parsing of the command to understand the action(s) it will perform. This returns a list of CommandAction objects because a single shell command may be composed of many commands piped together.",
-      }),
-      cwd: Schema.suspend(
-        (): Schema.Codec<ApplyPatchApprovalParams__ThreadId> => ApplyPatchApprovalParams__ThreadId,
-      ).annotate({ description: "The command's working directory." }),
+      aggregatedOutput: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+      command: Schema.String,
+      commandActions: Schema.Array(CommandExecutionRequestApprovalParams__CommandAction),
+      cwd: ApplyPatchApprovalParams__ThreadId,
       durationMs: Schema.optionalKey(
         Schema.Union([
-          Schema.Number.annotate({
-            description: "The duration of the command execution in milliseconds.",
-            format: "int64",
-          }).check(Schema.isInt().annotate({ expected: "an integer" })),
+          Schema.Number.annotate({ format: "int64" }).check(
+            Schema.isInt().annotate({ expected: "an integer" }),
+          ),
           Schema.Null,
         ]),
       ),
       exitCode: Schema.optionalKey(
         Schema.Union([
-          Schema.Number.annotate({
-            description: "The command's exit code.",
-            format: "int32",
-          }).check(Schema.isInt().annotate({ expected: "an integer" })),
+          Schema.Number.annotate({ format: "int32" }).check(
+            Schema.isInt().annotate({ expected: "an integer" }),
+          ),
           Schema.Null,
         ]),
       ),
       id: Schema.String,
-      pluginId: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Trusted first-party plugin id when this command resolves to one plugin script.",
-          }),
-          Schema.Null,
-        ]),
-      ),
-      processId: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description: "Identifier for the underlying PTY process (when available).",
-          }),
-          Schema.Null,
-        ]),
-      ),
-      scriptPath: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Safe plugin-relative path when this command resolves to one plugin script.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      pluginId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+      processId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+      scriptPath: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       source: Schema.optionalKey(
         Schema.suspend(
           (): Schema.Codec<ServerNotification__CommandExecutionSource> =>
@@ -2957,30 +2491,16 @@ export const ServerNotification__ThreadItem = Schema.Union(
       arguments: Schema.Json.annotate({ expected: "JSON value" }),
       durationMs: Schema.optionalKey(
         Schema.Union([
-          Schema.Number.annotate({
-            description: "The duration of the MCP tool call in milliseconds.",
-            format: "int64",
-          }).check(Schema.isInt().annotate({ expected: "an integer" })),
+          Schema.Number.annotate({ format: "int64" }).check(
+            Schema.isInt().annotate({ expected: "an integer" }),
+          ),
           Schema.Null,
         ]),
       ),
       error: Schema.optionalKey(Schema.Union([ServerNotification__McpToolCallError, Schema.Null])),
       id: Schema.String,
-      mcpAppResourceUri: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Legacy compatibility field; prefer `mcpAppUi.resourceUri` when available.",
-          }),
-          Schema.Null,
-        ]),
-      ),
-      mcpAppUi: Schema.optionalKey(
-        Schema.Union([ServerNotification__McpAppUi, Schema.Null]).annotate({
-          description:
-            "Presentation captured from the invoked descriptor; absent in older history.",
-        }),
-      ),
+      mcpAppResourceUri: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+      mcpAppUi: Schema.optionalKey(Schema.Union([ServerNotification__McpAppUi, Schema.Null])),
       pluginId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       readOnlyHint: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
       result: Schema.optionalKey(
@@ -3001,10 +2521,9 @@ export const ServerNotification__ThreadItem = Schema.Union(
       ),
       durationMs: Schema.optionalKey(
         Schema.Union([
-          Schema.Number.annotate({
-            description: "The duration of the dynamic tool call in milliseconds.",
-            format: "int64",
-          }).check(Schema.isInt().annotate({ expected: "an integer" })),
+          Schema.Number.annotate({ format: "int64" }).check(
+            Schema.isInt().annotate({ expected: "an integer" }),
+          ),
           Schema.Null,
         ]),
       ),
@@ -3016,46 +2535,17 @@ export const ServerNotification__ThreadItem = Schema.Union(
       type: Schema.Literal("dynamicToolCall").annotate({ title: "DynamicToolCallThreadItemType" }),
     }).annotate({ title: "DynamicToolCallThreadItem" }),
     Schema.Struct({
-      agentsStates: Schema.Record(Schema.String, ServerNotification__CollabAgentState).annotate({
-        description: "Last known status of the target agents, when available.",
-      }),
-      id: Schema.String.annotate({ description: "Unique identifier for this collab tool call." }),
-      model: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description: "Model requested for the spawned agent, when applicable.",
-          }),
-          Schema.Null,
-        ]),
-      ),
-      prompt: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description: "Prompt text sent as part of the collab tool call, when available.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      agentsStates: Schema.Record(Schema.String, ServerNotification__CollabAgentState),
+      id: Schema.String,
+      model: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+      prompt: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       reasoningEffort: Schema.optionalKey(
-        Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]).annotate({
-          description: "Reasoning effort requested for the spawned agent, when applicable.",
-        }),
+        Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]),
       ),
-      receiverThreadIds: Schema.Array(Schema.String).annotate({
-        description:
-          "Thread ID of the receiving agent, when applicable. In case of spawn operation, this corresponds to the newly spawned agent.",
-      }),
-      senderThreadId: Schema.String.annotate({
-        description: "Thread ID of the agent issuing the collab request.",
-      }),
-      status: Schema.suspend(
-        (): Schema.Codec<ServerNotification__CollabAgentToolCallStatus> =>
-          ServerNotification__CollabAgentToolCallStatus,
-      ).annotate({ description: "Current status of the collab tool call." }),
-      tool: Schema.suspend(
-        (): Schema.Codec<ServerNotification__CollabAgentTool> =>
-          ServerNotification__CollabAgentTool,
-      ).annotate({ description: "Name of the collab tool that was invoked." }),
+      receiverThreadIds: Schema.Array(Schema.String),
+      senderThreadId: Schema.String,
+      status: ServerNotification__CollabAgentToolCallStatus,
+      tool: ServerNotification__CollabAgentTool,
       type: Schema.Literal("collabAgentToolCall").annotate({
         title: "CollabAgentToolCallThreadItemType",
       }),
@@ -3076,13 +2566,7 @@ export const ServerNotification__ThreadItem = Schema.Union(
       id: Schema.String,
       query: Schema.String,
       results: Schema.optionalKey(
-        Schema.Union([
-          Schema.Array(Schema.Json.annotate({ expected: "JSON value" })).annotate({
-            description:
-              "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
-          }),
-          Schema.Null,
-        ]),
+        Schema.Union([Schema.Array(Schema.Json.annotate({ expected: "JSON value" })), Schema.Null]),
       ),
       type: Schema.Literal("webSearch").annotate({ title: "WebSearchThreadItemType" }),
     }).annotate({ title: "WebSearchThreadItem" }),
@@ -3101,10 +2585,7 @@ export const ServerNotification__ThreadItem = Schema.Union(
         ),
       id: Schema.String,
       type: Schema.Literal("sleep").annotate({ title: "SleepThreadItemType" }),
-    }).annotate({
-      title: "SleepThreadItem",
-      description: "Display item emitted by the interruptible `clock.sleep` tool.",
-    }),
+    }).annotate({ title: "SleepThreadItem" }),
     Schema.Struct({
       failure: Schema.optionalKey(
         Schema.Union([ServerNotification__ImageGenerationFailure, Schema.Null]),
@@ -3167,47 +2648,33 @@ export type ServerNotification__Turn = {
 export const ServerNotification__Turn = Schema.Struct({
   completedAt: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Unix timestamp (in seconds) when the turn completed.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
   durationMs: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Duration between turn start and completion in milliseconds, if known.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
-  error: Schema.optionalKey(
-    Schema.Union([ServerNotification__TurnError, Schema.Null]).annotate({
-      description: "Error associated with a failed or interrupted turn.",
-    }),
-  ),
-  id: Schema.String.annotate({
-    description: "Identifier for this turn. Codex-generated turn IDs are UUIDv7.",
-  }),
-  items: Schema.Array(ServerNotification__ThreadItem).annotate({
-    description: "Thread items currently included in this turn payload.",
-  }),
+  error: Schema.optionalKey(Schema.Union([ServerNotification__TurnError, Schema.Null])),
+  id: Schema.String,
+  items: Schema.Array(ServerNotification__ThreadItem),
   itemsView: Schema.optionalKey(
     Schema.suspend(
       (): Schema.Codec<ClientRequest__TurnItemsView> => ClientRequest__TurnItemsView,
-    ).annotate({
-      description: "Describes how much of `items` has been loaded for this turn.",
-      default: "full",
-    }),
+    ).annotate({ default: "full" }),
   ),
   startedAt: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Unix timestamp (in seconds) when the turn started.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
@@ -3245,164 +2712,58 @@ export type ServerNotification__Thread = {
   readonly updatedAt: number;
 };
 export const ServerNotification__Thread = Schema.Struct({
-  agentNickname: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Optional random unique nickname assigned to an AgentControl-spawned sub-agent.",
-      }),
-      Schema.Null,
-    ]),
+  agentNickname: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  agentRole: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  cliVersion: Schema.String,
+  createdAt: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
   ),
-  agentRole: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Optional role (agent_role) assigned to an AgentControl-spawned sub-agent.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  cliVersion: Schema.String.annotate({
-    description: "Version of the CLI that created the thread.",
-  }),
-  createdAt: Schema.Number.annotate({
-    description: "Unix timestamp (in seconds) when the thread was created.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
-  cwd: Schema.suspend(
-    (): Schema.Codec<ClientRequest__AbsolutePathBuf> => ClientRequest__AbsolutePathBuf,
-  ).annotate({ description: "Working directory captured for the thread." }),
-  ephemeral: Schema.Boolean.annotate({
-    description: "Whether the thread is ephemeral and should not be materialized on disk.",
-  }),
-  forkedFromId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Source thread id when this thread was created by forking another thread.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  gitInfo: Schema.optionalKey(
-    Schema.Union([ServerNotification__GitInfo, Schema.Null]).annotate({
-      description: "Optional Git metadata captured when the thread was created.",
-    }),
-  ),
+  cwd: ClientRequest__AbsolutePathBuf,
+  ephemeral: Schema.Boolean,
+  forkedFromId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  gitInfo: Schema.optionalKey(Schema.Union([ServerNotification__GitInfo, Schema.Null])),
   historyMode: Schema.optionalKey(
     Schema.suspend(
       (): Schema.Codec<ClientRequest__ThreadHistoryMode> => ClientRequest__ThreadHistoryMode,
-    ).annotate({
-      description: "Persisted thread history contract selected when this thread was created.",
-      default: "legacy",
-    }),
+    ).annotate({ default: "legacy" }),
   ),
-  id: Schema.String.annotate({
-    description: "Identifier for this thread. Codex-generated thread IDs are UUIDv7.",
-  }),
-  model: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Current configured model when loaded, otherwise the latest persisted model. Null when unavailable. This is not per-turn execution telemetry.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  modelProvider: Schema.String.annotate({
-    description: "Model provider used for this thread (for example, 'openai').",
-  }),
-  name: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "Optional user-facing thread title." }),
-      Schema.Null,
-    ]),
-  ),
-  originator: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Originator recorded when the thread was created, independent of its current client or executor. Null when the recorded originator is unavailable.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  parentThreadId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "The ID of the parent thread. This will only be set if this thread is a subagent.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  path: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "[UNSTABLE] Path to the thread on disk." }),
-      Schema.Null,
-    ]),
-  ),
-  preview: Schema.String.annotate({
-    description: "Usually the first user message in the thread, if available.",
-  }),
-  projectId: Schema.Union([
-    Schema.String.annotate({
-      description: "Canonical project assignment owned by app-server, if any.",
-    }),
-    Schema.Null,
-  ]),
+  id: Schema.String,
+  model: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  modelProvider: Schema.String,
+  name: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  originator: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  parentThreadId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  path: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  preview: Schema.String,
+  projectId: Schema.Union([Schema.String, Schema.Null]),
   reasoningEffort: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]).annotate({
-      description:
-        "Current configured reasoning effort when loaded, otherwise the latest persisted effort. Null when unset or unavailable. This is not per-turn execution telemetry.",
-    }),
+    Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]),
   ),
   recencyAt: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Unix timestamp (in seconds) used for thread recency ordering.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
-  section: Schema.optionalKey(
-    Schema.Union([ServerNotification__ThreadSection, Schema.Null]).annotate({
-      description: "The independently persisted section selected for this thread, if any.",
-    }),
-  ),
+  section: Schema.optionalKey(Schema.Union([ServerNotification__ThreadSection, Schema.Null])),
   sectionEnteredAt: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Unix timestamp in seconds when the thread entered its current section.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
-  sessionId: Schema.String.annotate({
-    description: "Session id shared by threads that belong to the same session tree.",
-  }),
-  source: Schema.suspend(
-    (): Schema.Codec<ServerNotification__SessionSource> => ServerNotification__SessionSource,
-  ).annotate({
-    description: "Origin of the thread (CLI, VSCode, codex exec, codex app-server, etc.).",
-  }),
-  status: Schema.suspend(
-    (): Schema.Codec<ServerNotification__ThreadStatus> => ServerNotification__ThreadStatus,
-  ).annotate({ description: "Current runtime status for the thread." }),
-  threadSource: Schema.optionalKey(
-    Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null]).annotate({
-      description: "Optional analytics source classification for this thread.",
-    }),
+  sessionId: Schema.String,
+  source: ServerNotification__SessionSource,
+  status: ServerNotification__ThreadStatus,
+  threadSource: Schema.optionalKey(Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null])),
+  turns: Schema.Array(ServerNotification__Turn),
+  updatedAt: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
   ),
-  turns: Schema.Array(ServerNotification__Turn).annotate({
-    description:
-      "Only populated on `thread/resume`, `thread/fork`, and `thread/read` (when `includeTurns` is true) responses. For all other responses and notifications returning a Thread, the turns field will be an empty list.",
-  }),
-  updatedAt: Schema.Number.annotate({
-    description: "Unix timestamp (in seconds) when the thread was last updated.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
 }).annotate({ identifier: "ServerNotification__Thread" });
 
 export type ServerNotification__ThreadGoal = {
@@ -3475,11 +2836,7 @@ export const V2TurnStartParams__ApprovalsReviewer = Schema.Literals([
   "user",
   "auto_review",
   "guardian_subagent",
-]).annotate({
-  description:
-    "Configures who approval requests are routed to for review. Examples include sandbox escapes, blocked network access, MCP approval prompts, and ARC escalations. Defaults to `user`. `auto_review` uses a carefully prompted subagent to gather relevant context and apply a risk-based decision framework before approving or denying the request. The legacy value `guardian_subagent` is accepted for compatibility.",
-  identifier: "V2TurnStartParams__ApprovalsReviewer",
-});
+]).annotate({ identifier: "V2TurnStartParams__ApprovalsReviewer" });
 
 export type V2TurnStartParams__SandboxPolicy =
   | { readonly type: "dangerFullAccess" }
@@ -3528,16 +2885,9 @@ export const V2TurnStartParams__SandboxPolicy = Schema.Union(
 
 export type V2TurnStartParams__ReasoningSummary = "auto" | "concise" | "detailed" | "none";
 export const V2TurnStartParams__ReasoningSummary = Schema.Union(
-  [
-    Schema.Literals(["auto", "concise", "detailed"]),
-    Schema.Literal("none").annotate({ description: "Option to disable reasoning summaries." }),
-  ],
+  [Schema.Literals(["auto", "concise", "detailed"]), Schema.Literal("none")],
   { mode: "oneOf" },
-).annotate({
-  description:
-    "A summary of the reasoning performed by the model. This can be useful for debugging and understanding the model's reasoning process. See https://platform.openai.com/docs/guides/reasoning?api-mode=responses#reasoning-summaries",
-  identifier: "V2TurnStartParams__ReasoningSummary",
-});
+).annotate({ identifier: "V2TurnStartParams__ReasoningSummary" });
 
 export type ServerNotification__ThreadSettings = {
   readonly activePermissionProfile?: ServerNotification__ActivePermissionProfile | null;
@@ -3562,21 +2912,11 @@ export const ServerNotification__ThreadSettings = Schema.Struct({
   approvalsReviewer: V2TurnStartParams__ApprovalsReviewer,
   collaborationMode: ClientRequest__CollaborationMode,
   cwd: ClientRequest__AbsolutePathBuf,
-  disabledPluginIds: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description: "Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.",
-      default: [],
-    }),
-  ),
+  disabledPluginIds: Schema.optionalKey(Schema.Array(Schema.String).annotate({ default: [] })),
   effort: Schema.optionalKey(Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null])),
   model: Schema.String,
   modelProvider: Schema.String,
-  personality: Schema.optionalKey(
-    Schema.Union([ClientRequest__Personality, Schema.Null]).annotate({
-      description:
-        "@deprecated Reports the saved setting; `friendly` and `pragmatic` no longer select a style.",
-    }),
-  ),
+  personality: Schema.optionalKey(Schema.Union([ClientRequest__Personality, Schema.Null])),
   sandboxPolicy: V2TurnStartParams__SandboxPolicy,
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   summary: Schema.optionalKey(Schema.Union([V2TurnStartParams__ReasoningSummary, Schema.Null])),
@@ -3657,10 +2997,7 @@ export type ServerRequest__ToolRequestUserInputOption = {
 export const ServerRequest__ToolRequestUserInputOption = Schema.Struct({
   description: Schema.String,
   label: Schema.String,
-}).annotate({
-  description: "EXPERIMENTAL. Defines a single selectable option for request_user_input.",
-  identifier: "ServerRequest__ToolRequestUserInputOption",
-});
+}).annotate({ identifier: "ServerRequest__ToolRequestUserInputOption" });
 
 export type ThreadSettingsUpdateParams = {
   readonly threadId: string;
@@ -3694,10 +3031,7 @@ export const ToolRequestUserInputParams__ToolRequestUserInputQuestion = Schema.S
     Schema.Union([Schema.Array(ServerRequest__ToolRequestUserInputOption), Schema.Null]),
   ),
   question: Schema.String,
-}).annotate({
-  description: "EXPERIMENTAL. Represents one request_user_input question and its required options.",
-  identifier: "ToolRequestUserInputParams__ToolRequestUserInputQuestion",
-});
+}).annotate({ identifier: "ToolRequestUserInputParams__ToolRequestUserInputQuestion" });
 
 export type ToolRequestUserInputParams = {
   readonly autoResolutionMs?: number | null;
@@ -3710,10 +3044,7 @@ export type ToolRequestUserInputParams = {
 export const ToolRequestUserInputParams = Schema.Struct({
   autoResolutionMs: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "@deprecated Use `isBlocking` to decide whether the request should block.",
-        format: "uint64",
-      })
+      Schema.Number.annotate({ format: "uint64" })
         .check(Schema.isInt().annotate({ expected: "an integer" }))
         .check(
           Schema.isGreaterThanOrEqualTo(0).annotate({
@@ -3728,21 +3059,14 @@ export const ToolRequestUserInputParams = Schema.Struct({
   questions: Schema.Array(ToolRequestUserInputParams__ToolRequestUserInputQuestion),
   threadId: Schema.String,
   turnId: Schema.String,
-}).annotate({
-  title: "ToolRequestUserInputParams",
-  description: "EXPERIMENTAL. Params sent with a request_user_input event.",
-  identifier: "ToolRequestUserInputParams",
-});
+}).annotate({ title: "ToolRequestUserInputParams", identifier: "ToolRequestUserInputParams" });
 
 export type ToolRequestUserInputResponse__ToolRequestUserInputAnswer = {
   readonly answers: globalThis.ReadonlyArray<string>;
 };
 export const ToolRequestUserInputResponse__ToolRequestUserInputAnswer = Schema.Struct({
   answers: Schema.Array(Schema.String),
-}).annotate({
-  description: "EXPERIMENTAL. Captures a user's answer to a request_user_input question.",
-  identifier: "ToolRequestUserInputResponse__ToolRequestUserInputAnswer",
-});
+}).annotate({ identifier: "ToolRequestUserInputResponse__ToolRequestUserInputAnswer" });
 
 export type ToolRequestUserInputResponse = {
   readonly answers: {
@@ -3751,11 +3075,7 @@ export type ToolRequestUserInputResponse = {
 };
 export const ToolRequestUserInputResponse = Schema.Struct({
   answers: Schema.Record(Schema.String, ToolRequestUserInputResponse__ToolRequestUserInputAnswer),
-}).annotate({
-  title: "ToolRequestUserInputResponse",
-  description: "EXPERIMENTAL. Response payload mapping question ids to answers.",
-  identifier: "ToolRequestUserInputResponse",
-});
+}).annotate({ title: "ToolRequestUserInputResponse", identifier: "ToolRequestUserInputResponse" });
 
 export type V1InitializeParams = {
   readonly capabilities?: ClientRequest__InitializeCapabilities | null;
@@ -3775,17 +3095,9 @@ export type V1InitializeResponse = {
   readonly userAgent: string;
 };
 export const V1InitializeResponse = Schema.Struct({
-  codexHome: Schema.suspend(
-    (): Schema.Codec<ClientRequest__AbsolutePathBuf> => ClientRequest__AbsolutePathBuf,
-  ).annotate({ description: "Absolute path to the server's $CODEX_HOME directory." }),
-  platformFamily: Schema.String.annotate({
-    description:
-      'Platform family for the running app-server target, for example `"unix"` or `"windows"`.',
-  }),
-  platformOs: Schema.String.annotate({
-    description:
-      'Operating system for the running app-server target, for example `"macos"`, `"linux"`, or `"windows"`.',
-  }),
+  codexHome: ClientRequest__AbsolutePathBuf,
+  platformFamily: Schema.String,
+  platformOs: Schema.String,
   userAgent: Schema.String,
 }).annotate({ title: "InitializeResponse", identifier: "V1InitializeResponse" });
 
@@ -3796,8 +3108,6 @@ export const V2AccountRateLimitsUpdatedNotification = Schema.Struct({
   rateLimits: ServerNotification__RateLimitSnapshot,
 }).annotate({
   title: "AccountRateLimitsUpdatedNotification",
-  description:
-    "Sparse rolling rate-limit update.\n\nClients should merge available values into the most recent `account/rateLimits/read` response or refetch that snapshot. Nullable account metadata may be unavailable in a rolling update and does not clear a previously observed value.",
   identifier: "V2AccountRateLimitsUpdatedNotification",
 });
 
@@ -3835,15 +3145,7 @@ export const V2CommandExecutionOutputDeltaNotification = Schema.Struct({
 
 export type V2ConfigReadParams = { readonly cwd?: string | null; readonly includeLayers?: boolean };
 export const V2ConfigReadParams = Schema.Struct({
-  cwd: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Optional working directory to resolve project config layers. If specified, return the effective config as seen from that directory (i.e., including any project layers between `cwd` and the project/repo root).",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  cwd: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   includeLayers: Schema.optionalKey(Schema.Boolean),
 }).annotate({ title: "ConfigReadParams", identifier: "V2ConfigReadParams" });
 
@@ -3964,10 +3266,7 @@ export type V2ConfigReadResponse__ForcedChatgptWorkspaceIds =
 export const V2ConfigReadResponse__ForcedChatgptWorkspaceIds = Schema.Union([
   Schema.String,
   Schema.Array(Schema.String),
-]).annotate({
-  description: "Backward-compatible API shape for ChatGPT workspace login restrictions.",
-  identifier: "V2ConfigReadResponse__ForcedChatgptWorkspaceIds",
-});
+]).annotate({ identifier: "V2ConfigReadResponse__ForcedChatgptWorkspaceIds" });
 
 export type V2ConfigReadResponse__ForcedLoginMethod = "chatgpt" | "api";
 export const V2ConfigReadResponse__ForcedLoginMethod = Schema.Literals(["chatgpt", "api"]).annotate(
@@ -3976,25 +3275,12 @@ export const V2ConfigReadResponse__ForcedLoginMethod = Schema.Literals(["chatgpt
 
 export type V2ConfigReadResponse__AutoCompactTokenLimitScope = "total" | "body_after_prefix";
 export const V2ConfigReadResponse__AutoCompactTokenLimitScope = Schema.Union(
-  [
-    Schema.Literal("total").annotate({
-      description: "Count the full active context against the limit.",
-    }),
-    Schema.Literal("body_after_prefix").annotate({
-      description: "Count sampled output and later growth after the carried window prefix.",
-    }),
-  ],
+  [Schema.Literal("total"), Schema.Literal("body_after_prefix")],
   { mode: "oneOf" },
-).annotate({
-  description:
-    "Selects which part of the active context is charged against `model_auto_compact_token_limit`.",
-  identifier: "V2ConfigReadResponse__AutoCompactTokenLimitScope",
-});
+).annotate({ identifier: "V2ConfigReadResponse__AutoCompactTokenLimitScope" });
 
 export type V2ConfigReadResponse__Verbosity = "low" | "medium" | "high";
 export const V2ConfigReadResponse__Verbosity = Schema.Literals(["low", "medium", "high"]).annotate({
-  description:
-    "Controls output length/detail on GPT-5 models via the Responses API. Serialized with lowercase values to match the OpenAI API.",
   identifier: "V2ConfigReadResponse__Verbosity",
 });
 
@@ -4099,10 +3385,7 @@ export const V2ConfigReadResponse__Config = Schema.StructWithRest(
       Schema.Union([V2TurnStartParams__AskForApproval, Schema.Null]),
     ),
     approvals_reviewer: Schema.optionalKey(
-      Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]).annotate({
-        description:
-          "[UNSTABLE] Optional default for where approval requests are routed for review.",
-      }),
+      Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]),
     ),
     browser_use: Schema.optionalKey(
       Schema.Union([V2ConfigReadResponse__BrowserUseConfig, Schema.Null]),
@@ -4189,95 +3472,45 @@ export type V2ConfigReadResponse__ConfigLayerSource =
 export const V2ConfigReadResponse__ConfigLayerSource = Schema.Union(
   [
     Schema.Struct({
-      file: Schema.suspend(
-        (): Schema.Codec<ClientRequest__AbsolutePathBuf> => ClientRequest__AbsolutePathBuf,
-      ).annotate({ description: "Path to the packaged default configuration file." }),
+      file: ClientRequest__AbsolutePathBuf,
       type: Schema.Literal("packagedDefaults").annotate({
         title: "PackagedDefaultsConfigLayerSourceType",
       }),
-    }).annotate({
-      title: "PackagedDefaultsConfigLayerSource",
-      description: "Default configuration supplied with the installed Codex package.",
-    }),
+    }).annotate({ title: "PackagedDefaultsConfigLayerSource" }),
     Schema.Struct({
       domain: Schema.String,
       key: Schema.String,
       type: Schema.Literal("mdm").annotate({ title: "MdmConfigLayerSourceType" }),
-    }).annotate({
-      title: "MdmConfigLayerSource",
-      description: "Managed preferences layer delivered by MDM (macOS only).",
-    }),
+    }).annotate({ title: "MdmConfigLayerSource" }),
     Schema.Struct({
-      file: Schema.suspend(
-        (): Schema.Codec<ClientRequest__AbsolutePathBuf> => ClientRequest__AbsolutePathBuf,
-      ).annotate({
-        description:
-          "This is the path to the system config.toml file, though it is not guaranteed to exist.",
-      }),
+      file: ClientRequest__AbsolutePathBuf,
       type: Schema.Literal("system").annotate({ title: "SystemConfigLayerSourceType" }),
-    }).annotate({
-      title: "SystemConfigLayerSource",
-      description: "Managed config layer from a file (usually `managed_config.toml`).",
-    }),
+    }).annotate({ title: "SystemConfigLayerSource" }),
     Schema.Struct({
-      id: Schema.String.annotate({ description: "Stable identifier for the delivered layer." }),
-      name: Schema.String.annotate({
-        description:
-          "Admin-facing name for the delivered layer. This is surfaced in diagnostics so users know which cloud layer needs administrator attention.",
-      }),
+      id: Schema.String,
+      name: Schema.String,
       type: Schema.Literal("enterpriseManaged").annotate({
         title: "EnterpriseManagedConfigLayerSourceType",
       }),
-    }).annotate({
-      title: "EnterpriseManagedConfigLayerSource",
-      description: "Enterprise-managed config layer delivered by the cloud config bundle.",
-    }),
+    }).annotate({ title: "EnterpriseManagedConfigLayerSource" }),
     Schema.Struct({
-      file: Schema.suspend(
-        (): Schema.Codec<ClientRequest__AbsolutePathBuf> => ClientRequest__AbsolutePathBuf,
-      ).annotate({
-        description:
-          "This is the path to the user's config.toml file, though it is not guaranteed to exist.",
-      }),
-      profile: Schema.optionalKey(
-        Schema.Union([
-          Schema.String.annotate({
-            description:
-              "Name of the selected profile-v2 config layered on top of the base user config, when this layer represents one.",
-          }),
-          Schema.Null,
-        ]),
-      ),
+      file: ClientRequest__AbsolutePathBuf,
+      profile: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
       type: Schema.Literal("user").annotate({ title: "UserConfigLayerSourceType" }),
-    }).annotate({
-      title: "UserConfigLayerSource",
-      description:
-        "User config layer from $CODEX_HOME/config.toml. This layer is special in that it is expected to be: - writable by the user - generally outside the workspace directory",
-    }),
+    }).annotate({ title: "UserConfigLayerSource" }),
     Schema.Struct({
       dotCodexFolder: ClientRequest__AbsolutePathBuf,
       type: Schema.Literal("project").annotate({ title: "ProjectConfigLayerSourceType" }),
-    }).annotate({
-      title: "ProjectConfigLayerSource",
-      description:
-        "Path to a .codex/ folder within a project. There could be multiple of these between `cwd` and the project/repo root.",
-    }),
+    }).annotate({ title: "ProjectConfigLayerSource" }),
     Schema.Struct({
       type: Schema.Literal("sessionFlags").annotate({ title: "SessionFlagsConfigLayerSourceType" }),
-    }).annotate({
-      title: "SessionFlagsConfigLayerSource",
-      description: "Session-layer overrides supplied via `-c`/`--config`.",
-    }),
+    }).annotate({ title: "SessionFlagsConfigLayerSource" }),
     Schema.Struct({
       file: ClientRequest__AbsolutePathBuf,
       type: Schema.Literal("legacyManagedConfigTomlFromFile").annotate({
         title: "LegacyManagedConfigTomlFromFileConfigLayerSourceType",
       }),
-    }).annotate({
-      title: "LegacyManagedConfigTomlFromFileConfigLayerSource",
-      description:
-        '`managed_config.toml` was designed to be a config that was loaded as the last layer on top of everything else. This scheme did not quite work out as intended, but we keep this variant as a "best effort" while we phase out `managed_config.toml` in favor of `requirements.toml`.',
-    }),
+    }).annotate({ title: "LegacyManagedConfigTomlFromFileConfigLayerSource" }),
     Schema.Struct({
       type: Schema.Literal("legacyManagedConfigTomlFromMdm").annotate({
         title: "LegacyManagedConfigTomlFromMdmConfigLayerSourceType",
@@ -4335,50 +3568,9 @@ export const V2ErrorNotification = Schema.Struct({
   willRetry: Schema.Boolean,
 }).annotate({ title: "ErrorNotification", identifier: "V2ErrorNotification" });
 
-export type V2FeedbackUploadParams = {
-  readonly classification: string;
-  readonly extraLogFiles?: globalThis.ReadonlyArray<string> | null;
-  readonly includeLogs?: boolean;
-  readonly reason?: string | null;
-  readonly tags?: { readonly [x: string]: string } | null;
-  readonly threadId?: string | null;
-};
-export const V2FeedbackUploadParams = Schema.Struct({
-  classification: Schema.String,
-  extraLogFiles: Schema.optionalKey(Schema.Union([Schema.Array(Schema.String), Schema.Null])),
-  includeLogs: Schema.optionalKey(Schema.Boolean),
-  reason: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  tags: Schema.optionalKey(
-    Schema.Union([Schema.Record(Schema.String, Schema.String), Schema.Null]),
-  ),
-  threadId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-}).annotate({ title: "FeedbackUploadParams", identifier: "V2FeedbackUploadParams" });
-
-export type V2FeedbackUploadResponse = {
-  readonly promptHash?: string | null;
-  readonly threadId: string;
-};
-export const V2FeedbackUploadResponse = Schema.Struct({
-  promptHash: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Whitespace-normalized SHA-256 of the session base instructions, matching the uploaded `prompt_hash` tag. Does not include later developer messages. Null when the reported rollout has no prompt metadata.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  threadId: Schema.String,
-}).annotate({ title: "FeedbackUploadResponse", identifier: "V2FeedbackUploadResponse" });
-
 export type V2GetAccountParams = { readonly refreshToken?: boolean };
 export const V2GetAccountParams = Schema.Struct({
-  refreshToken: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "When `true`, requests a proactive token refresh before returning.\n\nIn managed auth mode this triggers the normal refresh-token flow. In external auth mode this flag is ignored. Clients should refresh tokens themselves and call `account/login/start` with `chatgptAuthTokens`.",
-    }),
-  ),
+  refreshToken: Schema.optionalKey(Schema.Boolean),
 }).annotate({ title: "GetAccountParams", identifier: "V2GetAccountParams" });
 
 export type V2GetAccountRateLimitsResponse__RateLimitResetType = "codexRateLimits" | "unknown";
@@ -4409,40 +3601,22 @@ export type V2GetAccountRateLimitsResponse__RateLimitResetCredit = {
   readonly title?: string | null;
 };
 export const V2GetAccountRateLimitsResponse__RateLimitResetCredit = Schema.Struct({
-  description: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Backend-provided display description for this credit, or `null` when unavailable.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  description: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   expiresAt: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description:
-          "Unix timestamp in seconds when the credit expires, or `null` if it does not expire.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
-  grantedAt: Schema.Number.annotate({
-    description: "Unix timestamp in seconds when the credit was granted.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
-  id: Schema.String.annotate({ description: "Opaque backend identifier for this reset credit." }),
+  grantedAt: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
+  ),
+  id: Schema.String,
   resetType: V2GetAccountRateLimitsResponse__RateLimitResetType,
   status: V2GetAccountRateLimitsResponse__RateLimitResetCreditStatus,
-  title: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Backend-provided display title for this credit, or `null` when unavailable.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  title: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ identifier: "V2GetAccountRateLimitsResponse__RateLimitResetCredit" });
 
 export type V2GetAccountRateLimitsResponse__RateLimitResetCreditsSummary = {
@@ -4454,13 +3628,7 @@ export const V2GetAccountRateLimitsResponse__RateLimitResetCreditsSummary = Sche
     Schema.isInt().annotate({ expected: "an integer" }),
   ),
   credits: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(V2GetAccountRateLimitsResponse__RateLimitResetCredit).annotate({
-        description:
-          "Detail rows for available reset credits, when the backend provides them.\n\n`null` means only `availableCount` is known, while an empty array means details were fetched and no available credits were returned. The backend may cap this list, so its length can be less than `availableCount`.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(V2GetAccountRateLimitsResponse__RateLimitResetCredit), Schema.Null]),
   ),
 }).annotate({ identifier: "V2GetAccountRateLimitsResponse__RateLimitResetCreditsSummary" });
 
@@ -4475,44 +3643,16 @@ export type V2GetAccountRateLimitsResponse = {
   } | null;
 };
 export const V2GetAccountRateLimitsResponse = Schema.Struct({
-  accountId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Account associated with this usage snapshot, when supplied by the backend.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  ordinaryUsageAllowed: Schema.optionalKey(
-    Schema.Union([
-      Schema.Boolean.annotate({
-        description:
-          "Backend permission for ordinary included usage, validated against the active account. Null means unavailable; clients must not infer recovery from percentages or reset times.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  accountId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  ordinaryUsageAllowed: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
   rateLimitResetCredits: Schema.optionalKey(
     Schema.Union([V2GetAccountRateLimitsResponse__RateLimitResetCreditsSummary, Schema.Null]),
   ),
-  rateLimitUpsell: Schema.optionalKey(
-    Schema.Json.annotate({
-      expected: "JSON value",
-      description:
-        "Optional backend-owned banner from the same usage read. Its nested keys retain the backend's snake_case contract; an absent banner leaves the client's existing UI unchanged.",
-    }),
-  ),
-  rateLimits: Schema.suspend(
-    (): Schema.Codec<ServerNotification__RateLimitSnapshot> =>
-      ServerNotification__RateLimitSnapshot,
-  ).annotate({
-    description: "Backward-compatible single-bucket view; mirrors the historical payload.",
-  }),
+  rateLimitUpsell: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
+  rateLimits: ServerNotification__RateLimitSnapshot,
   rateLimitsByLimitId: Schema.optionalKey(
     Schema.Union([
-      Schema.Record(Schema.String, ServerNotification__RateLimitSnapshot).annotate({
-        description: "Multi-bucket view keyed by metered `limit_id` (for example, `codex`).",
-      }),
+      Schema.Record(Schema.String, ServerNotification__RateLimitSnapshot),
       Schema.Null,
     ]),
   ),
@@ -4594,10 +3734,9 @@ export type V2ItemCompletedNotification = {
   readonly turnId: string;
 };
 export const V2ItemCompletedNotification = Schema.Struct({
-  completedAtMs: Schema.Number.annotate({
-    description: "Unix timestamp (in milliseconds) when this item lifecycle completed.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
+  completedAtMs: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
+  ),
   item: ServerNotification__ThreadItem,
   threadId: Schema.String,
   turnId: Schema.String,
@@ -4611,392 +3750,12 @@ export type V2ItemStartedNotification = {
 };
 export const V2ItemStartedNotification = Schema.Struct({
   item: ServerNotification__ThreadItem,
-  startedAtMs: Schema.Number.annotate({
-    description: "Unix timestamp (in milliseconds) when this item lifecycle started.",
-    format: "int64",
-  }).check(Schema.isInt().annotate({ expected: "an integer" })),
+  startedAtMs: Schema.Number.annotate({ format: "int64" }).check(
+    Schema.isInt().annotate({ expected: "an integer" }),
+  ),
   threadId: Schema.String,
   turnId: Schema.String,
 }).annotate({ title: "ItemStartedNotification", identifier: "V2ItemStartedNotification" });
-
-export type V2ListMcpServerStatusParams = {
-  readonly cursor?: string | null;
-  readonly detail?: ClientRequest__McpServerStatusDetail | null;
-  readonly limit?: number | null;
-  readonly serverName?: string | null;
-  readonly threadId?: string | null;
-};
-export const V2ListMcpServerStatusParams = Schema.Struct({
-  cursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Opaque pagination cursor returned by a previous call.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  detail: Schema.optionalKey(
-    Schema.Union([ClientRequest__McpServerStatusDetail, Schema.Null]).annotate({
-      description:
-        "Controls how much MCP inventory data to fetch for each server. Defaults to `Full` when omitted.",
-    }),
-  ),
-  limit: Schema.optionalKey(
-    Schema.Union([
-      Schema.Number.annotate({
-        description: "Optional page size; defaults to a server-defined value.",
-        format: "uint32",
-      })
-        .check(Schema.isInt().annotate({ expected: "an integer" }))
-        .check(
-          Schema.isGreaterThanOrEqualTo(0).annotate({
-            expected: "a value greater than or equal to 0",
-          }),
-        ),
-      Schema.Null,
-    ]),
-  ),
-  serverName: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Limit discovery to one server. With a thread ID, reuse that thread's MCP connection.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  threadId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-}).annotate({ title: "ListMcpServerStatusParams", identifier: "V2ListMcpServerStatusParams" });
-
-export type V2ListMcpServerStatusResponse__McpAuthStatus =
-  | "unknown"
-  | "unsupported"
-  | "notLoggedIn"
-  | "bearerToken"
-  | "oAuth";
-export const V2ListMcpServerStatusResponse__McpAuthStatus = Schema.Literals([
-  "unknown",
-  "unsupported",
-  "notLoggedIn",
-  "bearerToken",
-  "oAuth",
-]).annotate({ identifier: "V2ListMcpServerStatusResponse__McpAuthStatus" });
-
-export type V2ListMcpServerStatusResponse__ResourceTemplate = {
-  readonly annotations?: Schema.Json;
-  readonly description?: string | null;
-  readonly mimeType?: string | null;
-  readonly name: string;
-  readonly title?: string | null;
-  readonly uriTemplate: string;
-};
-export const V2ListMcpServerStatusResponse__ResourceTemplate = Schema.Struct({
-  annotations: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  description: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  mimeType: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  name: Schema.String,
-  title: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  uriTemplate: Schema.String,
-}).annotate({
-  description: "A template description for resources available on the server.",
-  identifier: "V2ListMcpServerStatusResponse__ResourceTemplate",
-});
-
-export type V2ListMcpServerStatusResponse__Resource = {
-  readonly _meta?: Schema.Json;
-  readonly annotations?: Schema.Json;
-  readonly description?: string | null;
-  readonly icons?: globalThis.ReadonlyArray<Schema.Json> | null;
-  readonly mimeType?: string | null;
-  readonly name: string;
-  readonly size?: number | null;
-  readonly title?: string | null;
-  readonly uri: string;
-};
-export const V2ListMcpServerStatusResponse__Resource = Schema.Struct({
-  _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  annotations: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  description: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  icons: Schema.optionalKey(
-    Schema.Union([Schema.Array(Schema.Json.annotate({ expected: "JSON value" })), Schema.Null]),
-  ),
-  mimeType: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  name: Schema.String,
-  size: Schema.optionalKey(
-    Schema.Union([
-      Schema.Number.annotate({ format: "int64" }).check(
-        Schema.isInt().annotate({ expected: "an integer" }),
-      ),
-      Schema.Null,
-    ]),
-  ),
-  title: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  uri: Schema.String,
-}).annotate({
-  description: "A known resource that the server is capable of reading.",
-  identifier: "V2ListMcpServerStatusResponse__Resource",
-});
-
-export type V2ListMcpServerStatusResponse__McpServerConnectionStatus =
-  | "notStarted"
-  | "starting"
-  | "connected"
-  | "authenticationRequired"
-  | "failed"
-  | "cancelled"
-  | "disabled";
-export const V2ListMcpServerStatusResponse__McpServerConnectionStatus = Schema.Literals([
-  "notStarted",
-  "starting",
-  "connected",
-  "authenticationRequired",
-  "failed",
-  "cancelled",
-  "disabled",
-]).annotate({ identifier: "V2ListMcpServerStatusResponse__McpServerConnectionStatus" });
-
-export type V2ListMcpServerStatusResponse__McpServerInfo = {
-  readonly description?: string | null;
-  readonly icons?: globalThis.ReadonlyArray<Schema.Json> | null;
-  readonly name: string;
-  readonly title?: string | null;
-  readonly version: string;
-  readonly websiteUrl?: string | null;
-};
-export const V2ListMcpServerStatusResponse__McpServerInfo = Schema.Struct({
-  description: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  icons: Schema.optionalKey(
-    Schema.Union([Schema.Array(Schema.Json.annotate({ expected: "JSON value" })), Schema.Null]),
-  ),
-  name: Schema.String,
-  title: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  version: Schema.String,
-  websiteUrl: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-}).annotate({
-  description: "Presentation metadata advertised by an initialized MCP server.",
-  identifier: "V2ListMcpServerStatusResponse__McpServerInfo",
-});
-
-export type V2ListMcpServerStatusResponse__Tool = {
-  readonly _meta?: Schema.Json;
-  readonly annotations?: Schema.Json;
-  readonly description?: string | null;
-  readonly icons?: globalThis.ReadonlyArray<Schema.Json> | null;
-  readonly inputSchema: Schema.Json;
-  readonly name: string;
-  readonly outputSchema?: Schema.Json;
-  readonly title?: string | null;
-};
-export const V2ListMcpServerStatusResponse__Tool = Schema.Struct({
-  _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  annotations: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  description: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  icons: Schema.optionalKey(
-    Schema.Union([Schema.Array(Schema.Json.annotate({ expected: "JSON value" })), Schema.Null]),
-  ),
-  inputSchema: Schema.Json.annotate({ expected: "JSON value" }),
-  name: Schema.String,
-  outputSchema: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  title: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-}).annotate({
-  description: "Definition for a tool the client can call.",
-  identifier: "V2ListMcpServerStatusResponse__Tool",
-});
-
-export type V2ListMcpServerStatusResponse__McpServerStatus = {
-  readonly authStatus: V2ListMcpServerStatusResponse__McpAuthStatus;
-  readonly httpOrigin?: string | null;
-  readonly name: string;
-  readonly pluginId?: string | null;
-  readonly resourceTemplates: globalThis.ReadonlyArray<V2ListMcpServerStatusResponse__ResourceTemplate>;
-  readonly resources: globalThis.ReadonlyArray<V2ListMcpServerStatusResponse__Resource>;
-  readonly runtimeStatus?: V2ListMcpServerStatusResponse__McpServerConnectionStatus | null;
-  readonly serverCapabilities?: Schema.Json;
-  readonly serverInfo?: V2ListMcpServerStatusResponse__McpServerInfo | null;
-  readonly tools: { readonly [x: string]: V2ListMcpServerStatusResponse__Tool };
-  readonly toolsError?: string | null;
-};
-export const V2ListMcpServerStatusResponse__McpServerStatus = Schema.Struct({
-  authStatus: V2ListMcpServerStatusResponse__McpAuthStatus,
-  httpOrigin: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "HTTP origin of the effective configured endpoint, including plugin servers. Excludes credentials, path, query, and fragment; null for non-HTTP transports.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  name: Schema.String,
-  pluginId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  resourceTemplates: Schema.Array(V2ListMcpServerStatusResponse__ResourceTemplate),
-  resources: Schema.Array(V2ListMcpServerStatusResponse__Resource),
-  runtimeStatus: Schema.optionalKey(
-    Schema.Union([V2ListMcpServerStatusResponse__McpServerConnectionStatus, Schema.Null]).annotate({
-      description:
-        "Current thread-runtime connection state; null when unavailable or the configuration changed.",
-    }),
-  ),
-  serverCapabilities: Schema.optionalKey(
-    Schema.Json.annotate({
-      expected: "JSON value",
-      description: "Capabilities advertised by the initialized MCP server; null when unavailable.",
-    }),
-  ),
-  serverInfo: Schema.optionalKey(
-    Schema.Union([V2ListMcpServerStatusResponse__McpServerInfo, Schema.Null]),
-  ),
-  tools: Schema.Record(Schema.String, V2ListMcpServerStatusResponse__Tool),
-  toolsError: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Tool discovery failed and no catalog was returned. Null when a catalog is returned, including cached or empty catalogs.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-}).annotate({ identifier: "V2ListMcpServerStatusResponse__McpServerStatus" });
-
-export type V2ListMcpServerStatusResponse = {
-  readonly data: globalThis.ReadonlyArray<V2ListMcpServerStatusResponse__McpServerStatus>;
-  readonly nextCursor?: string | null;
-};
-export const V2ListMcpServerStatusResponse = Schema.Struct({
-  data: Schema.Array(V2ListMcpServerStatusResponse__McpServerStatus),
-  nextCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-}).annotate({ title: "ListMcpServerStatusResponse", identifier: "V2ListMcpServerStatusResponse" });
-
-export type V2McpResourceReadParams = {
-  readonly connectorId?: string | null;
-  readonly originCallId?: string | null;
-  readonly server: string;
-  readonly target?: ClientRequest__McpResourceReadTarget | null;
-  readonly threadId?: string | null;
-  readonly uri: string;
-};
-export const V2McpResourceReadParams = Schema.Struct({
-  connectorId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  originCallId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Originating MCP tool call used to select the resource's app.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  server: Schema.String,
-  target: Schema.optionalKey(
-    Schema.Union([ClientRequest__McpResourceReadTarget, Schema.Null]).annotate({
-      description: "Explicit hosted app/account. Omit to retain legacy resource discovery.",
-    }),
-  ),
-  threadId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  uri: Schema.String,
-}).annotate({ title: "McpResourceReadParams", identifier: "V2McpResourceReadParams" });
-
-export type V2McpResourceReadResponse__ResourceContent =
-  | {
-      readonly _meta?: Schema.Json;
-      readonly mimeType?: string | null;
-      readonly text: string;
-      readonly uri: string;
-    }
-  | {
-      readonly _meta?: Schema.Json;
-      readonly blob: string;
-      readonly mimeType?: string | null;
-      readonly uri: string;
-    };
-export const V2McpResourceReadResponse__ResourceContent = Schema.Union([
-  Schema.Struct({
-    _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-    mimeType: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-    text: Schema.String,
-    uri: Schema.String.annotate({ description: "The URI of this resource." }),
-  }),
-  Schema.Struct({
-    _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-    blob: Schema.String,
-    mimeType: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-    uri: Schema.String.annotate({ description: "The URI of this resource." }),
-  }),
-]).annotate({
-  description: "Contents returned when reading a resource from an MCP server.",
-  identifier: "V2McpResourceReadResponse__ResourceContent",
-});
-
-export type V2McpResourceReadResponse = {
-  readonly contents: globalThis.ReadonlyArray<V2McpResourceReadResponse__ResourceContent>;
-  readonly originCallId?: string | null;
-};
-export const V2McpResourceReadResponse = Schema.Struct({
-  contents: Schema.Array(V2McpResourceReadResponse__ResourceContent),
-  originCallId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Originating call when the server applied app-specific resource scoping.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-}).annotate({ title: "McpResourceReadResponse", identifier: "V2McpResourceReadResponse" });
-
-export type V2McpServerOauthLoginCompletedNotification = {
-  readonly error?: string | null;
-  readonly name: string;
-  readonly success: boolean;
-  readonly threadId?: string | null;
-};
-export const V2McpServerOauthLoginCompletedNotification = Schema.Struct({
-  error: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  name: Schema.String,
-  success: Schema.Boolean,
-  threadId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-}).annotate({
-  title: "McpServerOauthLoginCompletedNotification",
-  identifier: "V2McpServerOauthLoginCompletedNotification",
-});
-
-export type V2McpServerOauthLoginParams = {
-  readonly clientRegistration?: ClientRequest__McpServerOauthClientRegistration | null;
-  readonly name: string;
-  readonly scopes?: globalThis.ReadonlyArray<string> | null;
-  readonly threadId?: string | null;
-  readonly timeoutSecs?: number | null;
-};
-export const V2McpServerOauthLoginParams = Schema.Struct({
-  clientRegistration: Schema.optionalKey(
-    Schema.Union([ClientRequest__McpServerOauthClientRegistration, Schema.Null]).annotate({
-      description:
-        "Registration strategy for this login only; omission selects automatic discovery.",
-    }),
-  ),
-  name: Schema.String,
-  scopes: Schema.optionalKey(Schema.Union([Schema.Array(Schema.String), Schema.Null])),
-  threadId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  timeoutSecs: Schema.optionalKey(
-    Schema.Union([
-      Schema.Number.annotate({ format: "int64" }).check(
-        Schema.isInt().annotate({ expected: "an integer" }),
-      ),
-      Schema.Null,
-    ]),
-  ),
-}).annotate({ title: "McpServerOauthLoginParams", identifier: "V2McpServerOauthLoginParams" });
-
-export type V2McpServerOauthLoginResponse = { readonly authorizationUrl: string };
-export const V2McpServerOauthLoginResponse = Schema.Struct({
-  authorizationUrl: Schema.String,
-}).annotate({ title: "McpServerOauthLoginResponse", identifier: "V2McpServerOauthLoginResponse" });
 
 export type V2McpServerStatusUpdatedNotification = {
   readonly error?: string | null;
@@ -5018,62 +3777,17 @@ export const V2McpServerStatusUpdatedNotification = Schema.Struct({
   identifier: "V2McpServerStatusUpdatedNotification",
 });
 
-export type V2McpServerToolCallParams = {
-  readonly _meta?: Schema.Json;
-  readonly arguments?: Schema.Json;
-  readonly server: string;
-  readonly threadId: string;
-  readonly tool: string;
-};
-export const V2McpServerToolCallParams = Schema.Struct({
-  _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  arguments: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  server: Schema.String,
-  threadId: Schema.String,
-  tool: Schema.String,
-}).annotate({ title: "McpServerToolCallParams", identifier: "V2McpServerToolCallParams" });
-
-export type V2McpServerToolCallResponse = {
-  readonly _meta?: Schema.Json;
-  readonly content: globalThis.ReadonlyArray<Schema.Json>;
-  readonly isError?: boolean | null;
-  readonly structuredContent?: Schema.Json;
-};
-export const V2McpServerToolCallResponse = Schema.Struct({
-  _meta: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-  content: Schema.Array(Schema.Json.annotate({ expected: "JSON value" })),
-  isError: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
-  structuredContent: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
-}).annotate({ title: "McpServerToolCallResponse", identifier: "V2McpServerToolCallResponse" });
-
 export type V2ModelListParams = {
   readonly cursor?: string | null;
   readonly includeHidden?: boolean | null;
   readonly limit?: number | null;
 };
 export const V2ModelListParams = Schema.Struct({
-  cursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Opaque pagination cursor returned by a previous call.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  includeHidden: Schema.optionalKey(
-    Schema.Union([
-      Schema.Boolean.annotate({
-        description: "When true, include models that are hidden from the default picker list.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  cursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  includeHidden: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
   limit: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Optional page size; defaults to a reasonable server-side value.",
-        format: "uint32",
-      })
+      Schema.Number.annotate({ format: "uint32" })
         .check(Schema.isInt().annotate({ expected: "an integer" }))
         .check(
           Schema.isGreaterThanOrEqualTo(0).annotate({
@@ -5090,46 +3804,27 @@ export const V2TurnStartParams__CyberAccessProgram = Schema.Literals([
   "standard",
   "daybreakBlue",
   "daybreakRed",
-]).annotate({
-  description:
-    "Requested cyber treatment for a ChatGPT-authenticated Codex turn. Authorization and model-tier restrictions remain server-owned.",
-  identifier: "V2TurnStartParams__CyberAccessProgram",
-});
+]).annotate({ identifier: "V2TurnStartParams__CyberAccessProgram" });
 
 export type V2ModelListResponse__ModelAccessPrograms = {
   readonly cyber: globalThis.ReadonlyArray<V2TurnStartParams__CyberAccessProgram>;
 };
 export const V2ModelListResponse__ModelAccessPrograms = Schema.Struct({
-  cyber: Schema.Array(V2TurnStartParams__CyberAccessProgram).annotate({
-    description: "Accepted explicit selections.",
-  }),
-}).annotate({
-  description: "Caller-specific explicit access programs advertised by model discovery.",
-  identifier: "V2ModelListResponse__ModelAccessPrograms",
-});
+  cyber: Schema.Array(V2TurnStartParams__CyberAccessProgram),
+}).annotate({ identifier: "V2ModelListResponse__ModelAccessPrograms" });
 
 export type V2ModelListResponse__InputModality = "text" | "image" | "audio";
 export const V2ModelListResponse__InputModality = Schema.Union(
-  [
-    Schema.Literal("text").annotate({ description: "Plain text turns and tool payloads." }),
-    Schema.Literal("image").annotate({ description: "Image attachments included in user turns." }),
-    Schema.Literal("audio").annotate({ description: "Audio attachments included in user turns." }),
-  ],
+  [Schema.Literal("text"), Schema.Literal("image"), Schema.Literal("audio")],
   { mode: "oneOf" },
-).annotate({
-  description: "Canonical user-input modality tags advertised by a model.",
-  identifier: "V2ModelListResponse__InputModality",
-});
+).annotate({ identifier: "V2ModelListResponse__InputModality" });
 
 export type V2ModelListResponse__MultiAgentVersion = "disabled" | "v1" | "v2";
 export const V2ModelListResponse__MultiAgentVersion = Schema.Literals([
   "disabled",
   "v1",
   "v2",
-]).annotate({
-  description: "Multi-agent runtime supported by a model.",
-  identifier: "V2ModelListResponse__MultiAgentVersion",
-});
+]).annotate({ identifier: "V2ModelListResponse__MultiAgentVersion" });
 
 export type V2ModelListResponse__ModelServiceTier = {
   readonly description: string;
@@ -5164,11 +3859,9 @@ export const V2ModelListResponse__ModelUpgradeInfo = Schema.Struct({
   modelLink: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   retirementAt: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description:
-          "Informational Unix timestamp for this upgrade's scheduled retirement, if known.",
-        format: "int64",
-      }).check(Schema.isInt().annotate({ expected: "an integer" })),
+      Schema.Number.annotate({ format: "int64" }).check(
+        Schema.isInt().annotate({ expected: "an integer" }),
+      ),
       Schema.Null,
     ]),
   ),
@@ -5197,29 +3890,15 @@ export type V2ModelListResponse__Model = {
   readonly upgradeInfo?: V2ModelListResponse__ModelUpgradeInfo | null;
 };
 export const V2ModelListResponse__Model = Schema.Struct({
-  additionalSpeedTiers: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description: "Deprecated: use `serviceTiers` instead.",
-      default: [],
-    }),
-  ),
+  additionalSpeedTiers: Schema.optionalKey(Schema.Array(Schema.String).annotate({ default: [] })),
   availabilityNux: Schema.optionalKey(
     Schema.Union([ServerNotification__McpToolCallError, Schema.Null]),
   ),
   availableAccessPrograms: Schema.optionalKey(
-    Schema.Union([V2ModelListResponse__ModelAccessPrograms, Schema.Null]).annotate({
-      description: "Null when the catalog does not provide access-program metadata.",
-    }),
+    Schema.Union([V2ModelListResponse__ModelAccessPrograms, Schema.Null]),
   ),
   defaultReasoningEffort: V2TurnStartParams__ReasoningEffort,
-  defaultServiceTier: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Catalog default service tier id for this model, when one is configured.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  defaultServiceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   description: Schema.String,
   displayName: Schema.String,
   hidden: Schema.Boolean,
@@ -5231,20 +3910,13 @@ export const V2ModelListResponse__Model = Schema.Struct({
   model: Schema.String,
   modelSpecialty: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   multiAgentVersion: Schema.optionalKey(
-    Schema.Union([V2ModelListResponse__MultiAgentVersion, Schema.Null]).annotate({
-      description: "Multi-agent runtime declared by this model, when available.",
-    }),
+    Schema.Union([V2ModelListResponse__MultiAgentVersion, Schema.Null]),
   ),
   serviceTiers: Schema.optionalKey(
     Schema.Array(V2ModelListResponse__ModelServiceTier).annotate({ default: [] }),
   ),
   supportedReasoningEfforts: Schema.Array(V2ModelListResponse__ReasoningEffortOption),
-  supportsPersonality: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description: "@deprecated Always false; models no longer support personality selection.",
-      default: false,
-    }),
-  ),
+  supportsPersonality: Schema.optionalKey(Schema.Boolean.annotate({ default: false })),
   upgrade: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   upgradeInfo: Schema.optionalKey(
     Schema.Union([V2ModelListResponse__ModelUpgradeInfo, Schema.Null]),
@@ -5257,15 +3929,7 @@ export type V2ModelListResponse = {
 };
 export const V2ModelListResponse = Schema.Struct({
   data: Schema.Array(V2ModelListResponse__Model),
-  nextCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  nextCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "ModelListResponse", identifier: "V2ModelListResponse" });
 
 export type V2ModelReroutedNotification = {
@@ -5303,12 +3967,7 @@ export const V2PlanDeltaNotification = Schema.Struct({
   itemId: Schema.String,
   threadId: Schema.String,
   turnId: Schema.String,
-}).annotate({
-  title: "PlanDeltaNotification",
-  description:
-    "EXPERIMENTAL - proposed plan streaming deltas for plan items. Clients should not assume concatenated deltas match the completed plan item content.",
-  identifier: "V2PlanDeltaNotification",
-});
+}).annotate({ title: "PlanDeltaNotification", identifier: "V2PlanDeltaNotification" });
 
 export type V2PluginReadResponse__SkillInterface = {
   readonly brandColor?: string | null;
@@ -5325,19 +3984,9 @@ export const V2PluginReadResponse__SkillInterface = Schema.Struct({
   defaultPrompt: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   displayName: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   iconLarge: Schema.optionalKey(Schema.Union([ClientRequest__AbsolutePathBuf, Schema.Null])),
-  iconLargeUrl: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "Remote large icon URL from the plugin catalog." }),
-      Schema.Null,
-    ]),
-  ),
+  iconLargeUrl: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   iconSmall: Schema.optionalKey(Schema.Union([ClientRequest__AbsolutePathBuf, Schema.Null])),
-  iconSmallUrl: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({ description: "Remote small icon URL from the plugin catalog." }),
-      Schema.Null,
-    ]),
-  ),
+  iconSmallUrl: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   shortDescription: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ identifier: "V2PluginReadResponse__SkillInterface" });
 
@@ -5386,16 +4035,8 @@ export type V2SkillsListParams = {
   readonly forceReload?: boolean;
 };
 export const V2SkillsListParams = Schema.Struct({
-  cwds: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description: "When empty, defaults to the current session working directory.",
-    }),
-  ),
-  forceReload: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description: "When true, bypass the skills cache and re-scan skills from disk.",
-    }),
-  ),
+  cwds: Schema.optionalKey(Schema.Array(Schema.String)),
+  forceReload: Schema.optionalKey(Schema.Boolean),
 }).annotate({ title: "SkillsListParams", identifier: "V2SkillsListParams" });
 
 export type V2SkillsListResponse__SkillToolDependency = {
@@ -5450,24 +4091,9 @@ export const V2SkillsListResponse__SkillMetadata = Schema.Struct({
   interface: Schema.optionalKey(Schema.Union([V2PluginReadResponse__SkillInterface, Schema.Null])),
   name: Schema.String,
   path: ClientRequest__AbsolutePathBuf,
-  pluginId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Owning plugin ID, matching `PluginSummary.id`, when known.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  pluginId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   scope: V2SkillsListResponse__SkillScope,
-  shortDescription: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Legacy short_description from SKILL.md. Prefer SKILL.json interface.short_description.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  shortDescription: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ identifier: "V2SkillsListResponse__SkillMetadata" });
 
 export type V2SkillsListResponse__SkillsListEntry = {
@@ -5540,10 +4166,7 @@ export const V2ThreadForkParams = Schema.Struct({
     Schema.Union([V2TurnStartParams__AskForApproval, Schema.Null]),
   ),
   approvalsReviewer: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]).annotate({
-      description:
-        "Override where approval requests are routed for review on this thread and subsequent turns.",
-    }),
+    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]),
   ),
   baseInstructions: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   config: Schema.optionalKey(
@@ -5555,45 +4178,15 @@ export const V2ThreadForkParams = Schema.Struct({
   cwd: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   developerInstructions: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   ephemeral: Schema.optionalKey(Schema.Boolean),
-  excludeTurns: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "When true, return only thread metadata and live fork state without populating `thread.turns`. This is useful when the client plans to call `thread/turns/list` immediately after forking. Full-history hydration is deprecated for paginated threads; use this with `thread/turns/list` and `thread/items/list` instead.",
-    }),
-  ),
-  lastTurnId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Optional last turn id to fork through, inclusive.\n\nWhen specified, turns after `last_turn_id` are omitted from the fork. The referenced turn cannot be in progress.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  model: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Configuration overrides for the forked thread, if any.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  excludeTurns: Schema.optionalKey(Schema.Boolean),
+  lastTurnId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  model: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   modelProvider: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   sandbox: Schema.optionalKey(Schema.Union([ClientRequest__SandboxMode, Schema.Null])),
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   threadId: Schema.String,
-  threadSource: Schema.optionalKey(
-    Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null]).annotate({
-      description:
-        "Optional client-supplied analytics source classification for this forked thread.",
-    }),
-  ),
-}).annotate({
-  title: "ThreadForkParams",
-  description:
-    "There are two ways to fork a thread: 1. By thread_id: load the thread from disk by thread_id and fork it into a new thread. 2. By path: load the thread from disk by path and fork it into a new thread.\n\nIf using a non-empty path, the thread_id param will be ignored. Empty string path values are treated as absent.\n\nPrefer using thread_id whenever possible.",
-  identifier: "V2ThreadForkParams",
-});
+  threadSource: Schema.optionalKey(Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null])),
+}).annotate({ title: "ThreadForkParams", identifier: "V2ThreadForkParams" });
 
 export type V2ThreadForkResponse = {
   readonly approvalPolicy: V2TurnStartParams__AskForApproval;
@@ -5610,34 +4203,18 @@ export type V2ThreadForkResponse = {
 };
 export const V2ThreadForkResponse = Schema.Struct({
   approvalPolicy: V2TurnStartParams__AskForApproval,
-  approvalsReviewer: Schema.suspend(
-    (): Schema.Codec<V2TurnStartParams__ApprovalsReviewer> => V2TurnStartParams__ApprovalsReviewer,
-  ).annotate({ description: "Reviewer currently used for approval requests on this thread." }),
+  approvalsReviewer: V2TurnStartParams__ApprovalsReviewer,
   cwd: ClientRequest__AbsolutePathBuf,
-  disabledPluginIds: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description: "Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.",
-      default: [],
-    }),
-  ),
+  disabledPluginIds: Schema.optionalKey(Schema.Array(Schema.String).annotate({ default: [] })),
   instructionSources: Schema.optionalKey(
-    Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({
-      description:
-        "Environment-native paths to instruction source files currently loaded for this thread.",
-      default: [],
-    }),
+    Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({ default: [] }),
   ),
   model: Schema.String,
   modelProvider: Schema.String,
   reasoningEffort: Schema.optionalKey(
     Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]),
   ),
-  sandbox: Schema.suspend(
-    (): Schema.Codec<V2TurnStartParams__SandboxPolicy> => V2TurnStartParams__SandboxPolicy,
-  ).annotate({
-    description:
-      "Legacy sandbox policy retained for compatibility. Experimental clients should prefer `activePermissionProfile` for profile provenance.",
-  }),
+  sandbox: V2TurnStartParams__SandboxPolicy,
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   thread: ServerNotification__Thread,
 }).annotate({ title: "ThreadForkResponse", identifier: "V2ThreadForkResponse" });
@@ -5715,9 +4292,7 @@ export type V2ThreadInjectItemsParams = {
   readonly threadId: string;
 };
 export const V2ThreadInjectItemsParams = Schema.Struct({
-  items: Schema.Array(Schema.Json.annotate({ expected: "JSON value" })).annotate({
-    description: "Raw Responses API items to append to the thread's model-visible history.",
-  }),
+  items: Schema.Array(Schema.Json.annotate({ expected: "JSON value" })),
   threadId: Schema.String,
 }).annotate({ title: "ThreadInjectItemsParams", identifier: "V2ThreadInjectItemsParams" });
 
@@ -5742,35 +4317,12 @@ export type V2ThreadListParams = {
   readonly useStateDbOnly?: boolean;
 };
 export const V2ThreadListParams = Schema.Struct({
-  archived: Schema.optionalKey(
-    Schema.Union([
-      Schema.Boolean.annotate({
-        description:
-          "Optional archived filter; when set to true, only archived threads are returned. If false or null, only non-archived threads are returned.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  cursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Opaque pagination cursor returned by a previous call.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  cwd: Schema.optionalKey(
-    Schema.Union([ClientRequest__ThreadListCwdFilter, Schema.Null]).annotate({
-      description:
-        "Optional cwd filter or filters; when set, only threads whose session cwd exactly matches one of these paths are returned.",
-    }),
-  ),
+  archived: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
+  cursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  cwd: Schema.optionalKey(Schema.Union([ClientRequest__ThreadListCwdFilter, Schema.Null])),
   limit: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({
-        description: "Optional page size; defaults to a reasonable server-side value.",
-        format: "uint32",
-      })
+      Schema.Number.annotate({ format: "uint32" })
         .check(Schema.isInt().annotate({ expected: "an integer" }))
         .check(
           Schema.isGreaterThanOrEqualTo(0).annotate({
@@ -5780,66 +4332,16 @@ export const V2ThreadListParams = Schema.Struct({
       Schema.Null,
     ]),
   ),
-  modelProviders: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(Schema.String).annotate({
-        description:
-          "Optional provider filter; when set, only sessions recorded under these providers are returned. When present but empty, includes all providers.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  originators: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(Schema.String).annotate({
-        description:
-          "Optional originator allowlist, matching any supplied value exactly. Supported by hosted backends only; the local app-server rejects a nonempty list. Omitted or empty lists leave originators unrestricted.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  searchTerm: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Optional substring filter for the extracted thread title.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  sectionId: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Omit to include every section, set to `null` for unsectioned threads, or provide a section ID to return only threads in that section.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  sortDirection: Schema.optionalKey(
-    Schema.Union([ClientRequest__SortDirection, Schema.Null]).annotate({
-      description: "Optional sort direction; defaults to descending (newest first).",
-    }),
-  ),
-  sortKey: Schema.optionalKey(
-    Schema.Union([ClientRequest__ThreadSortKey, Schema.Null]).annotate({
-      description: "Optional sort key; defaults to created_at.",
-    }),
-  ),
+  modelProviders: Schema.optionalKey(Schema.Union([Schema.Array(Schema.String), Schema.Null])),
+  originators: Schema.optionalKey(Schema.Union([Schema.Array(Schema.String), Schema.Null])),
+  searchTerm: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  sectionId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  sortDirection: Schema.optionalKey(Schema.Union([ClientRequest__SortDirection, Schema.Null])),
+  sortKey: Schema.optionalKey(Schema.Union([ClientRequest__ThreadSortKey, Schema.Null])),
   sourceKinds: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(ClientRequest__ThreadSourceKind).annotate({
-        description:
-          "Optional source filter; when set, only sessions from these source kinds are returned. When omitted or empty, defaults to interactive sources.",
-      }),
-      Schema.Null,
-    ]),
+    Schema.Union([Schema.Array(ClientRequest__ThreadSourceKind), Schema.Null]),
   ),
-  useStateDbOnly: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "If true, return from the state DB without scanning JSONL rollouts to repair thread metadata. Omitted or false preserves scan-and-repair behavior.",
-    }),
-  ),
+  useStateDbOnly: Schema.optionalKey(Schema.Boolean),
 }).annotate({ title: "ThreadListParams", identifier: "V2ThreadListParams" });
 
 export type V2ThreadListResponse = {
@@ -5848,35 +4350,14 @@ export type V2ThreadListResponse = {
   readonly nextCursor?: string | null;
 };
 export const V2ThreadListResponse = Schema.Struct({
-  backwardsCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Opaque cursor to pass as `cursor` when reversing `sortDirection`. This is only populated when the page contains at least one thread. Use it with the opposite `sortDirection`; for timestamp sorts it anchors at the start of the page timestamp so same-second updates are not skipped.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  backwardsCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   data: Schema.Array(ServerNotification__Thread),
-  nextCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Opaque cursor to pass to the next call to continue after the last item. if None, there are no more items to return.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  nextCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "ThreadListResponse", identifier: "V2ThreadListResponse" });
 
 export type V2ThreadReadParams = { readonly includeTurns?: boolean; readonly threadId: string };
 export const V2ThreadReadParams = Schema.Struct({
-  includeTurns: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "When true, include turns and their items from rollout history. Full-history hydration is deprecated for paginated threads; prefer a metadata-only read and page with `thread/turns/list` and `thread/items/list`.",
-    }),
-  ),
+  includeTurns: Schema.optionalKey(Schema.Boolean),
   threadId: Schema.String,
 }).annotate({ title: "ThreadReadParams", identifier: "V2ThreadReadParams" });
 
@@ -5906,10 +4387,7 @@ export const V2ThreadResumeParams = Schema.Struct({
     Schema.Union([V2TurnStartParams__AskForApproval, Schema.Null]),
   ),
   approvalsReviewer: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]).annotate({
-      description:
-        "Override where approval requests are routed for review on this thread and subsequent turns.",
-    }),
+    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]),
   ),
   baseInstructions: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   config: Schema.optionalKey(
@@ -5920,36 +4398,14 @@ export const V2ThreadResumeParams = Schema.Struct({
   ),
   cwd: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   developerInstructions: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  excludeTurns: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "When true, return only thread metadata and live-resume state without populating `thread.turns`. This is useful when the client plans to call `thread/turns/list` immediately after resuming. Full-history hydration is deprecated for paginated threads; use this with `thread/turns/list` and `thread/items/list` instead.",
-    }),
-  ),
-  model: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Configuration overrides for the resumed thread, if any.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  excludeTurns: Schema.optionalKey(Schema.Boolean),
+  model: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   modelProvider: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  personality: Schema.optionalKey(
-    Schema.Union([ClientRequest__Personality, Schema.Null]).annotate({
-      description:
-        "@deprecated `friendly` and `pragmatic` no longer select a style. Changing this does not rewrite the thread's existing instructions.",
-    }),
-  ),
+  personality: Schema.optionalKey(Schema.Union([ClientRequest__Personality, Schema.Null])),
   sandbox: Schema.optionalKey(Schema.Union([ClientRequest__SandboxMode, Schema.Null])),
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   threadId: Schema.String,
-}).annotate({
-  title: "ThreadResumeParams",
-  description:
-    "There are three ways to resume a thread: 1. By thread_id: load the thread from disk by thread_id and resume it. 2. By history: instantiate the thread from memory and resume it. 3. By path: load the thread from disk by path and resume it.\n\nFor non-running threads, the precedence is: history > non-empty path > thread_id. If using history or a non-empty path for a non-running thread, the thread_id param will be ignored.\n\nIf thread_id identifies a running thread, app-server rejoins that thread and treats a non-empty path as a consistency check against the active rollout path. Empty string path values are treated as absent.\n\nPrefer using thread_id whenever possible.",
-  identifier: "V2ThreadResumeParams",
-});
+}).annotate({ title: "ThreadResumeParams", identifier: "V2ThreadResumeParams" });
 
 export type V2ThreadResumeResponse = {
   readonly approvalPolicy: V2TurnStartParams__AskForApproval;
@@ -5969,73 +4425,32 @@ export type V2ThreadResumeResponse = {
 };
 export const V2ThreadResumeResponse = Schema.Struct({
   approvalPolicy: V2TurnStartParams__AskForApproval,
-  approvalsReviewer: Schema.suspend(
-    (): Schema.Codec<V2TurnStartParams__ApprovalsReviewer> => V2TurnStartParams__ApprovalsReviewer,
-  ).annotate({ description: "Reviewer currently used for approval requests on this thread." }),
+  approvalsReviewer: V2TurnStartParams__ApprovalsReviewer,
   collaborationMode: Schema.optionalKey(
-    Schema.Union([ClientRequest__CollaborationMode, Schema.Null]).annotate({
-      description: "Effective collaboration mode. Absent when resuming from an older server.",
-    }),
+    Schema.Union([ClientRequest__CollaborationMode, Schema.Null]),
   ),
   cwd: ClientRequest__AbsolutePathBuf,
-  disabledPluginIds: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description: "Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.",
-      default: [],
-    }),
-  ),
+  disabledPluginIds: Schema.optionalKey(Schema.Array(Schema.String).annotate({ default: [] })),
   instructionSources: Schema.optionalKey(
-    Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({
-      description:
-        "Environment-native paths to instruction source files currently loaded for this thread.",
-      default: [],
-    }),
+    Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({ default: [] }),
   ),
-  itemsBackwardsCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          'Opaque cursor for hydrating paginated items backwards.\n\nPass this as `cursor` to `thread/items/list` with `sortDirection: "desc"`. The first page includes the item identified by the cursor.',
-      }),
-      Schema.Null,
-    ]),
-  ),
+  itemsBackwardsCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   model: Schema.String,
   modelProvider: Schema.String,
   reasoningEffort: Schema.optionalKey(
     Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]),
   ),
-  sandbox: Schema.suspend(
-    (): Schema.Codec<V2TurnStartParams__SandboxPolicy> => V2TurnStartParams__SandboxPolicy,
-  ).annotate({
-    description:
-      "Legacy sandbox policy retained for compatibility. Experimental clients should prefer `activePermissionProfile` for profile provenance.",
-  }),
+  sandbox: V2TurnStartParams__SandboxPolicy,
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   thread: ServerNotification__Thread,
-  turnsBackwardsCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          'Opaque cursor for hydrating paginated turns backwards.\n\nPass this as `cursor` to `thread/turns/list` with `sortDirection: "desc"`. The first page includes the turn identified by the cursor.',
-      }),
-      Schema.Null,
-    ]),
-  ),
+  turnsBackwardsCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "ThreadResumeResponse", identifier: "V2ThreadResumeResponse" });
 
 export type V2ThreadRevertParams = { readonly beforeTurnId: string; readonly threadId: string };
 export const V2ThreadRevertParams = Schema.Struct({
-  beforeTurnId: Schema.String.annotate({
-    description: "Turn excluded from the replacement history, together with every later turn.",
-  }),
+  beforeTurnId: Schema.String,
   threadId: Schema.String,
-}).annotate({
-  title: "ThreadRevertParams",
-  description:
-    "Replace a paginated thread's durable history with the prefix before one turn.\n\nThis only changes persisted conversation history. It does not revert local file changes.",
-  identifier: "V2ThreadRevertParams",
-});
+}).annotate({ title: "ThreadRevertParams", identifier: "V2ThreadRevertParams" });
 
 export type V2ThreadRevertResponse = {
   readonly itemsBackwardsCursor?: string | null;
@@ -6043,30 +4458,9 @@ export type V2ThreadRevertResponse = {
   readonly turnsBackwardsCursor?: string | null;
 };
 export const V2ThreadRevertResponse = Schema.Struct({
-  itemsBackwardsCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          'Opaque cursor for hydrating paginated items backwards.\n\nPass this as `cursor` to `thread/items/list` with `sortDirection: "desc"`. The first page includes the item identified by the cursor.',
-      }),
-      Schema.Null,
-    ]),
-  ),
-  thread: Schema.suspend(
-    (): Schema.Codec<ServerNotification__Thread> => ServerNotification__Thread,
-  ).annotate({
-    description:
-      "Updated loaded thread metadata. `turns` is always empty; hydrate retained history through `thread/turns/list`.",
-  }),
-  turnsBackwardsCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          'Opaque cursor for hydrating paginated turns backwards.\n\nPass this as `cursor` to `thread/turns/list` with `sortDirection: "desc"`. The first page includes the turn identified by the cursor.',
-      }),
-      Schema.Null,
-    ]),
-  ),
+  itemsBackwardsCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  thread: ServerNotification__Thread,
+  turnsBackwardsCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "ThreadRevertResponse", identifier: "V2ThreadRevertResponse" });
 
 export type V2ThreadSetNameParams = { readonly name: string; readonly threadId: string };
@@ -6115,10 +4509,7 @@ export const V2ThreadStartParams = Schema.Struct({
     Schema.Union([V2TurnStartParams__AskForApproval, Schema.Null]),
   ),
   approvalsReviewer: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]).annotate({
-      description:
-        "Override where approval requests are routed for review on this thread and subsequent turns.",
-    }),
+    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]),
   ),
   baseInstructions: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   config: Schema.optionalKey(
@@ -6132,22 +4523,14 @@ export const V2ThreadStartParams = Schema.Struct({
   ephemeral: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
   model: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   modelProvider: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  personality: Schema.optionalKey(
-    Schema.Union([ClientRequest__Personality, Schema.Null]).annotate({
-      description: "@deprecated `friendly` and `pragmatic` no longer select a style.",
-    }),
-  ),
+  personality: Schema.optionalKey(Schema.Union([ClientRequest__Personality, Schema.Null])),
   sandbox: Schema.optionalKey(Schema.Union([ClientRequest__SandboxMode, Schema.Null])),
   serviceName: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   sessionStartSource: Schema.optionalKey(
     Schema.Union([ClientRequest__ThreadStartSource, Schema.Null]),
   ),
-  threadSource: Schema.optionalKey(
-    Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null]).annotate({
-      description: "Optional client-supplied analytics source classification for this thread.",
-    }),
-  ),
+  threadSource: Schema.optionalKey(Schema.Union([ApplyPatchApprovalParams__ThreadId, Schema.Null])),
 }).annotate({ title: "ThreadStartParams", identifier: "V2ThreadStartParams" });
 
 export type V2ThreadStartResponse = {
@@ -6165,34 +4548,18 @@ export type V2ThreadStartResponse = {
 };
 export const V2ThreadStartResponse = Schema.Struct({
   approvalPolicy: V2TurnStartParams__AskForApproval,
-  approvalsReviewer: Schema.suspend(
-    (): Schema.Codec<V2TurnStartParams__ApprovalsReviewer> => V2TurnStartParams__ApprovalsReviewer,
-  ).annotate({ description: "Reviewer currently used for approval requests on this thread." }),
+  approvalsReviewer: V2TurnStartParams__ApprovalsReviewer,
   cwd: ClientRequest__AbsolutePathBuf,
-  disabledPluginIds: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description: "Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.",
-      default: [],
-    }),
-  ),
+  disabledPluginIds: Schema.optionalKey(Schema.Array(Schema.String).annotate({ default: [] })),
   instructionSources: Schema.optionalKey(
-    Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({
-      description:
-        "Environment-native paths to instruction source files currently loaded for this thread.",
-      default: [],
-    }),
+    Schema.Array(ApplyPatchApprovalParams__ThreadId).annotate({ default: [] }),
   ),
   model: Schema.String,
   modelProvider: Schema.String,
   reasoningEffort: Schema.optionalKey(
     Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]),
   ),
-  sandbox: Schema.suspend(
-    (): Schema.Codec<V2TurnStartParams__SandboxPolicy> => V2TurnStartParams__SandboxPolicy,
-  ).annotate({
-    description:
-      "Legacy sandbox policy retained for compatibility. Experimental clients should prefer `activePermissionProfile` for profile provenance.",
-  }),
+  sandbox: V2TurnStartParams__SandboxPolicy,
   serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   thread: ServerNotification__Thread,
 }).annotate({ title: "ThreadStartResponse", identifier: "V2ThreadStartResponse" });
@@ -6219,22 +4586,11 @@ export type V2ThreadTurnsListParams = {
   readonly threadId: string;
 };
 export const V2ThreadTurnsListParams = Schema.Struct({
-  cursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Opaque cursor to pass to the next call to continue after the last turn.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  itemsView: Schema.optionalKey(
-    Schema.Union([ClientRequest__TurnItemsView, Schema.Null]).annotate({
-      description: "How much item detail to include for each returned turn; defaults to summary.",
-    }),
-  ),
+  cursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  itemsView: Schema.optionalKey(Schema.Union([ClientRequest__TurnItemsView, Schema.Null])),
   limit: Schema.optionalKey(
     Schema.Union([
-      Schema.Number.annotate({ description: "Optional turn page size.", format: "uint32" })
+      Schema.Number.annotate({ format: "uint32" })
         .check(Schema.isInt().annotate({ expected: "an integer" }))
         .check(
           Schema.isGreaterThanOrEqualTo(0).annotate({
@@ -6244,11 +4600,7 @@ export const V2ThreadTurnsListParams = Schema.Struct({
       Schema.Null,
     ]),
   ),
-  sortDirection: Schema.optionalKey(
-    Schema.Union([ClientRequest__SortDirection, Schema.Null]).annotate({
-      description: "Optional turn pagination direction; defaults to descending.",
-    }),
-  ),
+  sortDirection: Schema.optionalKey(Schema.Union([ClientRequest__SortDirection, Schema.Null])),
   threadId: Schema.String,
 }).annotate({ title: "ThreadTurnsListParams", identifier: "V2ThreadTurnsListParams" });
 
@@ -6258,25 +4610,9 @@ export type V2ThreadTurnsListResponse = {
   readonly nextCursor?: string | null;
 };
 export const V2ThreadTurnsListResponse = Schema.Struct({
-  backwardsCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Opaque cursor to pass as `cursor` when reversing `sortDirection`. This is only populated when the page contains at least one turn. Use it with the opposite `sortDirection` to include the anchor turn again and catch updates to that turn.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  backwardsCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   data: Schema.Array(ServerNotification__Turn),
-  nextCursor: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Opaque cursor to pass to the next call to continue after the last turn. if None, there are no more turns to return.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  nextCursor: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "ThreadTurnsListResponse", identifier: "V2ThreadTurnsListResponse" });
 
 export type V2ThreadUnarchiveParams = { readonly threadId: string };
@@ -6368,99 +4704,26 @@ export type V2TurnStartParams = {
 };
 export const V2TurnStartParams = Schema.Struct({
   approvalPolicy: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__AskForApproval, Schema.Null]).annotate({
-      description: "Override the approval policy for this turn and subsequent turns.",
-    }),
+    Schema.Union([V2TurnStartParams__AskForApproval, Schema.Null]),
   ),
   approvalsReviewer: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]).annotate({
-      description:
-        "Override where approval requests are routed for review on this turn and subsequent turns.",
-    }),
+    Schema.Union([V2TurnStartParams__ApprovalsReviewer, Schema.Null]),
   ),
   clientUserMessageId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  cwd: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Override the working directory for this turn and subsequent turns.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  disabledPluginIds: Schema.optionalKey(
-    Schema.Union([
-      Schema.Array(Schema.String).annotate({
-        description:
-          "Replace this thread's disabled plugin IDs. Omitted/null preserves the list; [] clears it.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  effort: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null]).annotate({
-      description: "Override the reasoning effort for this turn and subsequent turns.",
-    }),
-  ),
+  cwd: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  disabledPluginIds: Schema.optionalKey(Schema.Union([Schema.Array(Schema.String), Schema.Null])),
+  effort: Schema.optionalKey(Schema.Union([V2TurnStartParams__ReasoningEffort, Schema.Null])),
   input: Schema.Array(V2ItemCompletedNotification__UserInput),
-  model: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Override the model for this turn and subsequent turns.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  outputSchema: Schema.optionalKey(
-    Schema.Json.annotate({
-      expected: "JSON value",
-      description:
-        "Optional JSON Schema used to constrain the final assistant message for this turn.",
-    }),
-  ),
-  personality: Schema.optionalKey(
-    Schema.Union([ClientRequest__Personality, Schema.Null]).annotate({
-      description:
-        "@deprecated `friendly` and `pragmatic` no longer select a style. Changing this does not rewrite the thread's existing instructions.",
-    }),
-  ),
-  sandboxPolicy: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__SandboxPolicy, Schema.Null]).annotate({
-      description: "Override the sandbox policy for this turn and subsequent turns.",
-    }),
-  ),
-  serviceTier: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description: "Override the service tier for this turn and subsequent turns.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  serviceTierForTurn: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Override the service tier only when this request starts a new turn. Use \"default\" for standard speed. Omitted or null inherits the thread's tier. Does not change the thread's tier or a turn being steered.",
-      }),
-      Schema.Null,
-    ]),
-  ),
-  summary: Schema.optionalKey(
-    Schema.Union([V2TurnStartParams__ReasoningSummary, Schema.Null]).annotate({
-      description: "Override the reasoning summary for this turn and subsequent turns.",
-    }),
-  ),
+  model: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  outputSchema: Schema.optionalKey(Schema.Json.annotate({ expected: "JSON value" })),
+  personality: Schema.optionalKey(Schema.Union([ClientRequest__Personality, Schema.Null])),
+  sandboxPolicy: Schema.optionalKey(Schema.Union([V2TurnStartParams__SandboxPolicy, Schema.Null])),
+  serviceTier: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  serviceTierForTurn: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
+  summary: Schema.optionalKey(Schema.Union([V2TurnStartParams__ReasoningSummary, Schema.Null])),
   threadId: Schema.String,
   toolOutput: Schema.optionalKey(Schema.Union([ClientRequest__TurnToolOutput, Schema.Null])),
-  turnTrigger: Schema.optionalKey(
-    Schema.Union([
-      Schema.String.annotate({
-        description:
-          "Optional source classification for the caller that starts this turn. Ignored when this request steers an already-active turn.",
-      }),
-      Schema.Null,
-    ]),
-  ),
+  turnTrigger: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
 }).annotate({ title: "TurnStartParams", identifier: "V2TurnStartParams" });
 
 export type V2TurnStartParams__AdditionalContextEntry = {
@@ -6495,10 +4758,7 @@ export type V2TurnSteerParams = {
 };
 export const V2TurnSteerParams = Schema.Struct({
   clientUserMessageId: Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
-  expectedTurnId: Schema.String.annotate({
-    description:
-      "Required active turn id precondition. The request fails when it does not match the currently active turn.",
-  }),
+  expectedTurnId: Schema.String,
   input: Schema.Array(V2ItemCompletedNotification__UserInput),
   threadId: Schema.String,
 }).annotate({ title: "TurnSteerParams", identifier: "V2TurnSteerParams" });

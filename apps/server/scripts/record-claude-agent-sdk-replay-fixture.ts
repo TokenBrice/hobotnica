@@ -31,9 +31,6 @@ import {
   THREAD_FORK_NATIVE_PRIOR_TURN_REPEAT_PROMPT,
   THREAD_FORK_NATIVE_SOURCE_PROMPT,
   THREAD_FORK_NATIVE_TARGET_PROMPT,
-  THREAD_ROLLBACK_AFTER_PROMPT,
-  THREAD_ROLLBACK_FIRST_PROMPT,
-  THREAD_ROLLBACK_SECOND_PROMPT,
   TOOL_CALL_READ_ONLY_PROMPT,
   TOOL_CALL_READ_ONLY_WORKSPACE_ROOT,
   TOOL_CALL_WRITE_PROMPT,
@@ -69,6 +66,7 @@ import {
 import { CLAUDE_AUTO_MODE_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_auto_mode/input.ts";
 import { CLAUDE_AUTO_MODE_UNAVAILABLE_WORKSPACE_FILES } from "../src/orchestration-v2/testkit/fixtures/claude_auto_mode_unavailable/input.ts";
 import {
+  CLAUDE_RECORDING_QUERY_MODES,
   validateClaudeReplayRecordingSelection,
   type ClaudeRecordingQueryMode,
 } from "./claudeReplayRecordingConfig.ts";
@@ -279,16 +277,6 @@ const CLAUDE_RECORDINGS = {
     queryMode: "streaming",
     enableTools: true,
   },
-  thread_rollback: {
-    prompts: [
-      THREAD_ROLLBACK_FIRST_PROMPT,
-      THREAD_ROLLBACK_SECOND_PROMPT,
-      THREAD_ROLLBACK_AFTER_PROMPT,
-    ],
-    defaultTranscriptFile: "fixtures/thread_rollback/claude_transcript.ndjson",
-    queryMode: "resume_at_cursor",
-    enableTools: true,
-  },
   thread_fork_native: {
     prompts: [THREAD_FORK_NATIVE_SOURCE_PROMPT, THREAD_FORK_NATIVE_TARGET_PROMPT],
     defaultTranscriptFile: "fixtures/thread_fork_native/claude_transcript.ndjson",
@@ -315,21 +303,14 @@ function selectedQueryMode(
   if (raw === undefined) {
     return defaultMode;
   }
-  if (
-    raw === "streaming" ||
-    raw === "restart" ||
-    raw === "resume_at_cursor" ||
-    raw === "fork_session" ||
-    raw === "fork_session_prior_turn" ||
-    raw === "active_steering" ||
-    raw === "interrupt" ||
-    raw === "interrupt_restart"
-  ) {
-    return raw;
+  const mode = CLAUDE_RECORDING_QUERY_MODES.find((candidate) => candidate === raw);
+  if (mode !== undefined) {
+    return mode;
   }
-  throw new Error(
-    `Unsupported Claude replay query mode '${raw}'. Use 'streaming', 'restart', 'resume_at_cursor', 'fork_session', 'fork_session_prior_turn', 'active_steering', 'interrupt', or 'interrupt_restart'.`,
+  const supported = new Intl.ListFormat("en", { type: "disjunction" }).format(
+    CLAUDE_RECORDING_QUERY_MODES.map((candidate) => `'${candidate}'`),
   );
+  throw new Error(`Unsupported Claude replay query mode '${raw}'. Use ${supported}.`);
 }
 
 const encodeUnknownJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

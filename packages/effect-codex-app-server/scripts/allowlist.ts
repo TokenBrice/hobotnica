@@ -26,13 +26,8 @@ export const CLIENT_REQUESTS = [
   "turn/steer",
   "turn/interrupt",
   "model/list",
-  "mcpServer/oauth/login",
-  "mcpServer/resource/read",
-  "mcpServer/tool/call",
-  "mcpServerStatus/list",
   "account/read",
   "account/rateLimits/read",
-  "feedback/upload",
   "config/read",
 ] as const;
 
@@ -67,7 +62,6 @@ export const SERVER_NOTIFICATIONS = [
   "item/commandExecution/outputDelta",
   "item/reasoning/summaryTextDelta",
   "item/reasoning/textDelta",
-  "mcpServer/oauthLogin/completed",
   "mcpServer/startupStatus/updated",
   "account/rateLimits/updated",
   "model/rerouted",

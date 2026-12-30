@@ -339,6 +339,8 @@ function normalizeSchemaKeywords(value: Schema.Json): Schema.Json {
   }
 
   const normalizedObject = mapSubschemas(value, normalizeSchemaKeywords);
+  // Nothing reads upstream prose at runtime. Keep `title`: `errors.ts` finds catch-all members by it.
+  delete normalizedObject.description;
   // ACP's forward-compatible variants exclude known discriminator values.
   // The Effect generator does not support `not`; express this exact exclusion
   // as a string pattern while preserving validation of the known variants.

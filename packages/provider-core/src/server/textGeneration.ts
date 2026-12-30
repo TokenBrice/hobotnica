@@ -9,7 +9,13 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
-import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
+import type {
+  ChangeProducer,
+  ThreadTitleForkSource,
+  TranscriptCleanupInput,
+} from "./textGenerationTypes.ts";
+
+export type { TranscriptCleanupInput } from "./textGenerationTypes.ts";
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -79,17 +85,6 @@ export interface ThreadTitleGenerationInput {
 export interface ThreadTitleGenerationResult {
   title: string;
   needsRefinement?: boolean | undefined;
-}
-
-export interface TranscriptCleanupInput {
-  cwd: string;
-  transcript: string;
-  draftContext?: string | undefined;
-  language?: string | undefined;
-  dictionaryTerms?: ReadonlyArray<string> | undefined;
-  correctionCue?: string | undefined;
-  modelSelection: ModelSelection;
-  projectId?: ProjectId | null | undefined;
 }
 
 export interface TranscriptCleanupResult {

@@ -1,6 +1,7 @@
 import { defineRule } from "@oxlint/plugins";
 
 import { effectMemberName } from "../effectImports.ts";
+import { importedName } from "../utils.ts";
 
 const MESSAGE = "Catch known tags with `Effect.catchTags({ Tag: handler })`, even for one tag.";
 
@@ -22,9 +23,7 @@ export default defineRule({
           if (
             specifier.type === "ImportSpecifier" &&
             specifier.importKind !== "type" &&
-            (specifier.imported.type === "Identifier"
-              ? specifier.imported.name
-              : specifier.imported.value) === "catchTag"
+            importedName(specifier) === "catchTag"
           ) {
             context.report({ node: specifier, message: MESSAGE });
           }

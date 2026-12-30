@@ -31,7 +31,6 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.ts",
-    "dev:built": "vp run dev",
     "build:bundle": "vp pack",
     "start": "node dist/bin.mjs",
     "test": "vp test run",

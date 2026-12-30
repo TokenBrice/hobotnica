@@ -6,6 +6,7 @@ import type {
   OrchestrationV2TurnItem,
   ThreadId,
 } from "@hobotnica/contracts";
+import { truncateUtf16 } from "./truncateUtf16.ts";
 
 type NotificationOutcome = OrchestrationV2Notification["outcome"];
 
@@ -26,13 +27,7 @@ export function reportLabel(label: string | undefined): string | undefined {
   const firstLine = label?.trim().split("\n")[0]?.trim();
   if (firstLine === undefined || firstLine.length === 0) return undefined;
   if (firstLine.length <= LABEL_MAX_LENGTH) return firstLine;
-  let end = LABEL_MAX_LENGTH - 1;
-  const previous = firstLine.charCodeAt(end - 1);
-  const next = firstLine.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
-  }
-  return `${firstLine.slice(0, end)}…`;
+  return `${truncateUtf16(firstLine, LABEL_MAX_LENGTH - 1)}…`;
 }
 
 const KIND_NOUN: Record<BackgroundWork["kind"], readonly [string, string]> = {

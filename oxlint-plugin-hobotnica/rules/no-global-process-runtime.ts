@@ -2,10 +2,10 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
 import {
-  findVariable,
-  getPropertyName,
   getStaticPropertyName,
   getStaticStringValue,
+  importBindings,
+  importedName,
   isUnshadowedGlobal,
   unwrapExpression,
 } from "../utils.ts";
@@ -38,16 +38,7 @@ export default defineRule({
     const resolvesToModuleImport = (
       identifier: ESTree.Node & { readonly name: string },
       modules: ReadonlySet<string>,
-    ): boolean => {
-      const variable = findVariable(sourceCode, identifier);
-      if (variable === undefined) return false;
-      return variable.defs.some(
-        (def) =>
-          def.type === "ImportBinding" &&
-          def.parent?.type === "ImportDeclaration" &&
-          modules.has(def.parent.source.value),
-      );
-    };
+    ): boolean => importBindings(sourceCode, identifier).some(({ source }) => modules.has(source));
 
     const isProcessObject = (node: unknown): boolean => {
       const expression = unwrapExpression(node);
@@ -118,37 +109,19 @@ export default defineRule({
         const source = getStaticStringValue(node.source);
         if (Option.isNone(source)) return;
 
-        if (NODE_OS_MODULES.has(source.value)) {
-          for (const specifier of node.specifiers) {
-            if (
-              specifier.type === "ImportNamespaceSpecifier" ||
-              specifier.type === "ImportDefaultSpecifier"
-            ) {
-              nodeOsNamespaces.add(specifier.local.name);
-            } else if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type") {
-              const imported = getPropertyName(specifier.imported);
-              if (Option.isSome(imported) && RUNTIME_PROPERTIES.has(imported.value)) {
-                nodeOsRuntimeImports.set(specifier.local.name, imported.value);
-              }
-            }
-          }
-          return;
-        }
+        const fromOs = NODE_OS_MODULES.has(source.value);
+        if (!fromOs && !NODE_PROCESS_MODULES.has(source.value)) return;
 
-        if (NODE_PROCESS_MODULES.has(source.value)) {
-          for (const specifier of node.specifiers) {
-            if (
-              specifier.type === "ImportNamespaceSpecifier" ||
-              specifier.type === "ImportDefaultSpecifier"
-            ) {
-              nodeProcessNamespaces.add(specifier.local.name);
-            } else if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type") {
-              const imported = getPropertyName(specifier.imported);
-              if (Option.isSome(imported) && RUNTIME_PROPERTIES.has(imported.value)) {
-                context.report({ node: specifier, message: message(imported.value) });
-              }
-            }
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier") {
+            (fromOs ? nodeOsNamespaces : nodeProcessNamespaces).add(specifier.local.name);
+            continue;
           }
+          if (specifier.importKind === "type") continue;
+          const imported = importedName(specifier);
+          if (!RUNTIME_PROPERTIES.has(imported)) continue;
+          if (fromOs) nodeOsRuntimeImports.set(specifier.local.name, imported);
+          else context.report({ node: specifier, message: message(imported) });
         }
       },
       MemberExpression(node) {

@@ -4,7 +4,10 @@ import * as Option from "effect/Option";
 import {
   TEST_FILE_PATTERN,
   TEST_RUNNER_MODULES,
+  chainRoot,
   getStaticPropertyName,
+  hasOption,
+  isTrueLiteral,
   recordImportedAliases,
   resolveTestAlias,
   unwrapExpression,
@@ -34,42 +37,6 @@ const TIMEOUT_MESSAGE =
 const SKIP_MESSAGE =
   "A skipped test needs a tracking issue in the comment above it: `// quarantine: #1234 <why>`.";
 
-// Walks `it.effect.each(cases)` / `describe.skipIf(x)` / `it.layer(L)` down to the
-// identifier that registers the test.
-const chainRoot = (node: unknown): Option.Option<string> => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression)) return Option.none();
-  const value = expression.value;
-  if (value.type === "Identifier") return Option.some(value.name);
-  if (value.type === "MemberExpression") return chainRoot(value.object);
-  if (value.type === "CallExpression") return chainRoot(value.callee);
-  return Option.none();
-};
-
-const hasEnabledOption = (node: unknown, names: ReadonlySet<string>) => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression) || expression.value.type !== "ObjectExpression") return false;
-  return expression.value.properties.some(
-    (property) =>
-      property.type === "Property" &&
-      Option.exists(getStaticPropertyName(property), (name) => names.has(name)) &&
-      Option.exists(
-        unwrapExpression(property.value),
-        (value) => value.type === "Literal" && value.value === true,
-      ),
-  );
-};
-
-const hasOption = (node: unknown, names: ReadonlySet<string>) => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression) || expression.value.type !== "ObjectExpression") return false;
-  return expression.value.properties.some(
-    (property) =>
-      property.type === "Property" &&
-      Option.exists(getStaticPropertyName(property), (name) => names.has(name)),
-  );
-};
-
 const isNumericLiteral = (node: unknown) =>
   Option.exists(
     unwrapExpression(node),
@@ -97,11 +64,11 @@ export default defineRule({
     const checkTimeouts = !LIVE_TEST_FILE_PATTERN.test(context.filename);
     const aliases = new Map<string, string>();
 
-    const isTestChain = (node: unknown) =>
-      Option.exists(
-        chainRoot(node),
-        (name) => resolveTestAlias(name, TEST_FUNCTIONS, aliases) !== undefined,
-      );
+    const chainRunsFrom = (node: unknown, names: ReadonlySet<string>) => {
+      const root = chainRoot(node);
+      return root !== undefined && resolveTestAlias(root.name, names, aliases) !== undefined;
+    };
+    const isTestChain = (node: unknown) => chainRunsFrom(node, TEST_FUNCTIONS);
 
     const reportUnlessQuarantined = (node: ESTree.Node) => {
       const comments = context.sourceCode.getCommentsBefore(enclosingStatement(node));
@@ -119,10 +86,7 @@ export default defineRule({
 
         if (
           callee.value.type === "MemberExpression" &&
-          Option.exists(
-            chainRoot(callee.value.object),
-            (name) => resolveTestAlias(name, VI_NAMES, aliases) === "vi",
-          ) &&
+          chainRunsFrom(callee.value.object, VI_NAMES) &&
           Option.exists(getStaticPropertyName(callee.value), (name) => name === "setConfig")
         ) {
           if (checkTimeouts && hasOption(node.arguments[0], SET_CONFIG_OPTIONS)) {
@@ -155,8 +119,8 @@ export default defineRule({
         // `test(name, { skip: true }, fn)` is the options spelling of `test.skip`. A computed value
         // such as `{ skip: windowsHost }` is a platform gate, the same as `skipIf`, and stays allowed.
         if (
-          hasEnabledOption(second, FOCUS_OR_SKIP_MODIFIERS) ||
-          hasEnabledOption(third, FOCUS_OR_SKIP_MODIFIERS)
+          hasOption(second, FOCUS_OR_SKIP_MODIFIERS, isTrueLiteral) ||
+          hasOption(third, FOCUS_OR_SKIP_MODIFIERS, isTrueLiteral)
         ) {
           reportUnlessQuarantined(node);
         }

@@ -1,7 +1,12 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getStaticPropertyName, getStaticStringValue, unwrapExpression } from "../utils.ts";
+import {
+  getStaticPropertyName,
+  getStaticStringValue,
+  isFunctionExpression,
+  unwrapNode,
+} from "../utils.ts";
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 const EFFECT_HOOK_TEXT = /use(?:Layout|Insertion)?Effect/;
@@ -16,25 +21,15 @@ const DOM_REF_METHODS = new Set(["focus", "scrollIntoView"]);
 
 type Node = ESTree.Node;
 
-const unwrap = (node: unknown): Node | undefined => Option.getOrUndefined(unwrapExpression(node));
-
-const isFunction = (node: Node | undefined) =>
-  node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
-
 const isEffectHookCall = (node: ESTree.CallExpression): boolean => {
-  const callee = unwrapExpression(node.callee);
-  if (Option.isNone(callee)) return false;
-  const expression = callee.value;
-  if (expression.type === "Identifier") return EFFECT_HOOKS.has(expression.name);
-  if (expression.type === "MemberExpression") {
-    return Option.exists(getStaticPropertyName(expression), (name) => EFFECT_HOOKS.has(name));
-  }
-  return false;
+  const callee = unwrapNode(node.callee);
+  if (callee?.type === "Identifier") return EFFECT_HOOKS.has(callee.name);
+  return Option.exists(getStaticPropertyName(callee), (name) => EFFECT_HOOKS.has(name));
 };
 
 // Evaluating these cannot call user code; function expressions are only created, not run.
 function isPure(node: unknown): boolean {
-  const expression = unwrap(node);
+  const expression = unwrapNode(node);
   if (expression === undefined) return false;
   switch (expression.type) {
     case "Literal":
@@ -112,11 +107,11 @@ interface Call {
 
 // A plain or method call whose receiver and arguments are pure, so nothing else runs eagerly.
 const callOf = (node: unknown): Call | undefined => {
-  const call = unwrap(node);
+  const call = unwrapNode(node);
   if (call?.type !== "CallExpression") return undefined;
   if (call.arguments.some((arg) => arg.type === "SpreadElement" || !isPure(arg))) return undefined;
   const args = call.arguments as ReadonlyArray<Node>;
-  const callee = unwrap(call.callee);
+  const callee = unwrapNode(call.callee);
   if (callee?.type === "Identifier") return { name: callee.name, receiver: undefined, args };
   if (callee?.type !== "MemberExpression" || callee.computed || !isPure(callee.object)) {
     return undefined;
@@ -128,7 +123,7 @@ const callOf = (node: unknown): Call | undefined => {
 };
 
 const identifierName = (node: unknown) => {
-  const expression = unwrap(node);
+  const expression = unwrapNode(node);
   return expression?.type === "Identifier" ? expression.name : undefined;
 };
 
@@ -182,7 +177,7 @@ export default defineRule({
     }
 
     const key = (node: Node) => {
-      const expression = unwrap(node);
+      const expression = unwrapNode(node);
       const staticString = getStaticStringValue(expression);
       if (Option.isSome(staticString)) return JSON.stringify(staticString.value);
       if (expression?.type === "Literal") return JSON.stringify(expression.value);
@@ -195,12 +190,16 @@ export default defineRule({
     // Returns the listener identity, or undefined when the handler cannot be matched on removal.
     const listenerKey = (call: Call) => {
       const [type, handler, options] = call.args;
-      if (call.receiver === undefined || type === undefined || isFunction(unwrap(type))) {
+      if (
+        call.receiver === undefined ||
+        type === undefined ||
+        isFunctionExpression(unwrapNode(type))
+      ) {
         return undefined;
       }
       if (identifierName(handler) === undefined || call.args.length > 3) return undefined;
       let capture = "false";
-      const option = unwrap(options);
+      const option = unwrapNode(options);
       if (option?.type === "Literal") capture = String(option.value);
       else if (option?.type === "ObjectExpression") {
         // Getters run when the browser reads the options, and a computed key may be "capture".
@@ -208,7 +207,7 @@ export default defineRule({
           (property) =>
             property.type === "Property" &&
             (property.kind !== "init" ||
-              (property.computed && unwrap(property.key)?.type !== "Literal")),
+              (property.computed && unwrapNode(property.key)?.type !== "Literal")),
         );
         if (opaque) return undefined;
         const captureProperty = option.properties.find(
@@ -217,7 +216,7 @@ export default defineRule({
             Option.exists(getStaticPropertyName(property), (name) => name === "capture"),
         );
         if (captureProperty?.type === "Property") {
-          const value = unwrap(captureProperty.value);
+          const value = unwrapNode(captureProperty.value);
           capture = value?.type === "Literal" ? String(value.value) : key(captureProperty.value);
         }
         if (option.properties.some((property) => property.type === "SpreadElement")) {
@@ -247,7 +246,7 @@ export default defineRule({
               return true;
             }
             if (declarator.id.type !== "Identifier") return false;
-            const init = unwrap(declarator.init);
+            const init = unwrapNode(declarator.init);
             if (init?.type === "NewExpression") {
               const callee = identifierName(init.callee);
               if (callee === undefined || !OBSERVERS.has(callee)) return false;
@@ -349,9 +348,9 @@ export default defineRule({
     };
 
     const isSelfEvidentSync = (node: ESTree.CallExpression): boolean => {
-      const callback = unwrap(node.arguments[0]);
+      const callback = unwrapNode(node.arguments[0]);
       if (
-        (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression") ||
+        !isFunctionExpression(callback) ||
         callback.async ||
         callback.generator ||
         callback.params.length > 0
@@ -368,10 +367,10 @@ export default defineRule({
       };
       const isCleanup = (statement: Node): boolean => {
         if (statement.type !== "ReturnStatement") return false;
-        const cleanup = unwrap(statement.argument);
+        const cleanup = unwrapNode(statement.argument);
         if (cleanup === undefined) return true;
         return (
-          (cleanup.type === "ArrowFunctionExpression" || cleanup.type === "FunctionExpression") &&
+          isFunctionExpression(cleanup) &&
           !cleanup.async &&
           cleanup.params.length === 0 &&
           runBody(

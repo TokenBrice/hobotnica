@@ -16,7 +16,7 @@ const asAstNode = (node: unknown): Option.Option<AstNode> =>
     ? Option.some(node as AstNode)
     : Option.none();
 
-const isExpressionWrapper = (node: AstNode): node is ExpressionWrapper =>
+export const isExpressionWrapper = (node: AstNode): node is ExpressionWrapper =>
   node.type === "ChainExpression" ||
   node.type === "ParenthesizedExpression" ||
   node.type === "TSNonNullExpression" ||
@@ -31,6 +31,17 @@ export function unwrapExpression(node: unknown): Option.Option<AstNode> {
     current = asAstNode(current.value.expression);
   }
 
+  return current;
+}
+
+/** `unwrapExpression` for callers that narrow on `undefined`. */
+export const unwrapNode = (node: unknown): AstNode | undefined =>
+  Option.getOrUndefined(unwrapExpression(node));
+
+/** The outermost expression that only wraps `node`, such as `node as T` or `(node)!`. */
+export function outermostWrapper(node: AstNode): AstNode {
+  let current = node;
+  while (current.parent !== null && isExpressionWrapper(current.parent)) current = current.parent;
   return current;
 }
 
@@ -93,6 +104,40 @@ export function isIdentifier(node: Option.Option<AstNode>, name?: string): boole
   );
 }
 
+export const isTrueLiteral = (node: unknown): boolean => {
+  const expression = unwrapNode(node);
+  return expression?.type === "Literal" && expression.value === true;
+};
+
+/** Whether an object literal sets one of `names`, to a value matching `matches`. */
+export function hasOption(
+  node: unknown,
+  names: ReadonlySet<string>,
+  matches: (value: unknown) => boolean = () => true,
+): boolean {
+  const expression = unwrapNode(node);
+  return (
+    expression?.type === "ObjectExpression" &&
+    expression.properties.some(
+      (property) =>
+        property.type === "Property" &&
+        Option.exists(getStaticPropertyName(property), (name) => names.has(name)) &&
+        matches(property.value),
+    )
+  );
+}
+
+/** The identifier a chain such as `it.effect.each(cases)` or `Schema.String.check(...)` starts from. */
+export function chainRoot(
+  node: unknown,
+): (AstNode & { readonly type: "Identifier"; readonly name: string }) | undefined {
+  const expression = unwrapNode(node);
+  if (expression?.type === "Identifier") return expression;
+  if (expression?.type === "MemberExpression") return chainRoot(expression.object);
+  if (expression?.type === "CallExpression") return chainRoot(expression.callee);
+  return undefined;
+}
+
 export const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 
 export const DETERMINISTIC_TEST_FILE_PATTERN =
@@ -103,6 +148,9 @@ export const TEST_RUNNER_MODULES: ReadonlySet<string> = new Set([
   "vitest",
   "vite-plus/test",
 ]);
+
+export const importedName = (specifier: ESTree.ImportSpecifier): string =>
+  specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
 
 export function recordImportedAliases(
   node: ESTree.ImportDeclaration,
@@ -115,10 +163,8 @@ export function recordImportedAliases(
   if (Option.isNone(source) || !modules.has(source.value)) return;
   for (const specifier of node.specifiers) {
     if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-    const imported = getPropertyName(specifier.imported);
-    if (Option.isSome(imported) && canonicalNames.has(imported.value)) {
-      aliases.set(specifier.local.name, imported.value);
-    }
+    const imported = importedName(specifier);
+    if (canonicalNames.has(imported)) aliases.set(specifier.local.name, imported);
   }
 }
 
@@ -145,6 +191,22 @@ export function findVariable(
   }
 }
 
+interface ImportBinding {
+  readonly specifier: AstNode;
+  readonly source: string;
+}
+
+/** The import specifiers an identifier resolves to, with the module each one comes from. */
+export const importBindings = (
+  sourceCode: SourceCode,
+  identifier: ESTree.Node & { readonly name: string },
+): ReadonlyArray<ImportBinding> =>
+  (findVariable(sourceCode, identifier)?.defs ?? []).flatMap((def) =>
+    def.type === "ImportBinding" && def.parent?.type === "ImportDeclaration"
+      ? [{ specifier: def.node, source: def.parent.source.value }]
+      : [],
+  );
+
 export function isUnshadowedGlobal(
   sourceCode: SourceCode,
   identifier: ESTree.Node & { readonly name: string },
@@ -153,13 +215,13 @@ export function isUnshadowedGlobal(
   return variable === undefined || variable.defs.length === 0;
 }
 
-export const FUNCTION_TYPES: ReadonlySet<string> = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "FunctionDeclaration",
-]);
+export type FunctionNode = ESTree.ArrowFunctionExpression | ESTree.Function;
 
-export const isFunctionNode = (node: AstNode): boolean => FUNCTION_TYPES.has(node.type);
+export const isFunctionExpression = (node: AstNode | undefined): node is FunctionNode =>
+  node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
+
+export const isFunctionNode = (node: AstNode): node is FunctionNode =>
+  node.type === "FunctionDeclaration" || isFunctionExpression(node);
 
 export const isAstNode = (value: unknown): value is AstNode => Option.isSome(asAstNode(value));
 

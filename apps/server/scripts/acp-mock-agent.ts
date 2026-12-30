@@ -17,7 +17,6 @@ import * as AcpSchema from "effect-acp/schema";
 import type * as AcpCompat from "effect-acp/compat";
 
 import { makeMockMcp } from "./acpMockMcp.ts";
-import { beginAcpMockPrompt } from "./acpMockCancellationState.ts";
 
 const requestLogPath = process.env.T3_ACP_REQUEST_LOG_PATH;
 const supportsSystemPromptAppend = process.env.T3_ACP_SYSTEM_PROMPT_APPEND === "1";
@@ -1084,7 +1083,7 @@ const program = Effect.gen(function* () {
           errorMessage: `Resource not found: ${requestedSessionId}`,
         });
       }
-      beginAcpMockPrompt(cancelledSessions, requestedSessionId);
+      cancelledSessions.delete(requestedSessionId);
       promptCount += 1;
       if (idleError === "grok-background" && promptCount === 1) {
         // The structured completion lands before the prompt settles, so it is buffered.

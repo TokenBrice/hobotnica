@@ -53,10 +53,3 @@ export function defineProviderClient<const Definition extends ProviderClientDefi
 ): Definition {
   return definition;
 }
-
-export interface ProviderClientRegistry {
-  readonly definitions: ReadonlyArray<ProviderClientDefinition>;
-  readonly get: (
-    driverKind: ProviderDriverKind | undefined,
-  ) => ProviderClientDefinition | undefined;
-}

@@ -10,7 +10,7 @@ import {
   isPipeCall,
   laterPipeSteps,
 } from "../effectImports.ts";
-import { findVariable, getStaticPropertyName, unwrapExpression } from "../utils.ts";
+import { findVariable, getStaticPropertyName, unwrapNode } from "../utils.ts";
 
 const MESSAGE =
   "This retry never gives up. Bound it with `times`, `Schedule.upTo`, `Schedule.recurs`, or a later `Effect.timeout`.";
@@ -37,8 +37,7 @@ const PRESERVING_COMBINATORS = new Set([
 ]);
 const TIMEOUTS = new Set(["timeout", "timeoutOption", "timeoutOrElse"]);
 
-const unwrap = (node: ESTree.Node): ESTree.Node =>
-  Option.getOrElse(unwrapExpression(node), () => node);
+const unwrap = (node: ESTree.Node): ESTree.Node => unwrapNode(node) ?? node;
 
 export default defineRule({
   meta: {

@@ -25,6 +25,7 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import * as AcpSchema from "./schema.ts";
 import * as AcpSchemaV1 from "./_generated/schema-v1.gen.ts";
 import { CLIENT_METHODS } from "./_generated/meta.gen.ts";
+import { V1_CLIENT_METHODS } from "./rpc.ts";
 import * as AcpError from "./errors.ts";
 import { isolateNotificationHandler } from "./_internal/shared.ts";
 const isAcpError = Schema.is(AcpError.AcpError);
@@ -63,7 +64,9 @@ export type AcpIncomingNotification =
     }
   | {
       readonly _tag: "ElicitationComplete";
-      readonly method: typeof CLIENT_METHODS.elicitation_complete | "session/elicitation/complete";
+      readonly method:
+        | typeof CLIENT_METHODS.elicitation_complete
+        | typeof V1_CLIENT_METHODS.session_elicitation_complete;
       readonly params: AcpSchema.CompleteElicitationNotification;
     }
   | {
@@ -925,7 +928,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       }
       if (
         message.tag === CLIENT_METHODS.elicitation_complete ||
-        message.tag === "session/elicitation/complete"
+        message.tag === V1_CLIENT_METHODS.session_elicitation_complete
       ) {
         const method = message.tag;
         return decodeElicitationComplete(message.payload).pipe(

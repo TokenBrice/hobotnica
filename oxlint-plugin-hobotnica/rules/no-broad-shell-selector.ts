@@ -1,9 +1,14 @@
 import { defineRule, type ESTree, type Variable } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getStaticPropertyName, isIdentifier, someDescendant, unwrapExpression } from "../utils.ts";
-
-const unwrap = (node: unknown) => Option.getOrUndefined(unwrapExpression(node));
+import {
+  getStaticPropertyName,
+  isFunctionExpression,
+  isIdentifier,
+  someDescendant,
+  unwrapExpression,
+  unwrapNode,
+} from "../utils.ts";
 
 type Bindings = Map<ESTree.Node, readonly string[]>;
 
@@ -33,7 +38,7 @@ function bindPaths(
 }
 
 function valuesOf(node: unknown): ESTree.Node[] {
-  const expression = unwrap(node);
+  const expression = unwrapNode(node);
   switch (expression?.type) {
     case "ConditionalExpression":
       return [...valuesOf(expression.consequent), ...valuesOf(expression.alternate)];
@@ -87,15 +92,14 @@ export default defineRule({
     return {
       CallExpression(node) {
         if (!isIdentifier(unwrapExpression(node.callee), "useCockpitStore")) return;
-        let selector = unwrap(node.arguments[0]);
+        let selector = unwrapNode(node.arguments[0]);
         if (
           selector?.type === "CallExpression" &&
           isIdentifier(unwrapExpression(selector.callee), "useShallow")
         ) {
-          selector = unwrap(selector.arguments[0]);
+          selector = unwrapNode(selector.arguments[0]);
         }
-        if (selector?.type !== "ArrowFunctionExpression" && selector?.type !== "FunctionExpression")
-          return;
+        if (!isFunctionExpression(selector)) return;
         const parameter = selector.params[0];
         if (!parameter || !selector.body) return;
         const bindings: Bindings = new Map();

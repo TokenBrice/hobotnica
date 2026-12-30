@@ -219,30 +219,6 @@ const CompatCloseSessionRpc = Rpc.make(AGENT_METHODS.session_close, {
   error: AcpSchema.Error,
 });
 
-const CompatDeleteSessionRpc = Rpc.make(AGENT_METHODS.session_delete, {
-  payload: AcpSchema.DeleteSessionRequest,
-  success: AcpSchema.DeleteSessionResponse,
-  error: AcpSchema.Error,
-});
-
-const CompatListProvidersRpc = Rpc.make(AGENT_METHODS.providers_list, {
-  payload: AcpSchema.ListProvidersRequest,
-  success: AcpSchema.ListProvidersResponse,
-  error: AcpSchema.Error,
-});
-
-const CompatSetProviderRpc = Rpc.make(AGENT_METHODS.providers_set, {
-  payload: AcpSchema.SetProviderRequest,
-  success: AcpSchema.SetProviderResponse,
-  error: AcpSchema.Error,
-});
-
-const CompatDisableProviderRpc = Rpc.make(AGENT_METHODS.providers_disable, {
-  payload: AcpSchema.DisableProviderRequest,
-  success: AcpSchema.DisableProviderResponse,
-  error: AcpSchema.Error,
-});
-
 export const V1PromptResponse = Schema.Union([
   AcpSchemaV1.PromptResponse,
   // fx sends empty usage on cancellation; retain its stop reason when usage is invalid.
@@ -294,10 +270,10 @@ export const CompatAgentRpcs = RpcGroup.make(
   CompatForkSessionRpc,
   CompatResumeSessionRpc,
   CompatCloseSessionRpc,
-  CompatDeleteSessionRpc,
-  CompatListProvidersRpc,
-  CompatSetProviderRpc,
-  CompatDisableProviderRpc,
+  DeleteSessionRpc,
+  ListProvidersRpc,
+  SetProviderRpc,
+  DisableProviderRpc,
   CompatPromptRpc,
   CompatSetSessionConfigOptionRpc,
 );

@@ -171,11 +171,6 @@ fn should_hide_with_presence(
     tray_initialized && presence.any_owner(fallback_has_owner)
 }
 
-#[cfg(test)]
-fn should_hide(tray_initialized: bool, has_owner: impl Fn(&str) -> bool) -> bool {
-    tray_initialized && WATCHERS.into_iter().any(has_owner)
-}
-
 fn indicator_available() -> bool {
     [c"libayatana-appindicator3.so.1", c"libappindicator3.so.1"]
         .into_iter()
@@ -610,10 +605,22 @@ mod tests {
     #[test]
     fn close_only_hides_with_a_tray_and_a_current_watcher_owner() {
         for watcher in WATCHERS {
-            assert!(should_hide(true, |name| name == watcher));
+            assert!(should_hide_with_presence(
+                true,
+                &WatcherPresence::new(),
+                |name| { name == watcher }
+            ));
         }
-        assert!(!should_hide(true, |_| false));
-        assert!(!should_hide(false, |_| panic!("tray unavailable")));
+        assert!(!should_hide_with_presence(
+            true,
+            &WatcherPresence::new(),
+            |_| false
+        ));
+        assert!(!should_hide_with_presence(
+            false,
+            &WatcherPresence::new(),
+            |_| { panic!("tray unavailable") }
+        ));
     }
 
     #[test]

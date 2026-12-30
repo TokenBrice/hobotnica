@@ -6,10 +6,12 @@ import {
   TEST_FILE_PATTERN,
   TEST_RUNNER_MODULES,
   findAncestor,
-  getPropertyName,
   getStaticPropertyName,
+  hasOption,
+  importedName,
   isFunctionNode,
   isIdentifier,
+  isTrueLiteral,
   memberName,
   recordImportedAliases,
   resolveTestAlias,
@@ -21,6 +23,7 @@ const TIMER_PROMISES_MODULES = new Set(["node:timers/promises", "timers/promises
 const TIMER_FUNCTIONS = new Set(["setTimeout", "setInterval", "setImmediate"]);
 const GLOBAL_TIMER_OBJECTS = new Set(["globalThis", "window", "self"]);
 const SCHEDULE_WAITS = new Set(["spaced", "fixed", "exponential"]);
+const EXCLUDE_TEST_SERVICES = new Set(["excludeTestServices"]);
 const TESTER_ROOTS = new Set(["it", "test"]);
 const TESTER_ALIAS_NAMES = new Set(["it", "test", "layer"]);
 
@@ -69,22 +72,7 @@ const calleeChain = (callee: unknown): Option.Option<CalleeChain> => {
 
 const excludesTestServices = (chain: CalleeChain) =>
   chain.calls.some((call) =>
-    call.arguments.some((argument) => {
-      const expression = unwrapExpression(argument);
-      if (Option.isNone(expression) || expression.value.type !== "ObjectExpression") return false;
-      return expression.value.properties.some((property) => {
-        if (property.type !== "Property") return false;
-        const key = getStaticPropertyName(property);
-        const value = unwrapExpression(property.value);
-        return (
-          Option.isSome(key) &&
-          key.value === "excludeTestServices" &&
-          Option.isSome(value) &&
-          value.value.type === "Literal" &&
-          value.value.value === true
-        );
-      });
-    }),
+    call.arguments.some((argument) => hasOption(argument, EXCLUDE_TEST_SERVICES, isTrueLiteral)),
   );
 
 const LOOPS = new Set([
@@ -285,8 +273,7 @@ export default defineRule({
           if (specifier.type === "ImportNamespaceSpecifier") {
             timerPromiseNamespaces.add(specifier.local.name);
           } else if (specifier.type === "ImportSpecifier") {
-            const imported = getPropertyName(specifier.imported);
-            if (Option.isSome(imported) && TIMER_FUNCTIONS.has(imported.value)) {
+            if (TIMER_FUNCTIONS.has(importedName(specifier))) {
               timerPromiseLocals.add(specifier.local.name);
             }
           }
