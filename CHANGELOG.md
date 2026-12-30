@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-30
+
+Hobotnica 0.6.2 is a comprehensive Voice-to-Text release delivering real-time streaming dictation directly inside the Cockpit composer, opt-in dual-pass offline finalization with a local WhisperLiveKit GPU wrapper, non-blocking raw-then-swap transcript cleanup, a path-safe compiled dictionary with automatic provider/model/roster recognition hints, and end-to-end audio capture, protocol, and UX hardening verified across five adversarial review rounds.
+
+> Upgrading from `v0.6.1` requires no SQLite schema migrations. The default local speech-to-text model for new installations changes to `large-v3-turbo`, while existing sparse `settings.json` files with Voice Mode configured automatically retain their previous Voxtral default. Persisted voice settings containing retired or invalid values fall back per-field instead of resetting the settings file.
+
+### Added
+
+- **Live streaming dictation in Composer (in-app and CLI):** streams live speech-to-text partials directly at the caret/selection inside the composer with subtle tentative-text styling (`.hud-composer-tok-voice-partial`), span-tracked `[liveStart, liveEnd]` boundaries that preserve surrounding user edits, and full support for both in-app recording and `hobotnica voice` CLI sessions (`start`, `stop`, `toggle`, `cancel`, plus `--language`/`-l` and `--device-id`).
+- **Binary `/v1/listen` WhisperLiveKit streaming & opt-in dual-pass finalization:** auto-detects WhisperLiveKit endpoints to stream 16 kHz PCM over Deepgram-compatible `/v1/listen` while retaining hardened OpenAI `/v1/realtime` (with 16→24 kHz upsampling) and vLLM realtime support; adds **Settings -> Voice -> Offline final pass** (`voice.local.finalPass`) to run a full-recording high-accuracy pass immediately on stop while keeping live streaming responsive; and adds `packaging/linux/hobotnica-wlk-server.py`, a local WhisperLiveKit wrapper with true offline `faster-whisper` (`beam_size=5`) finalization, silence tuning (`--min-silence-ms`), sensitive log scrubbing, and upload/admission caps.
+- **Non-blocking raw-then-swap transcript cleanup:** inserts the raw dictionary-corrected transcript immediately so users can edit or send right away while optional cleanup runs in the background, swapping automatically when untouched, offering a non-destructive **Use cleaned transcript** action that preserves surrounding edits, supporting reversible **Use raw transcript** / **Use cleaned transcript** switching and **Skip cleanup**, and speeding up cleanup via dedicated low-temperature HTTP drivers and low-effort, no-thinking Claude CLI defaults guarded against dropped flags, paths, or negations.
+- **Path-safe compiled dictionary & dynamic provider/model/roster hints:** compiles personal and `hobotnica.json` `voiceDictionary` rules once per recording into a linear-time, idempotent trie that protects flags, file paths, URLs, dotted identifiers, and kebab-case compounds; adds `promptOnly` entries, inline editing, and collision warnings in **Settings -> Voice -> Dictionary**; and automatically feeds enabled provider names, visible non-legacy model spoken names, and team roster keywords into both Whisper recognition prompts and cleanup `<context_hints>` as low-priority prompt-only hints without auto-rewriting ordinary prose.
+- **Voice diagnostics, microphone testing, recording cues & observability:** adds capability-gated **Test microphone** (`mode: "test_mic"`, live 24-bar level meter, works with Voice Mode off), `/v1/models` matching and audio-free `/v1/realtime` readiness checks in **Test connection**, 10 Hz live CLI level meters, silence/clipping/15-second countdown/limit-reached cues, a quick `Auto`/`EN`/`FR` language toggle chip next to the composer mic button, dynamic Voice shortcut status in **Settings -> Keybindings**, Serbian localization parity, voice settlement Effect metrics/telemetry, and a local WER/punctuation/latency/VRAM benchmark harness (`apps/server/scripts/voice-bench.ts`).
+
+### Security
+
+- **Hardened loopback voice transport & recipient-bound cleanup consent:** routes voice HTTP and WebSocket traffic through a direct loopback `undici` dispatcher that bypasses environment proxies (`HTTP_PROXY`/`NODE_USE_ENV_PROXY`), rejects port `:0`, extends `noPhoneHome.test.ts` to scan `ws://`/`wss://` URLs and `.py` files, strips sensitive WebSocket `context` queries and decoder context from `hobotnica-wlk-server.py` logs, keeps draft context out of speech-to-text prompts, and binds transcript-cleanup consent strictly to the selected provider instance, model, and backing endpoint.
+
+### Fixed
+
+- **PipeWire capture, microphone discovery & overlapping CLI sessions:** disables `pw-record` stdout buffering (`stdbuf -o0`), uses high-quality resampling (`--quality 10`), computes 50 ms full-window RMS/peak levels with a 3-second startup watchdog and sanitized stderr capture on failure, keeps physical PipeWire microphones reporting `monitor_source: ""` in `pactl -f json`, pins CLI captures to their initiating Cockpit window across workspace switches and reconnects (holding up to 8 undelivered finals for 5 minutes), preserves insertion order across overlapping captures (up to 2 finalizing at once), caches Composer layout measurements, guards IME composition and queued sends against active-run changes (`queuedRunId`), handles French elision and apostrophe/hyphen splits cleanly, and closes cancellation, undo, probe-socket, and `test_mic` teardown races.
+
 ## [0.6.1] - 2026-12-30
 
 Hobotnica 0.6.1 is a comprehensive security, reliability, correctness, simplification, and performance release produced from a full 20-scope, multi-model cross-audit across the server, orchestration engine, provider drivers, GitHub source control, MCP surface, Cockpit UI, desktop shell, and CI/release pipeline. It resolves over 175 verified defects, eliminates all static runtime import cycles, decomposes 40 large production monoliths behind clean seams, retires ~11,000 net lines of dormant plumbing, and cuts MCP `tools/list` wire payloads by 76%.
@@ -947,7 +969,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/TokenBrice/hobotnica/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/TokenBrice/hobotnica/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/TokenBrice/hobotnica/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/TokenBrice/hobotnica/compare/v0.5.4...v0.5.5
