@@ -28,7 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import * as ReleaseUpdate from "../cli/update.ts";
+import * as ReleaseStore from "../cli/update/releaseStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { watchDirectoryReplacements } from "../watchDirectoryReplacements.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -383,12 +383,12 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
 
 /** The build info read, cached for a second, and the effect that drops the cache. */
 export const makeBuildInfo = Effect.fn("DrainService.makeBuildInfo")(function* () {
-  const running = yield* ReleaseUpdate.runningBuildMetadata;
-  const serviceManaged = yield* ReleaseUpdate.assertManagedRestart().pipe(Effect.isSuccess);
+  const running = yield* ReleaseStore.runningBuildMetadata;
+  const serviceManaged = yield* ReleaseStore.assertManagedRestart().pipe(Effect.isSuccess);
   return yield* Effect.cachedInvalidateWithTTL(
     Effect.gen(function* () {
       const metadata = yield* running;
-      const staged = yield* ReleaseUpdate.stagedBuildMetadata(metadata?.artifactId);
+      const staged = yield* ReleaseStore.stagedBuildMetadata(metadata?.artifactId);
       return {
         commitSha: metadata?.commitSha ?? "unknown",
         artifactId: metadata?.artifactId ?? "unknown",
@@ -485,9 +485,15 @@ export const layer = Layer.effect(
       resumeQueuedRuns: engine.resumeQueuedRuns.pipe(mapError),
       resumeQueuedRun: engine.resumeQueuedRun,
       validateRelease: (sha) =>
-        ReleaseUpdate.validateStagedRelease(sha).pipe(mapError, Effect.provideContext(context)),
+        ReleaseStore.validateStagedRelease(sha).pipe(mapError, Effect.provideContext(context)),
       restart: (sha) =>
-        ReleaseUpdate.restartAfterDrain(sha).pipe(mapError, Effect.provideContext(context)),
+        Effect.tryPromise({
+          try: () => import("../cli/update.ts"),
+          catch: (cause) => error(cause instanceof Error ? cause.message : String(cause)),
+        }).pipe(
+          Effect.flatMap((update) => update.restartAfterDrain(sha).pipe(mapError)),
+          Effect.provideContext(context),
+        ),
       buildInfo: buildInfo.pipe(Effect.provideContext(context)),
       invalidateBuildInfo,
     });
