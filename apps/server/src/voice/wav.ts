@@ -5,7 +5,8 @@ export function encodePcm16Wav(
   sampleRate = VOICE_PCM_SAMPLE_RATE,
   channels = VOICE_PCM_CHANNELS,
 ): Uint8Array {
-  const size = pcmBytes.length - (pcmBytes.length % 2);
+  const frameBytes = Math.max(1, channels) * 2;
+  const size = pcmBytes.length - (pcmBytes.length % frameBytes);
   const wav = new Uint8Array(44 + size);
   const view = new DataView(wav.buffer);
   const encoder = new TextEncoder();
@@ -30,13 +31,13 @@ export function computePcm16Levels(pcmBytes: Uint8Array): {
   readonly peak: number;
 } {
   const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.length);
-  let sum = 0;
+  let sumSq = 0;
   let peak = 0;
   const samples = Math.floor(pcmBytes.length / 2);
   for (let i = 0; i < samples; i++) {
     const value = view.getInt16(2 * i, true) / 32768;
-    sum += value * value;
+    sumSq += value * value;
     peak = Math.max(peak, Math.abs(value));
   }
-  return { rms: samples === 0 ? 0 : Math.sqrt(sum / samples), peak };
+  return { rms: samples === 0 ? 0 : Math.sqrt(sumSq / samples), peak };
 }

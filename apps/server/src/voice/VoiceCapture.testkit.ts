@@ -18,6 +18,12 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
     readonly platform?: NodeJS.Platform;
     readonly missing?: boolean;
     readonly slowDevices?: boolean;
+    readonly noInitialAudio?: boolean;
+    readonly noStdbuf?: boolean;
+    readonly noPactl?: boolean;
+    readonly sourcesJson?: string;
+    readonly defaultSource?: string;
+    readonly shortSources?: string;
     readonly stderr?: ReadonlyArray<Uint8Array>;
     /** Keeps stderr open after its chunks, as a descendant holding the pipe would. */
     readonly stderrStaysOpen?: boolean;
@@ -34,7 +40,7 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
   >();
   const exited = yield* Deferred.make<void>();
   const exitCode = Deferred.await(exited).pipe(Effect.as(ChildProcessSpawner.ExitCode(0)));
-  const pcm = Stream.fromQueue(audio).pipe(
+  const chunks = Stream.fromQueue(audio).pipe(
     Stream.flatMap(({ bytes, consumed }) =>
       Stream.concat(
         Stream.succeed(bytes),
@@ -42,9 +48,17 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
       ),
     ),
   );
+  const pcm = options.noInitialAudio
+    ? chunks
+    : Stream.concat(Stream.make(Uint8Array.of(0, 0)), chunks);
   const stdout = options.stdoutError ? Stream.concat(pcm, Stream.fail(options.stdoutError)) : pcm;
   const stderrChunks = Stream.fromIterable(options.stderr ?? []);
   const stderr = options.stderrStaysOpen ? Stream.concat(stderrChunks, Stream.never) : stderrChunks;
+  const pactlOutput: Record<string, string> = {
+    "-f json list sources": options.sourcesJson ?? '[{"name":"mic","description":"Microphone"}]',
+    "list short sources": options.shortSources ?? "10\tmic\tPipeWire\n",
+    "get-default-source": options.defaultSource ?? "mic\n",
+  };
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
       if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die("Unexpected pipeline");
@@ -70,7 +84,7 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
         stdout: listing
           ? options.slowDevices
             ? Stream.never
-            : Stream.make(new TextEncoder().encode("10\tmic\tPipeWire\n"))
+            : Stream.make(new TextEncoder().encode(pactlOutput[command.args.join(" ")]))
           : stdout,
         kill: (killOptions) =>
           Effect.gen(function* () {
@@ -98,7 +112,12 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
           stat: (file) =>
             Effect.succeed({
               type: file === "/run/voice/test" && !options.missing ? "Socket" : "File",
-              mode: options.missing ? 0o644 : 0o755,
+              mode:
+                options.missing ||
+                (options.noStdbuf && file === "/tools/stdbuf") ||
+                (options.noPactl && file === "/tools/pactl")
+                  ? 0o644
+                  : 0o755,
             } as FileSystem.File.Info),
         }),
         Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),

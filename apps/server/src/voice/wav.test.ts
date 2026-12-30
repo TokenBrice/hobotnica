@@ -2,9 +2,9 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { computePcm16Levels, encodePcm16Wav } from "./wav.ts";
 
-it.effect("writes PCM16 RIFF sizes and alignment without a trailing partial sample", () =>
+it.effect("writes PCM16 RIFF sizes and alignment without a trailing partial stereo frame", () =>
   Effect.sync(() => {
-    const wav = encodePcm16Wav(Uint8Array.of(1, 2, 3, 4, 5), 48000, 2);
+    const wav = encodePcm16Wav(Uint8Array.of(1, 2, 3, 4, 5, 6, 7), 48000, 2);
     expect(wav).toEqual(
       Uint8Array.of(
         82,

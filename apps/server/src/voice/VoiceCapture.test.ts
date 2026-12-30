@@ -5,12 +5,14 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as VoiceCapture from "./VoiceCapture.ts";
 import { makeRecorder } from "./VoiceCapture.testkit.ts";
 import { encodePcm16Wav } from "./wav.ts";
 
+const isUuid = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const ownerConnection = Symbol();
 const input = { ownerConnection, deviceId: "mic", maxDurationMs: 5000 };
 const setup = Effect.fn("VoiceTest.setup")(function* (
@@ -25,17 +27,27 @@ const setup = Effect.fn("VoiceTest.setup")(function* (
 
 it.effect("captures raw PCM as WAV and isolates the single slot by owner and ID", () =>
   Effect.gen(function* () {
-    const { capture, commands, write, signals } = yield* setup();
-    const handle = yield* capture.startCapture(input);
-    expect(commands[0]).toMatchObject({
-      command: "/tools/pw-record",
+    const { capture, commands, write, signals } = yield* setup({ noInitialAudio: true });
+    const starting = yield* Effect.forkChild(capture.startCapture(input));
+    const pcm = Uint8Array.of(0, 128, 0, 64);
+    yield* write(pcm.subarray(0, 1));
+    expect(starting.pollUnsafe()).toBeUndefined();
+    yield* write(pcm.subarray(1));
+    const handle = yield* Fiber.join(starting);
+    expect(isUuid(handle.captureId)).toBe(true);
+    expect(commands.at(-1)).toMatchObject({
+      command: "/tools/stdbuf",
       args: [
+        "-o0",
+        "/tools/pw-record",
         "--format",
         "s16",
         "--rate",
         "16000",
         "--channels",
         "1",
+        "--quality",
+        "10",
         "--raw",
         "--target",
         "mic",
@@ -48,10 +60,7 @@ it.effect("captures raw PCM as WAV and isolates the single slot by owner and ID"
     expect(yield* capture.stopCapture(Symbol(), handle.captureId)).toEqual({ stopping: false });
     expect(yield* capture.cancelCapture(Symbol(), handle.captureId)).toEqual({ cancelled: false });
     expect(yield* capture.cancelCapture(ownerConnection, "wrong")).toEqual({ cancelled: false });
-    const pcm = Uint8Array.of(0, 128, 0, 64);
     const collectedChunks = yield* Effect.forkChild(Stream.runCollect(handle.pcmChunks));
-    yield* write(pcm.subarray(0, 1));
-    yield* write(pcm.subarray(1));
     expect(yield* capture.stopCapture(ownerConnection, handle.captureId)).toEqual({
       stopping: true,
     });
@@ -83,8 +92,8 @@ it.effect("throttles at 50 ms and slides past a stalled level consumer", () =>
     expect(frames.map((level) => level.elapsedMs)).toEqual(
       Array.from({ length: 16 }, (_, i) => (i + 4) * 50),
     );
-    expect(frames.every((level) => level.peak === 1 && level.rms === 1)).toBe(true);
-    expect((yield* handle.result)?.wavBytes.length).toBe(44 + 80);
+    expect(frames.every((level) => level.peak === 1 && level.rms === Math.sqrt(0.5))).toBe(true);
+    expect((yield* handle.result)?.wavBytes.length).toBe(44 + 82);
   }),
 );
 
@@ -99,12 +108,15 @@ it.effect("limits recording bytes even when a chunk crosses the cap", () =>
   }),
 );
 
-it.effect("stops on the duration cap even without microphone data", () =>
+it.effect("caps by elapsed time but measures duration from complete samples", () =>
   Effect.gen(function* () {
-    const { capture } = yield* setup();
+    const { capture, write } = yield* setup();
     const handle = yield* capture.startCapture(input);
+    yield* write(new Uint8Array(3213));
     yield* TestClock.adjust("5 seconds");
-    expect(yield* handle.result).toMatchObject({ durationMs: 5000, truncatedByCap: true });
+    const result = yield* handle.result;
+    expect(result).toMatchObject({ durationMs: 100, truncatedByCap: true });
+    expect(result?.wavBytes.length).toBe(44 + 3214);
   }),
 );
 
@@ -132,8 +144,9 @@ it.effect("tears down on scope close without a stop request", () =>
 
 it.effect("fails cleanly on unexpected EOF", () =>
   Effect.gen(function* () {
-    const { capture, close } = yield* setup();
+    const { capture, close, write } = yield* setup();
     const handle = yield* capture.startCapture(input);
+    yield* write(new Uint8Array(3197));
     yield* close;
     expect((yield* Effect.flip(handle.result)).code).toBe("capture_failed");
     expect((yield* capture.getStatus).activeCaptureId).toBeNull();
@@ -245,6 +258,7 @@ it.effect("redacts device IDs and filesystem paths from failure stderr logs", ()
   withLogs((logs) =>
     Effect.gen(function* () {
       const { capture, close } = yield* setup({
+        noPactl: true,
         stderr: [
           encode(
             "pw-record: cannot open alsa_input.usb-Razer_Kraken-00 at /run/user/1000/pipewire-0\n",
@@ -281,7 +295,7 @@ it.effect("checks platform, executable bits and socket, and lists available devi
       pwRecordAvailable: true,
       pipewireSocketPresent: true,
       activeCaptureId: null,
-      devices: [{ id: "mic", label: "mic" }],
+      devices: [{ id: "mic", label: "Microphone", isDefault: true }],
       issues: [],
     });
     const missing = yield* setup({ missing: true });
@@ -304,5 +318,174 @@ it.effect("treats a slow device probe as optional", () =>
     const status = yield* Effect.forkChild(capture.getStatus);
     yield* TestClock.adjust("2 seconds");
     expect((yield* Fiber.join(status)).devices).toEqual([]);
+  }),
+);
+
+it.effect("uses the entire level window, including samples split between chunks", () =>
+  Effect.gen(function* () {
+    const { capture, write } = yield* setup();
+    const handle = yield* capture.startCapture(input);
+    yield* write(Uint8Array.of(0, 64));
+    yield* write(Uint8Array.of(0));
+    yield* write(Uint8Array.of(128, 0, 0));
+    yield* TestClock.adjust("50 millis");
+    yield* write(Uint8Array.of(0, 0));
+    yield* TestClock.adjust("50 millis");
+    yield* write(Uint8Array.of(0, 0));
+    yield* capture.stopCapture(ownerConnection);
+    const frames = yield* Stream.runCollect(handle.levels);
+    expect(frames[1]).toMatchObject({ peak: 1, rms: Math.sqrt(1 / 3) });
+    expect(frames[2]).toMatchObject({ peak: 0, rms: 0 });
+  }),
+);
+
+it.effect("fails startup after three seconds without a full sample and frees the slot", () =>
+  Effect.gen(function* () {
+    const { capture, write, signals } = yield* setup({ noInitialAudio: true });
+    const starting = yield* Effect.forkChild(Effect.flip(capture.startCapture(input)));
+    yield* write(Uint8Array.of(1));
+    yield* TestClock.adjust("2999 millis");
+    expect(starting.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("1 millis");
+    expect(yield* Fiber.join(starting)).toMatchObject({
+      code: "capture_failed",
+      detail: "Microphone produced no audio.",
+    });
+    expect(yield* Queue.take(signals)).toBe("SIGTERM");
+    expect((yield* capture.getStatus).activeCaptureId).toBeNull();
+  }),
+);
+
+it.effect("reports a reader failure before the first sample without waiting for the watchdog", () =>
+  Effect.gen(function* () {
+    const { capture, close } = yield* setup({
+      noInitialAudio: true,
+      stdoutError: processError("stdout"),
+    });
+    yield* close;
+    expect(yield* Effect.flip(capture.startCapture(input))).toMatchObject({
+      code: "capture_failed",
+      detail: "Could not read microphone audio.",
+    });
+  }),
+);
+
+it.effect("rejects a stop before the first sample", () =>
+  Effect.gen(function* () {
+    const { capture, write } = yield* setup({ noInitialAudio: true });
+    const starting = yield* Effect.forkChild(Effect.flip(capture.startCapture(input)));
+    yield* write(Uint8Array.of(1));
+    expect(yield* capture.stopCapture(ownerConnection)).toEqual({ stopping: true });
+    expect((yield* Fiber.join(starting)).code).toBe("capture_failed");
+  }),
+);
+
+it.effect("salvages 100 ms on unexpected EOF and sanitizes the warning", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture, write, close } = yield* setup({
+        stderr: [encode("lost mic at /tmp/audio")],
+      });
+      const handle = yield* capture.startCapture(input);
+      const pcm = new Uint8Array(3201);
+      pcm[3199] = 42;
+      yield* write(pcm.subarray(2));
+      yield* close;
+      expect(yield* handle.result).toEqual({
+        durationMs: 100,
+        truncatedByCap: true,
+        wavBytes: encodePcm16Wav(pcm),
+      });
+      expect(logs).toEqual([stderrWarning(handle.captureId, "lost <device> at <path>")]);
+    }),
+  ),
+);
+
+it.effect("fails instead of salvaging a reader error after stop", () =>
+  withLogs((logs) =>
+    Effect.gen(function* () {
+      const { capture, write } = yield* setup({
+        stdoutError: processError("stdout"),
+        stderr: [encode("read error")],
+      });
+      const handle = yield* capture.startCapture(input);
+      yield* write(new Uint8Array(3200));
+      yield* capture.stopCapture(ownerConnection);
+      expect(yield* Effect.flip(handle.result)).toMatchObject({
+        code: "capture_failed",
+        detail: "Could not read microphone audio.",
+      });
+      expect(logs).toEqual([stderrWarning(handle.captureId, "read error")]);
+    }),
+  ),
+);
+
+it.effect("fails when stopping the recorder requires SIGKILL", () =>
+  Effect.gen(function* () {
+    const { capture, signals } = yield* setup({ stubborn: true });
+    const handle = yield* capture.startCapture(input);
+    yield* capture.stopCapture(ownerConnection);
+    expect(yield* Queue.take(signals)).toBe("SIGTERM");
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(signals)).toBe("SIGKILL");
+    expect((yield* Effect.flip(handle.result)).code).toBe("capture_failed");
+  }),
+);
+
+it.effect("filters monitors and rejects a device missing from a populated source list", () =>
+  Effect.gen(function* () {
+    const { capture, commands } = yield* setup({
+      sourcesJson: JSON.stringify([
+        { name: "other", description: "" },
+        { name: "mic", description: "USB Microphone" },
+        { name: "output.monitor" },
+        { name: "loopback", monitor_source: 1 },
+        { name: "sink", description: "Monitor of Built-in Audio" },
+        { name: "speaker", properties: { "device.class": "monitor" } },
+      ]),
+    });
+    expect((yield* capture.getStatus).devices).toEqual([
+      { id: "other", label: "other" },
+      { id: "mic", label: "USB Microphone", isDefault: true },
+    ]);
+    expect((yield* Effect.flip(capture.startCapture({ ...input, deviceId: "gone" }))).code).toBe(
+      "invalid_device",
+    );
+    expect(commands.every(({ command }) => command === "/tools/pactl")).toBe(true);
+  }),
+);
+
+it.effect("falls back to short sources on invalid JSON and still marks the default", () =>
+  Effect.gen(function* () {
+    const { capture } = yield* setup({
+      sourcesJson: "unrecognized option",
+      shortSources: "1\tout.monitor\tPipeWire\n2\tmic\tPipeWire\n",
+    });
+    expect((yield* capture.getStatus).devices).toEqual([
+      { id: "mic", label: "mic", isDefault: true },
+    ]);
+  }),
+);
+
+it.effect("accepts a manual target when discovery finds no input devices", () =>
+  Effect.gen(function* () {
+    const { capture, commands } = yield* setup({ sourcesJson: "[]", defaultSource: "" });
+    const handle = yield* capture.startCapture({ ...input, deviceId: "custom" });
+    expect(commands.at(-1)?.args).toContain("custom");
+    yield* capture.cancelCapture(ownerConnection);
+    expect(yield* handle.result).toBeNull();
+  }),
+);
+
+it.effect("records directly with a manual target if pactl and stdbuf are unavailable", () =>
+  Effect.gen(function* () {
+    const { capture, commands } = yield* setup({ noPactl: true, noStdbuf: true });
+    const handle = yield* capture.startCapture({ ...input, deviceId: "custom" });
+    expect(commands).toHaveLength(1);
+    expect(commands[0]?.command).toBe("/tools/pw-record");
+    expect(commands[0]?.args).toContain("custom");
+    expect(commands[0]?.args).toContain("--quality");
+    yield* capture.cancelCapture(ownerConnection);
+    expect(yield* handle.result).toBeNull();
   }),
 );

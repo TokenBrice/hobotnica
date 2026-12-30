@@ -25,6 +25,7 @@ import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { sanitizeStderrSnippet } from "./voiceObservability.ts";
@@ -36,11 +37,11 @@ interface CaptureInput {
   readonly maxDurationMs: number;
 }
 type Level = Extract<VoiceCaptureSessionEvent, { type: "level" }>;
-type Reason = "stop" | "cancel" | "cap";
+type Reason = "stop" | "cancel" | "cap" | "eof" | "timeout";
 interface Slot {
   readonly ownerConnection: symbol;
   readonly captureId: string;
-  readonly finish: Deferred.Deferred<Reason, VoiceCaptureError>;
+  readonly finish: Deferred.Deferred<Reason>;
 }
 interface VoiceActiveCaptureHandle {
   readonly captureId: string;
@@ -90,6 +91,9 @@ function redactStderrDetails(raw: string, deviceId: string | null): string {
   return redacted;
 }
 
+const FRAME_BYTES = VOICE_PCM_CHANNELS * 2;
+const BYTES_PER_MS = (VOICE_PCM_SAMPLE_RATE * FRAME_BYTES) / 1000;
+const MIN_SALVAGE_BYTES = 100 * BYTES_PER_MS;
 const STDERR_TAIL_BYTES = 512;
 const STDERR_LOG_BYTES = 256;
 
@@ -107,19 +111,55 @@ const terminate = Effect.fn("VoiceCapture.terminate")(function* (
   child: ChildProcessSpawner.ChildProcessHandle,
 ) {
   const running = child.isRunning.pipe(Effect.orElseSucceed(() => true));
-  if (!(yield* running)) return;
+  if (!(yield* running)) return false;
   // The Node spawner may wait for process exit inside kill itself.
-  yield* child.kill({ killSignal: "SIGTERM" }).pipe(
+  return yield* child.kill({ killSignal: "SIGTERM" }).pipe(
     Effect.ignore,
     Effect.andThen(Effect.ignore(child.exitCode)),
+    Effect.as(false),
     Effect.timeoutOrElse({
       duration: "1 second",
       orElse: Effect.fn("VoiceCapture.forceKill")(function* () {
-        if (yield* running) yield* Effect.ignore(child.kill({ killSignal: "SIGKILL" }));
+        if (!(yield* running)) return false;
+        yield* Effect.ignore(child.kill({ killSignal: "SIGKILL" }));
+        return true;
       }),
     }),
   );
 });
+
+const Source = Schema.Struct({
+  name: Schema.String,
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  monitor_source: Schema.optionalKey(Schema.Unknown),
+  class: Schema.optionalKey(Schema.String),
+  properties: Schema.optionalKey(
+    Schema.Struct({ "device.class": Schema.optionalKey(Schema.String) }),
+  ),
+});
+const decodeSources = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Source)));
+
+function inputDevices(sources: ReadonlyArray<typeof Source.Type>, defaultId: string) {
+  const devices: VoiceAudioDevice[] = [];
+  for (const source of sources) {
+    const id = source.name;
+    if (
+      !validDevice(id) ||
+      id.endsWith(".monitor") ||
+      (source.monitor_source != null && source.monitor_source !== false) ||
+      /\bmonitor\b/iu.test(source.description ?? "") ||
+      source.class?.toLowerCase() === "monitor" ||
+      source.properties?.["device.class"]?.toLowerCase() === "monitor"
+    )
+      continue;
+    devices.push({
+      id,
+      label: source.description?.trim() || id,
+      ...(id === defaultId ? { isDefault: true } : {}),
+    });
+  }
+  return devices;
+}
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -128,7 +168,6 @@ const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const env = yield* HostProcess.Environment;
   const active = yield* Ref.make<Slot | null>(null);
-  let nextId = 0;
 
   const executable = Effect.fn("VoiceCapture.executable")(function* (name: string) {
     for (const dir of env.PATH?.split(":") ?? []) {
@@ -172,12 +211,10 @@ const make = Effect.gen(function* () {
     }
     return { platformSupported, recorder, pipewireSocketPresent, issues };
   });
-  const listDevices = Effect.fn("VoiceCapture.listDevices")(
-    function* () {
-      const pactl = yield* executable("pactl");
-      if (!pactl) return [];
+  const runPactl = Effect.fn("VoiceCapture.runPactl")(
+    function* (pactl: string, args: string[]) {
       const child = yield* spawner.spawn(
-        ChildProcess.make(pactl, ["list", "short", "sources"], {
+        ChildProcess.make(pactl, args, {
           shell: false,
           stdin: "ignore",
           stdout: "pipe",
@@ -186,18 +223,33 @@ const make = Effect.gen(function* () {
         }),
       );
       const output = yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString);
-      if ((yield* child.exitCode) !== 0) return [];
-      const devices: VoiceAudioDevice[] = [];
-      for (const line of output.split("\n")) {
-        const id = line.split("\t")[1];
-        if (id && validDevice(id)) devices.push({ id, label: id });
-      }
-      return devices;
+      return (yield* child.exitCode) === 0 ? output : "";
     },
     Effect.scoped,
-    Effect.timeout("2 seconds"),
-    Effect.orElseSucceed(() => []),
+    Effect.timeout("1 second"),
+    Effect.orElseSucceed(() => ""),
   );
+  const listDevices = Effect.fn("VoiceCapture.listDevices")(function* () {
+    const pactl = yield* executable("pactl");
+    if (!pactl) return [];
+    const [sources, defaultId] = yield* Effect.all(
+      [
+        runPactl(pactl, ["-f", "json", "list", "sources"]).pipe(
+          Effect.flatMap(decodeSources),
+          Effect.catch(() =>
+            runPactl(pactl, ["list", "short", "sources"]).pipe(
+              Effect.map((output) =>
+                output.split("\n").map((line) => ({ name: line.split("\t")[1] ?? "" })),
+              ),
+            ),
+          ),
+        ),
+        runPactl(pactl, ["get-default-source"]),
+      ],
+      { concurrency: 2 },
+    );
+    return inputDevices(sources, defaultId.trim());
+  });
   const getStatus = Effect.fn("VoiceCapture.getStatus")(function* () {
     const { recorder, ...status } = yield* probe();
     const devices = status.pipewireSocketPresent ? yield* listDevices() : [];
@@ -231,13 +283,26 @@ const make = Effect.gen(function* () {
       const issue = issues[0]!;
       return yield* new VoiceCaptureError({ code: issue.code, detail: issue.message });
     }
+    if (input.deviceId !== null) {
+      const devices = yield* listDevices();
+      if (devices.length && !devices.some(({ id }) => id === input.deviceId)) {
+        return yield* new VoiceCaptureError({
+          code: "invalid_device",
+          detail: "Choose an available microphone.",
+        });
+      }
+    }
+    const stdbuf = yield* executable("stdbuf");
     const args = [
+      ...(stdbuf ? ["-o0", recorder] : []),
       "--format",
       "s16",
       "--rate",
       String(VOICE_PCM_SAMPLE_RATE),
       "--channels",
       String(VOICE_PCM_CHANNELS),
+      "--quality",
+      "10",
       "--raw",
       ...(input.deviceId ? ["--target", input.deviceId] : []),
       "-",
@@ -245,7 +310,7 @@ const make = Effect.gen(function* () {
     const child = yield* Effect.acquireRelease(
       spawner
         .spawn(
-          ChildProcess.make(recorder, args, {
+          ChildProcess.make(stdbuf ?? recorder, args, {
             shell: false,
             stdin: "ignore",
             stdout: "pipe",
@@ -270,6 +335,7 @@ const make = Effect.gen(function* () {
     let size = 0;
     let streamed = 0;
     let lastLevelAt = -Infinity;
+    let levelStart = 0;
     let stderrTail: Uint8Array = new Uint8Array(0);
     const stderrReader = yield* child.stderr.pipe(
       Stream.runForEach((bytes) =>
@@ -281,7 +347,6 @@ const make = Effect.gen(function* () {
       Effect.forkScoped,
     );
     const logStderr = Effect.fn("VoiceCapture.logStderr")(function* () {
-      yield* terminate(child);
       // stdout can close before the last stderr bytes arrive, and a descendant can hold stderr open.
       yield* Fiber.join(stderrReader).pipe(Effect.timeoutOption("250 millis"));
       const stderr = sanitizeStderrSnippet(
@@ -295,65 +360,95 @@ const make = Effect.gen(function* () {
     const reader = yield* child.stdout.pipe(
       Stream.runForEach((bytes) =>
         Effect.gen(function* () {
-          const offset = size;
           const count = Math.min(bytes.length, pcm.length - size);
           if (!count) return;
           pcm.set(bytes.subarray(0, count), size);
           size += count;
-          const alignedEnd = size - (size % 2);
-          if (alignedEnd > streamed) {
-            yield* Queue.offer(pcmChunks, pcm.subarray(streamed, alignedEnd));
-            streamed = alignedEnd;
+          const alignedEnd = size - (size % FRAME_BYTES);
+          if (alignedEnd === streamed) return;
+          if (streamed === 0 && !(yield* Deferred.isDone(slot.finish))) {
+            yield* Deferred.succeed(ready, startedAtMs);
           }
+          const chunk = pcm.subarray(streamed, alignedEnd);
+          yield* Queue.offer(pcmChunks, chunk);
+          streamed = alignedEnd;
           const now = yield* Clock.currentTimeMillis;
-          if (now - lastLevelAt >= 50 && size - (offset - (offset % 2)) >= 2) {
+          const elapsedMs = Math.max(0, now - startedAtMs);
+          // Show the first signal immediately, but let initial silence fill a window.
+          if (now - lastLevelAt >= 50 && (elapsedMs >= 50 || chunk.some((byte) => byte !== 0))) {
+            // The capture buffer holds every complete sample since the previous level.
+            const level = computePcm16Levels(pcm.subarray(levelStart, alignedEnd));
+            levelStart = alignedEnd;
             lastLevelAt = now;
             yield* Queue.offer(levels, {
               type: "level",
               captureId: slot.captureId,
-              ...computePcm16Levels(pcm.subarray(offset - (offset % 2), size)),
-              elapsedMs: Math.max(0, now - startedAtMs),
+              ...level,
+              elapsedMs,
             });
           }
           if (size === pcm.length) yield* Deferred.succeed(slot.finish, "cap");
         }),
       ),
-      Effect.matchEffect({
-        onFailure: (cause) =>
-          Deferred.fail(
-            slot.finish,
-            new VoiceCaptureError({
-              code: "capture_failed",
-              detail: "Could not read microphone audio.",
-              cause,
-            }),
-          ),
-        onSuccess: () =>
-          Deferred.fail(
-            slot.finish,
-            new VoiceCaptureError({
-              code: "capture_failed",
-              detail: "The recorder stopped unexpectedly.",
-            }),
-          ),
-      }),
+      Effect.mapError(
+        (cause) =>
+          new VoiceCaptureError({
+            code: "capture_failed",
+            detail: "Could not read microphone audio.",
+            cause,
+          }),
+      ),
+      // Joining the reader preserves its failure even if a stop already won the race.
+      Effect.ensuring(Deferred.succeed(slot.finish, "eof")),
+      Effect.forkScoped,
+    );
+    yield* Effect.sleep("3 seconds").pipe(
+      Effect.andThen(() =>
+        size < FRAME_BYTES ? Deferred.succeed(slot.finish, "timeout") : Effect.void,
+      ),
       Effect.forkScoped,
     );
     yield* Effect.sleep(Duration.millis(Math.min(input.maxDurationMs, VOICE_MAX_DURATION_MS))).pipe(
       Effect.andThen(Deferred.succeed(slot.finish, "cap")),
       Effect.forkScoped,
     );
-    yield* Deferred.succeed(ready, startedAtMs);
-    const reason = yield* Deferred.await(slot.finish).pipe(Effect.tapError(logStderr));
-    const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
-    if (reason === "cancel") return null;
-    yield* terminate(child);
-    yield* Fiber.join(reader);
+    const reason = yield* Deferred.await(slot.finish);
+    const started = yield* Deferred.isDone(ready);
+    if (reason === "cancel" && started) return null;
+    const forced = yield* terminate(child);
+    if (reason === "timeout" || forced) {
+      yield* logStderr();
+      return yield* new VoiceCaptureError({
+        code: "capture_failed",
+        detail:
+          forced && started
+            ? "The recorder did not stop cleanly."
+            : "Microphone produced no audio.",
+      });
+    }
+    yield* Fiber.join(reader).pipe(Effect.tapError(logStderr));
     yield* Queue.end(pcmChunks);
+    const alignedBytes = size - (size % FRAME_BYTES);
+    if (!started || alignedBytes < FRAME_BYTES) {
+      yield* logStderr();
+      return yield* new VoiceCaptureError({
+        code: "capture_failed",
+        detail: "Microphone produced no audio.",
+      });
+    }
+    if (reason === "eof") {
+      yield* logStderr();
+      if (alignedBytes < MIN_SALVAGE_BYTES) {
+        return yield* new VoiceCaptureError({
+          code: "capture_failed",
+          detail: "The recorder stopped unexpectedly.",
+        });
+      }
+    }
     return {
-      wavBytes: encodePcm16Wav(pcm.subarray(0, size)),
-      durationMs,
-      truncatedByCap: reason === "cap",
+      wavBytes: encodePcm16Wav(pcm.subarray(0, alignedBytes)),
+      durationMs: Math.round(alignedBytes / BYTES_PER_MS),
+      truncatedByCap: reason === "cap" || reason === "eof",
     };
   }, Effect.scoped);
 
@@ -368,8 +463,9 @@ const make = Effect.gen(function* () {
     const pcmChunks = yield* Queue.unbounded<Uint8Array, Cause.Done>();
     const slot: Slot = {
       ownerConnection: input.ownerConnection,
-      captureId: String(++nextId),
-      finish: yield* Deferred.make<Reason, VoiceCaptureError>(),
+      // @effect-diagnostics-next-line cryptoRandomUUIDInEffect:off -- capture IDs use Web Crypto directly without requiring a SecureRandom layer.
+      captureId: crypto.randomUUID(),
+      finish: yield* Deferred.make<Reason>(),
     };
     const worker = yield* record(input, slot, ready, levels, pcmChunks).pipe(
       Effect.onError((cause) => Deferred.failCause(ready, cause)),
