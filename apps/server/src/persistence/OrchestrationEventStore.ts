@@ -26,7 +26,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as EventStore from "../orchestration-v2/EventStore.ts";
 import {
   LiveStreamBufferError,
   replayAndBufferProjectedLiveEvents,
@@ -39,6 +38,7 @@ import {
   type OrchestrationEventStoreError,
   type PersistenceSqlError,
 } from "./Errors.ts";
+import { type PrunedBoundaryCrossed, readUnprunedPage } from "./prunedCatchUp.ts";
 
 /** Projection metadata rows: events at or below the pruned-through sequence may be gone. */
 export const EVENT_LOG_PRUNED_THROUGH = "event-log-pruned-through";
@@ -131,7 +131,7 @@ export class OrchestrationEventStore extends Context.Service<
        * reader that can resync from a snapshot. Otherwise the pruned events are skipped.
        */
       readonly failOnPruned?: boolean;
-    }) => Stream.Stream<A, OrchestrationEventStoreError | EventStore.PrunedBoundaryCrossed>;
+    }) => Stream.Stream<A, OrchestrationEventStoreError | PrunedBoundaryCrossed>;
   }
 >()("hobotnica/persistence/OrchestrationEventStore") {}
 
@@ -864,7 +864,7 @@ const makeEventStore = Effect.gen(function* () {
     input.throughSequence <= input.afterSequence
       ? Stream.empty
       : catchUpPages(input, (afterSequence, page) =>
-          EventStore.readUnprunedPage({ afterSequence, page, prunedThroughSequence }),
+          readUnprunedPage({ afterSequence, page, prunedThroughSequence }),
         );
 
   const replayThenLive = <A extends { readonly sequence: number }, E>(

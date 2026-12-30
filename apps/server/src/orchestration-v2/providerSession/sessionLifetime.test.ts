@@ -646,6 +646,87 @@ it.effect(
     }),
 );
 
+it.effect.each([
+  { latest: "its own turn", ordinal: 1 },
+  { latest: "an automatic wake", ordinal: 2 },
+] as const)("archives an idle delegated child whose last run was $latest", ({ ordinal }) =>
+  Effect.gen(function* () {
+    const unloads = yield* Queue.unbounded<string>();
+    const providerThread = {
+      id: providerThreadId,
+      appThreadId: threadId,
+      nativeThreadRef: { nativeId: "native" },
+    } as unknown as OrchestrationV2ProviderThread;
+    const base = yield* makeEntry;
+    const runtime = {
+      ...base.runtime,
+      providerSession: {
+        ...base.runtime.providerSession,
+        capabilities: { turns: { supportsNativeResume: true } },
+      },
+      // Other work keeps the shared session open past the child's idle unload.
+      hasPendingBackgroundWork: Effect.succeed(true),
+      unloadThread: ({ archive }: { readonly archive?: boolean }) =>
+        Queue.offer(unloads, `${archive === true ? "archive" : "unload"}:native`),
+    } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    const entry = {
+      ...base,
+      runtime,
+      exposedRuntime: runtime,
+      supportsMultipleProviderThreads: true,
+      busyTurns: new Set<string>(),
+      idleGeneration: 0,
+      idleFiber: null,
+      pinnedSinceMs: null,
+      idleThreadUnloads: new Map(),
+    } as unknown as LiveSessionEntry;
+    const lifetime = makeSessionLifetime({
+      options: { idleTimeoutMs: 1_000 },
+      layerScope: yield* Effect.scope,
+      sessions: yield* Ref.make(new Map([[String(providerSessionId), entry]])),
+      threadAttachment: yield* KeyedLock.make<string>(),
+      projectionStore: {
+        getThreadRecords: (
+          _threadId: ThreadId,
+          fields: ReadonlyArray<string>,
+          filter?: { readonly subagentIds?: ReadonlyArray<string> },
+        ) =>
+          Effect.succeed(
+            fields.includes("subagents")
+              ? {
+                  subagents: [
+                    {
+                      id: "task",
+                      origin: "app_owned",
+                      childThreadId: threadId,
+                      status: "completed",
+                      completionDelivery: { state: "delivered" },
+                    },
+                  ].filter(({ id }) => filter?.subagentIds?.includes(id)),
+                }
+              : {
+                  thread: {
+                    forkedFrom: { type: "node", nodeId: "task" },
+                    lineage: { parentThreadId: ThreadId.make("parent") },
+                  },
+                  runs: [{ id: `run-${ordinal}`, ordinal }],
+                },
+          ),
+      },
+      credentials: {},
+      subscribers: {},
+      records: {},
+    } as unknown as Parameters<typeof makeSessionLifetime>[0]);
+
+    yield* lifetime.holdThreadLoaded({ providerSessionId, threadId, providerThread });
+    yield* lifetime.markBusy(providerSessionId, busyTurnKey(providerThreadId, ordinal), runtime);
+    yield* lifetime.markIdle(providerSessionId, providerThreadId, ordinal, runtime);
+    yield* TestClock.adjust("1 second");
+
+    assert.equal(yield* Queue.take(unloads), "archive:native");
+  }),
+);
+
 it.effect("runs afterDrain exactly once after all subscribers on a shared session close", () =>
   Effect.gen(function* () {
     const subscribers = yield* makeSubscribers;

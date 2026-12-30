@@ -1757,7 +1757,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runs: child.runs,
             messages: child.messages,
           });
-          if (owner !== undefined && owner !== input.taskId) return yield* Effect.fail(superseded);
+          if (owner !== input.taskId) return yield* Effect.fail(superseded);
         }
         yield* input.stopDescendants(dispatch);
       }),

@@ -27,7 +27,10 @@ import { codexDefaultReasoningEffortOverride } from "../../provider/CodexProvide
 import { codexThreadRuntimeParams } from "./codexTurnStart.ts";
 import { codexStdioMcpServerNames } from "./CodexAdapterV2.protocol.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
-import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
+import type { CodexAppServerUnresponsiveError } from "./CodexAdapterV2.failures.ts";
+import type { CodexThreadOps, CodexThreadsContext } from "./CodexAdapterV2.types.ts";
+
+type ThreadOps = CodexThreadOps<CodexAppServerUnresponsiveError>;
 
 // An omitted effort falls back to config.toml, which can name a value the model rejects.
 export function withCodexCatalogEffort(
@@ -186,7 +189,7 @@ export const decodeCodexChildThread = Schema.decodeUnknownEffect(
   }),
 );
 
-export const makeCodexThreads = (ctx: CodexSessionContext) => {
+export const makeCodexThreads = (ctx: CodexThreadsContext<CodexAppServerUnresponsiveError>) => {
   const { client, adapterOptions, scope } = ctx.adapter;
   const { appliedThreadNames, deferredThreadNames, threadClosings, activeTurns } = ctx.state;
   const { ops } = ctx;
@@ -235,7 +238,7 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
     }
   });
 
-  const requestThreadResume: CodexOps["requestThreadResume"] = (threadId, params) =>
+  const requestThreadResume: ThreadOps["requestThreadResume"] = (threadId, params) =>
     Effect.acquireUseRelease(
       Effect.sync(() => nativeResumesInFlight++),
       () => client.raw.request("thread/resume", { threadId, ...params }),
@@ -320,12 +323,5 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
     requestThreadResume,
     resumeNativeThread,
     applyServiceTier,
-  } satisfies Pick<
-    CodexOps,
-    | "applyThreadName"
-    | "unsubscribeNativeThread"
-    | "requestThreadResume"
-    | "resumeNativeThread"
-    | "applyServiceTier"
-  >;
+  } satisfies Omit<ThreadOps, "withAppServerDeadline">;
 };

@@ -3,6 +3,7 @@ import type { ManagedServerProvider } from "@hobotnica/provider-core/server/snap
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import type {
   CodexSettings,
+  ModelSelection,
   ProviderSetupError,
   ServerProviderCompatibilityAdvisory,
   ServerProviderModel,
@@ -33,6 +34,7 @@ import type * as Deferred from "effect/Deferred";
 import type * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import type * as FileSystem from "effect/FileSystem";
+import type * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import type { ServerConfig } from "../../config.ts";
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
@@ -254,4 +256,41 @@ export interface CodexAdapterV2Options {
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) => Effect.Effect<void>;
   };
+}
+
+// Parameterized because the deadline error lives in CodexAdapterV2.failures.ts, which imports this file.
+export interface CodexThreadOps<DeadlineError> {
+  readonly withAppServerDeadline: (
+    method: string,
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | DeadlineError, R>;
+  readonly applyThreadName: (threadId: string, name: string) => Effect.Effect<void>;
+  readonly unsubscribeNativeThread: (
+    threadId: string,
+  ) => Effect.Effect<void, CodexErrors.CodexAppServerError | DeadlineError>;
+  readonly requestThreadResume: CodexThreadOps<DeadlineError>["resumeNativeThread"];
+  readonly resumeNativeThread: (
+    threadId: string,
+    params: Record<string, unknown>,
+  ) => Effect.Effect<unknown, CodexErrors.CodexAppServerError>;
+  readonly applyServiceTier: (
+    threadId: string,
+    modelSelection: ModelSelection | undefined,
+  ) => Effect.Effect<void>;
+}
+
+/** The part of the session context that thread operations use. */
+export interface CodexThreadsContext<DeadlineError> {
+  readonly adapter: {
+    readonly adapterOptions: CodexAdapterV2Options;
+    readonly client: CodexClient.CodexAppServerClient["Service"];
+    readonly scope: Scope.Scope;
+  };
+  readonly state: {
+    readonly activeTurns: Ref.Ref<Map<string, ActiveCodexTurnContext>>;
+    readonly appliedThreadNames: Map<string, string>;
+    readonly deferredThreadNames: Map<string, string>;
+    readonly loadedBackgroundCompaction: Map<string, boolean | "unloaded">;
+    readonly threadClosings: Map<string, Deferred.Deferred<void>>;
+  };
+  readonly ops: Pick<CodexThreadOps<DeadlineError>, "withAppServerDeadline">;
 }

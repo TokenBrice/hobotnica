@@ -56,6 +56,7 @@ import type {
   CodexCollabAgentToolCallItem,
   CodexSubAgentActivityItem,
   CodexRootTerminalEvent,
+  CodexThreadOps,
 } from "./CodexAdapterV2.types.ts";
 import type {
   CodexAppServerRetiredError,
@@ -98,7 +99,7 @@ type CodexFinalizeInput = {
   };
 };
 
-export interface CodexOps {
+export interface CodexOps extends CodexThreadOps<CodexAppServerUnresponsiveError> {
   readonly ensureInitialized: Effect.Effect<
     void,
     | ProviderAdapter.ProviderAdapterEventStreamError
@@ -107,11 +108,6 @@ export interface CodexOps {
   >;
   readonly retireAppServer: (cause: unknown, clean?: boolean) => Effect.Effect<boolean>;
   readonly rejectIfRetired: Effect.Effect<void, CodexAppServerRetiredError>;
-  readonly withAppServerDeadline: (
-    method: string,
-  ) => <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E | CodexAppServerUnresponsiveError, R>;
   readonly readThreadConfig: (
     cwd: string | null | undefined,
   ) => Effect.Effect<
@@ -188,20 +184,7 @@ export interface CodexOps {
   ) => Effect.Effect<A, E, R>;
   readonly emitMcpStartupFailures: (context: ActiveCodexTurnContext) => Effect.Effect<void>;
 
-  readonly applyThreadName: (threadId: string, name: string) => Effect.Effect<void>;
-  readonly unsubscribeNativeThread: (
-    threadId: string,
-  ) => Effect.Effect<void, CodexErrors.CodexAppServerError | CodexAppServerUnresponsiveError>;
   readonly evictNativeThreadState: (nativeThreadId: string) => Effect.Effect<void>;
-  readonly requestThreadResume: CodexOps["resumeNativeThread"];
-  readonly resumeNativeThread: (
-    threadId: string,
-    params: Record<string, unknown>,
-  ) => Effect.Effect<unknown, CodexErrors.CodexAppServerError>;
-  readonly applyServiceTier: (
-    threadId: string,
-    modelSelection: ModelSelection | undefined,
-  ) => Effect.Effect<void>;
 
   readonly restoreAdditionalContext: (threadId: string) => Effect.Effect<void>;
   readonly toCodexInput: (

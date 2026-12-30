@@ -347,7 +347,7 @@ export function resolveOwningDelegatedTask(
   if (source === undefined) return originalTaskId;
   if (source.delegatedTaskId !== undefined) return source.delegatedTaskId;
   const rootRun = rootContinuationRun(source, context.runs, context.messages);
-  return rootRun.delegatedTaskId ?? (rootRun.ordinal === 1 ? originalTaskId : undefined);
+  return rootRun.delegatedTaskId ?? originalTaskId;
 }
 
 export function delegatedTaskOwnsRun(

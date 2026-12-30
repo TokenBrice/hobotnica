@@ -5,6 +5,7 @@ import { assert, it, vi } from "@effect/vitest";
 import {
   ChatAttachmentId,
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -16,6 +17,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -27,6 +30,15 @@ import * as TestClock from "effect/testing/TestClock";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import { layerOrchestratorService, makeScope } from "../mcp/OrchestratorMcpService.testkit.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import {
@@ -2621,3 +2633,256 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
     );
   },
 );
+
+const layerTaskCancel = layerOrchestratorService.pipe(
+  Layer.provide(ThreadManagementServiceTestkit.layer),
+  Layer.provide(
+    Layer.mergeAll(
+      CommandReceiptStore.layer,
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+        list: () => Effect.succeed([]),
+      }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      ServerSettings.layerTest(),
+      NodeServices.layer,
+      NodeCrypto.layer,
+    ),
+  ),
+  Layer.provideMerge(layerTest),
+);
+
+it.layer(layerTaskCancel)("task_cancel of a subagent follow-up", (it) => {
+  /** A child whose original task T1 is done, with a live delegated task of its own. */
+  const setup = Effect.fnUntraced(function* (name: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const now = yield* DateTime.now;
+    const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+    const projectId = ProjectId.make(`project:${name}`);
+    const parentRunId = RunId.make(`run:${name}-parent`);
+    const rootNodeId = NodeId.make(`node:${name}-parent`);
+    yield* seedParentWithTerminalTask({
+      threadId: parentThreadId,
+      projectId,
+      runId: parentRunId,
+      rootNodeId,
+      taskId: NodeId.make(`node:${name}-seed`),
+      deliveryState: "acknowledged",
+      now,
+    });
+    const { childThreadId, childRunId } = yield* seedRestartCancelledChild({
+      parentThreadId,
+      projectId,
+      parentRunId,
+      rootNodeId,
+      name: `${name}-child`,
+      completionWake: "always",
+      continuationPending: false,
+      runStatus: "completed",
+      now,
+    });
+    yield* orchestrator.recoverDelegatedTasks;
+    const descendant = yield* seedRestartCancelledChild({
+      parentThreadId: childThreadId,
+      projectId,
+      parentRunId: childRunId,
+      rootNodeId: NodeId.make(`node:${name}-child-root`),
+      name: `${name}-descendant`,
+      completionWake: "always",
+      continuationPending: false,
+      runStatus: "completed",
+      now,
+    });
+
+    const runFor = (key: string, threadId = childThreadId) =>
+      orchestrator
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map(({ runs }) =>
+            runs.find((run) => run.userMessageId === `message:${name}-${key}`)!,
+          ),
+        );
+    const send = Effect.fnUntraced(function* (
+      key: string,
+      message: Partial<Parameters<typeof commands.messageDispatch>[0]>,
+    ) {
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`command:${name}-${key}`),
+          threadId: childThreadId,
+          messageId: MessageId.make(`message:${name}-${key}`),
+          text: `Do ${key}.`,
+          dispatchMode: { type: "queue_after_active" },
+          ...message,
+        }),
+      );
+      return yield* runFor(key, message.threadId);
+    });
+    const setStatus = (run: OrchestrationV2Run, status: "running" | "completed" | "cancelled") =>
+      eventSink.writeWithEffects({
+        commandId: reconcileCommandId(`${run.id}-${status}`),
+        events: [
+          testEvents.runUpdated({
+            id: `event:${run.id}-${status}`,
+            threadId: run.threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...run,
+              status,
+              startedAt: now,
+              completedAt: status === "running" ? null : now,
+            },
+          }),
+        ],
+        // A turn the restart cut off keeps its task open while its continuation is pending.
+        effects:
+          status === "cancelled"
+            ? [
+                {
+                  id: `effect:restart-continuation:${run.id}`,
+                  commandId: reconcileCommandId(`${run.id}-${status}`),
+                  threadId: run.threadId,
+                  request: { type: "provider-runtime.continue", sourceRunId: run.id },
+                },
+              ]
+            : [],
+      });
+    const descendantRun = yield* send("descendant-turn", {
+      createdBy: "agent",
+      creationSource: "mcp",
+      threadId: descendant.childThreadId,
+      senderThreadId: childThreadId,
+    });
+    yield* setStatus(descendantRun, "running");
+    const interruptedRunIds = (threadId: ThreadId) =>
+      orchestrator
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.flatMap((item) =>
+              item.type === "run_interrupt_request" ? [item.runId] : [],
+            ),
+          ),
+        );
+    const removeForkOrigin = Effect.gen(function* () {
+      const { thread } = yield* orchestrator.getThreadProjection(childThreadId);
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:${name}-unforked`),
+            type: "thread.metadata-updated",
+            threadId: childThreadId,
+            occurredAt: now,
+            payload: { ...thread, forkedFrom: null },
+          },
+        ],
+      });
+    });
+    return {
+      runFor,
+      removeForkOrigin,
+      send,
+      sendFollowUp: (key: string) =>
+        send(key, { createdBy: "agent", creationSource: "mcp", senderThreadId: parentThreadId }),
+      sendUnbound: (key: string, kind: "compaction" | "third agent") =>
+        send(
+          key,
+          kind === "compaction"
+            ? { text: "/compact" }
+            : {
+                createdBy: "agent",
+                creationSource: "mcp",
+                senderThreadId: ThreadId.make(`thread:${name}-stranger`),
+              },
+        ),
+      setStatus,
+      cancel: (taskId: NodeId) =>
+        service.cancelTask(
+          makeScope({
+            environmentId: EnvironmentId.make(`environment:${name}`),
+            requestNamespace: `provider-session:${name}`,
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: `provider-session:${name}`,
+              providerInstanceId: modelSelection.instanceId,
+            },
+          }),
+          { taskId, clientRequestId: `cancel-${name}` },
+        ),
+      childInterrupts: interruptedRunIds(childThreadId),
+      descendantInterrupts: interruptedRunIds(descendant.childThreadId),
+      descendantRunId: descendantRun.id,
+    };
+  });
+
+  it.effect("cancels only the queued follow-up while an unbound compaction runs", () =>
+    Effect.gen(function* () {
+      const child = yield* setup("cancel-queued-followup");
+      const compaction = yield* child.sendUnbound("compact", "compaction");
+      assert.isUndefined(compaction.delegatedTaskId);
+      yield* child.setStatus(compaction, "running");
+      const followUp = yield* child.sendFollowUp("t2");
+      assert.equal(followUp.status, "queued");
+
+      yield* child.cancel(followUp.delegatedTaskId!);
+
+      assert.equal((yield* child.runFor("t2")).status, "cancelled");
+      assert.equal((yield* child.runFor("compact")).status, "running");
+      assert.deepEqual(yield* child.childInterrupts, []);
+      assert.deepEqual(yield* child.descendantInterrupts, []);
+    }),
+  );
+
+  it.effect.each([
+    { kind: "compaction", forked: true },
+    { kind: "third agent", forked: true },
+    // Nothing names an owner for the unbound turn here, which must not count as a match.
+    { kind: "compaction", forked: false },
+  ] as const)(
+    "leaves a newer unbound turn alone after the follow-up finished ($kind, forked: $forked)",
+    ({ kind, forked }) =>
+      Effect.gen(function* () {
+        const child = yield* setup(`cancel-finished-followup-${kind.replace(" ", "-")}-${forked}`);
+        const followUp = yield* child.sendFollowUp("t2");
+        yield* child.setStatus(followUp, "completed");
+        const newer = yield* child.sendUnbound("newer", kind);
+        assert.isUndefined(newer.delegatedTaskId);
+        yield* child.setStatus(newer, "running");
+        if (!forked) yield* child.removeForkOrigin;
+
+        yield* child.cancel(followUp.delegatedTaskId!);
+
+        assert.equal((yield* child.runFor("newer")).status, "running");
+        assert.deepEqual(yield* child.childInterrupts, []);
+        assert.deepEqual(yield* child.descendantInterrupts, []);
+      }),
+  );
+
+  it.effect.each(["own turn", "continuation"] as const)(
+    "stops the follow-up's live %s and its descendants",
+    (live) =>
+      Effect.gen(function* () {
+        const child = yield* setup(`cancel-live-followup-${live.replace(" ", "-")}`);
+        const followUp = yield* child.sendFollowUp("t2");
+        let current = followUp;
+        if (live === "continuation") {
+          yield* child.setStatus(followUp, "cancelled");
+          current = yield* child.send("continued", {
+            createdBy: "agent",
+            creationSource: "server",
+            restartContinuationOfRunId: followUp.id,
+          });
+        }
+        yield* child.setStatus(current, "running");
+
+        yield* child.cancel(followUp.delegatedTaskId!);
+
+        assert.include(yield* child.childInterrupts, current.id);
+        assert.deepEqual(yield* child.descendantInterrupts, [child.descendantRunId]);
+      }),
+  );
+});
