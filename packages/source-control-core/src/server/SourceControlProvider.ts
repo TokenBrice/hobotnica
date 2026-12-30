@@ -1,6 +1,5 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
 import type {
   RepositoryIdentity,
   ChangeRequest,
@@ -101,10 +100,6 @@ export class SourceControlProvider extends Context.Service<
       /** `owner:branch` to read instead of bare names, when the caller knows the head's owner. */
       readonly ownerHeadSelector?: string | undefined;
     }) => { readonly headSelectors: ReadonlyArray<string>; readonly limit: number };
-    readonly readChangeRequestTemplate?: (input: {
-      readonly cwd: string;
-      readonly treeish: string;
-    }) => Effect.Effect<Option.Option<string>>;
     /** Strip installation mounts from remote paths; absent means use the whole path. */
     readonly repositoryNameFromRemoteUrl?: (url: string) => string | null;
     readonly refineRepositoryIdentity?: (input: {

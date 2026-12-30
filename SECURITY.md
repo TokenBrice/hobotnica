@@ -260,7 +260,7 @@ A real security finding crosses one of these boundaries:
 
 ## Where enforcement lives
 
-- **Local auth, sessions & owner control socket:** in [`apps/server/src/security/`](apps/server/src/security): `LocalAuth.ts`, `localAuthHttp.ts`, `ServerSecretStore.ts`, `serverInternalPaths.ts`; plus [`runningServer.ts`](apps/server/src/cli/runningServer.ts), [`focus-peer`](apps/desktop/focus-peer/src/lib.rs), [`local_server.rs`](apps/desktop/src/local_server.rs)
+- **Local auth, sessions & owner control socket:** in [`apps/server/src/security/`](apps/server/src/security): `LocalAuth.ts`, `localAuthHttp.ts`, `loopbackPeerUid.ts`, `ServerSecretStore.ts`, `serverInternalPaths.ts`; plus [`runningServer.ts`](apps/server/src/cli/runningServer.ts), [`focus-peer`](apps/desktop/focus-peer/src/lib.rs), [`local_server.rs`](apps/desktop/src/local_server.rs)
 - **Loopback, Host, & Origin guard:** [`LoopbackGuard.ts`](apps/server/src/security/LoopbackGuard.ts)
 - **Zero phone-home gate:** [`noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
 - **MCP auth, exposure & subagent policy:** in [`apps/server/src/mcp/`](apps/server/src/mcp): `McpHttpServer.ts`, `McpSessionRegistry.ts`, `McpToolAccess.ts`, `McpInvocationContext.ts`, `McpToolExposure.ts`, `McpClientInput.ts`, `threadAccess.ts`, `linkOrigin.ts` ([authoring rules](docs/internals/08_mcp-tools.md))
@@ -271,7 +271,7 @@ A real security finding crosses one of these boundaries:
 - **Interactive preview automation:** [`PreviewBrowser.ts`](apps/server/src/preview/PreviewBrowser.ts), [`PreviewUpload.ts`](apps/server/src/preview/PreviewUpload.ts), [`PreviewAutomationBroker.ts`](apps/server/src/mcp/PreviewAutomationBroker.ts)
 - **Headless HTML capture:** in [`apps/server/src/htmlRender/`](apps/server/src/htmlRender): `HtmlRender.ts`, `publicProxy.ts`, `headlessChrome.ts`, `warmChromePool.ts`
 - **Provider isolation:** DeepSeek pools in [`admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`overlays.ts`](packages/provider-deepseek/src/server/overlays.ts)
-- **Bridge & workstation integrations:** in [`apps/server/src/bridge/`](apps/server/src/bridge): `ClaudeVilleBridge.ts`, `claudeVilleProtocol.ts`, `loopbackPeerUid.ts`, `HyprlandFocus.ts`, `WaylandPresenceService.ts`, `ThemeSyncService.ts`, `GitHobotnicaDraft.ts`, `DictationDraft.ts`, `draftBridge.ts`; routes in [`http.ts`](apps/server/src/http.ts)
+- **Bridge & workstation integrations:** in [`apps/server/src/bridge/`](apps/server/src/bridge): `ClaudeVilleBridge.ts`, `claudeVilleProtocol.ts`, `HyprlandFocus.ts`, `WaylandPresenceService.ts`, `ThemeSyncService.ts`, `GitHobotnicaDraft.ts`, `DictationDraft.ts`, `draftBridge.ts`; routes in [`http.ts`](apps/server/src/http.ts)
 - **Cockpit sanitization, CSP & iframe discipline:** [`sanitizeHtml.ts`](apps/cockpit/src/markdown/sanitizeHtml.ts), [`HtmlRenderFrame.tsx`](apps/cockpit/src/components/HtmlRenderFrame.tsx), [`cssAudit.test.ts`](apps/cockpit/src/styles/cssAudit.test.ts), [`http.ts`](apps/server/src/http.ts) (SPA and asset CSP headers)
 - **Desktop shell:** in [`apps/desktop/`](apps/desktop): `src/main.rs`, `src/config.rs`, `src/navigation.rs`, `src/webview.rs`, `tauri.conf.json`, `capabilities/default.json`
 - **Stock `~/.t3` isolation:** [`devHome.ts`](packages/shared/src/devHome.ts), [`config.ts`](apps/server/src/config.ts), [`config.rs`](apps/desktop/src/config.rs), [`install-user-service.sh`](packaging/linux/install-user-service.sh), [`hobotnica-open.sh`](packaging/linux/hobotnica-open.sh)

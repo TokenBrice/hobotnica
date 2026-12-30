@@ -11,11 +11,7 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import * as Undici from "undici";
 import { afterAll, afterEach, beforeAll, describe, expect } from "vite-plus/test";
 
-import {
-  builtinFetchUsesHttp2,
-  ignoreMacosTypeOfServiceEinval,
-  installHttp1FetchDispatcher,
-} from "./outboundHttp.ts";
+import { ignoreMacosTypeOfServiceEinval, installHttp1FetchDispatcher } from "./outboundHttp.ts";
 
 // Non-secret, self-signed 127.0.0.1 certificate, valid until 2126; ALPN h2 requires TLS.
 const TEST_KEY = `-----BEGIN PRIVATE KEY-----
@@ -84,15 +80,12 @@ describe("installHttp1FetchDispatcher", () => {
     expect(Undici.getGlobalDispatcher()).toBeInstanceOf(Undici.EnvHttpProxyAgent);
   });
 
-  // Only bundled undici 8 (Node 26+) offers fetch h2 and can prove dispatcher replacement.
-  it.effect.runIf(builtinFetchUsesHttp2(process.versions.undici))(
-    "moves the built-in fetch off HTTP/2",
-    () =>
-      Effect.gen(function* () {
-        expect(yield* versionViaBuiltinFetch()).toBe("2.0");
-        installHttp1FetchDispatcher();
-        expect(yield* versionViaBuiltinFetch()).toBe("1.1");
-      }),
+  it.effect("moves the built-in fetch off HTTP/2", () =>
+    Effect.gen(function* () {
+      expect(yield* versionViaBuiltinFetch()).toBe("2.0");
+      installHttp1FetchDispatcher();
+      expect(yield* versionViaBuiltinFetch()).toBe("1.1");
+    }),
   );
 });
 

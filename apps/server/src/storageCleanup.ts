@@ -63,6 +63,7 @@ import { NON_INTERACTIVE_GIT_ENV } from "./vcs/GitVcsDriverCore.fetch.ts";
 import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import { isStrictChildOfRoot } from "./workspace/pathContainment.ts";
 import { makePruneWorktreePackages } from "./workspace/pruneWorktreePackages.ts";
 import {
   canonicalWorkspacePath,
@@ -414,15 +415,8 @@ export const make = Effect.gen(function* () {
     const resolved = path.resolve(target);
     return isWindows ? resolved.toLowerCase() : resolved;
   };
-  const inside = (root: string, target: string) => {
-    const relative = path.relative(pathKey(root), pathKey(target));
-    return (
-      relative !== "" &&
-      relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative)
-    );
-  };
+  const inside = (root: string, target: string) =>
+    isStrictChildOfRoot(path, pathKey(target), pathKey(root));
   // pnpm imports packages by clone or reflink when its store shares a device
   // with the worktree. Those files have one link but share blocks with the
   // store, so removing them frees almost nothing. A store on another device

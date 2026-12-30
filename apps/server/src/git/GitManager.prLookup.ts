@@ -20,13 +20,13 @@ import {
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
 } from "../sourceControl/threadPullRequests.ts";
-import { detachStackFrame } from "./detachStackFrame.ts";
+import { detachStackFrame } from "../lib/detachStackFrame.ts";
+import { parseRemoteNamesInGitOrder } from "../vcs/remoteRefs.ts";
 import {
   type BranchHeadContext,
   headBranchProbe,
   isPullRequestWorktreeLocalBranchName,
   matchesBranchHeadContext,
-  parseRemoteNames,
   prLookupGitReads,
   publishedRemoteName,
   type PullRequestInfo,
@@ -742,7 +742,7 @@ export const makePrLookup = Effect.fnUntraced(function* ({ ctx, state, ops }: Gi
         .readLookupRemotes(cacheCwd, "GitManager.branchPullRequest.remotes")
         .pipe(Effect.map((names) => names.join("\n"))),
     );
-    const remoteNames = parseRemoteNames(remotes ?? "");
+    const remoteNames = parseRemoteNamesInGitOrder(remotes ?? "");
     const [firstRemoteName] = remoteNames;
     if (firstRemoteName === undefined) return null;
     const branchRef = yield* readPrLookupBranchRef(cacheCwd, branch, options.freshGitState);

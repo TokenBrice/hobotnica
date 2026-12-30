@@ -10,7 +10,9 @@ import {
   isSecretReference,
   secretSettingsFields,
 } from "@hobotnica/contracts";
+import { GLM_API_KEY_NAMES as SHARED_GLM_API_KEY_NAMES } from "@hobotnica/shared/glmConfig";
 import { acpRegistryClient } from "@hobotnica/provider-acp-registry/client";
+import type { ProviderClientDefinition } from "@hobotnica/provider-core/client";
 import { deepseekClient } from "@hobotnica/provider-deepseek/client";
 import { grokClient } from "@hobotnica/provider-grok/client";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
@@ -24,16 +26,38 @@ import {
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
 // The ACP registry's GLM flavor reads either name as its Z.AI API key.
-export const GLM_API_KEY_NAMES: ReadonlySet<string> = new Set(["Z_AI_API_KEY", "ZAI_API_KEY"]);
+export const GLM_API_KEY_NAMES: ReadonlySet<string> = new Set(SHARED_GLM_API_KEY_NAMES);
+
+const PROVIDER_CLIENT_DEFINITIONS: ReadonlyArray<ProviderClientDefinition> = [
+  acpRegistryClient,
+  deepseekClient,
+  grokClient,
+];
+
+const BUILT_IN_SETTINGS_SCHEMAS = [
+  ["codex", CodexSettings],
+  ["claudeAgent", ClaudeSettings],
+  ["antigravity", AntigravitySettings],
+] as const;
 
 const providerSecretFields = new Map<string, ReadonlyArray<string>>([
-  ["codex", secretSettingsFields(CodexSettings)],
-  ["claudeAgent", secretSettingsFields(ClaudeSettings)],
-  ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[acpRegistryClient, deepseekClient, grokClient].map(
+  ...BUILT_IN_SETTINGS_SCHEMAS.map(
+    ([driverKind, settingsSchema]) => [driverKind, secretSettingsFields(settingsSchema)] as const,
+  ),
+  ...PROVIDER_CLIENT_DEFINITIONS.map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),
+]);
+
+const providerSensitiveEnvNames = new Map<string, ReadonlySet<string>>([
+  ...PROVIDER_CLIENT_DEFINITIONS.flatMap((definition) => {
+    const names = (definition.environmentFields ?? [])
+      .filter((field) => field.sensitive === true)
+      .map((field) => field.name.toUpperCase());
+    return names.length === 0 ? [] : [[definition.driverKind, new Set(names)] as const];
+  }),
+  [acpRegistryClient.driverKind, GLM_API_KEY_NAMES],
 ]);
 
 export const KNOWN_PROVIDER_DRIVER_KINDS: ReadonlySet<string> = new Set(
@@ -138,10 +162,7 @@ export function mapSettingsSecrets(
       const reference = typeof variable.value === "string" ? undefined : variable.value;
       const sensitive =
         variable.sensitive ||
-        (driver === deepseekClient.driverKind &&
-          variable.name.toUpperCase() === deepseekClient.environmentFields[0].name) ||
-        (driver === acpRegistryClient.driverKind &&
-          GLM_API_KEY_NAMES.has(variable.name.toUpperCase()));
+        (providerSensitiveEnvNames.get(driver)?.has(variable.name.toUpperCase()) ?? false);
       const result = map({
         secretName: `provider-env-${encode(instanceId)}-${encode(variable.name)}`,
         kind: "environment",

@@ -105,3 +105,11 @@ export function readSessionCookie(
   }
   return parseCookieHeader(request.headers.cookie, cookieName);
 }
+
+export function formatLaunchUrl(baseUrl: string, nonce: string): string {
+  const url = new URL(baseUrl);
+  url.searchParams.delete("nonce");
+  url.searchParams.delete("token");
+  url.hash = new URLSearchParams([["nonce", nonce]]).toString();
+  return url.toString();
+}

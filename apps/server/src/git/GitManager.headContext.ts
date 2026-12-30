@@ -5,7 +5,6 @@ import { sourceControlDefinitions } from "../sourceControl/sourceControlDefiniti
 import {
   appendUnique,
   type BranchHeadContext,
-  parseRemoteNames,
   parseRepositoryNameWithOwnerFromRemoteUrl,
   parseRepositoryOwnerLogin,
   prLookupGitReads,
@@ -17,7 +16,7 @@ import {
   type GitManagerSession,
   STATUS_RESULT_CACHE_CAPACITY,
 } from "./GitManager.session.ts";
-import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
+import { extractBranchNameFromRemoteRef, parseRemoteNamesInGitOrder } from "../vcs/remoteRefs.ts";
 
 export function makeHeadContext({ ctx, state }: GitManagerSession) {
   const { gitCore, readRemoteUrl, sourceControlProviders, sourceControlProvider } = ctx;
@@ -36,7 +35,7 @@ export function makeHeadContext({ ctx, state }: GitManagerSession) {
           timeoutMs: 5_000,
         })
         .pipe(
-          Effect.map((result) => parseRemoteNames(result.stdout)),
+          Effect.map((result) => parseRemoteNamesInGitOrder(result.stdout)),
           Effect.tap((remoteNames) =>
             Effect.sync(() => {
               if (isActivePrLookupGitReads(shared, cwd)) {

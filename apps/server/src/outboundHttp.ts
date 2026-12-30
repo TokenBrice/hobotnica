@@ -5,10 +5,6 @@ import type * as Undici from "undici";
 
 const requireUndici = NodeModule.createRequire(import.meta.url);
 
-/** Node 26 bundles h2-capable undici 8; Node 22/24 and Electron stay on HTTP/1.1 with 6/7. */
-export const builtinFetchUsesHttp2 = (bundledUndiciVersion: string | undefined) =>
-  Number.parseInt(bundledUndiciVersion ?? "", 10) >= 8;
-
 /** Preserves the EnvHttpProxyAgent installed by --use-env-proxy / NODE_USE_ENV_PROXY. */
 export function installHttp1FetchDispatcher(): void {
   const undici = requireUndici("undici") as typeof Undici;
@@ -27,7 +23,7 @@ export function installHttp1FetchDispatcher(): void {
 
 /** Avoids uncaught idle-timeout errors on h2 streams (https://github.com/nodejs/undici/issues/5936). */
 export function keepOutboundFetchOnHttp1(): void {
-  if (builtinFetchUsesHttp2(process.versions.undici)) installHttp1FetchDispatcher();
+  installHttp1FetchDispatcher();
 }
 
 // @types/node does not declare setTypeOfService yet.

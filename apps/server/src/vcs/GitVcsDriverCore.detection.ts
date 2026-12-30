@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { GitCommandError, VcsUnsupportedOperationError } from "@hobotnica/contracts";
 import { fromLenientJson } from "@hobotnica/shared/schemaJson";
+import { isWithinRoot } from "../workspace/pathContainment.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import {
   gitCommandContext,
@@ -169,10 +170,12 @@ export const makeDetection = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDr
 
   // Symlinks can put cwd outside root; then inspect cwd alone.
   const foldersBelowRoot = (cwd: string, rootPath: string) => {
-    const relative = path.relative(path.resolve(rootPath), path.resolve(cwd));
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    const resolvedRoot = path.resolve(rootPath);
+    const resolvedCwd = path.resolve(cwd);
+    if (!isWithinRoot(path, resolvedCwd, resolvedRoot)) {
       return [cwd];
     }
+    const relative = path.relative(resolvedRoot, resolvedCwd);
     return Array.from({ length: relative.split(path.sep).length }, (_, levelsUp) =>
       path.resolve(cwd, ...Array<string>(levelsUp).fill("..")),
     );

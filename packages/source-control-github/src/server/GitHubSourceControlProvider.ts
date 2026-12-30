@@ -28,7 +28,6 @@ import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import { gitHubFailure } from "./gitHubFailures.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
-import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import {
   normalizeGitHubPullRequestRecord,
@@ -868,11 +867,6 @@ export const make = Effect.gen(function* () {
         : headSelectors.filter((selector) => !selector.includes(":")),
       limit: 100,
     }),
-    readChangeRequestTemplate: Effect.fn("GitHubSourceControlProvider.readChangeRequestTemplate")(
-      function ({ cwd, treeish }) {
-        return GitHubChangeRequestTemplate.detect(cwd, treeish, git.execute);
-      },
-    ),
     // `createChangeRequest` targets what `resolveRepository` picks: GH_REPO when it parses, else
     // gh's pick among the checkout's remotes, led by the one `gh repo set-default` marked
     // (`gh-resolved`). An HTTPS remote keeps a non-default port in the context's host, and the

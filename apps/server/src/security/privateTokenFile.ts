@@ -1,7 +1,12 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- uses lstatSync/openSync(O_NOFOLLOW)/fstatSync to validate private 0600 token files without following symlinks.
 import * as NodeFS from "node:fs";
 
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 const MAX_TOKEN_FILE_BYTES = 4096;
 
@@ -125,3 +130,51 @@ export function readValidatedPrivateTokenFile(
   });
   return inspection.status === "valid" ? inspection.token : null;
 }
+
+export const ensurePrivateTokenDirectory = Effect.fn(
+  "PrivateTokenFile.ensurePrivateTokenDirectory",
+)(function* (
+  tokenPath: string,
+  options?: {
+    readonly tightenDirectory?: string | undefined;
+  },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* assertNotStockT3Home(tokenPath).pipe(Effect.orDie);
+  const dir = path.dirname(tokenPath);
+  const dirExisted = yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false));
+  yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
+  if (
+    !dirExisted ||
+    (options?.tightenDirectory !== undefined &&
+      path.resolve(dir) === path.resolve(options.tightenDirectory))
+  ) {
+    yield* fs.chmod(dir, 0o700).pipe(Effect.ignore);
+  }
+});
+
+/**
+ * Atomically create a 0600 private token file without overwriting an existing file (`wx` + `link`).
+ */
+export const createPrivateTokenFile = Effect.fn("PrivateTokenFile.createPrivateTokenFile")(
+  function* (
+    tokenPath: string,
+    token: string,
+    options?: {
+      readonly tightenDirectory?: string | undefined;
+    },
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const random = yield* SecureRandom.SecureRandom;
+    yield* ensurePrivateTokenDirectory(tokenPath, options);
+    const tempPath = `${tokenPath}.${yield* random.uuidV4().pipe(Effect.orDie)}.tmp`;
+    yield* fs
+      .writeFileString(tempPath, `${token}\n`, { flag: "wx", mode: 0o600 })
+      .pipe(
+        Effect.andThen(fs.chmod(tempPath, 0o600)),
+        Effect.andThen(fs.link(tempPath, tokenPath)),
+        Effect.ensuring(fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+      );
+  },
+);

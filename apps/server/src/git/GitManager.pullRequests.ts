@@ -24,7 +24,7 @@ import type { BranchHeadContext } from "./GitManager.prMatching.ts";
 import type { GitManagerOps, GitManagerSession } from "./GitManager.session.ts";
 import type { GitCreatePullRequestResult, GitManager } from "./GitManager.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
-import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
+import { extractBranchNameFromRemoteRef } from "../vcs/remoteRefs.ts";
 
 /** A push would run hooks nobody approved as they are now. Nothing was pushed. */
 export class GitPushHooksUnapprovedError extends Schema.TaggedError<GitPushHooksUnapprovedError>()(
@@ -426,16 +426,6 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
         cwd,
         baseRefName: baseBranch,
         headSelector: headContext.preferredHeadSelector,
-        ...(provider.kind === "gitlab" &&
-        headContext.isCrossRepository &&
-        headContext.headRepositoryNameWithOwner
-          ? {
-              source: {
-                repository: headContext.headRepositoryNameWithOwner,
-                refName: headContext.headBranch,
-              },
-            }
-          : {}),
         title: generated.title,
         body: generated.body,
         ...(draft ? { draft: true } : {}),
@@ -461,7 +451,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
         ? creation
         : yield* ops.findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
             Effect.catch((error) =>
-              Effect.logWarning("GitManager.runPrStep lookup after create failed", {
+              Effect.logWarning("GitManager.openPrFromBranch lookup after create failed", {
                 provider: provider.kind,
                 errorTag: error._tag,
               }).pipe(Effect.as(null)),

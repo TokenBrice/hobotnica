@@ -681,13 +681,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const ifModifiedSince = request.headers["if-modified-since"];
     const unchanged =
       ifNoneMatch !== undefined
-        ? ifNoneMatch.split(",").some((value) => {
-            const candidate = value.trim();
-            return (
-              candidate === "*" ||
-              (etag !== undefined && candidate.replace(/^W\//i, "") === etag.slice(2))
-            );
-          })
+        ? matchesIfNoneMatch(ifNoneMatch, etag ?? null, { allowWildcardWithoutEtag: true })
         : ifModifiedSince !== undefined &&
           lastModified !== undefined &&
           Date.parse(lastModified) <= Date.parse(ifModifiedSince);
@@ -912,12 +906,20 @@ export const layerDictationControlRoute = Layer.unwrap(
   }),
 );
 
-function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string | null): boolean {
-  if (ifNoneMatch === undefined || etag === null) return false;
-  const normalizedTarget = etag.trim().replace(/^W\//i, "");
+function matchesIfNoneMatch(
+  ifNoneMatch: string | undefined,
+  etag: string | null,
+  options?: { readonly allowWildcardWithoutEtag?: boolean },
+): boolean {
+  if (ifNoneMatch === undefined) return false;
+  if (etag === null && options?.allowWildcardWithoutEtag !== true) return false;
+  const normalizedTarget = etag === null ? null : etag.trim().replace(/^W\//i, "");
   return ifNoneMatch.split(",").some((part) => {
     const candidate = part.trim();
-    return candidate === "*" || candidate.replace(/^W\//i, "") === normalizedTarget;
+    return (
+      candidate === "*" ||
+      (normalizedTarget !== null && candidate.replace(/^W\//i, "") === normalizedTarget)
+    );
   });
 }
 

@@ -111,28 +111,6 @@ export class SecretStoreRemoveError extends Schema.TaggedError<SecretStoreRemove
   }
 }
 
-export class SecretStoreDecodeError extends Schema.TaggedError<SecretStoreDecodeError>()(
-  "SecretStoreDecodeError",
-  {
-    ...secretStoreErrorContext,
-  },
-) {
-  override get message(): string {
-    return `Failed to decode ${this.resource}.`;
-  }
-}
-
-export class SecretStoreEncodeError extends Schema.TaggedError<SecretStoreEncodeError>()(
-  "SecretStoreEncodeError",
-  {
-    ...secretStoreErrorContext,
-  },
-) {
-  override get message(): string {
-    return `Failed to encode ${this.resource}.`;
-  }
-}
-
 export const SecretStoreError = Schema.Union([
   SecretStoreSecureError,
   SecretStoreNameError,
@@ -142,8 +120,6 @@ export const SecretStoreError = Schema.Union([
   SecretStoreRandomGenerationError,
   SecretStoreConcurrentReadError,
   SecretStoreRemoveError,
-  SecretStoreDecodeError,
-  SecretStoreEncodeError,
 ]);
 export type SecretStoreError = typeof SecretStoreError.Type;
 const isSecretStoreError = Schema.is(SecretStoreError);

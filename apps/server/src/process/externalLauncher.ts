@@ -1,4 +1,4 @@
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   EDITORS,
@@ -33,6 +33,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
+import { hasWslEnvironmentVariables } from "../os-jank.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 export { ExternalLauncherError } from "@hobotnica/contracts";
 export type { LaunchEditorInput };
@@ -228,7 +229,7 @@ function shouldUseWindowsHostFromWsl(
 ): boolean {
   return (
     platform === "linux" &&
-    (env.WSL_DISTRO_NAME !== undefined || env.WSL_INTEROP !== undefined) &&
+    hasWslEnvironmentVariables(env) &&
     env.SSH_CONNECTION === undefined &&
     env.SSH_TTY === undefined &&
     env.container === undefined

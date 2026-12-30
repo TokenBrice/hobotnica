@@ -3,12 +3,15 @@ import type {
   SourceControlDriverInstance,
 } from "@hobotnica/source-control-core/server/driver";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
+import * as GitHubDriver from "@hobotnica/source-control-github/server/driver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerSourceControlHost from "./ServerSourceControlHost.ts";
-import { BUILT_IN_SOURCE_CONTROL_DRIVER_LIST } from "./sourceControlDefinitions.ts";
+
+/** The order hosts are listed and probed in. */
+export const BUILT_IN_SOURCE_CONTROL_DRIVER_LIST = [GitHubDriver.driver];
 
 export interface SourceControlDriverEntry {
   readonly driver: Pick<SourceControlDriver, "kind" | "definition">;

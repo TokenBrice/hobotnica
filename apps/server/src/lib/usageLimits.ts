@@ -12,7 +12,7 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@hobotnica/contracts";
 
-import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
+import { nativeModelUsage, usageWindowsForModel } from "@hobotnica/shared/usageWindows";
 import { isLocalLoopbackHost, isWildcardHost } from "@hobotnica/shared/hostClassification";
 
 const MINUTE = 60_000;
@@ -36,13 +36,29 @@ export function exhaustedUsageWindow(
 
 export function usageHeadroom(provider: ServerProvider, now: number, model: string) {
   const limits = provider.usageLimits;
-  if (!limits || limits.unavailable || limits.lastProbeFailed) return "unknown";
-  if (limits.zeroSpendCap || exhaustedUsageWindow(provider, now, model)) return "exhausted";
-  const windows = applicableUsageWindows(provider, model);
-  return windows.some((window) => window.usedPercent < 100) &&
-    windows.every((window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now)
-    ? "available"
-    : "unknown";
+  if (!limits) return "unknown";
+  return nativeModelUsage(
+    {
+      driver: provider.driver,
+      ...(provider.models !== undefined ? { models: provider.models } : {}),
+      usageLimits: {
+        windows: limits.windows.map((window) => ({
+          id: window.id,
+          usedPercent: window.usedPercent,
+          ...(window.modelIds !== undefined ? { modelIds: window.modelIds } : {}),
+          ...(window.providerIds !== undefined ? { providerIds: window.providerIds } : {}),
+          ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+        })),
+        unavailable: limits.unavailable,
+        ...(limits.lastProbeFailed !== undefined
+          ? { lastProbeFailed: limits.lastProbeFailed }
+          : {}),
+        ...(limits.zeroSpendCap !== undefined ? { zeroSpendCap: limits.zeroSpendCap } : {}),
+      },
+    },
+    now,
+    model,
+  ).headroom;
 }
 
 function providersWithLimits(providers: readonly ServerProvider[]): readonly ServerProvider[] {

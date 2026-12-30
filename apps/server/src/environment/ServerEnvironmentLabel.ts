@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { isWslEnvironment } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
 interface ResolveServerEnvironmentLabelInput {
@@ -182,16 +183,7 @@ const resolveFriendlyHostLabel = Effect.fn("resolveFriendlyHostLabel")(function*
   return null;
 });
 
-const isWsl = Effect.fn("isWsl")(function* () {
-  if ((yield* HostProcess.Platform) !== "linux") {
-    return false;
-  }
-  const fileSystem = yield* FileSystem.FileSystem;
-  const kernelRelease = yield* fileSystem
-    .readFileString("/proc/sys/kernel/osrelease")
-    .pipe(Effect.orElseSucceed(() => ""));
-  return kernelRelease.toLowerCase().includes("microsoft");
-});
+const isWsl = isWslEnvironment;
 
 // Names this environment instead of the machine, e.g. for staged demos and scenario captures.
 const labelOverride = Config.String("HOBOTNICA_ENVIRONMENT_LABEL").pipe(

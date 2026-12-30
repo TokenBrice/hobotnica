@@ -3,10 +3,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 
 import * as ServerConfig from "./config.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import { isWithinRoot } from "./workspace/pathContainment.ts";
 
 /** Null for filesystem roots or settings not absolute on this host, including synced foreign-platform paths. */
 export function resolveWorktreesDirectory(
@@ -117,9 +118,7 @@ export const makeManagedWorktreeFileExclusion = Effect.gen(function* () {
     return (file: string, workspace: string) =>
       roots.some((root) => {
         if (isFilesystemRoot(root, path)) return false;
-        const relative = path.relative(root, file);
-        if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
-          return false;
+        if (!isWithinRoot(path, file, root)) return false;
         const owned = path.relative(root, workspace);
         // Managed checkouts are a repository folder and a worktree folder below the directory.
         return (

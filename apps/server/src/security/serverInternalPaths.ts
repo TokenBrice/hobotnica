@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
-import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { isWithinRoot } from "../workspace/pathContainment.ts";
 
 // Browser profiles hold cookies, and backups copy the database, settings, and secrets.
 // Provider homes hold sign-ins, API keys, and session databases.

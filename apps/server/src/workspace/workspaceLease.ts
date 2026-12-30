@@ -7,6 +7,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { isWithinRoot } from "./pathContainment.ts";
+
 const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
 
 const useLease = <A, E, R>(
@@ -66,19 +68,11 @@ let reservationReleased = Deferred.makeUnsafe<void>();
 
 // path.relative folds win32 drive-letter case and treats a POSIX backslash as
 // part of a name, unlike a raw prefix check.
-const contains = (path: Path.Path, parent: string, child: string) => {
-  const relative = path.relative(parent, child);
-  return (
-    relative === "" ||
-    (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`))
-  );
-};
-
 export const workspaceRootsOverlap = (
   path: Path.Path,
   first: ReadonlyArray<string>,
   second: ReadonlyArray<string>,
-) => first.some((a) => second.some((b) => contains(path, a, b) || contains(path, b, a)));
+) => first.some((a) => second.some((b) => isWithinRoot(path, b, a) || isWithinRoot(path, a, b)));
 
 export const taskFolderWorkspaceRoots = (folder: TaskFolder) => [
   folder.root,

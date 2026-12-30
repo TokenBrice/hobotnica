@@ -1,10 +1,11 @@
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import { isWslKernelRelease } from "@hobotnica/shared/hostClassification";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { expandHomePath as expandHomePathSync } from "@hobotnica/shared/pathExpansion";
 import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
   listLoginShellCandidates,
-  mergePathEntries,
   mergePathValues,
   readEnvironmentFromLoginShell,
   readPathFromLaunchctl,
@@ -70,7 +71,7 @@ function applyLoginShellEnvironment(
           .filter((entry) => entry !== staleMultishell && !entry.startsWith(`${staleMultishell}/`))
           .join(":")
       : path;
-  const mergedPath = mergePathEntries(
+  const mergedPath = mergePathValues(
     withoutStale(shellPath ?? fallbackPath),
     withoutStale(env.PATH),
     platform,
@@ -261,16 +262,34 @@ export const refreshWindowsPath = Effect.fn("refreshWindowsPath")(function* () {
   return true;
 });
 
+export const hasWslEnvironmentVariables = (env: NodeJS.ProcessEnv): boolean =>
+  Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP);
+
+/** Synchronous WSL detection from env vars and kernel release (for contexts without FileSystem). */
+export const isWslHost = (
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  kernelRelease = NodeOS.release(),
+): boolean =>
+  platform === "linux" && (hasWslEnvironmentVariables(env) || isWslKernelRelease(kernelRelease));
+
+/**
+ * Effectful WSL detection reading `/proc/sys/kernel/osrelease` via `FileSystem` so systemd
+ * user services (which lack WSL env vars) are detected and tests can mock the kernel release.
+ */
+export const isWslEnvironment = Effect.fn("isWslEnvironment")(function* () {
+  if ((yield* HostProcess.Platform) !== "linux") {
+    return false;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
+    Effect.map(isWslKernelRelease),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
 export const expandHomePath = Effect.fn(function* (input: string) {
-  const { join } = yield* Path.Path;
-  const home = yield* HostProcess.HomeDirectory;
-  if (input === "~") {
-    return home;
-  }
-  if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return join(home, input.slice(2));
-  }
-  return input;
+  return expandHomePathSync(input, yield* HostProcess.HomeDirectory);
 });
 
 export { assertNotStockT3Home };

@@ -35,6 +35,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import {
   base64UrlEncode,
+  formatLaunchUrl,
   parseBearerToken,
   readSessionCookie,
   sessionCookieName,
@@ -405,11 +406,7 @@ const make = Effect.gen(function* () {
     "LocalAuth.buildLaunchUrl",
   )(function* (baseUrl: string) {
     const { nonce } = yield* issueLaunchNonce();
-    const url = new URL(baseUrl);
-    url.searchParams.delete("nonce");
-    url.searchParams.delete("token");
-    url.hash = new URLSearchParams([["nonce", nonce]]).toString();
-    return url.toString();
+    return formatLaunchUrl(baseUrl, nonce);
   });
 
   const verifyOwnerToken: LocalAuth["Service"]["verifyOwnerToken"] = (candidate) =>

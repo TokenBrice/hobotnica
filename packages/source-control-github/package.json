@@ -26,7 +26,6 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@hobotnica/contracts": "workspace:*",
-    "@hobotnica/provider-core": "workspace:*",
     "@hobotnica/shared": "workspace:*",
     "@hobotnica/source-control-core": "workspace:*",
     "effect": "catalog:"

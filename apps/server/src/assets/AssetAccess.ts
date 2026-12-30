@@ -56,9 +56,9 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type { ProjectionRecords } from "../orchestration-v2/ProjectionStore.ts";
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import { chatMarkdownImageSources } from "@hobotnica/shared/markdownText";
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
-import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { isStrictChildOfRoot, isWithinRoot } from "../workspace/pathContainment.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
@@ -455,18 +455,20 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
     if (Option.isNone(canonicalRoot) || Option.isNone(canonicalFile)) return null;
 
     const path = yield* Path.Path;
+    if (!isStrictChildOfRoot(path, canonicalFile.value, canonicalRoot.value)) return null;
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);
-    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return null;
 
     if (input.previewBaseRelativePath !== undefined) {
       // The opened entry's own folder may be hidden; nothing below it may.
       const canonicalBase = yield* ProjectFaviconResolver.optionOnNotFound(
         fileSystem.realPath(path.join(canonicalRoot.value, input.previewBaseRelativePath)),
       );
+      const outsideBase =
+        Option.isNone(canonicalBase) ||
+        !isWithinRoot(path, canonicalFile.value, canonicalBase.value);
       const belowBase = Option.isSome(canonicalBase)
         ? path.relative(canonicalBase.value, canonicalFile.value)
         : "..";
-      const outsideBase = belowBase.startsWith("..") || path.isAbsolute(belowBase);
       // Only the opened page may resolve outside its folder; the files it loads may not.
       if (outsideBase && input.previewEntry !== true) return null;
       if (!isPreviewDependencyPath(outsideBase ? relative : belowBase, path)) return null;

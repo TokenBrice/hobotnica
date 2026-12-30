@@ -1,14 +1,15 @@
 import { listensOnLoopback } from "@hobotnica/shared/hostClassification";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NetService from "@hobotnica/shared/Net";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as CliError from "effect/cli/CliError";
 
+import { isWslEnvironment } from "../os-jank.ts";
 import { queryWindowsTcpListeners } from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
-const KERNEL_RELEASE_PATH = "/proc/sys/kernel/osrelease";
 const WINDOWS_NETSTAT_PATH = String.raw`C:\Windows\System32\netstat.exe`;
 const FALLBACK_ATTEMPTS = 8;
 
@@ -20,13 +21,12 @@ const FALLBACK_ATTEMPTS = 8;
 export const make = Effect.gen(function* () {
   const net = yield* NetService.NetService;
   const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
   const processRunner = yield* ProcessRunner.ProcessRunner;
 
-  // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
-  // Hosts without this file (macOS, Windows) are not WSL.
-  const isWsl = fs.readFileString(KERNEL_RELEASE_PATH).pipe(
-    Effect.map((release) => release.toLowerCase().includes("microsoft")),
-    Effect.orElseSucceed(() => false),
+  const isWsl = isWslEnvironment().pipe(
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(HostProcess.Platform, platform),
   );
 
   const readWindowsHostListeners = Effect.gen(function* () {

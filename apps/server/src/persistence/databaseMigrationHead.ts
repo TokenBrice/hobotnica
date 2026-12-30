@@ -2,9 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
-import { migrationManifest } from "./Migrations.ts";
-
-const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
+import { latestMigrationId } from "./Migrations.ts";
 
 /** Migrations the database records, read-only. A missing or new database records none; one that
  * exists but cannot be read is null, since its history is unknown. */
@@ -45,5 +43,5 @@ export function databaseMigrationHead(databasePath: string): number | undefined 
   const recorded = recordedMigrations(databasePath);
   return recorded === null
     ? undefined
-    : Math.max(BUILD_MIGRATION_HEAD, ...recorded.map(({ id }) => id));
+    : Math.max(latestMigrationId, ...recorded.map(({ id }) => id));
 }

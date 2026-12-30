@@ -23,7 +23,7 @@ import {
 } from "@hobotnica/contracts";
 
 import * as ServerConfig from "../config.ts";
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import {
   gitLfsDownloadProgressLine,

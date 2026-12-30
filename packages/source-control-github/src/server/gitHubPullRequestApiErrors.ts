@@ -41,36 +41,6 @@ export class GitHubDiffCursorError extends Schema.TaggedError<GitHubDiffCursorEr
   }
 }
 
-export class GitHubDiffRevisionsUnavailableError extends Schema.TaggedError<GitHubDiffRevisionsUnavailableError>()(
-  "GitHubDiffRevisionsUnavailableError",
-  {
-    cwd: Schema.String,
-    number: Schema.Int,
-    commit: Schema.optional(Schema.String),
-  },
-) {
-  override get message(): string {
-    return this.commit === undefined
-      ? `Pull request #${this.number} reported no usable base and head revisions.`
-      : `Commit ${this.commit} reported no usable revisions for this file.`;
-  }
-}
-
-export class GitHubDiffFileContentsUnavailableError extends Schema.TaggedError<GitHubDiffFileContentsUnavailableError>()(
-  "GitHubDiffFileContentsUnavailableError",
-  {
-    cwd: Schema.String,
-    path: Schema.String,
-    reason: Schema.Literals(["oversized", "binary"]),
-  },
-) {
-  override get message(): string {
-    return this.reason === "oversized"
-      ? `The diff file '${this.path}' exceeds the 1 MB expansion limit.`
-      : `The diff file '${this.path}' is binary.`;
-  }
-}
-
 export class GitHubSubjectScopeError extends Schema.TaggedError<GitHubSubjectScopeError>()(
   "GitHubSubjectScopeError",
   {
@@ -163,8 +133,6 @@ export type GitHubPullRequestApiError =
   | GitHubRequestPolicy.GitHubApiError
   | GitHubPullRequestReadError
   | GitHubDiffCursorError
-  | GitHubDiffRevisionsUnavailableError
-  | GitHubDiffFileContentsUnavailableError
   | GitHubRepositorySelectorError
   | GitHubSubjectScopeError
   | GitHubWorkflowApprovalRefusedError

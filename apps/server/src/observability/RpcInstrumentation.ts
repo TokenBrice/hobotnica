@@ -2,7 +2,6 @@ import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS, type WsRpcGroup } from "@hobot
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as References from "effect/References";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 
@@ -75,7 +74,6 @@ const DEFAULT_RPC_SPAN_ATTRIBUTES = {
   "rpc.transport": "websocket",
   "rpc.system": "effect-rpc",
 } as const;
-const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set();
 
 /** Wraps every WebSocket RPC to record its metrics and spans, including rejected calls. */
 export class RpcInstrumentation extends RpcMiddleware.Service<RpcInstrumentation>()(
@@ -88,9 +86,6 @@ export const rpcInstrumentationLayer = Layer.succeed(RpcInstrumentation)((effect
     withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
   );
 
-  if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
-    return measured.pipe(Effect.provideService(References.TracerEnabled, false));
-  }
   // The ambient span is the socket's `GET /ws` request, open for the whole connection. Parenting
   // every call to it grows one trace past the collector's per-trace limit, which then drops it.
   return Effect.currentParentSpan.pipe(

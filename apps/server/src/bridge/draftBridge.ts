@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import {
+  createPrivateTokenFile,
   inspectPrivateTokenFile,
   readValidatedPrivateTokenFile,
 } from "../security/privateTokenFile.ts";
@@ -27,16 +28,13 @@ export const makeDraftToken = Effect.fn("DraftBridge.makeDraftToken")(function* 
   const ensureToken = Effect.gen(function* () {
     if (inspectPrivateTokenFile(tokenPath, identity).status !== "missing") return;
     const token = Buffer.from(yield* random.randomBytes(32)).toString("hex");
-    const tempPath = `${tokenPath}.${yield* random.uuidV4()}.tmp`;
-    yield* fs.makeDirectory(config.secretsDir, { recursive: true, mode: 0o700 });
-    yield* fs
-      .writeFileString(tempPath, `${token}\n`, { flag: "wx", mode: 0o600 })
-      .pipe(
-        Effect.andThen(fs.chmod(tempPath, 0o600)),
-        Effect.andThen(fs.link(tempPath, tokenPath)),
-        Effect.ensuring(fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
-      );
-  }).pipe(Effect.ignore);
+    yield* createPrivateTokenFile(tokenPath, token, { tightenDirectory: config.secretsDir });
+  }).pipe(
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, path),
+    Effect.provideService(SecureRandom.SecureRandom, random),
+    Effect.ignore,
+  );
   const readToken = () => readValidatedPrivateTokenFile(tokenPath, identity);
   const verifyToken = Effect.fn("DraftBridge.verifyToken")((bearer: string) =>
     Effect.sync(() => {

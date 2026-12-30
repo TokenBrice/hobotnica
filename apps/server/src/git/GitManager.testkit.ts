@@ -488,27 +488,6 @@ export function createFakeSourceControlProvider(scenario: FakeProviderScenario =
   };
 }
 
-/**
- * Reads a template from the base tree the way a host would, without any host's own lookup
- * rules, so tests see which tree GitManager reads it from.
- */
-const readFakeChangeRequestTemplate = Effect.fnUntraced(function* (input: {
-  readonly cwd: string;
-  readonly treeish: string;
-}) {
-  const git = yield* GitVcsDriver.GitVcsDriver;
-  const result = yield* git
-    .execute({
-      operation: "GitManager.test.readTemplate",
-      cwd: input.cwd,
-      args: ["show", `${input.treeish}:.github/pull_request_template.md`],
-      allowNonZeroExit: true,
-    })
-    .pipe(Effect.orDie);
-  const template = result.stdout.trim();
-  return result.exitCode === 0 && template.length > 0 ? Option.some(template) : Option.none();
-});
-
 /** Both status halves merged, as the status broadcaster serves them. */
 export const fullStatus = (manager: GitManager.GitManager["Service"], input: VcsStatusInput) =>
   Effect.all([manager.localStatus(input), manager.remoteStatus(input)], {
@@ -610,28 +589,18 @@ export function makeManager(input?: {
     Layer.provideMerge(layerNodePlatform),
     Layer.provideMerge(layerServerConfig),
   );
-  const layerSourceControlRegistry = Layer.effect(
+  const layerSourceControlRegistry = Layer.succeed(
     SourceControlProviderRegistry.SourceControlProviderRegistry,
-    Effect.gen(function* () {
-      const context = yield* Effect.context<GitVcsDriver.GitVcsDriver>();
-      return (
-        input?.sourceControlProvider ?? {
-          ...fakeProvider,
-          readChangeRequestTemplate: (template: { cwd: string; treeish: string }) =>
-            readFakeChangeRequestTemplate(template).pipe(Effect.provideContext(context)),
-        }
-      );
-    }).pipe(
-      Effect.map((provider) =>
-        SourceControlProviderRegistry.SourceControlProviderRegistry.of({
-          resolveLink: (input) => provider.resolveLink?.(input),
-          get: () => Effect.succeed(provider),
-          resolveHandle: () => Effect.succeed({ provider, context: null }),
-          resolve: () => Effect.succeed(provider),
-          discover: Effect.succeed([]),
-        }),
-      ),
-    ),
+    (() => {
+      const provider = input?.sourceControlProvider ?? fakeProvider;
+      return SourceControlProviderRegistry.SourceControlProviderRegistry.of({
+        resolveLink: (linkInput) => provider.resolveLink?.(linkInput),
+        get: () => Effect.succeed(provider),
+        resolveHandle: () => Effect.succeed({ provider, context: null }),
+        resolve: () => Effect.succeed(provider),
+        discover: Effect.succeed([]),
+      });
+    })(),
   );
 
   const layerManager = Layer.mergeAll(

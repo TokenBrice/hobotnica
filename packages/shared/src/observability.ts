@@ -406,7 +406,7 @@ function spanToTraceRecord(span: SerializableSpan): EffectTraceRecord {
 // WebSocket tickets and their DPoP proofs ride in URL queries and stay valid after the request.
 const URL_CREDENTIAL_PARAMS = /(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*/g;
 
-const redactUrlCredentials = (text: string) =>
+const redactTraceUrlCredentials = (text: string) =>
   text.includes("wsTicket=") || text.includes("dpop=")
     ? text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>")
     : text;
@@ -528,7 +528,7 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     filePath: options.filePath,
     push(record) {
       try {
-        const text = `${redactUrlCredentials(JSON.stringify(record))}\n`;
+        const text = `${redactTraceUrlCredentials(JSON.stringify(record))}\n`;
         const bytes = Buffer.byteLength(text);
         if (bytes > options.maxBytes) return;
         if (bufferBytes + bytes > maxBufferBytes) {
@@ -566,7 +566,7 @@ export function redactCauseCredentials(cause: Cause.Cause<unknown>): Cause.Cause
     return cause;
   }
   const pretty = Cause.pretty(cause);
-  const redacted = redactUrlCredentials(pretty);
+  const redacted = redactTraceUrlCredentials(pretty);
   return redacted === pretty ? cause : Cause.die(new Error(redacted));
 }
 
@@ -656,7 +656,7 @@ class LocalFileSpan implements Tracer.Span {
   }
 
   attribute(key: string, value: unknown): void {
-    const recorded = typeof value === "string" ? redactUrlCredentials(value) : value;
+    const recorded = typeof value === "string" ? redactTraceUrlCredentials(value) : value;
     this.attributes.set(key, recorded);
     this.delegate.attribute(key, recorded);
   }
@@ -665,7 +665,7 @@ class LocalFileSpan implements Tracer.Span {
     const cause = attributes?.["effect.cause"];
     const nextAttributes =
       typeof cause === "string"
-        ? { ...attributes, "effect.cause": redactUrlCredentials(cause) }
+        ? { ...attributes, "effect.cause": redactTraceUrlCredentials(cause) }
         : (attributes ?? {});
     this.events.push([name, startTime, nextAttributes]);
     this.delegate.event(name, startTime, nextAttributes);

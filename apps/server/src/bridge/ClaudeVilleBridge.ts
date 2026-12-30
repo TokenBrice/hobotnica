@@ -4,7 +4,6 @@ import {
   type OrchestrationV2SubagentTelemetryFrame,
   type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
-import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -25,7 +24,10 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { hasControlChars } from "../lib/text.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
+import { makeVerifiedLoopbackClient } from "../security/loopbackPeerUid.ts";
 import {
+  createPrivateTokenFile,
+  ensurePrivateTokenDirectory,
   inspectPrivateTokenFile,
   readValidatedPrivateTokenFile,
 } from "../security/privateTokenFile.ts";
@@ -55,7 +57,6 @@ import {
   resolveLoopbackClaudeVilleUrl,
   sanitizePortraitHeaderValue,
 } from "./claudeVilleProtocol.ts";
-import { makeVerifiedLoopbackClient } from "./loopbackPeerUid.ts";
 
 export const CLAUDEVILLE_TOKEN_FILENAME = "claudeville-bridge-token";
 
@@ -155,20 +156,13 @@ const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeT
   tokenPath: string,
   secretsDir: string,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const platform = yield* HostProcess.Platform;
   const uid = yield* HostProcess.UserId;
 
-  yield* assertNotStockT3Home(tokenPath).pipe(Effect.orDie);
-  const dir = path.dirname(tokenPath);
-  const dirExisted = yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false));
-  yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
-  // Only tighten permissions when creating the directory or managing the server's own secrets dir.
-  if (!dirExisted || path.resolve(dir) === path.resolve(secretsDir)) {
-    yield* fs.chmod(dir, 0o700).pipe(Effect.ignore);
-  }
+  yield* ensurePrivateTokenDirectory(tokenPath, { tightenDirectory: secretsDir }).pipe(
+    Effect.orDie,
+  );
 
   const inspection = yield* Effect.sync(() =>
     inspectPrivateTokenFile(tokenPath, { platform, uid }),
@@ -183,14 +177,9 @@ const loadOrCreateBridgeToken = Effect.fn("ClaudeVilleBridge.loadOrCreateBridgeT
   }
 
   const generated = base64UrlEncode(yield* random.randomBytes(TOKEN_BYTES).pipe(Effect.orDie));
-  const suffix = yield* random.uuidV4().pipe(Effect.orDie);
-  const tempPath = `${tokenPath}.${suffix}.tmp`;
-  yield* Effect.gen(function* () {
-    yield* fs.writeFileString(tempPath, `${generated}\n`, { mode: 0o600 });
-    yield* fs.chmod(tempPath, 0o600);
-    yield* fs.rename(tempPath, tokenPath);
-    yield* fs.chmod(tokenPath, 0o600);
-  }).pipe(Effect.ensuring(fs.remove(tempPath).pipe(Effect.ignore)), Effect.orDie);
+  yield* createPrivateTokenFile(tokenPath, generated, { tightenDirectory: secretsDir }).pipe(
+    Effect.orDie,
+  );
   return generated;
 });
 

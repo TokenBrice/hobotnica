@@ -11,6 +11,7 @@ import { HttpServer } from "effect/http";
 
 import * as ServerConfig from "./config.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
+import { formatLaunchUrl } from "./security/utils.ts";
 
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
@@ -80,13 +81,7 @@ export const resolveListeningPort = (address: unknown, fallbackPort: number): nu
   return fallbackPort;
 };
 
-export const buildLaunchUrl = (connectionString: string, nonce: string): string => {
-  const url = new URL(connectionString);
-  url.searchParams.delete("nonce");
-  url.searchParams.delete("token");
-  url.hash = new URLSearchParams([["nonce", nonce]]).toString();
-  return url.toString();
-};
+export const buildLaunchUrl = formatLaunchUrl;
 
 const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string =>
   [

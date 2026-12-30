@@ -6,6 +6,7 @@ import * as Path from "effect/Path";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { isWithinRoot } from "../workspace/pathContainment.ts";
 
 type CheckoutThread = Pick<
   OrchestrationV2ThreadShell,
@@ -47,10 +48,7 @@ export const findBusyCheckoutThreads = Effect.fn("sharedCheckoutGuard.findBusyCh
     const nested = yield* Effect.forEach(
       projects.filter(({ workspaceRoot }) => {
         if (root === null || isCheckoutPath(workspaceRoot)) return false;
-        const relative = path.relative(root, workspaceRoot);
-        return (
-          !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
-        );
+        return isWithinRoot(path, workspaceRoot, root);
       }),
       (project) =>
         repositoryRoot(project.workspaceRoot).pipe(

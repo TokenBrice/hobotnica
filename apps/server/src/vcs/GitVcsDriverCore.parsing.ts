@@ -1,6 +1,6 @@
 import { trimAsciiWhitespace, type VcsRef } from "@hobotnica/contracts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
-import { parseRemoteRefWithRemoteNames } from "../git/remoteRefs.ts";
+import { parseRemoteRefWithRemoteNames } from "./remoteRefs.ts";
 
 const GIT_LIST_BRANCHES_DEFAULT_LIMIT = 100;
 

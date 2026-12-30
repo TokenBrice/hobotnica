@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import { trimAsciiWhitespace } from "@hobotnica/contracts";
-import { parseRemoteRefWithRemoteNames } from "../git/remoteRefs.ts";
+import { parseRemoteRefWithRemoteNames } from "./remoteRefs.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import type { GitVcsDriverCoreOps, GitVcsDriverCoreSession } from "./GitVcsDriverCore.session.ts";
 

@@ -1,9 +1,5 @@
 import { makeSourceControlDefinitionRegistry } from "@hobotnica/source-control-core/shared/definition";
-import * as GitHubDriver from "@hobotnica/source-control-github/server/driver";
 import * as GitHub from "@hobotnica/source-control-github/shared/definition";
-
-/** The order hosts are listed and probed in. */
-export const BUILT_IN_SOURCE_CONTROL_DRIVER_LIST = [GitHubDriver.driver];
 
 export const sourceControlDefinitions = makeSourceControlDefinitionRegistry([GitHub.definition]);
 

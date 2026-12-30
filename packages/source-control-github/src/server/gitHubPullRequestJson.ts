@@ -882,7 +882,10 @@ function toComments(raw: {
   );
 }
 
-function toListItem(raw: ListItemFields): GitHubPullRequestListItem {
+function toListItem(
+  raw: ListItemFields,
+  checksState: PullRequestChecksState | null = rollupChecksState(raw.statusCheckRollup),
+): GitHubPullRequestListItem {
   return {
     number: raw.number,
     title: raw.title,
@@ -901,7 +904,7 @@ function toListItem(raw: ListItemFields): GitHubPullRequestListItem {
     reviewRequestLogins: toReviewRequestLogins(raw.reviewRequests),
     hasTeamReviewRequest: hasTeamReviewRequest(raw.reviewRequests),
     labels: toLabels(raw.labels),
-    checksState: rollupChecksState(raw.statusCheckRollup),
+    checksState,
   };
 }
 
@@ -931,8 +934,7 @@ function toDetail(
     options.rollupState,
   );
   return {
-    ...toListItem(raw),
-    checksState: summary.checksState,
+    ...toListItem(raw, summary.checksState),
     ...(typeof raw.isCrossRepository === "boolean"
       ? { isCrossRepository: raw.isCrossRepository }
       : {}),

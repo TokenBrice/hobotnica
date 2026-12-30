@@ -1,5 +1,3 @@
-import * as NodeOS from "node:os";
-
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import {
   authScopeRequiredResponse,
@@ -28,8 +26,9 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
-import { verifyLoopbackPeerUid } from "../bridge/loopbackPeerUid.ts";
+import { verifyLoopbackPeerUid } from "./loopbackPeerUid.ts";
 import * as ServerConfig from "../config.ts";
+import { isWslHost } from "../os-jank.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { buildLaunchUrl, resolveLocalOrigin } from "../startupAccess.ts";
 import * as LocalAuth from "./LocalAuth.ts";
@@ -207,13 +206,10 @@ export const layer = HttpApiBuilder.group(
 
     // WSL relays Windows browser connections without a verifiable Linux UID.
     // User services may only have the kernel release to identify WSL.
+    const platform = yield* HostProcess.Platform;
     const env = yield* HostProcess.Environment;
     const verifyTcpPeer =
-      (yield* HostProcess.Platform) === "linux" &&
-      !loopbackPolicy?.allowNonLoopback &&
-      !env.WSL_DISTRO_NAME &&
-      !env.WSL_INTEROP &&
-      !/microsoft|wsl/i.test(NodeOS.release());
+      platform === "linux" && !loopbackPolicy?.allowNonLoopback && !isWslHost(platform, env);
     const uid = yield* HostProcess.UserId;
 
     return handlers

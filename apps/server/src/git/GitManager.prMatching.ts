@@ -3,7 +3,6 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { trimAsciiWhitespace } from "@hobotnica/contracts";
 import * as SourceControlProvider from "@hobotnica/source-control-core/server/SourceControlProvider";
 import type { ChangeRequest } from "@hobotnica/contracts";
 
@@ -28,13 +27,6 @@ export const prLookupGitReads = Context.Reference<SharedPrLookupGitReads | null>
   "t3/GitManager/prLookupGitReads",
   { defaultValue: () => null },
 );
-
-export function parseRemoteNames(stdout: string): ReadonlyArray<string> {
-  return stdout
-    .split("\n")
-    .map(trimAsciiWhitespace)
-    .filter((name) => name.length > 0);
-}
 
 interface OpenPrInfo {
   number: number;

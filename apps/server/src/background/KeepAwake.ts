@@ -3,7 +3,6 @@ import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -16,6 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
+import { isWslEnvironment } from "../os-jank.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { windowsPowerShellPath } from "@hobotnica/shared/windowsSystem";
 import { forkParked } from "../serverActivation.ts";
@@ -280,14 +280,7 @@ export const activeWork = Effect.gen(function* () {
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
-    const fileSystem = yield* FileSystem.FileSystem;
-    // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
-    const isWsl =
-      platform === "linux" &&
-      (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
-        Effect.map((release) => release.toLowerCase().includes("microsoft")),
-        Effect.orElseSucceed(() => false),
-      ));
+    const isWsl = yield* isWslEnvironment();
     const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;

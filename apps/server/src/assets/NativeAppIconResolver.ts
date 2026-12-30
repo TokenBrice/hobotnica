@@ -1,4 +1,4 @@
-import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
+import { expandHomePath } from "@hobotnica/shared/pathExpansion";
 import type { NativeAppIconReference } from "@hobotnica/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -20,6 +20,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
+import { isWithinRoot } from "../workspace/pathContainment.ts";
 
 const ICON_SIZE = 128;
 const COMMAND_TIMEOUT = "5 seconds";
@@ -168,12 +169,7 @@ const resolveNativeAppIconUncached = Effect.fn("NativeAppIconResolver.resolveUnc
       : null);
   if (!sourceIconCandidate) return null;
   const sourceIconPath = yield* fileSystem.realPath(sourceIconCandidate);
-  const relativeSource = path.relative(resourcesDirectory, sourceIconPath);
-  if (
-    relativeSource === ".." ||
-    relativeSource.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relativeSource)
-  ) {
+  if (!isWithinRoot(path, sourceIconPath, resourcesDirectory)) {
     return null;
   }
 

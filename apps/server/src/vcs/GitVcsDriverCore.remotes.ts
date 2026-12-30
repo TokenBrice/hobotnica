@@ -5,7 +5,7 @@ import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
-} from "../git/remoteRefs.ts";
+} from "./remoteRefs.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { gitCommandContext } from "./GitVcsDriverCore.failures.ts";
 import {
