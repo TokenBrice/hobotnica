@@ -1,7 +1,12 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { TEST_FILE_PATTERN, getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import {
+  TEST_FILE_PATTERN,
+  getStaticPropertyName,
+  isIdentifier,
+  unwrapExpression,
+} from "../utils.ts";
 
 const WALL_CLOCK_CALLS = new Set([
   "Date.now",
@@ -22,21 +27,12 @@ const MOCK_METHODS = new Set([
 const MESSAGE =
   "Wall-clock reading in a test; elapsed-time assertions pass or fail with runner load. Use TestClock/`Clock` under `it.effect`, `vi.setSystemTime`, or a fixed epoch. Benchmarks live behind an env gate.";
 
-const isStringLiteral = (node: unknown) =>
-  Option.exists(
-    unwrapExpression(node),
-    (expression) => expression.type === "Literal" && typeof expression.value === "string",
-  );
-
 const memberPath = (node: unknown): Option.Option<ReadonlyArray<string>> => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return Option.none();
   if (expression.value.type === "Identifier") return Option.some([expression.value.name]);
   if (expression.value.type !== "MemberExpression") return Option.none();
-  // `Date[now]` with a variable key is unknowable; only a literal key names a member.
-  if (expression.value.computed && !isStringLiteral(expression.value.property))
-    return Option.none();
-  const property = getPropertyName(expression.value.property);
+  const property = getStaticPropertyName(expression.value);
   if (Option.isNone(property)) return Option.none();
   return Option.map(memberPath(expression.value.object), (path) => [...path, property.value]);
 };
@@ -50,7 +46,7 @@ const isWallClockCall = (callee: unknown): boolean =>
 const isMockingCall = (callee: unknown): boolean => {
   const expression = unwrapExpression(callee);
   if (Option.isNone(expression) || expression.value.type !== "MemberExpression") return false;
-  const property = getPropertyName(expression.value.property);
+  const property = getStaticPropertyName(expression.value);
   if (Option.isNone(property)) return false;
   if (MOCK_METHODS.has(property.value)) return true;
   return (
@@ -88,6 +84,10 @@ export default defineRule({
   },
   create(context) {
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+    const text = context.sourceCode.text;
+    if (!text.includes("Date") && !text.includes("performance") && !text.includes("hrtime")) {
+      return {};
+    }
 
     return {
       CallExpression(node) {

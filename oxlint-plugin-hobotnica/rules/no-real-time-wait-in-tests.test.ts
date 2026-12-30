@@ -393,6 +393,97 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
     },
     2,
   );
+  rule.invalid(
+    "reports waits under aliased @effect/vitest imports",
+    `
+      import { it as effectIt } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+
+      effectIt.live("waits", () => Effect.sleep("50 millis"));
+      effectIt.effect("hangs", () => Effect.sleep("1 minute"));
+    `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+      assert.match(output, UNDRIVEN);
+    },
+    2,
+  );
+
+  rule.invalid(
+    "does not let a shadowed local name satisfy TestClock driving",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const advance = () => TestClock.adjust("1 minute");
+      it.effect("advances", () => advance());
+      it.effect("hangs", () => {
+        const advance = () => Effect.void;
+        return Effect.all([Effect.sleep("1 minute"), advance()]);
+      });
+    `,
+    (output) => {
+      assert.match(output, UNDRIVEN);
+    },
+  );
+
+  rule.valid(
+    "does not confuse a local shadowed helper in it.live with a TestClock helper",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const wait = () => Effect.sleep("1 second");
+      it.effect("advances", () => Effect.all([wait(), TestClock.adjust("1 second")]));
+      it.live("other", () => {
+        const wait = () => Effect.void;
+        return wait();
+      });
+    `,
+  );
+
+  rule.invalid(
+    "reports a helper sleep called by an undriven it.effect even when another test drives TestClock",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const pause = () => Effect.sleep("1 second");
+      it.effect("unrelated", () => TestClock.adjust("1 second"));
+      it.effect("hangs", () => pause());
+    `,
+    (output) => {
+      assert.match(output, UNDRIVEN);
+    },
+  );
+
+  rule.invalid(
+    "reports promise-wrapped globalThis.setTimeout",
+    `
+      import { it } from "vitest";
+
+      it("waits", async () => {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 10));
+      });
+    `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+    },
+  );
+
+  rule.valid(
+    "ignores computed dynamic keys on Effect",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+
+      const sleep = "succeed";
+      it.live("dynamic", () => (Effect as Record<string, (v: string) => Effect.Effect<string>>)[sleep]("ok"));
+    `,
+  );
 });
 
 const productionRule = createOxlintRuleHarness("hobotnica/no-real-time-wait-in-tests");

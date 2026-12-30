@@ -1,7 +1,7 @@
 import { defineRule, type ESTree, type Variable } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, someDescendant, unwrapExpression } from "../utils.ts";
+import { getStaticPropertyName, isIdentifier, someDescendant, unwrapExpression } from "../utils.ts";
 
 const unwrap = (node: unknown) => Option.getOrUndefined(unwrapExpression(node));
 
@@ -20,9 +20,8 @@ function bindPaths(
   }
   if (node.type !== "ObjectPattern") return;
   for (const property of node.properties) {
-    if (property.type !== "Property" || (property.computed && property.key.type !== "Literal"))
-      continue;
-    const name = Option.getOrUndefined(getPropertyName(property.key));
+    if (property.type !== "Property") continue;
+    const name = Option.getOrUndefined(getStaticPropertyName(property));
     if (name)
       bindPaths(
         property.value,
@@ -51,8 +50,7 @@ function valuesOf(node: unknown): ESTree.Node[] {
 function pathsOf(expression: ESTree.Node, bindings: Bindings): readonly string[] {
   if (expression.type === "Identifier") return bindings.get(expression) ?? [];
   if (expression.type !== "MemberExpression") return [];
-  if (expression.computed && expression.property.type !== "Literal") return [];
-  const name = Option.getOrUndefined(getPropertyName(expression.property));
+  const name = Option.getOrUndefined(getStaticPropertyName(expression));
   if (!name) return [];
   return valuesOf(expression.object).flatMap((base) =>
     pathsOf(base, bindings).map((path) => path + "." + name),
@@ -85,6 +83,7 @@ export default defineRule({
     docs: { description: "Keep cockpit subscriptions scoped to the fields a component renders." },
   },
   create(context) {
+    if (!context.sourceCode.text.includes("useCockpitStore")) return {};
     return {
       CallExpression(node) {
         if (!isIdentifier(unwrapExpression(node.callee), "useCockpitStore")) return;

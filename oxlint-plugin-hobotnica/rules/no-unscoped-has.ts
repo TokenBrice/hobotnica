@@ -11,9 +11,41 @@ const ROOT_COMPOUND_PATTERN = /^(?:html|body|:root)(?![\w-])/iu;
 const GROUP_PREFIX_PATTERN = /(?:^|:)(?:group|peer)-$/u;
 const ANCESTOR_PREFIX_PATTERN = /(?:^|:)in-$/u;
 const ATTRIBUTE_PREFIX_PATTERN = /(?:^|:)(?:data|aria)-$/u;
-const QUOTED_PATTERN = /(["'])(?:\\.|(?!\1).)*\1/gu;
+const HAS_TEXT_PATTERN = /:has\(/iu;
 
 const VARIANT_END_PATTERN = /^(?:\/[\w-]+)?:/u;
+
+// Replaces quoted string literals with `""` in linear time (avoids regex backtracking on `\\`).
+function stripQuotedStrings(input: string): string {
+  let result = "";
+  let index = 0;
+  while (index < input.length) {
+    const quote = input[index];
+    if (quote !== '"' && quote !== "'") {
+      result += quote;
+      index += 1;
+      continue;
+    }
+    let end = index + 1;
+    while (end < input.length) {
+      const char = input[end];
+      if (char === "\\") {
+        end += 2;
+        continue;
+      }
+      if (char === quote) break;
+      end += 1;
+    }
+    if (end < input.length && input[end] === quote) {
+      result += '""';
+      index = end + 1;
+    } else {
+      result += quote;
+      index += 1;
+    }
+  }
+  return result;
+}
 
 function variantGroups(token: string): { prefix: string; group: string }[] {
   const groups: { prefix: string; group: string }[] = [];
@@ -123,7 +155,7 @@ function findUnscopedHasVariants(text: string): string[] {
       if (ATTRIBUTE_PREFIX_PATTERN.test(prefix)) continue;
       // Tailwind writes spaces as "_", and "&" is the element carrying the class.
       // A selector without "&" applies to that element, as `&:is(...)`.
-      const relative = group.toLowerCase().replace(QUOTED_PATTERN, '""').replaceAll("_", " ");
+      const relative = stripQuotedStrings(group.toLowerCase()).replaceAll("_", " ");
       const owner = GROUP_PREFIX_PATTERN.test(prefix) ? ".group" : ".self";
       const selector = ANCESTOR_PREFIX_PATTERN.test(prefix)
         ? `:is(${relative.replaceAll("&", "*")}) .self`
@@ -149,6 +181,7 @@ export default defineRule({
     },
   },
   create(context) {
+    if (!HAS_TEXT_PATTERN.test(context.sourceCode.text)) return {};
     const message = (variant: string) =>
       `Anchor the :has() in ${variant} to a class, attribute, or tag below the document root, e.g. [&+[data-x]_…] or a has-* variant. Chrome evaluates an unanchored :has() on every ancestor, so any DOM change then restyles the whole page.`;
     return {

@@ -2,7 +2,7 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 
 const DIRECTIVE_PATTERN =
   /^\s*\*?\s*(?:(?:oxlint|eslint)-(?:disable|enable)|@ts-(?:expect-error|ignore|nocheck)|@effect-diagnostics)/u;
-const TS_DIRECTIVE_PATTERN = /^\s*\*?\s*@ts-(?:expect-error|ignore|nocheck)(?![\w-])(.*)$/su;
+const TS_DIRECTIVE_PATTERN = /^\s*\*?\s*@ts-(?:expect-error|ignore|nocheck)(?![\w-])(.*)$/u;
 const EFFECT_DIRECTIVE_PATTERN = /^\s*\*?\s*@effect-diagnostics(?:-[\w-]+)?(?![\w-])(.*)$/u;
 // effect-tsgo reads only the rule:level tokens and ignores text after a ` - ` or ` -- ` delimiter.
 const EFFECT_REASON_PATTERN = /\s--?\s+\S/u;
@@ -41,6 +41,20 @@ export default defineRule({
           return above !== undefined;
         };
 
+        const explainedEarlierInComment = (
+          lines: ReadonlyArray<string>,
+          index: number,
+        ): boolean => {
+          let above = index - 1;
+          while (
+            above >= 0 &&
+            (DIRECTIVE_PATTERN.test(lines[above]!) || EMPTY_COMMENT_PATTERN.test(lines[above]!))
+          ) {
+            above -= 1;
+          }
+          return above >= 0;
+        };
+
         for (const directive of sourceCode.getDisableDirectives().directives) {
           if (directive.type === "enable" || directive.justification?.trim()) continue;
           if (explainedAbove(directive.node)) continue;
@@ -51,31 +65,30 @@ export default defineRule({
           });
         }
 
+        // TypeScript reads `@ts-expect-error` / `@ts-ignore` / `@ts-nocheck` on any line of a block/JSDoc comment.
         for (const comment of comments) {
-          const after = TS_DIRECTIVE_PATTERN.exec(comment.value)?.[1];
-          if (after === undefined || after.replace(/^[\s:-]+/u, "").trim()) continue;
-          if (explainedAbove(comment)) continue;
-          context.report({
-            loc: comment.loc,
-            message:
-              "Say why: write the reason after the directive or in a comment on the line above.",
+          if (comment.type === "Shebang") continue;
+          const lines = comment.value.split(/\r?\n/u);
+          lines.forEach((line, index) => {
+            const after = TS_DIRECTIVE_PATTERN.exec(line)?.[1];
+            if (after === undefined || after.replace(/^[\s:-]+/u, "").trim()) return;
+            if (explainedEarlierInComment(lines, index) || explainedAbove(comment)) return;
+            context.report({
+              loc: comment.loc,
+              message:
+                "Say why: write the reason after the directive or in a comment on the line above.",
+            });
           });
         }
 
         // effect-tsgo reads a directive on any line of a block comment.
         for (const comment of comments) {
+          if (comment.type === "Shebang") continue;
           const lines = comment.value.split(/\r?\n/u);
           lines.forEach((line, index) => {
             const after = EFFECT_DIRECTIVE_PATTERN.exec(line)?.[1];
             if (after === undefined || EFFECT_REASON_PATTERN.test(after)) return;
-            let above = index - 1;
-            while (
-              above >= 0 &&
-              (DIRECTIVE_PATTERN.test(lines[above]!) || EMPTY_COMMENT_PATTERN.test(lines[above]!))
-            ) {
-              above -= 1;
-            }
-            if (above >= 0 || explainedAbove(comment)) return;
+            if (explainedEarlierInComment(lines, index) || explainedAbove(comment)) return;
             context.report({
               loc: comment.loc,
               message:

@@ -200,4 +200,32 @@ import * as NodeFs from "node:fs";`,
       const now = new Date();
     `,
   );
+  rule.invalid(
+    "reports a multi-line JSDoc @ts-expect-error without a reason",
+    `
+      /**
+       * @ts-expect-error
+       */
+      const count: number = "text";
+    `,
+    (output) => {
+      assert.match(output, /write the reason after the directive/);
+    },
+  );
+
+  rule.valid(
+    "allows a multi-line JSDoc @ts-expect-error with an explanation above or inline",
+    `
+      /**
+       * Invalid type is intentional for the fixture.
+       * @ts-expect-error
+       */
+      const first: number = "text";
+
+      /**
+       * @ts-expect-error invalid type is intentional
+       */
+      const second: number = "text";
+    `,
+  );
 });

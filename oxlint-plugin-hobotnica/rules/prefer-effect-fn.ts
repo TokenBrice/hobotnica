@@ -1,4 +1,10 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
+import * as Option from "effect/Option";
+
+import { effectCallName, hasEffectModuleImport } from "../effectImports.ts";
+import { getStaticPropertyName } from "../utils.ts";
+
+const CALLBACK_METHODS = new Set(["catchTags", "match", "matchEffect", "matchCauseEffect"]);
 
 export default defineRule({
   meta: {
@@ -8,53 +14,22 @@ export default defineRule({
     },
   },
   create(context) {
-    const isEffectImport = (identifier: ESTree.IdentifierReference, member: string) => {
-      let scope = context.sourceCode.getScope(identifier);
-      while (true) {
-        const variable = scope.set.get(identifier.name);
-        if (variable !== undefined) {
-          return variable.defs.some((def) => {
-            if (def.type !== "ImportBinding" || def.parent?.type !== "ImportDeclaration") {
-              return false;
-            }
-            const source = def.parent.source.value;
-            if (source === "effect/Effect") {
-              if (member === "") {
-                return (
-                  def.node.type === "ImportSpecifier" &&
-                  (def.node.imported.type === "Identifier"
-                    ? def.node.imported.name
-                    : def.node.imported.value) === "gen"
-                );
-              }
-              return def.node.type === "ImportNamespaceSpecifier";
-            }
-            return (
-              source === "effect" &&
-              def.node.type === "ImportSpecifier" &&
-              (def.node.imported.type === "Identifier"
-                ? def.node.imported.name
-                : def.node.imported.value) === "Effect"
-            );
-          });
-        }
-        if (scope.upper === null) return false;
-        scope = scope.upper;
-      }
-    };
+    const { sourceCode } = context;
+    if (!hasEffectModuleImport(sourceCode, "Effect") || !sourceCode.text.includes("gen")) {
+      return {};
+    }
 
     const isGeneratorCall = (expression: ESTree.Expression): boolean => {
       if (expression.type !== "CallExpression") return false;
+      if (effectCallName(sourceCode, expression, "Effect", "gen") === "gen") return true;
       const callee = expression.callee;
-      if (callee.type === "Identifier") return isEffectImport(callee, "");
-      if (callee.type !== "MemberExpression" || callee.computed) return false;
-      if (callee.property.type !== "Identifier") return false;
-      if (callee.property.name === "pipe") return isGeneratorCall(callee.object);
-      return (
-        callee.property.name === "gen" &&
-        callee.object.type === "Identifier" &&
-        isEffectImport(callee.object, "gen")
-      );
+      if (
+        callee.type === "MemberExpression" &&
+        Option.getOrUndefined(getStaticPropertyName(callee)) === "pipe"
+      ) {
+        return isGeneratorCall(callee.object);
+      }
+      return false;
     };
 
     const check = (node: ESTree.ArrowFunctionExpression | ESTree.Function) => {
@@ -65,25 +40,21 @@ export default defineRule({
           if (parent.kind !== "method") return;
         } else if (parent.type === "Property") {
           if (parent.kind !== "init") return;
-          const name =
-            parent.key.type === "Identifier"
-              ? parent.key.name
-              : parent.key.type === "Literal"
-                ? parent.key.value
-                : undefined;
+          const name = Option.getOrUndefined(getStaticPropertyName(parent));
           const call = parent.parent.parent;
           if (call?.type === "CallExpression") {
             let callee = call.callee;
             while (callee.type === "CallExpression") callee = callee.callee;
-            if (callee.type === "MemberExpression" && callee.property.type === "Identifier") {
-              if (
-                ["catchTags", "match", "matchEffect", "matchCauseEffect"].includes(
-                  callee.property.name,
-                ) ||
-                (name === "defaultValue" && callee.property.name === "Reference")
-              ) {
-                return;
-              }
+            const calleeMethod =
+              callee.type === "MemberExpression"
+                ? Option.getOrUndefined(getStaticPropertyName(callee))
+                : undefined;
+            if (
+              calleeMethod !== undefined &&
+              (CALLBACK_METHODS.has(calleeMethod) ||
+                (name === "defaultValue" && calleeMethod === "Reference"))
+            ) {
+              return;
             }
           }
         } else if (parent.type !== "VariableDeclarator" && parent.type !== "PropertyDefinition") {

@@ -151,6 +151,7 @@ export default defineRule({
   },
   create(context) {
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+    if (!/\b(?:for|while)\b/u.test(context.sourceCode.text)) return {};
 
     const check = (loop: LoopNode) => {
       if (isPollingLoop(loop)) context.report({ node: loop, message: MESSAGE });

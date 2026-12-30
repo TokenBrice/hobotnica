@@ -48,6 +48,54 @@ describe("hobotnica/no-manual-effect-runtime-in-tests", () => {
     );
   }
 
+  rule.valid(
+    "ignores computed dynamic keys and shadowed Effect identifiers",
+    `
+      import * as Effect from "effect/Effect";
+
+      const runPromise = "noop";
+      const obj = { noop: (_x: unknown) => {} };
+      obj[runPromise](Effect.void);
+
+      function local(Effect: { runPromise: (x: unknown) => void }) {
+        Effect.runPromise("not effect");
+      }
+    `,
+  );
+
+  rule.invalid(
+    "reports Effect.runPromise passed to .pipe()",
+    `
+      import * as Effect from "effect/Effect";
+
+      test("runs in pipe", () => Effect.succeed("ok").pipe(Effect.runPromise));
+    `,
+  );
+
+  rule.invalid(
+    "reports Effect.runPromise passed to pipe()",
+    `
+      import * as Effect from "effect/Effect";
+      import { pipe } from "effect/Function";
+
+      test("runs in pipe", () => pipe(Effect.succeed("ok"), Effect.runPromise));
+    `,
+  );
+
+  rule.invalid(
+    "reports aliased namespace and static bracket access",
+    `
+      import * as Eff from "effect/Effect";
+
+      test("runs aliased", () => {
+        Eff.runSync(Eff.void);
+        Eff["runPromise"](Eff.void);
+      });
+    `,
+    undefined,
+    2,
+  );
+
   rule.invalid(
     "reports ManagedRuntime.make",
     `
@@ -71,34 +119,3 @@ productionRule.valid(
     export const main = () => Effect.runPromise(Effect.void);
   `,
 );
-
-const legacyRule = createOxlintRuleHarness("hobotnica/no-manual-effect-runtime-in-tests", {
-  filename: "legacy.test.ts",
-  ruleOptions: [{ maxOccurrences: 2 }],
-});
-
-describe("hobotnica/no-manual-effect-runtime-in-tests with maxOccurrences", () => {
-  legacyRule.valid(
-    "allows occurrences up to the ceiling",
-    `
-      import * as Effect from "effect/Effect";
-
-      test("first", () => Effect.runSync(Effect.void));
-      test("second", () => Effect.runSync(Effect.void));
-    `,
-  );
-
-  legacyRule.invalid(
-    "reports occurrences beyond the ceiling",
-    `
-      import * as Effect from "effect/Effect";
-
-      test("first", () => Effect.runSync(Effect.void));
-      test("second", () => Effect.runSync(Effect.void));
-      test("third", () => Effect.runSync(Effect.void));
-    `,
-    (output) => {
-      assert.equal(output.match(/no-manual-effect-runtime-in-tests/g)?.length, 1);
-    },
-  );
-});

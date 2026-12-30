@@ -121,4 +121,63 @@ describe("hobotnica/require-error-cause", () => {
       export const program = read.pipe(Effect.catch(() => Effect.succeed(new Map())));
     `,
   );
+  rule.invalid(
+    "reports Effect.catchTags and Effect.catchIf handlers that drop the failure",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const read: Effect.Effect<string, { readonly _tag: "Failed" }>;
+      class ReadFailed {}
+
+      export const byTags = read.pipe(
+        Effect.catchTags({ Failed: () => Effect.fail(new ReadFailed()) }),
+      );
+      export const byIf = read.pipe(
+        Effect.catchIf(
+          (err) => err._tag === "Failed",
+          () => Effect.fail(new ReadFailed()),
+        ),
+      );
+    `,
+    undefined,
+    2,
+  );
+
+  rule.invalid(
+    "reports errors wrapped in type assertions or given a static literal cause",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const read: Effect.Effect<string, Error>;
+      class ReadFailed { constructor(readonly input?: { readonly cause?: unknown }) {} }
+
+      export const asserted = read.pipe(Effect.mapError(() => new ReadFailed() as ReadFailed));
+      export const satisfied = read.pipe(Effect.mapError(() => new ReadFailed() satisfies ReadFailed));
+      export const literalCause = read.pipe(
+        Effect.mapError(() => new ReadFailed({ cause: "static string" })),
+      );
+    `,
+    undefined,
+    3,
+  );
+
+  rule.valid(
+    "allows Effect.catchTags and Effect.catchIf when keeping the failure as cause",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const read: Effect.Effect<string, { readonly _tag: "Failed" }>;
+      class ReadFailed { constructor(readonly input: { readonly cause: unknown }) {} }
+
+      export const byTags = read.pipe(
+        Effect.catchTags({ Failed: (cause) => Effect.fail(new ReadFailed({ cause })) }),
+      );
+      export const byIf = read.pipe(
+        Effect.catchIf(
+          (err) => err._tag === "Failed",
+          (cause) => Effect.fail(new ReadFailed({ cause })),
+        ),
+      );
+    `,
+  );
 });

@@ -1,4 +1,7 @@
 import { defineRule } from "@oxlint/plugins";
+import * as Option from "effect/Option";
+
+import { getStaticStringValue } from "../utils.ts";
 
 const NODE_MODULE_ALIASES = new Map([
   ["assert/strict", "Assert"],
@@ -30,13 +33,6 @@ const expectedNamespaceAlias = (source: string) => {
     .join("")}`;
 };
 
-const literalStringValue = (node: unknown): string | undefined => {
-  if (typeof node !== "object" || node === null) return undefined;
-  if (!("type" in node) || node.type !== "Literal") return undefined;
-  if (!("value" in node) || typeof node.value !== "string") return undefined;
-  return node.value;
-};
-
 const identifierName = (node: unknown): string | undefined => {
   if (typeof node !== "object" || node === null) return undefined;
   if (!("type" in node) || node.type !== "Identifier") return undefined;
@@ -52,9 +48,10 @@ export default defineRule({
     },
   },
   create(context) {
+    if (!context.sourceCode.text.includes("node:")) return {};
     return {
       ImportDeclaration(node) {
-        const source = literalStringValue(node.source);
+        const source = Option.getOrUndefined(getStaticStringValue(node.source));
         if (source === undefined || !source.startsWith("node:")) return;
 
         const expectedAlias = expectedNamespaceAlias(source);

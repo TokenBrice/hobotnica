@@ -1,7 +1,7 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, unwrapExpression } from "../utils.ts";
+import { getStaticPropertyName, getStaticStringValue, unwrapExpression } from "../utils.ts";
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 const EFFECT_HOOK_TEXT = /use(?:Layout|Insertion)?Effect/;
@@ -26,8 +26,8 @@ const isEffectHookCall = (node: ESTree.CallExpression): boolean => {
   if (Option.isNone(callee)) return false;
   const expression = callee.value;
   if (expression.type === "Identifier") return EFFECT_HOOKS.has(expression.name);
-  if (expression.type === "MemberExpression" && !expression.computed) {
-    return Option.exists(getPropertyName(expression.property), (name) => EFFECT_HOOKS.has(name));
+  if (expression.type === "MemberExpression") {
+    return Option.exists(getStaticPropertyName(expression), (name) => EFFECT_HOOKS.has(name));
   }
   return false;
 };
@@ -121,7 +121,7 @@ const callOf = (node: unknown): Call | undefined => {
   if (callee?.type !== "MemberExpression" || callee.computed || !isPure(callee.object)) {
     return undefined;
   }
-  return Option.match(getPropertyName(callee.property), {
+  return Option.match(getStaticPropertyName(callee), {
     onNone: () => undefined,
     onSome: (name) => ({ name, receiver: callee.object, args }),
   });
@@ -181,8 +181,16 @@ export default defineRule({
       return {};
     }
 
-    const key = (node: Node) =>
-      context.sourceCode.getText(node).replace(/\?\./gu, ".").replace(/\s+/gu, "");
+    const key = (node: Node) => {
+      const expression = unwrap(node);
+      const staticString = getStaticStringValue(expression);
+      if (Option.isSome(staticString)) return JSON.stringify(staticString.value);
+      if (expression?.type === "Literal") return JSON.stringify(expression.value);
+      return context.sourceCode
+        .getText(expression ?? node)
+        .replace(/\?\./gu, ".")
+        .replace(/\s+/gu, "");
+    };
 
     // Returns the listener identity, or undefined when the handler cannot be matched on removal.
     const listenerKey = (call: Call) => {
@@ -206,7 +214,7 @@ export default defineRule({
         const captureProperty = option.properties.find(
           (property) =>
             property.type === "Property" &&
-            Option.exists(getPropertyName(property.key), (name) => name === "capture"),
+            Option.exists(getStaticPropertyName(property), (name) => name === "capture"),
         );
         if (captureProperty?.type === "Property") {
           const value = unwrap(captureProperty.value);

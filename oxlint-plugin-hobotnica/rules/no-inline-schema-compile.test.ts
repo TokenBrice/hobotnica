@@ -97,6 +97,29 @@ describe("hobotnica/no-inline-schema-compile", () => {
     },
   );
 
+  rule.valid(
+    "allows parameter-dependent schemas, underscore/dollar params, and dynamic keys",
+    `
+      import { Schema } from "effect";
+
+      export const parseWithParams = (
+        _schema: Schema.Top,
+        $schema: Schema.Top,
+        options: { schema: Schema.Top },
+        item: Schema.Top,
+        decodeSync: "String",
+        input: unknown,
+      ) => [
+        Schema.decodeUnknownEffect(_schema)(input),
+        Schema.decodeUnknownEffect($schema)(input),
+        Schema.decodeUnknownEffect(options.schema)(input),
+        Schema.decodeUnknownEffect(Schema.Array(item))(input),
+        Schema.decodeUnknownEffect(Schema.Struct({ field: item }))(input),
+        Schema[decodeSync],
+      ];
+    `,
+  );
+
   rule.invalid(
     "reports inline schema literals as high confidence findings",
     `

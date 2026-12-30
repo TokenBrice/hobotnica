@@ -1,9 +1,16 @@
 // Adapted from anti-slop's `require-cause-when-narrowing` (https://github.com/K-Mistele/anti-slop, MIT).
 import { defineRule, type ESTree } from "@oxlint/plugins";
+import * as Option from "effect/Option";
 
-import { effectCallName, effectMemberName, previousPipeStep } from "../effectImports.ts";
+import {
+  effectCallName,
+  effectMemberName,
+  hasEffectModuleImport,
+  previousPipeStep,
+} from "../effectImports.ts";
+import { getStaticPropertyName, unwrapExpression } from "../utils.ts";
 
-const REPLACING_OPERATORS = new Set(["mapError", "catch", "catchCause", "orElse"]);
+const REPLACING_OPERATORS = new Set(["mapError", "catch", "catchCause", "catchIf", "orElse"]);
 const TAP_OPERATORS = new Set(["tapError", "tapCause"]);
 
 const MESSAGE =
@@ -16,18 +23,67 @@ const isFunction = (node: ESTree.Node): node is FunctionNode =>
   node.type === "FunctionExpression" ||
   node.type === "FunctionDeclaration";
 
+const isTransparentWrapper = (node: ESTree.Node): boolean =>
+  node.type === "ParenthesizedExpression" ||
+  node.type === "TSAsExpression" ||
+  node.type === "TSSatisfiesExpression" ||
+  node.type === "TSNonNullExpression" ||
+  node.type === "TSTypeAssertion";
+
+const isStaticLiteralValue = (node: unknown): boolean => {
+  const value = Option.getOrUndefined(unwrapExpression(node));
+  if (value === undefined) return false;
+  if (value.type === "Literal") return true;
+  if (value.type === "Identifier" && value.name === "undefined") return true;
+  return value.type === "TemplateLiteral" && value.expressions.length === 0;
+};
+
 const keepsCause = (node: ESTree.NewExpression) =>
-  node.arguments.some(
-    (argument) =>
-      argument.type === "ObjectExpression" &&
-      argument.properties.some(
-        (property) =>
-          property.type === "SpreadElement" ||
-          (!property.computed &&
-            ((property.key.type === "Identifier" && property.key.name === "cause") ||
-              (property.key.type === "Literal" && property.key.value === "cause"))),
-      ),
-  );
+  node.arguments.some((rawArgument) => {
+    const argument = Option.getOrUndefined(unwrapExpression(rawArgument));
+    if (argument?.type !== "ObjectExpression") return false;
+    return argument.properties.some((property) => {
+      if (property.type === "SpreadElement") return true;
+      if (Option.getOrUndefined(getStaticPropertyName(property)) !== "cause") return false;
+      return !isStaticLiteralValue(property.value);
+    });
+  });
+
+const enclosingReplacingCall = (
+  sourceCode: Parameters<typeof effectCallName>[0],
+  owner: FunctionNode,
+): ESTree.CallExpression | undefined => {
+  let current: ESTree.Node = owner;
+  while (current.parent !== null && isTransparentWrapper(current.parent)) {
+    current = current.parent;
+  }
+  const parent = current.parent;
+  if (parent === null) return undefined;
+
+  if (parent.type === "CallExpression" && parent.arguments.at(-1) === current) {
+    return effectCallName(sourceCode, parent, "Effect", REPLACING_OPERATORS) !== undefined
+      ? parent
+      : undefined;
+  }
+
+  // `Effect.catchTags({ Tag: handler })` (data-last or data-first).
+  if (parent.type === "Property" && parent.value === current) {
+    let handlers: ESTree.Node = parent.parent;
+    while (handlers.parent !== null && isTransparentWrapper(handlers.parent)) {
+      handlers = handlers.parent;
+    }
+    const call = handlers.parent;
+    if (
+      call?.type === "CallExpression" &&
+      call.arguments.at(-1) === handlers &&
+      effectCallName(sourceCode, call, "Effect", "catchTags") === "catchTags"
+    ) {
+      return call;
+    }
+  }
+
+  return undefined;
+};
 
 export default defineRule({
   meta: {
@@ -39,6 +95,9 @@ export default defineRule({
   },
   create(context) {
     const { sourceCode } = context;
+    if (!hasEffectModuleImport(sourceCode, "Effect") || !/\bnew\b/u.test(sourceCode.text)) {
+      return {};
+    }
 
     const ignoresFailure = (handler: FunctionNode) => {
       const [parameter] = handler.params;
@@ -74,7 +133,7 @@ export default defineRule({
         }
         if (
           (parent.type === "YieldExpression" && parent.delegate) ||
-          effectCallName(sourceCode, parent, "Effect") === "fail"
+          effectCallName(sourceCode, parent, "Effect", "fail") === "fail"
         ) {
           failed = true;
         } else if (parent.type === "ReturnStatement") {
@@ -83,7 +142,7 @@ export default defineRule({
           !failed &&
           parent.type !== "ConditionalExpression" &&
           parent.type !== "LogicalExpression" &&
-          parent.type !== "ParenthesizedExpression"
+          !isTransparentWrapper(parent)
         ) {
           return undefined;
         }
@@ -102,7 +161,7 @@ export default defineRule({
           result.owner.type === "FunctionExpression" &&
           result.owner.generator &&
           result.owner.parent !== null &&
-          effectCallName(sourceCode, result.owner.parent, "Effect") === "gen"
+          effectCallName(sourceCode, result.owner.parent, "Effect", "gen") === "gen"
         ) {
           const outer = resultOf(result.owner.parent);
           result = outer && { owner: outer.owner, failed: true };
@@ -110,17 +169,15 @@ export default defineRule({
         const owner = result?.owner;
         if (owner === undefined || owner.generator || !ignoresFailure(owner)) return;
 
-        const call = owner.parent;
-        if (call?.type !== "CallExpression" || call.arguments.at(-1) !== owner) return;
-        const operator = effectCallName(sourceCode, call, "Effect");
-        if (operator === undefined || !REPLACING_OPERATORS.has(operator)) return;
+        const call = enclosingReplacingCall(sourceCode, owner);
+        if (call === undefined) return;
 
         const previous = previousPipeStep(call);
         const tap =
           previous === undefined
             ? undefined
-            : (effectCallName(sourceCode, previous, "Effect") ??
-              effectMemberName(sourceCode, previous, "Effect"));
+            : (effectCallName(sourceCode, previous, "Effect", TAP_OPERATORS) ??
+              effectMemberName(sourceCode, previous, "Effect", TAP_OPERATORS));
         const alreadyTapped = tap !== undefined && TAP_OPERATORS.has(tap);
         if (alreadyTapped) return;
 

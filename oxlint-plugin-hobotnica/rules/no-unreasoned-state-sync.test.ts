@@ -105,6 +105,12 @@ const alias = useEffect;
     window.addEventListener("keydown", onKey, { ["capture"]: true });
     return () => window.removeEventListener("keydown", onKey, true);`,
     ],
+    [
+      "a listener using different quotes for the same event name",
+      `const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener('resize', onResize);`,
+    ],
     ["a focus call on a DOM ref", `inputRef.current?.focus({ preventScroll: true });`],
     [
       "a scrollIntoView call on a local read from a ref",
@@ -168,6 +174,12 @@ const alias = useEffect;
     const other = () => onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", other);`,
+    ],
+    [
+      "a listener whose event name differs only by whitespace",
+      `const onCustom = () => onClose();
+    window.addEventListener("my event", onCustom);
+    return () => window.removeEventListener("myevent", onCustom);`,
     ],
     [
       "a listener removed for another event",

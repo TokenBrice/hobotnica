@@ -1,10 +1,11 @@
 import * as NodeURL from "node:url";
 import * as NodeVM from "node:vm";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { vi } from "vite-plus/test";
 
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
@@ -492,7 +493,7 @@ describe("htmlRenderFromToolItem", () => {
 });
 
 describe("cockpit htmlRenderBridge method parity", () => {
-  it("pins board and document-port protocol strings against apps/cockpit", () =>
+  it.effect("pins board and document-port protocol strings against apps/cockpit", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -516,5 +517,6 @@ describe("cockpit htmlRenderBridge method parity", () => {
       expect(MCP_APP_DOCUMENT_MESSAGE).toBe("t3-mcp-app-document");
       expect(frameSource + bridgeSource).toContain("MCP_APP_DOCUMENT_MESSAGE");
       expect(bridgeSource).toContain("@hobotnica/shared/wireConstants");
-    }).pipe(Effect.provide(NodeServices.layer), Effect.runPromise));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

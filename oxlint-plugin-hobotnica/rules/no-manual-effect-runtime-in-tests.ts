@@ -1,7 +1,8 @@
-import { defineRule } from "@oxlint/plugins";
+import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { TEST_FILE_PATTERN, getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import { effectMemberName, hasEffectModuleImport, isPipeCall } from "../effectImports.ts";
+import { TEST_FILE_PATTERN, unwrapExpression } from "../utils.ts";
 
 const EFFECT_RUNTIME_METHODS = new Set([
   "runCallback",
@@ -18,36 +19,17 @@ const EFFECT_RUNTIME_METHODS = new Set([
   "runSyncWith",
 ]);
 
-const readMaxOccurrences = (options: ReadonlyArray<unknown>): number => {
-  const [first] = options;
-  return typeof first === "object" &&
-    first !== null &&
-    "maxOccurrences" in first &&
-    typeof first.maxOccurrences === "number"
-    ? first.maxOccurrences
-    : 0;
+const manualRunnerName = (sourceCode: SourceCode, node: ESTree.Node): string | undefined => {
+  const effectMethod = effectMemberName(sourceCode, node, "Effect", EFFECT_RUNTIME_METHODS);
+  if (effectMethod !== undefined) return `Effect.${effectMethod}`;
+  if (effectMemberName(sourceCode, node, "ManagedRuntime", "make") === "make") {
+    return "ManagedRuntime.make";
+  }
+  return undefined;
 };
 
-const manualRunnerName = (callee: unknown): Option.Option<string> => {
-  const expression = unwrapExpression(callee);
-  if (Option.isNone(expression) || expression.value.type !== "MemberExpression") {
-    return Option.none();
-  }
-
-  const object = unwrapExpression(expression.value.object);
-  const property = getPropertyName(expression.value.property);
-  if (Option.isNone(property)) return Option.none();
-
-  if (isIdentifier(object, "Effect") && EFFECT_RUNTIME_METHODS.has(property.value)) {
-    return Option.some(`Effect.${property.value}`);
-  }
-
-  if (isIdentifier(object, "ManagedRuntime") && property.value === "make") {
-    return Option.some("ManagedRuntime.make");
-  }
-
-  return Option.none();
-};
+const message = (runner: string) =>
+  `Do not use ${runner} in tests. Use @effect/vitest with it.effect(...) and test layers instead.`;
 
 export default defineRule({
   meta: {
@@ -56,40 +38,35 @@ export default defineRule({
       description:
         "Disallow manually creating or running Effect runtimes in tests; use @effect/vitest.",
     },
-    schema: [
-      {
-        type: "object",
-        properties: {
-          maxOccurrences: {
-            type: "integer",
-            minimum: 0,
-            description:
-              "Legacy debt ceiling for this file: occurrences beyond this count are reported.",
-          },
-        },
-        additionalProperties: false,
-      },
-    ],
-    defaultOptions: [{ maxOccurrences: 0 }],
+    schema: [],
   },
   create(context) {
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
-
-    const allowedCount = readMaxOccurrences(context.options);
-    let occurrenceCount = 0;
+    const { sourceCode } = context;
+    if (
+      !hasEffectModuleImport(sourceCode, "Effect") &&
+      !hasEffectModuleImport(sourceCode, "ManagedRuntime")
+    ) {
+      return {};
+    }
 
     return {
       CallExpression(node) {
-        const runner = manualRunnerName(node.callee);
-        if (Option.isNone(runner)) return;
+        const directRunner = manualRunnerName(sourceCode, node.callee);
+        if (directRunner !== undefined) {
+          context.report({ node: node.callee, message: message(directRunner) });
+          return;
+        }
 
-        occurrenceCount++;
-        if (occurrenceCount <= allowedCount) return;
-
-        context.report({
-          node: node.callee,
-          message: `Do not use ${runner.value} in tests. Use @effect/vitest with it.effect(...) and test layers instead.`,
-        });
+        if (!isPipeCall(node)) return;
+        const callee = Option.getOrUndefined(unwrapExpression(node.callee));
+        const steps = callee?.type === "Identifier" ? node.arguments.slice(1) : node.arguments;
+        for (const step of steps) {
+          const pipedRunner = manualRunnerName(sourceCode, step);
+          if (pipedRunner !== undefined) {
+            context.report({ node: step, message: message(pipedRunner) });
+          }
+        }
       },
     };
   },

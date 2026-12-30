@@ -4,9 +4,15 @@ import { createOxlintRuleHarness } from "../test/utils.ts";
 
 const rule = createOxlintRuleHarness("hobotnica/no-dom-test-environment");
 
+const pragmaTag = ["@vitest", "environment"].join("-");
+
 describe("hobotnica/no-dom-test-environment", () => {
   rule.valid("allows browser tests", 'import { page } from "vite-plus/test/browser";');
   rule.valid("allows similarly named packages", 'import "jsdom-helper";');
+  rule.valid(
+    "ignores vitest environment pragmas inside string literals",
+    `const pragma = "// ${pragmaTag} jsdom";`,
+  );
   rule.invalid("rejects line pragmas", "// @vitest-environment jsdom\nexport {};", (output) => {
     assert.include(output, "apps/cockpit/vite.config.ts");
     assert.notInclude(output, "*.browser.test");

@@ -1,6 +1,8 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-import { effectCallName, effectMemberName } from "../effectImports.ts";
+import { effectCallName, effectMemberName, hasEffectModuleImport } from "../effectImports.ts";
+
+const PLACEHOLDER_EFFECT_CALLS = new Set(["die", "dieMessage", "succeed"]);
 
 export default defineRule({
   meta: {
@@ -9,6 +11,12 @@ export default defineRule({
   },
   create(context) {
     const { sourceCode } = context;
+    if (
+      !hasEffectModuleImport(sourceCode, "Layer") &&
+      !hasEffectModuleImport(sourceCode, "Effect")
+    ) {
+      return {};
+    }
     const placeholder = (value: ESTree.Node) => {
       if (value.type === "ArrowFunctionExpression") return classify(value.body);
       return classify(value);
@@ -16,12 +24,12 @@ export default defineRule({
     const classify = (value: ESTree.Node) => {
       if (value.type === "Identifier" && /^unused/i.test(value.name)) return "unused";
       if (
-        effectMemberName(sourceCode, value, "Effect") === "void" ||
-        effectMemberName(sourceCode, value, "Stream") === "empty"
+        effectMemberName(sourceCode, value, "Effect", "void") === "void" ||
+        effectMemberName(sourceCode, value, "Stream", "empty") === "empty"
       )
         return "noop";
       if (value.type !== "CallExpression") return;
-      const operation = effectCallName(sourceCode, value, "Effect");
+      const operation = effectCallName(sourceCode, value, "Effect", PLACEHOLDER_EFFECT_CALLS);
       if (operation === "die" || operation === "dieMessage") return "unused";
       const [result] = value.arguments;
       if (
@@ -34,9 +42,13 @@ export default defineRule({
     };
     return {
       CallExpression(node) {
-        const layer = effectCallName(sourceCode, node, "Layer");
-        if (layer !== "succeed" && effectCallName(sourceCode, node, "Effect") !== "provideService")
+        const layer = effectCallName(sourceCode, node, "Layer", "succeed");
+        if (
+          layer !== "succeed" &&
+          effectCallName(sourceCode, node, "Effect", "provideService") !== "provideService"
+        ) {
           return;
+        }
         const service = node.arguments.at(-1);
         if (
           node.arguments.length < 2 ||

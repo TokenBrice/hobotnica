@@ -57,7 +57,12 @@ describe("hobotnica/no-unscoped-has", () => {
 
   rule.valid(
     "ignores :has() text in quoted attribute values",
-    `const className = "data-[foo='_:has(x)']:p-2 [&_[data-query='_:has(foo)']]:p-2";`,
+    `const className = "data-[foo='_:has(x)']:p-2 [&_[data-query='_:has(foo)']]:p-2 [&_[data-query='a\\\\'b:has(foo)']]:p-2";`,
+  );
+
+  rule.valid(
+    "handles long unclosed quotes with backslashes in linear time",
+    `const className = "[&_[data-x=\\"${"\\\\\\\\".repeat(60)}:has(foo)]]:p-2";`,
   );
 
   rule.valid(

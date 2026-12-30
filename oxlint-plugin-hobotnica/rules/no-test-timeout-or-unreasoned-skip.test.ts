@@ -163,6 +163,31 @@ describe(RULE, () => {
     `,
     assertSkipMessage,
   );
+
+  rule.invalid(
+    "flags aliased @effect/vitest timeouts and skips",
+    `
+      import { it as effectIt } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+
+      effectIt.effect("slow", () => Effect.void, 5_000);
+      effectIt.skip("later", () => {});
+    `,
+    (output) => {
+      assertTimeoutMessage(output);
+      assertSkipMessage(output);
+    },
+    2,
+  );
+
+  rule.valid(
+    "ignores computed dynamic keys on it",
+    `
+      import { it } from "vitest";
+      const skip = "name";
+      const _x = (it as unknown as Record<string, unknown>)[skip];
+    `,
+  );
 });
 
 createOxlintRuleHarness(RULE, { filename: "Provider.live.test.ts" }).invalid(

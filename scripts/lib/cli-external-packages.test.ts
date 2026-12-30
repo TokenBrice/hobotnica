@@ -41,7 +41,9 @@ describe("shouldBundleCliDependency", () => {
 
 it.layer(NodeServices.layer)("external package dependency closure", (it) => {
   // Read the pnpm store directly: isolation hides transitive names and exports maps can block package.json.
+  let cachedInstalledPackages: Map<string, PackageManifest> | undefined;
   const readInstalledPackages = Effect.gen(function* () {
+    if (cachedInstalledPackages !== undefined) return cachedInstalledPackages;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const storeDir = path.resolve(
@@ -54,7 +56,10 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
       fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
 
     const installed = new Map<string, PackageManifest>();
-    if (!(yield* isPresent(storeDir))) return installed;
+    if (!(yield* isPresent(storeDir))) {
+      cachedInstalledPackages = installed;
+      return installed;
+    }
 
     for (const entry of yield* fileSystem.readDirectory(storeDir)) {
       const modulesDir = path.join(storeDir, entry, "node_modules");
@@ -75,8 +80,9 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
         }
       }
     }
+    cachedInstalledPackages = installed;
     return installed;
-  }).pipe(Effect.cached, Effect.runSync);
+  });
 
   const isRuntimeExternal = isRuntimeExternalCliDependency;
 

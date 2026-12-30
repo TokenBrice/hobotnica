@@ -91,4 +91,56 @@ describe("hobotnica/no-global-process-runtime", () => {
       export const isWindows = os.platform() === "win32";
     `,
   );
+  rule.valid(
+    "allows lexically shadowed process bindings and dynamic keys",
+    `
+      import * as NodeProcess from "node:process";
+
+      export function readShadowed(process: { platform: string; arch: string }) {
+        const { platform } = process;
+        return [process.platform, process.arch, platform];
+      }
+
+      export function readShadowedImport(NodeProcess: { platform: string }) {
+        return NodeProcess.platform;
+      }
+
+      export function readDynamic(platform: "exitCode") {
+        return [process[platform], NodeProcess[platform]];
+      }
+    `,
+  );
+
+  rule.invalid(
+    "reports node:process namespace, default, and named imports",
+    `
+      import * as NodeProcess from "node:process";
+      import proc, { platform } from "node:process";
+
+      export const values = [NodeProcess.platform, proc.arch, platform];
+    `,
+    undefined,
+    3,
+  );
+
+  rule.invalid(
+    "reports destructuring platform or arch from process, globalThis.process, or NodeProcess",
+    `
+      import * as NodeProcess from "node:process";
+
+      const { platform } = process;
+      const { arch } = globalThis.process;
+      const { platform: nodePlatform } = NodeProcess;
+      export const values = [platform, arch, nodePlatform];
+    `,
+    undefined,
+    3,
+  );
+
+  rule.invalid(
+    "reports static computed process platform reads",
+    `
+      export const isWindows = process["platform"] === "win32";
+    `,
+  );
 });

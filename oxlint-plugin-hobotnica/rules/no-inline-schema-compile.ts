@@ -1,12 +1,11 @@
-import { defineRule, type ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 
 import {
   TEST_FILE_PATTERN,
   findAncestor,
-  getPropertyName,
-  isAstNode,
+  getStaticPropertyName,
   isFunctionNode,
   isIdentifier,
   unwrapExpression,
@@ -42,6 +41,10 @@ const COMPILER_METHODS = new Set<keyof typeof Schema>([
   "encodeUnknownSync",
 ]);
 
+const UPPERCASE_START = /^\p{Lu}/u;
+
+const startsUppercase = (name: string) => UPPERCASE_START.test(name);
+
 const getSchemaCompilerMethod = (callee: unknown): Option.Option<string> => {
   const expression = unwrapExpression(callee);
   if (Option.isNone(expression) || expression.value.type !== "MemberExpression") {
@@ -51,66 +54,85 @@ const getSchemaCompilerMethod = (callee: unknown): Option.Option<string> => {
   const object = unwrapExpression(expression.value.object);
   if (!isIdentifier(object, "Schema")) return Option.none();
 
-  return Option.filter(getPropertyName(expression.value.property), (method) =>
+  return Option.filter(getStaticPropertyName(expression.value), (method) =>
     COMPILER_METHODS.has(method as keyof typeof Schema),
   );
 };
 
-const isStaticSchemaReference = (node: unknown): boolean => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression)) return false;
-
-  if (expression.value.type === "Identifier") return startsUppercase(expression.value.name);
-  return expression.value.type === "MemberExpression";
-};
-
-const startsUppercase = (name: string) => {
-  const [firstChar] = name;
-  return firstChar !== undefined && firstChar.toUpperCase() === firstChar;
-};
-
-// `User` or `Schemas.User`: rooted at a module-level name, never a parameter like `options.schema`.
+// `User`, `Schemas.User`, `Schema.String`: rooted at an uppercase module-level name, never a
+// parameter such as `schema`, `_schema`, `$schema`, or `options.schema`.
 const isModuleSchemaReference = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return false;
   if (expression.value.type === "Identifier") return startsUppercase(expression.value.name);
   return (
-    expression.value.type === "MemberExpression" && isModuleSchemaReference(expression.value.object)
+    expression.value.type === "MemberExpression" &&
+    Option.isSome(getStaticPropertyName(expression.value)) &&
+    isModuleSchemaReference(expression.value.object)
   );
 };
 
-// `Schema.fromJsonString(User)` or `Schema.Struct({...})`: built only from module-level names.
-const isModuleSchemaCall = (node: unknown): boolean => {
+const isStaticSchemaExpr = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
-  if (Option.isNone(expression) || expression.value.type !== "CallExpression") return false;
-  const callee = unwrapExpression(expression.value.callee);
-  if (Option.isNone(callee) || callee.value.type !== "MemberExpression") return false;
-  if (!isIdentifier(unwrapExpression(callee.value.object), "Schema")) return false;
-  return expression.value.arguments.every(
-    (argument) =>
-      isModuleSchemaReference(argument) ||
-      isModuleSchemaCall(argument) ||
-      argument.type === "ObjectExpression",
-  );
+  if (Option.isNone(expression)) return false;
+  const value = expression.value;
+
+  switch (value.type) {
+    case "Literal":
+      return true;
+    case "Identifier":
+      return startsUppercase(value.name);
+    case "MemberExpression":
+      return Option.isSome(getStaticPropertyName(value)) && isStaticSchemaExpr(value.object);
+    case "ObjectExpression":
+      return value.properties.every(
+        (property) =>
+          property.type === "Property" &&
+          Option.isSome(getStaticPropertyName(property)) &&
+          isStaticSchemaExpr(property.value),
+      );
+    case "ArrayExpression":
+      return value.elements.every(
+        (element) =>
+          element !== null && element.type !== "SpreadElement" && isStaticSchemaExpr(element),
+      );
+    case "CallExpression": {
+      const callee = unwrapExpression(value.callee);
+      if (Option.isNone(callee) || callee.value.type !== "MemberExpression") return false;
+      const method = getStaticPropertyName(callee.value);
+      if (Option.isNone(method)) return false;
+      if (method.value === "pipe") {
+        return (
+          isStaticSchemaExpr(callee.value.object) &&
+          value.arguments.every(
+            (argument) => argument.type !== "SpreadElement" && isStaticSchemaExpr(argument),
+          )
+        );
+      }
+      if (!isIdentifier(unwrapExpression(callee.value.object), "Schema")) return false;
+      return value.arguments.every(
+        (argument) => argument.type !== "SpreadElement" && isStaticSchemaExpr(argument),
+      );
+    }
+    default:
+      return false;
+  }
 };
 
 const isNestedStaticSchemaCall = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression) || expression.value.type !== "CallExpression") return false;
-
   const callee = unwrapExpression(expression.value.callee);
   if (Option.isNone(callee) || callee.value.type !== "MemberExpression") return false;
-
-  const object = unwrapExpression(callee.value.object);
-  if (!isIdentifier(object, "Schema")) return false;
-
-  const method = getPropertyName(callee.value.property);
-  if (Option.isSome(method) && method.value === "fromJsonString") {
-    const firstArg = expression.value.arguments[0];
-    return isStaticSchemaReference(firstArg) || isNestedStaticSchemaCall(firstArg);
+  const method = getStaticPropertyName(callee.value);
+  if (Option.isNone(method)) return false;
+  if (method.value === "pipe") {
+    return isNestedStaticSchemaCall(callee.value.object) && isStaticSchemaExpr(expression.value);
   }
-
-  return true;
+  return (
+    isIdentifier(unwrapExpression(callee.value.object), "Schema") &&
+    isStaticSchemaExpr(expression.value)
+  );
 };
 
 const isImmediatelyInvoked = (node: unknown): boolean => {
@@ -128,43 +150,31 @@ const isImmediatelyInvoked = (node: unknown): boolean => {
   );
 };
 
-// Every reference to `name` under `node`, with whether it sits in a nested function.
-const references = (
-  node: unknown,
-  name: string,
-  found: Array<{ node: ESTree.Node; nested: boolean }> = [],
-  nested = false,
-): Array<{ node: ESTree.Node; nested: boolean }> => {
-  if (Array.isArray(node)) {
-    for (const child of node) references(child, name, found, nested);
-    return found;
-  }
-  if (!isAstNode(node)) return found;
-  if (node.type === "Identifier" && node.name === name) found.push({ node, nested });
-  const inner = nested || isFunctionNode(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (key !== "parent") references(value, name, found, inner);
-  }
-  return found;
-};
-
 // `const decode = Schema.decodeEffect(User)` compiles on every call when the function body only
 // calls it. A factory or service constructor that hands it to closures, returns it, or passes it
 // on compiles once, so those stay allowed.
-const isPerCallBinding = (node: ESTree.CallExpression): boolean => {
+const isPerCallBinding = (sourceCode: SourceCode, node: ESTree.CallExpression): boolean => {
   const declarator = node.parent;
   if (declarator?.type !== "VariableDeclarator" || declarator.init !== node) return false;
   if (declarator.id.type !== "Identifier") return false;
+  const declaration = declarator.parent;
+  if (declaration?.type !== "VariableDeclaration") return false;
   const fn = findAncestor(node, isFunctionNode);
-  if (fn === undefined || !("body" in fn)) return false;
-  const uses = references(fn.body, declarator.id.name).filter(
-    (reference) => reference.node !== declarator.id,
-  );
+  if (fn === undefined) return false;
+
+  const variable = sourceCode
+    .getDeclaredVariables(declaration)
+    .find((candidate) => candidate.identifiers.includes(declarator.id as ESTree.BindingIdentifier));
+  if (variable === undefined) return false;
+
+  const uses = variable.references.filter((reference) => reference.identifier !== declarator.id);
   return (
     uses.length > 0 &&
     uses.every(
-      ({ node: use, nested }) =>
-        !nested && use.parent?.type === "CallExpression" && use.parent.callee === use,
+      ({ identifier }) =>
+        findAncestor(identifier, isFunctionNode) === fn &&
+        identifier.parent?.type === "CallExpression" &&
+        identifier.parent.callee === identifier,
     )
   );
 };
@@ -183,14 +193,10 @@ export default defineRule({
         "Disallow Schema decoder/encoder compiler calls inside function bodies; hoist them to module scope.",
     },
   },
-  createOnce(context) {
+  create(context) {
+    if (!context.sourceCode.text.includes("Schema")) return {};
     let functionDepth = 0;
-    let testFile = false;
-
-    const resetFunctionDepth = () => {
-      functionDepth = 0;
-      testFile = TEST_FILE_PATTERN.test(context.filename);
-    };
+    const testFile = TEST_FILE_PATTERN.test(context.filename);
 
     const enterFunction = () => {
       functionDepth++;
@@ -201,7 +207,6 @@ export default defineRule({
     };
 
     return {
-      before: resetFunctionDepth,
       FunctionDeclaration: enterFunction,
       "FunctionDeclaration:exit": exitFunction,
       FunctionExpression: enterFunction,
@@ -214,13 +219,15 @@ export default defineRule({
         const method = getSchemaCompilerMethod(node.callee);
         if (Option.isNone(method)) return;
         const firstArg = node.arguments[0];
-        const high = firstArg !== undefined && isNestedStaticSchemaCall(firstArg);
+        if (firstArg === undefined || firstArg.type === "SpreadElement") return;
+
+        const high = isNestedStaticSchemaCall(firstArg);
         if (isImmediatelyInvoked(node)) {
-          if (!high && !isStaticSchemaReference(firstArg)) return;
+          if (!high && !isModuleSchemaReference(firstArg)) return;
         } else if (
           testFile ||
-          !(isModuleSchemaReference(firstArg) || isModuleSchemaCall(firstArg)) ||
-          !isPerCallBinding(node)
+          !(high || isModuleSchemaReference(firstArg)) ||
+          !isPerCallBinding(context.sourceCode, node)
         ) {
           return;
         }

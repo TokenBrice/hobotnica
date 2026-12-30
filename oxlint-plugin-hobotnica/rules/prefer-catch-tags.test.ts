@@ -60,5 +60,14 @@ describe("hobotnica/prefer-catch-tags", () => {
     `,
   );
 
+  rule.invalid(
+    "reports catchTag imported from the root effect package",
+    `
+      import { Effect } from "effect";
+
+      export const recover = Effect.catchTag("A", () => Effect.void);
+    `,
+  );
+
   rule.invalid("reports a named catchTag import", `import { catchTag } from "effect/Effect";`);
 });

@@ -255,7 +255,7 @@ function startWithMissingWorktree(
     return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2)
       .start({ threadId, runId, willRetry: true })
       .pipe(Effect.flip);
-  }).pipe(Effect.provide(layer), Effect.runPromise);
+  }).pipe(Effect.provide(layer));
   return {
     start,
     pruneWorktrees,
@@ -266,7 +266,7 @@ function startWithMissingWorktree(
   };
 }
 
-it.each([
+effectIt.effect.each([
   {
     label: "<managed>/<repo>/<branch>",
     worktreePath: `${managedWorktreesDir}/project/feature-restore`,
@@ -315,11 +315,13 @@ it.each([
     recreated: false,
   },
   { label: "a relative path", worktreePath: "project/feature-restore", recreated: false },
-])("recreates a missing worktree only at the managed location: $label", async (input) => {
-  const harness = startWithMissingWorktree(input.worktreePath, input.realPaths);
-  await harness.start;
-  expect(harness.createWorktree).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
-});
+])("recreates a missing worktree only at the managed location: $label", (input) =>
+  Effect.gen(function* () {
+    const harness = startWithMissingWorktree(input.worktreePath, input.realPaths);
+    yield* harness.start;
+    expect(harness.createWorktree).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
+  }),
+);
 
 const restoreLeaseExists = vi.fn(() => Effect.succeed(false));
 const restoreLeaseCreateWorktree = vi.fn(() => Effect.succeed({} as never));
@@ -482,7 +484,7 @@ effectIt.effect("restores into a leftover worktree folder that cannot itself be 
   );
 });
 
-it.each([
+effectIt.effect.each([
   { label: "directly in the scratch root", folder: "/tmp/t3-home/scratch/notes", recreated: true },
   { label: "below another folder", folder: "/tmp/t3-home/scratch/notes/deep", recreated: false },
   {
@@ -491,9 +493,9 @@ it.each([
     workspaceRoot: "/tmp/elsewhere",
     recreated: false,
   },
-])("recreates a pruned No project folder only $label", async (input) => {
+])("recreates a pruned No project folder only $label", (input) => {
   const makeDirectory = vi.fn(() => Effect.void);
-  await Effect.gen(function* () {
+  return Effect.gen(function* () {
     const { restore } = yield* ThreadWorktreeRestore;
     yield* restore({
       id: ThreadId.make("thread_scratch_restore"),
@@ -501,6 +503,7 @@ it.each([
       worktreePath: input.folder,
       branch: null,
     });
+    expect(makeDirectory).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
   }).pipe(
     Effect.provide(
       layerThreadWorktreeRestore.pipe(
@@ -529,9 +532,7 @@ it.each([
         ),
       ),
     ),
-    Effect.runPromise,
   );
-  expect(makeDirectory).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
 });
 
 function makeLocalCommandHarness(input: {
@@ -4173,31 +4174,32 @@ effectIt.effect.each([
   }),
 );
 
-for (const previousMessages of [[], ["/compact", " /COMPACT "]]) {
-  effectIt.effect(
-    `rejects compaction without conversation context after ${previousMessages.length} prior compactions`,
-    () =>
-      Effect.gen(function* () {
-        const harness = makeLocalCommandHarness({ text: "/compact", previousMessages });
+effectIt.effect.each([
+  { count: 0, previousMessages: [] as ReadonlyArray<string> },
+  { count: 2, previousMessages: ["/compact", " /COMPACT "] as ReadonlyArray<string> },
+])(
+  "rejects compaction without conversation context after $count prior compactions",
+  ({ previousMessages }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({ text: "/compact", previousMessages });
 
-        yield* harness.start;
+      yield* harness.start;
 
-        expect(harness.open).not.toHaveBeenCalled();
-        expect(harness.tryHandlePromptCommand).not.toHaveBeenCalled();
-        expect(harness.startRootRun).not.toHaveBeenCalled();
-        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
-        expect(harness.projection().turnItems).toMatchObject([
-          {
-            type: "error",
-            failure: {
-              class: "validation_error",
-              message: "Start a conversation before compacting this thread.",
-            },
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.tryHandlePromptCommand).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+      expect(harness.projection().turnItems).toMatchObject([
+        {
+          type: "error",
+          failure: {
+            class: "validation_error",
+            message: "Start a conversation before compacting this thread.",
           },
-        ]);
-      }),
-  );
-}
+        },
+      ]);
+    }),
+);
 
 effectIt.effect("rejects citation expansion before opening a provider session", () =>
   Effect.gen(function* () {

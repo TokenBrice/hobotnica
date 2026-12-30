@@ -145,6 +145,14 @@ describe("hobotnica/no-raw-mcp-registration", () => {
     `,
   );
 
+  rule.valid(
+    "ignores computed dynamic keys on arbitrary objects",
+    `
+      const addTool = "label";
+      export const value = (record: Record<string, string>) => record[addTool];
+    `,
+  );
+
   testFile.valid(
     "lets tests import McpServer to build a server",
     `

@@ -95,6 +95,7 @@ export default defineRule({
     },
   },
   create(context) {
+    if (!context.sourceCode.text.includes("overflow-")) return {};
     const reported = new Set<ESTree.JSXElement>();
 
     const report = (scroller: ESTree.JSXElement, { always }: ClassNames) => {

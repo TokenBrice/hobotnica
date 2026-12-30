@@ -8,10 +8,9 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-// oxlint is only a transitive dependency (via vite-plus), so its bin placement
-// varies by package manager: pnpm hoists it into the virtual store, while
-// other layouts expose vite-plus's LSP-only wrapper instead. Resolve the real
-// package through vite-plus rather than hardcoding either layout, and do it at
+// oxlint is a transitive dep of vite-plus, so bin layout varies by package
+// manager. Resolve it once at module load through vite-plus rather than
+// hardcoding pnpm or vite-plus wrapper paths.
 const oxlintPackageJsonPath = NodeModule.createRequire(
   NodeModule.createRequire(import.meta.url).resolve("vite-plus/package.json"),
 ).resolve("oxlint/package.json");
@@ -37,8 +36,6 @@ class OxlintFixtureFailure extends Schema.TaggedError<OxlintFixtureFailure>()(
     return `Oxlint fixture failed${fixture} with exit code ${this.exitCode}\n${this.stdout}${this.stderr === "" ? "" : `\n${this.stderr}`}`;
   }
 }
-
-const isOxlintFixtureFailure = Schema.is(OxlintFixtureFailure);
 
 class OxlintFixtureExpectedFailure extends Schema.TaggedError<OxlintFixtureExpectedFailure>()(
   "OxlintFixtureExpectedFailure",
@@ -108,20 +105,6 @@ const decodeOxlintReport = Schema.decodeUnknownSync(Schema.fromJsonString(Oxlint
 const encodeOxlintConfig = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 interface RuleHarness {
-  readonly run: (
-    source: string,
-  ) => Effect.Effect<
-    string,
-    OxlintFixtureFailure | OxlintFixtureBatchFailure,
-    NodeServices.NodeServices
-  >;
-  readonly runAndExpectFailure: (
-    source: string,
-  ) => Effect.Effect<
-    string,
-    OxlintFixtureExpectedFailure | OxlintFixtureBatchFailure,
-    NodeServices.NodeServices
-  >;
   readonly valid: (name: string, source: string) => void;
   // Expects exactly one diagnostic unless `diagnostics` gives the count, or "any" for at least one.
   readonly invalid: (
@@ -266,7 +249,6 @@ const executeOxlintBatch = async (
   ruleName: string,
   options: RuleHarnessOptions,
   cases: ReadonlyArray<FixtureCase>,
-  retainTempDir: boolean,
 ): Promise<BatchOutcome> => {
   let tempDir: string | undefined;
   try {
@@ -382,10 +364,6 @@ const executeOxlintBatch = async (
         stderr: detail,
       },
     };
-  } finally {
-    if (!retainTempDir && tempDir !== undefined) {
-      await NodeFSP.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-    }
   }
 };
 
@@ -419,7 +397,7 @@ export const createOxlintRuleHarness = (
 
   const getBatchOutcome = (): Promise<BatchOutcome> => {
     if (batchPromise === undefined) {
-      batchPromise = executeOxlintBatch(ruleName, options, [...cases], true);
+      batchPromise = executeOxlintBatch(ruleName, options, [...cases]);
     }
     return batchPromise;
   };
@@ -474,81 +452,7 @@ export const createOxlintRuleHarness = (
       ),
     );
 
-  const expectFailureForFixture = (fixture: FixtureCase) =>
-    runFixtureOutcome(fixture).pipe(
-      Effect.flatMap((result) =>
-        result.hasErrors
-          ? Effect.succeed(`oxlint fixture failed with exit code 1\n${result.output}\n`)
-          : Effect.fail(
-              new OxlintFixtureExpectedFailure({
-                ruleName,
-                caseName: fixture.name,
-                casePath: fixture.relativePath,
-              }),
-            ),
-      ),
-    );
-
-  const runAdHoc = (source: string) =>
-    Effect.gen(function* () {
-      const fixture: FixtureCase = {
-        id: "case-000",
-        name: "ad-hoc fixture",
-        source,
-        relativePath,
-      };
-      const outcome = yield* Effect.promise(() =>
-        executeOxlintBatch(ruleName, options, [fixture], false),
-      );
-      if (!outcome.ok) return yield* batchFailure(outcome.failure);
-      const result = outcome.results.get(fixture.id);
-      if (result === undefined) {
-        return yield* new OxlintFixtureBatchFailure({
-          reason: `oxlint produced no result for ad-hoc case (${fixture.relativePath})`,
-          exitCode: -1,
-          stdout: "",
-          stderr: "",
-        });
-      }
-      if (result.hasErrors) {
-        return yield* new OxlintFixtureFailure({
-          exitCode: 1,
-          stdout: result.output,
-          stderr: "",
-          caseName: fixture.name,
-          casePath: fixture.relativePath,
-        });
-      }
-      return result.output;
-    });
-
-  const findFixtureBySource = (source: string) =>
-    cases.find((fixture) => fixture.source === source);
-
-  const run: RuleHarness["run"] = (source) => {
-    const fixture = findFixtureBySource(source);
-    return fixture === undefined ? runAdHoc(source) : runFixture(fixture);
-  };
-
-  const runAndExpectFailure: RuleHarness["runAndExpectFailure"] = (source) => {
-    const fixture = findFixtureBySource(source);
-    if (fixture !== undefined) return expectFailureForFixture(fixture);
-    return runAdHoc(source).pipe(
-      Effect.matchEffect({
-        onFailure: (error) =>
-          isOxlintFixtureFailure(error)
-            ? Effect.succeed(
-                `oxlint fixture failed with exit code ${error.exitCode}\n${error.stdout}\n${error.stderr}`,
-              )
-            : Effect.fail(error),
-        onSuccess: () => Effect.fail(new OxlintFixtureExpectedFailure({ ruleName })),
-      }),
-    );
-  };
-
   return {
-    run,
-    runAndExpectFailure,
     valid(name, source) {
       const fixture = addFixture(name, source);
       test(name, (it) => {

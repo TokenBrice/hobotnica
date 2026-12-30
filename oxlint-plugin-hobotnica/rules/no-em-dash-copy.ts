@@ -13,8 +13,12 @@ export default defineRule({
     },
   },
   create(context) {
-    const check = (node: ESTree.Node, text: string | null | undefined) => {
-      if (text?.includes(EM_DASH)) context.report({ node, message: MESSAGE });
+    const text = context.sourceCode.text;
+    if (!text.includes(EM_DASH) && !text.includes("\\u2014") && !text.includes("\\u{2014}")) {
+      return {};
+    }
+    const check = (node: ESTree.Node, value: string | null | undefined) => {
+      if (value?.includes(EM_DASH)) context.report({ node, message: MESSAGE });
     };
     return {
       Literal(node) {

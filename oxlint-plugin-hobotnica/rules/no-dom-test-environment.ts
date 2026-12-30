@@ -1,4 +1,7 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
+import * as Option from "effect/Option";
+
+import { getStaticStringValue } from "../utils.ts";
 
 const DOM_ENVIRONMENT_PACKAGE = /^(?:jsdom|happy-dom)(?:\/|$)/u;
 const MESSAGE =
@@ -10,24 +13,30 @@ export default defineRule({
     docs: { description: "Reject per-file Vitest environments and DOM emulator imports." },
   },
   create(context) {
+    const text = context.sourceCode.text;
+    if (
+      !text.includes("jsdom") &&
+      !text.includes("happy-dom") &&
+      !text.includes("@vitest-environment")
+    ) {
+      return {};
+    }
     const checkImport = (source: ESTree.Node | null) => {
       if (source === null) return;
-      const value =
-        source.type === "Literal"
-          ? source.value
-          : source.type === "TemplateLiteral" && source.expressions.length === 0
-            ? source.quasis[0]?.value.cooked
-            : undefined;
-      if (typeof value === "string" && DOM_ENVIRONMENT_PACKAGE.test(value)) {
+      const value = getStaticStringValue(source);
+      if (Option.isSome(value) && DOM_ENVIRONMENT_PACKAGE.test(value.value)) {
         context.report({ node: source, message: MESSAGE });
       }
     };
 
     return {
       Program() {
-        const index = context.sourceCode.text.indexOf("@vitest-environment");
-        if (index !== -1) {
-          context.report({ loc: context.sourceCode.getLocFromIndex(index), message: MESSAGE });
+        for (const comment of context.sourceCode.getAllComments()) {
+          if (comment.type === "Shebang") continue;
+          if (comment.value.includes("@vitest-environment")) {
+            context.report({ loc: comment.loc, message: MESSAGE });
+            return;
+          }
         }
       },
       ImportDeclaration: (node) => checkImport(node.source),

@@ -1,7 +1,14 @@
 import { defineRule } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { TEST_FILE_PATTERN, getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import {
+  TEST_FILE_PATTERN,
+  getPropertyName,
+  getStaticPropertyName,
+  getStaticStringValue,
+  isIdentifier,
+  unwrapExpression,
+} from "../utils.ts";
 
 const TESTKIT_FILE_PATTERN = /\.testkit\.ts$/u;
 const MCP_SERVER_MODULE = "effect/ai/McpServer";
@@ -29,17 +36,6 @@ const importMessage = `Only McpHttpServer may use Effect's McpServer: a registra
 const testImportMessage =
   'Tests import McpServer only as `import { McpServer } from "effect/ai"`, so a registration on it is reported.';
 
-const literalString = (node: unknown): Option.Option<string> =>
-  Option.flatMap(unwrapExpression(node), (expression) => {
-    if (expression.type === "Literal" && typeof expression.value === "string") {
-      return Option.some(expression.value);
-    }
-    if (expression.type === "TemplateLiteral" && expression.expressions.length === 0) {
-      return Option.fromNullishOr(expression.quasis[0]?.value.cooked);
-    }
-    return Option.none();
-  });
-
 const namesMcpServer = (node: unknown) =>
   Option.getOrUndefined(getPropertyName(node)) === "McpServer";
 
@@ -55,12 +51,22 @@ export default defineRule({
     },
   },
   create(context) {
+    const text = context.sourceCode.text;
+    if (
+      !text.includes("McpServer") &&
+      !text.includes("effect/ai") &&
+      !text.includes("addTool") &&
+      !text.includes("addResource") &&
+      !text.includes("addPrompt")
+    ) {
+      return {};
+    }
     const isTest =
       TEST_FILE_PATTERN.test(context.filename) || TESTKIT_FILE_PATTERN.test(context.filename);
     return {
       ImportDeclaration(node) {
         if (node.importKind === "type") return;
-        const source = literalString(node.source);
+        const source = getStaticStringValue(node.source);
         if (Option.isNone(source)) return;
         const exposes = node.specifiers.some((specifier) => {
           if (specifier.type !== "ImportSpecifier") return exposesMcpServer(source);
@@ -76,7 +82,7 @@ export default defineRule({
       },
       ExportNamedDeclaration(node) {
         if (node.source === null || node.exportKind === "type") return;
-        const source = literalString(node.source);
+        const source = getStaticStringValue(node.source);
         if (Option.isNone(source)) return;
         const exposes = node.specifiers.some(
           (specifier) =>
@@ -88,17 +94,17 @@ export default defineRule({
       },
       ExportAllDeclaration(node) {
         if (node.exportKind === "type") return;
-        if (exposesMcpServer(literalString(node.source))) {
+        if (exposesMcpServer(getStaticStringValue(node.source))) {
           context.report({ node, message: importMessage });
         }
       },
       ImportExpression(node) {
-        if (exposesMcpServer(literalString(node.source))) {
+        if (exposesMcpServer(getStaticStringValue(node.source))) {
           context.report({ node, message: importMessage });
         }
       },
       MemberExpression(node) {
-        const name = getPropertyName(node.property);
+        const name = getStaticPropertyName(node);
         if (Option.isNone(name)) return;
         if (SERVICE_REGISTRATIONS.has(name.value)) {
           context.report({ node, message: registrationMessage(`.${name.value}`) });
@@ -115,7 +121,7 @@ export default defineRule({
           isIdentifier(unwrapExpression(node.parent.init), "McpServer");
         for (const property of node.properties) {
           if (property.type !== "Property") continue;
-          const name = getPropertyName(property.key);
+          const name = getStaticPropertyName(property);
           if (Option.isNone(name)) continue;
           if (SERVICE_REGISTRATIONS.has(name.value)) {
             context.report({ node: property, message: registrationMessage(`.${name.value}`) });

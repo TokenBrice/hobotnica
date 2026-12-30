@@ -1,7 +1,14 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { TEST_FILE_PATTERN, getPropertyName, unwrapExpression } from "../utils.ts";
+import {
+  TEST_FILE_PATTERN,
+  TEST_RUNNER_MODULES,
+  getStaticPropertyName,
+  recordImportedAliases,
+  resolveTestAlias,
+  unwrapExpression,
+} from "../utils.ts";
 
 // Opt-in suites that drive real provider agents through whole turns; minutes are the
 // expected cost there, not a hidden wait.
@@ -10,6 +17,13 @@ const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
 const HOOK_FUNCTIONS = new Set(["afterAll", "afterEach", "beforeAll", "beforeEach"]);
 const FOCUS_OR_SKIP_MODIFIERS = new Set(["only", "skip", "todo"]);
 const FOCUS_OR_SKIP_FUNCTIONS = new Set(["fdescribe", "fit", "xdescribe", "xit", "xtest"]);
+const VI_NAMES = new Set(["vi"]);
+const TRACKED_IMPORTS = new Set([
+  ...TEST_FUNCTIONS,
+  ...HOOK_FUNCTIONS,
+  ...FOCUS_OR_SKIP_FUNCTIONS,
+  ...VI_NAMES,
+]);
 const TIMEOUT_OPTIONS = new Set(["retry", "timeout"]);
 const SET_CONFIG_OPTIONS = new Set(["hookTimeout", "retry", "testTimeout"]);
 const QUARANTINE_PATTERN =
@@ -32,16 +46,13 @@ const chainRoot = (node: unknown): Option.Option<string> => {
   return Option.none();
 };
 
-const isTestChain = (node: unknown) =>
-  Option.exists(chainRoot(node), (name) => TEST_FUNCTIONS.has(name));
-
 const hasEnabledOption = (node: unknown, names: ReadonlySet<string>) => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression) || expression.value.type !== "ObjectExpression") return false;
   return expression.value.properties.some(
     (property) =>
       property.type === "Property" &&
-      Option.exists(getPropertyName(property.key), (name) => names.has(name)) &&
+      Option.exists(getStaticPropertyName(property), (name) => names.has(name)) &&
       Option.exists(
         unwrapExpression(property.value),
         (value) => value.type === "Literal" && value.value === true,
@@ -55,7 +66,7 @@ const hasOption = (node: unknown, names: ReadonlySet<string>) => {
   return expression.value.properties.some(
     (property) =>
       property.type === "Property" &&
-      Option.exists(getPropertyName(property.key), (name) => names.has(name)),
+      Option.exists(getStaticPropertyName(property), (name) => names.has(name)),
   );
 };
 
@@ -63,12 +74,6 @@ const isNumericLiteral = (node: unknown) =>
   Option.exists(
     unwrapExpression(node),
     (expression) => expression.type === "Literal" && typeof expression.value === "number",
-  );
-
-const isStringLiteral = (node: unknown) =>
-  Option.exists(
-    unwrapExpression(node),
-    (expression) => expression.type === "Literal" && typeof expression.value === "string",
   );
 
 const enclosingStatement = (node: ESTree.Node): ESTree.Node => {
@@ -90,6 +95,13 @@ export default defineRule({
   create(context) {
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
     const checkTimeouts = !LIVE_TEST_FILE_PATTERN.test(context.filename);
+    const aliases = new Map<string, string>();
+
+    const isTestChain = (node: unknown) =>
+      Option.exists(
+        chainRoot(node),
+        (name) => resolveTestAlias(name, TEST_FUNCTIONS, aliases) !== undefined,
+      );
 
     const reportUnlessQuarantined = (node: ESTree.Node) => {
       const comments = context.sourceCode.getCommentsBefore(enclosingStatement(node));
@@ -98,14 +110,20 @@ export default defineRule({
     };
 
     return {
+      ImportDeclaration(node) {
+        recordImportedAliases(node, TEST_RUNNER_MODULES, TRACKED_IMPORTS, aliases);
+      },
       CallExpression(node) {
         const callee = unwrapExpression(node.callee);
         if (Option.isNone(callee)) return;
 
         if (
           callee.value.type === "MemberExpression" &&
-          Option.exists(chainRoot(callee.value.object), (name) => name === "vi") &&
-          Option.exists(getPropertyName(callee.value.property), (name) => name === "setConfig")
+          Option.exists(
+            chainRoot(callee.value.object),
+            (name) => resolveTestAlias(name, VI_NAMES, aliases) === "vi",
+          ) &&
+          Option.exists(getStaticPropertyName(callee.value), (name) => name === "setConfig")
         ) {
           if (checkTimeouts && hasOption(node.arguments[0], SET_CONFIG_OPTIONS)) {
             context.report({ node, message: TIMEOUT_MESSAGE });
@@ -113,7 +131,10 @@ export default defineRule({
           return;
         }
 
-        if (callee.value.type === "Identifier" && HOOK_FUNCTIONS.has(callee.value.name)) {
+        if (
+          callee.value.type === "Identifier" &&
+          resolveTestAlias(callee.value.name, HOOK_FUNCTIONS, aliases) !== undefined
+        ) {
           if (checkTimeouts && isNumericLiteral(node.arguments[1])) {
             context.report({ node, message: TIMEOUT_MESSAGE });
           }
@@ -141,17 +162,17 @@ export default defineRule({
         }
       },
       Identifier(node) {
-        if (!FOCUS_OR_SKIP_FUNCTIONS.has(node.name)) return;
+        if (resolveTestAlias(node.name, FOCUS_OR_SKIP_FUNCTIONS, aliases) === undefined) return;
         const parent = node.parent;
         if (parent?.type !== "CallExpression" || parent.callee !== node) return;
         reportUnlessQuarantined(node);
       },
       MemberExpression(node) {
-        if (!Option.exists(getPropertyName(node.property), (n) => FOCUS_OR_SKIP_MODIFIERS.has(n))) {
+        if (
+          !Option.exists(getStaticPropertyName(node), (name) => FOCUS_OR_SKIP_MODIFIERS.has(name))
+        ) {
           return;
         }
-        // `it["skip"](...)` is the same registration; only a dynamic key is unknowable here.
-        if (node.computed && !isStringLiteral(node.property)) return;
         if (!isTestChain(node.object)) return;
         reportUnlessQuarantined(node);
       },

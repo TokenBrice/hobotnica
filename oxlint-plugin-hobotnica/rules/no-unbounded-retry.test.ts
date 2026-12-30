@@ -141,4 +141,54 @@ describe("hobotnica/no-unbounded-retry", () => {
       );
     `,
   );
+  rule.invalid(
+    "reports aliased schedules, interior comments, min/concat, and all-unbounded max",
+    `
+      import * as Effect from "effect/Effect";
+      import * as S from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+
+      export const aliased = connect.pipe(Effect.retry(S.spaced("1 second")));
+      export const commented = connect.pipe(
+        Effect.retry(S.spaced("1 second") /* Schedule.recurs(3) */),
+      );
+      export const unboundedMax = connect.pipe(
+        Effect.retry(S.max([S.fixed("5 seconds"), S.spaced("10 seconds")])),
+      );
+      export const unboundedMin = connect.pipe(
+        Effect.retry(S.min([S.spaced("1 second"), S.recurs(3)])),
+      );
+      export const unboundedConcat = connect.pipe(
+        Effect.retry(S.recurs(3).pipe(S.concat(S.spaced("1 second")))),
+      );
+    `,
+    undefined,
+    5,
+  );
+
+  rule.valid(
+    "allows bounded Schedule.max, chained .pipe(Effect.timeout), and outer Effect.timeout",
+    `
+      import * as Effect from "effect/Effect";
+      import * as S from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+
+      export const boundedMax = connect.pipe(
+        Effect.retry(S.max([S.spaced("1 second"), S.recurs(3)])),
+      );
+      export const chainedPipe = connect
+        .pipe(Effect.retry(S.spaced("1 second")))
+        .pipe(Effect.timeout("30 seconds"));
+      export const outerTimeout = Effect.timeout(
+        Effect.retry(connect, S.spaced("1 second")),
+        "30 seconds",
+      );
+      export const outerPipeTimeout = Effect.timeout(
+        connect.pipe(Effect.retry(S.spaced("1 second"))),
+        "30 seconds",
+      );
+    `,
+  );
 });

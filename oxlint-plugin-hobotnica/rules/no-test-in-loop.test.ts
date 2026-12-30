@@ -101,6 +101,33 @@ describe("hobotnica/no-test-in-loop", () => {
       assert.equal(output.match(/no-test-in-loop/g)?.length, 1);
     },
   );
+  rule.invalid(
+    "reports aliased effectIt.effect inside a for loop",
+    `
+      import { it as effectIt } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+
+      for (const value of [1, 2]) {
+        effectIt.effect(\`handles \${value}\`, () => Effect.succeed(value));
+      }
+    `,
+    (output) => {
+      assert.match(output, /Use effectIt\.effect\.each\(cases\)/);
+    },
+  );
+
+  rule.valid(
+    "ignores computed dynamic keys inside a loop",
+    `
+      import { it } from "@effect/vitest";
+
+      const effect = "helper";
+      const runner = { helper: (_name: string) => {} };
+      for (const value of ["a"]) {
+        runner[effect](value);
+      }
+    `,
+  );
 });
 
 const productionRule = createOxlintRuleHarness("hobotnica/no-test-in-loop");
