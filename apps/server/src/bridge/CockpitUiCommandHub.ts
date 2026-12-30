@@ -1,19 +1,37 @@
-import type { CockpitUiCommand } from "@hobotnica/contracts";
+import type { CockpitUiCommand, ProjectId, ThreadId } from "@hobotnica/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+type VoiceStateCommand = Extract<CockpitUiCommand, { type: "voiceStateChanged" }>;
+type DictationCommand = Extract<CockpitUiCommand, { type: "insertDictation" }>;
+
+const MAX_PENDING_INSERTIONS = 16;
+const MAX_HELD_DICTATIONS = 8;
+const HELD_DICTATION_TTL_MS = Duration.toMillis(Duration.minutes(5));
+
 interface UiCommandSubscriber {
   readonly id: number;
   readonly windowId: string | undefined;
   readonly ownerConnection: symbol | undefined;
+  activeThreadId: ThreadId | null;
+  activeProjectId: ProjectId | null;
   visible: boolean;
   focusSeq: number;
   readonly pending: CockpitUiCommand[];
   readonly wake: Queue.Queue<void>;
-  insertions: number;
+  draftInsertions: number;
+  dictationInsertions: number;
+}
+
+/** A CLI capture stays with the window that started it; `subscriberId` is undefined once that window is gone. */
+interface VoiceCapturePin {
+  subscriberId: number | undefined;
+  state: VoiceStateCommand;
 }
 
 export interface CockpitUiCommandHubShape {
@@ -21,26 +39,38 @@ export interface CockpitUiCommandHubShape {
   readonly dispatchDraft: (
     command: Extract<CockpitUiCommand, { type: "insertDraft" }>,
   ) => Effect.Effect<boolean>;
-  readonly dispatchVoiceState: (
-    command: Extract<CockpitUiCommand, { type: "voiceStateChanged" }>,
-  ) => Effect.Effect<boolean>;
-  readonly dispatchDictation: (
-    command: Extract<CockpitUiCommand, { type: "insertDictation" }>,
-  ) => Effect.Effect<boolean>;
+  /** Delivers to the owner window pinned to the capture, even while it is hidden. */
+  readonly dispatchVoiceState: (command: VoiceStateCommand) => Effect.Effect<boolean>;
+  /** `voice_control` text follows its capture's window and is held while no window can take it. */
+  readonly dispatchDictation: (command: DictationCommand) => Effect.Effect<boolean>;
   readonly dispatchFocus: (
     command: Extract<CockpitUiCommand, { type: "focus" }>,
     ownerOnly?: boolean,
   ) => Effect.Effect<boolean>;
   readonly markWindowPresence: (
     ownerConnection: symbol,
-    input: { readonly windowId: string; readonly visible: boolean; readonly focused: boolean },
+    input: {
+      readonly windowId: string;
+      readonly visible: boolean;
+      readonly focused: boolean;
+      readonly activeThreadId?: ThreadId | null | undefined;
+      readonly activeProjectId?: ProjectId | null | undefined;
+    },
   ) => Effect.Effect<boolean>;
   readonly subscribe: (input?: {
     readonly windowId?: string | undefined;
     readonly visible?: boolean | undefined;
     readonly focused?: boolean | undefined;
     readonly ownerConnection?: symbol | undefined;
+    readonly activeThreadId?: ThreadId | null | undefined;
+    readonly activeProjectId?: ProjectId | null | undefined;
   }) => Stream.Stream<CockpitUiCommand>;
+  /** What the most recently focused owner window shows, preferring visible windows. */
+  readonly getFocusedOwnerTarget: Effect.Effect<{
+    readonly threadId: ThreadId | null;
+    readonly projectId: ProjectId | null;
+    readonly hasConnectedOwner: boolean;
+  }>;
   readonly subscriberCount: Effect.Effect<number>;
 }
 
@@ -59,28 +89,44 @@ function isMoreRecentlyFocused(
   return candidate.id > current.id;
 }
 
+const isTerminal = ({ phase }: VoiceStateCommand) => phase === "idle" || phase === "error";
+
+/** The cockpit resolves an untargeted command against the focus in effect at its place in the queue. */
+const dependsOnFocus = (command: CockpitUiCommand) =>
+  (command.type === "insertDictation" || command.type === "voiceStateChanged") &&
+  command.targetThreadId === null;
+
 function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): boolean {
   const { pending } = subscriber;
-  if (command.type === "voiceStateChanged") {
-    // Only the latest voice state matters; coalesce even across interleaved focus events.
-    for (let i = pending.length - 1; i >= 0; i -= 1) {
-      if (pending[i]?.type === "voiceStateChanged") {
+  switch (command.type) {
+    case "voiceStateChanged": {
+      if (isTerminal(command)) break;
+      // Only the latest live state of a capture matters, but never across a capture boundary.
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        const entry = pending[i]!;
+        if (entry.type === "insertDictation") break;
+        if (entry.type === "focus" && dependsOnFocus(command)) break;
+        if (entry.type !== "voiceStateChanged") continue;
+        if (isTerminal(entry) || entry.captureId !== command.captureId) break;
         pending.splice(i, 1);
       }
+      break;
     }
-  } else if (command.type === "focus") {
-    // Untargeted dictation uses the focus in effect at its position in the queue;
-    // any focus after the last untargeted dictation is superseded by the newer focus.
-    for (let i = pending.length - 1; i >= 0; i -= 1) {
-      const entry = pending[i];
-      if (entry?.type === "insertDictation" && entry.targetThreadId === null) break;
-      if (entry?.type === "focus") {
-        pending.splice(i, 1);
+    case "focus":
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        const entry = pending[i]!;
+        if (dependsOnFocus(entry)) break;
+        if (entry.type === "focus") pending.splice(i, 1);
       }
-    }
-  } else {
-    if (subscriber.insertions >= 16) return false;
-    subscriber.insertions++;
+      break;
+    case "insertDraft":
+      if (subscriber.draftInsertions >= MAX_PENDING_INSERTIONS) return false;
+      subscriber.draftInsertions++;
+      break;
+    case "insertDictation":
+      if (subscriber.dictationInsertions >= MAX_PENDING_INSERTIONS) return false;
+      subscriber.dictationInsertions++;
+      break;
   }
   pending.push(command);
   Queue.offerUnsafe(subscriber.wake, undefined);
@@ -90,59 +136,125 @@ function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): bo
 export const make = Effect.sync(() => {
   let nextId = 1;
   let nextFocusSeq = 1;
-  let voiceWindowId: number | undefined;
   const subscribers = new Map<number, UiCommandSubscriber>();
+  const pins = new Map<string, VoiceCapturePin>();
+  let held: Array<{ readonly command: DictationCommand; readonly heldAtMs: number }> = [];
+
+  const mostRecentlyFocused = (eligible: (subscriber: UiCommandSubscriber) => boolean) => {
+    let target: UiCommandSubscriber | undefined;
+    for (const subscriber of subscribers.values()) {
+      if (!eligible(subscriber)) continue;
+      if (target === undefined || isMoreRecentlyFocused(subscriber, target)) target = subscriber;
+    }
+    return target;
+  };
+  const isOwner = (subscriber: UiCommandSubscriber) => subscriber.ownerConnection !== undefined;
+  const isVisibleOwner = (subscriber: UiCommandSubscriber) =>
+    isOwner(subscriber) && subscriber.visible;
+  const focusedOwner = () => mostRecentlyFocused(isVisibleOwner) ?? mostRecentlyFocused(isOwner);
 
   const dispatch = (command: CockpitUiCommand, ownerOnly = false) =>
     Effect.sync(() => {
-      let target: UiCommandSubscriber | undefined;
-      for (const subscriber of subscribers.values()) {
-        if (ownerOnly && (subscriber.ownerConnection === undefined || !subscriber.visible))
-          continue;
-        if (target === undefined || isMoreRecentlyFocused(subscriber, target)) {
-          target = subscriber;
-        }
-      }
-      if (command.type === "voiceStateChanged") {
-        // Focus can move between recording and delivery. Release the old window's controls and pending send.
-        const previous = voiceWindowId === undefined ? undefined : subscribers.get(voiceWindowId);
-        if (previous && previous !== target) {
-          enqueue(previous, {
-            type: "voiceStateChanged",
-            source: "voice_control",
-            phase: "idle",
-            captureId: null,
-            targetThreadId: null,
-          });
-        }
-        voiceWindowId =
-          command.phase === "idle" || command.phase === "error" ? undefined : target?.id;
-      }
-      if (target === undefined) {
-        return false;
-      }
-      return enqueue(target, command);
+      const target = mostRecentlyFocused(ownerOnly ? isVisibleOwner : () => true);
+      return target !== undefined && enqueue(target, command);
     });
 
-  const markWindowPresence = Effect.fn("CockpitUiCommandHub.markWindowPresence")(
-    (
-      ownerConnection: symbol,
-      { windowId, visible, focused }: Parameters<CockpitUiCommandHubShape["markWindowPresence"]>[1],
-    ) =>
+  const hold = (command: DictationCommand, heldAtMs: number) => {
+    held = [
+      ...held.filter((entry) => heldAtMs - entry.heldAtMs < HELD_DICTATION_TTL_MS),
+      { command, heldAtMs },
+    ].slice(-MAX_HELD_DICTATIONS);
+  };
+
+  /** Hands text and live captures whose window went away to `subscriber`. */
+  const adoptOrphans = (subscriber: UiCommandSubscriber, nowMs: number) => {
+    const waiting = held;
+    held = [];
+    for (const entry of waiting) {
+      if (nowMs - entry.heldAtMs >= HELD_DICTATION_TTL_MS) continue;
+      if (!enqueue(subscriber, entry.command)) held.push(entry);
+    }
+    for (const pin of pins.values()) {
+      if (pin.subscriberId !== undefined) continue;
+      pin.subscriberId = subscriber.id;
+      enqueue(subscriber, pin.state);
+    }
+  };
+
+  const release = (subscriber: UiCommandSubscriber, nowMs: number) => {
+    subscribers.delete(subscriber.id);
+    for (const pin of pins.values()) {
+      if (pin.subscriberId === subscriber.id) pin.subscriberId = undefined;
+    }
+    for (const command of subscriber.pending.splice(0)) {
+      if (command.type === "insertDictation" && command.source === "voice_control") {
+        hold(command, nowMs);
+      }
+    }
+    // A reconnecting window can subscribe before its previous stream closes.
+    const { windowId } = subscriber;
+    const replacement =
+      windowId === undefined
+        ? undefined
+        : mostRecentlyFocused((other) => isOwner(other) && other.windowId === windowId);
+    if (replacement) adoptOrphans(replacement, nowMs);
+  };
+
+  const voiceTarget = (captureId: string | null | undefined) => {
+    const pin = captureId == null ? undefined : pins.get(captureId);
+    if (pin === undefined) return focusedOwner();
+    return pin.subscriberId === undefined ? undefined : subscribers.get(pin.subscriberId);
+  };
+
+  const dispatchVoiceState = Effect.fn("CockpitUiCommandHub.dispatchVoiceState")(
+    (command: VoiceStateCommand) =>
       Effect.sync(() => {
-        let matched = false;
-        for (const subscriber of subscribers.values()) {
-          if (subscriber.ownerConnection !== ownerConnection || subscriber.windowId !== windowId)
-            continue;
-          subscriber.visible = visible;
-          if (visible && focused) {
-            subscriber.focusSeq = nextFocusSeq++;
-          }
-          matched = true;
+        const { captureId } = command;
+        const target = voiceTarget(captureId);
+        if (captureId !== null) {
+          if (isTerminal(command)) pins.delete(captureId);
+          else pins.set(captureId, { subscriberId: target?.id, state: command });
         }
-        return matched;
+        return target !== undefined && enqueue(target, command);
       }),
   );
+
+  const dispatchDictation = Effect.fn("CockpitUiCommandHub.dispatchDictation")(function* (
+    command: DictationCommand,
+  ) {
+    if (command.source !== "voice_control") return yield* dispatch(command, true);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const target = voiceTarget(command.captureId);
+    if (target) return enqueue(target, command);
+    hold(command, nowMs);
+    return true;
+  });
+
+  const markWindowPresence = Effect.fn("CockpitUiCommandHub.markWindowPresence")(function* (
+    ownerConnection: symbol,
+    input: Parameters<CockpitUiCommandHubShape["markWindowPresence"]>[1],
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    let matched = false;
+    for (const subscriber of subscribers.values()) {
+      if (
+        subscriber.ownerConnection !== ownerConnection ||
+        subscriber.windowId !== input.windowId
+      ) {
+        continue;
+      }
+      subscriber.visible = input.visible;
+      if (input.activeThreadId !== undefined) subscriber.activeThreadId = input.activeThreadId;
+      if (input.activeProjectId !== undefined) subscriber.activeProjectId = input.activeProjectId;
+      if (input.visible && input.focused) {
+        subscriber.focusSeq = nextFocusSeq++;
+        // The pinned window may never come back, so the window now in use takes over.
+        adoptOrphans(subscriber, nowMs);
+      }
+      matched = true;
+    }
+    return matched;
+  });
 
   const subscribe: CockpitUiCommandHubShape["subscribe"] = (input) =>
     Stream.unwrap(
@@ -153,40 +265,52 @@ export const make = Effect.sync(() => {
           id,
           windowId: input?.windowId,
           ownerConnection: input?.ownerConnection,
+          activeThreadId: input?.activeThreadId ?? null,
+          activeProjectId: input?.activeProjectId ?? null,
           visible: input?.visible ?? true,
           focusSeq: input?.focused && input.visible !== false ? nextFocusSeq++ : 0,
           wake,
           pending: [],
-          insertions: 0,
+          draftInsertions: 0,
+          dictationInsertions: 0,
         };
         subscribers.set(id, subscriber);
         yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            subscribers.delete(id);
-          }).pipe(Effect.andThen(Queue.shutdown(wake))),
+          Clock.currentTimeMillis.pipe(
+            Effect.map((nowMs) => release(subscriber, nowMs)),
+            Effect.andThen(Queue.shutdown(wake)),
+          ),
         );
+        if (isOwner(subscriber)) adoptOrphans(subscriber, yield* Clock.currentTimeMillis);
         return Stream.fromQueue(wake).pipe(
           Stream.flatMap(() => {
-            subscriber.insertions = 0;
+            subscriber.draftInsertions = 0;
+            subscriber.dictationInsertions = 0;
             return Stream.fromArray(subscriber.pending.splice(0));
           }),
         );
       }),
     );
 
+  const getFocusedOwnerTarget = Effect.sync(() => {
+    const owner = focusedOwner();
+    return {
+      threadId: owner?.activeThreadId ?? null,
+      projectId: owner?.activeProjectId ?? null,
+      hasConnectedOwner: owner !== undefined,
+    };
+  });
+
   const subscriberCount = Effect.sync(() => subscribers.size);
 
   return CockpitUiCommandHub.of({
     dispatchFocus: dispatch,
     dispatchDraft: dispatch,
-    dispatchVoiceState: Effect.fn("CockpitUiCommandHub.dispatchVoiceState")((command) =>
-      dispatch(command, true),
-    ),
-    dispatchDictation: Effect.fn("CockpitUiCommandHub.dispatchDictation")(
-      (command: Extract<CockpitUiCommand, { type: "insertDictation" }>) => dispatch(command, true),
-    ),
+    dispatchVoiceState,
+    dispatchDictation,
     markWindowPresence,
     subscribe,
+    getFocusedOwnerTarget,
     subscriberCount,
   });
 });

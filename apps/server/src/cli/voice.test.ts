@@ -38,17 +38,23 @@ it.effect("voice sends the validated private bearer only to loopback and fails c
         expect(JSON.parse(new TextDecoder().decode(request.body.body))).toEqual({
           action: "toggle",
           threadId: "thread",
+          language: "sr-Latn",
+          deviceId: "mic",
+          issuedAtMs: 1_000,
         });
         return HttpClientResponse.fromWeb(
           request,
-          Response.json(
-            { ok: true, status: "recording" },
-            { status: calls.length === 1 ? 200 : 403 },
-          ),
+          calls.length === 1
+            ? Response.json({ ok: true, status: "recording" })
+            : calls.length === 2
+              ? Response.json({ ok: false, error: "busy\u001b[31m" }, { status: 409 })
+              : new Response("not json", { status: 403 }),
         );
       }),
     );
-    const invoke = run(["voice", "toggle", "--base-dir", base, "--thread-id", "thread"]).pipe(
+    yield* TestClock.setTime(1_000);
+    const flags = ["--thread-id", "thread", "-l", "sr-Latn", "--device-id", "mic"];
+    const invoke = run(["voice", "toggle", "--base-dir", base, ...flags]).pipe(
       Effect.provideService(HttpClient.HttpClient, mock),
     );
     expect((yield* Effect.flip(invoke))._tag).toBe("OpenServerNotRunningError");
@@ -77,14 +83,20 @@ it.effect("voice sends the validated private bearer only to loopback and fails c
       port: 15223,
     });
     yield* owner.publish(wildcardState);
-    expect((yield* Effect.flip(invoke))._tag).toBe("VoiceControlError");
+    expect(yield* Effect.flip(invoke)).toMatchObject({
+      _tag: "VoiceControlError",
+      message: "Voice control rejected (HTTP 409): busy[31m",
+    });
 
     const ipv4State = yield* makePersistedServerRuntimeState({
       config: { host: "127.0.0.1", devUrl: undefined },
       port: 15222,
     });
     yield* owner.publish(ipv4State);
-    expect((yield* Effect.flip(invoke))._tag).toBe("VoiceControlError");
+    expect(yield* Effect.flip(invoke)).toMatchObject({
+      _tag: "VoiceControlError",
+      message: "Voice control rejected (HTTP 403).",
+    });
     const started = yield* Deferred.make<void>();
     const hanging = HttpClient.make(() =>
       Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),

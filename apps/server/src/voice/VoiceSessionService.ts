@@ -1,15 +1,17 @@
 import {
   type CockpitUiVoiceStateCommand,
   type DictationControlInput,
+  type ProjectId,
   type ThreadId,
   type VoiceSkipCleanupResult,
   isValidLoopbackSttBaseUrl,
   VoiceCaptureError,
   type VoiceCaptureSessionInput,
   type VoiceCaptureSessionEvent,
+  type VoiceSettings,
   type VoiceTestEndpointInput,
   type VoiceTestEndpointResult,
-  type VoiceTranscriptionError,
+  VoiceTranscriptionError,
 } from "@hobotnica/contracts";
 import {
   applyVoiceDictionary,
@@ -26,10 +28,10 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Semaphore from "effect/Semaphore";
 import { CockpitUiCommandHub } from "../bridge/CockpitUiCommandHub.ts";
 import { resolveDraftThread } from "../bridge/draftBridge.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as Context from "effect/Context";
@@ -45,6 +47,8 @@ import {
 import * as VoiceTranscription from "./VoiceTranscription.ts";
 
 const CLI_VOICE_OWNER = Symbol("voice-control");
+const MAX_FINALIZING_CAPTURES = 2;
+const TRANSCRIPT_MAX_BYTES = 64 * 1024;
 const GENERIC_BRANCH_NAMES = new Set(["main", "master", "head"]);
 
 function buildProjectContextHints(
@@ -63,8 +67,25 @@ function buildProjectContextHints(
   return hints;
 }
 
+/** Removes what could disguise or corrupt inserted text. Joiners such as ZWJ stay, as scripts need them. */
+function sanitizeTranscript(text: string): string {
+  const visible = text
+    .replace(/\r\n?/gu, "\n")
+    .replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, (char) =>
+      char === "\n" || char === "\t" ? char : "",
+    )
+    .toWellFormed();
+  return truncateUtf8Head(visible, TRANSCRIPT_MAX_BYTES, "");
+}
+
 // Keep headroom above VoiceTranscription's 12 s post-commit cap for PCM drain; silent stalls still fail at 5 s inside VoiceTranscription.
 const REALTIME_FINAL_TIMEOUT = Duration.millis(VoiceTranscription.REALTIME_COMMIT_MAX_MS + 3_000);
+
+/** Cleanup may send text to a remote model, so every gate must be open. */
+function permittedCleanup({ cleanup }: VoiceSettings) {
+  const { enabled, consentedAt, modelSelection } = cleanup;
+  return enabled && consentedAt && modelSelection ? { ...cleanup, modelSelection } : null;
+}
 
 type FallbackReason = Exclude<VoiceCaptureSettledTelemetry["fallbackCode"], null>;
 type RealtimeFinal =
@@ -98,6 +119,35 @@ function realtimeFailureReason(exit: Exit.Exit<unknown, VoiceTranscriptionError>
     onSome: ({ code }) => code,
   });
 }
+
+/** One capture from the request to record until its text is delivered or dropped. */
+interface Capture {
+  readonly owner: symbol;
+  /** Set once, just before `ready` settles. */
+  captureId: string | null;
+  /** The capture ID once the microphone is live, or null when it never started. */
+  readonly ready: Deferred.Deferred<string | null>;
+  readonly cancel: Deferred.Deferred<void>;
+  /** The microphone is free for the next capture. */
+  readonly released: Deferred.Deferred<void>;
+  /** The capture has delivered its text or never will. */
+  readonly settled: Deferred.Deferred<void>;
+  /** Earlier CLI captures whose text must be inserted first. */
+  predecessors: ReadonlyArray<Capture>;
+}
+
+interface SessionState {
+  readonly activeRecording: { readonly capture: Capture; readonly stopping: boolean } | null;
+  /** In start order. */
+  readonly finalizing: ReadonlyArray<Capture>;
+  readonly lastStopOrCancelIssuedAtMs: number | null;
+}
+
+type Claim =
+  | { readonly type: "claimed"; readonly predecessors: ReadonlyArray<Capture> }
+  | { readonly type: "wait"; readonly released: Deferred.Deferred<void> }
+  | { readonly type: "busy"; readonly detail: string }
+  | { readonly type: "stale" };
 
 type ControlResult =
   | {
@@ -137,10 +187,108 @@ const make = Effect.gen(function* () {
   const pending = yield* Ref.make(
     new Map<string, { owner: symbol; skip: Deferred.Deferred<void> }>(),
   );
+  const sessions = yield* Ref.make<SessionState>({
+    activeRecording: null,
+    finalizing: [],
+    lastStopOrCancelIssuedAtMs: null,
+  });
   // The WS handlers already require a local owner. Only an explicit ID may cross into a CLI session.
-  let remoteId: string | undefined;
-  const controlOwner = (owner: symbol, captureId?: string) =>
-    captureId !== undefined && captureId === remoteId ? CLI_VOICE_OWNER : owner;
+  const mayControl = (captureOwner: symbol, owner: symbol, captureId: string | undefined) =>
+    captureOwner === owner || (captureOwner === CLI_VOICE_OWNER && captureId !== undefined);
+  const matches = (target: Capture, owner: symbol, captureId: string | undefined) =>
+    mayControl(target.owner, owner, captureId) &&
+    (captureId === undefined || target.captureId === captureId);
+
+  const makeCapture = Effect.fnUntraced(function* (owner: symbol) {
+    const session: Capture = {
+      owner,
+      captureId: null,
+      ready: yield* Deferred.make<string | null>(),
+      cancel: yield* Deferred.make<void>(),
+      released: yield* Deferred.make<void>(),
+      settled: yield* Deferred.make<void>(),
+      predecessors: [],
+    };
+    return session;
+  });
+
+  /**
+   * Reserves the microphone, first waiting out a recording that is already stopping. Run it
+   * uninterruptibly together with whatever guarantees `settle`, or the microphone stays reserved.
+   */
+  const claim = Effect.fnUntraced(function* (target: Capture, issuedAtMs?: number) {
+    while (true) {
+      const result = yield* Ref.modify(sessions, (state): readonly [Claim, SessionState] => {
+        const { activeRecording, finalizing, lastStopOrCancelIssuedAtMs } = state;
+        if (
+          issuedAtMs !== undefined &&
+          lastStopOrCancelIssuedAtMs !== null &&
+          issuedAtMs <= lastStopOrCancelIssuedAtMs
+        ) {
+          return [{ type: "stale" }, state];
+        }
+        if (activeRecording?.stopping) {
+          return [{ type: "wait", released: activeRecording.capture.released }, state];
+        }
+        if (activeRecording) {
+          return [{ type: "busy", detail: "Another recording is already active." }, state];
+        }
+        if (finalizing.length >= MAX_FINALIZING_CAPTURES) {
+          return [
+            { type: "busy", detail: "Earlier recordings are still being transcribed." },
+            state,
+          ];
+        }
+        return [
+          {
+            type: "claimed",
+            predecessors:
+              target.owner === CLI_VOICE_OWNER
+                ? finalizing.filter(({ owner }) => owner === CLI_VOICE_OWNER)
+                : [],
+          },
+          { ...state, activeRecording: { capture: target, stopping: false } },
+        ];
+      });
+      if (result.type !== "wait") {
+        if (result.type === "claimed") target.predecessors = result.predecessors;
+        return result;
+      }
+      yield* Effect.interruptible(Deferred.await(result.released));
+    }
+  });
+
+  const markReady = (target: Capture, captureId: string) =>
+    Effect.suspend(() => {
+      target.captureId = captureId;
+      return Deferred.succeed(target.ready, captureId);
+    });
+
+  const releaseMicrophone = (target: Capture, recorded: boolean) =>
+    Ref.update(sessions, (state) =>
+      state.activeRecording?.capture === target
+        ? {
+            ...state,
+            activeRecording: null,
+            finalizing: recorded ? [...state.finalizing, target] : state.finalizing,
+          }
+        : state,
+    ).pipe(Effect.andThen(Deferred.succeed(target.released, undefined)));
+
+  const settle = (target: Capture) =>
+    Ref.update(sessions, (state) => {
+      target.predecessors = [];
+      return {
+        ...state,
+        activeRecording: state.activeRecording?.capture === target ? null : state.activeRecording,
+        finalizing: state.finalizing.filter((entry) => entry !== target),
+      };
+    }).pipe(
+      Effect.andThen(Deferred.succeed(target.ready, null)),
+      Effect.andThen(Deferred.succeed(target.released, undefined)),
+      Effect.andThen(Deferred.succeed(target.settled, undefined)),
+    );
+
   const skipCleanup = Effect.fn("VoiceSessionService.skipCleanup")(function* (
     owner: symbol,
     captureId?: string,
@@ -148,7 +296,7 @@ const make = Effect.gen(function* () {
     const entries = yield* Ref.get(pending);
     for (const [id, entry] of entries) {
       if (
-        entry.owner === controlOwner(owner, captureId) &&
+        mayControl(entry.owner, owner, captureId) &&
         (captureId === undefined || id === captureId)
       ) {
         return { skipped: yield* Deferred.succeed(entry.skip, undefined) };
@@ -159,6 +307,43 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const capture = yield* VoiceCapture.VoiceCapture;
   const speech = yield* VoiceTranscription.VoiceTranscription;
+
+  // Uninterruptible: once marked as stopping, an abandoned request must still stop the microphone.
+  const stopRecording = Effect.fnUntraced(function* (eligible: (target: Capture) => boolean) {
+    const target = yield* Ref.modify(sessions, (state) => {
+      const { activeRecording } = state;
+      if (!activeRecording || activeRecording.stopping || !eligible(activeRecording.capture)) {
+        return [null, state] as const;
+      }
+      return [
+        activeRecording.capture,
+        { ...state, activeRecording: { ...activeRecording, stopping: true } },
+      ] as const;
+    });
+    if (!target) return null;
+    const captureId = yield* Deferred.await(target.ready);
+    if (captureId === null) return null;
+    const { stopping } = yield* capture.stopCapture(target.owner, captureId);
+    return stopping ? captureId : null;
+  }, Effect.uninterruptible);
+
+  /** Drops the recording in progress, or else the newest capture that is still being finalized. */
+  const cancelNewest = Effect.fnUntraced(function* (eligible: (target: Capture) => boolean) {
+    const target = yield* Ref.modify(sessions, (state) => {
+      const { activeRecording, finalizing } = state;
+      if (activeRecording && eligible(activeRecording.capture)) {
+        return [
+          activeRecording.capture,
+          { ...state, activeRecording: { ...activeRecording, stopping: true } },
+        ] as const;
+      }
+      return [finalizing.findLast(eligible) ?? null, state] as const;
+    });
+    if (!target) return null;
+    yield* Deferred.succeed(target.cancel, undefined);
+    return target;
+  }, Effect.uninterruptible);
+
   const testEndpoint = Effect.fn("VoiceSessionService.testEndpoint")(function* (
     input: VoiceTestEndpointInput,
   ) {
@@ -167,9 +352,18 @@ const make = Effect.gen(function* () {
       return { ok: false, latencyMs: 0, detail: "Could not load voice settings." };
     return yield* speech.testEndpoint({ ...current.success.voice.local, ...input });
   });
+  const claimForStream = Effect.fnUntraced(function* (owner: symbol) {
+    const target = yield* makeCapture(owner);
+    const result = yield* Effect.acquireRelease(claim(target), () => settle(target));
+    if (result.type === "busy") {
+      return yield* new VoiceCaptureError({ code: "busy", detail: result.detail });
+    }
+    return target;
+  });
   const start = Effect.fn("VoiceSessionService.captureSession")(function* (
     ownerConnection: symbol,
     input: VoiceCaptureSessionInput,
+    claimed?: Capture,
   ) {
     const changes = yield* settings.subscribeChanges;
     const { voice } = yield* settings.getSettings.pipe(
@@ -210,11 +404,19 @@ const make = Effect.gen(function* () {
     const prompt = buildVoiceSttPrompt(entries, undefined, contextHints);
     const language = input.language ?? voice.language;
     const { maxDurationMs } = voice;
+    const session = claimed ?? (yield* claimForStream(ownerConnection));
     const { captureId, startedAtMs, levels, pcmChunks, result } = yield* capture.startCapture({
       ownerConnection,
       deviceId: input.deviceId === undefined ? voice.deviceId : input.deviceId,
       maxDurationMs,
     });
+    yield* markReady(session, captureId);
+    // Follows the recorder rather than the events, so a slow client cannot keep the microphone claimed.
+    yield* result.pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.flatMap((recording) => releaseMicrophone(session, recording !== null)),
+      Effect.forkScoped,
+    );
     const settlement: CaptureSettlement = {
       source: ownerConnection === CLI_VOICE_OWNER ? "voice_control" : "cockpit",
       startedAtMs,
@@ -237,6 +439,7 @@ const make = Effect.gen(function* () {
       Cause.Done
     >(1);
     const realtimeFinal = yield* Deferred.make<RealtimeFinal>();
+    let lastPartialText = "";
     const realtime = yield* Stream.suspend(() =>
       speech.streamTranscribe({
         ...voice.local,
@@ -256,6 +459,7 @@ const make = Effect.gen(function* () {
             return;
           }
           settlement.firstPartialAtMs ??= yield* Clock.currentTimeMillis;
+          lastPartialText = event.text;
           const text = applyVoiceDictionary(event.text, entries);
           yield* Queue.offer(partials, { type: "partial", captureId, text });
         }),
@@ -274,6 +478,18 @@ const make = Effect.gen(function* () {
       startedAtMs,
       maxDurationMs,
     });
+    const disabled = yield* Deferred.make<void>();
+    let cleanupRevoked: Deferred.Deferred<void> | undefined;
+    // One reader, because the change subscription hands each change out only once.
+    yield* changes.pipe(
+      Stream.runForEach(({ voice }) => {
+        if (!voice.enabled) return Deferred.succeed(disabled, undefined);
+        return cleanupRevoked && !permittedCleanup(voice)
+          ? Deferred.succeed(cleanupRevoked, undefined)
+          : Effect.void;
+      }),
+      Effect.forkScoped,
+    );
     const live = Stream.merge(
       levels.pipe(Stream.ensuring(Queue.end(partials))),
       Stream.fromQueue(partials),
@@ -307,8 +523,8 @@ const make = Effect.gen(function* () {
             // Release the socket and the speech model before the batch request or cleanup starts.
             yield* Fiber.interrupt(realtime);
             if (!streamed.ok) settlement.fallbackReason = streamed.reason;
-            const result = streamed.ok
-              ? { text: streamed.text }
+            const transcript = streamed.ok
+              ? { text: streamed.text, path: "realtime" as const }
               : yield* Effect.gen(function* () {
                   const batchStartedAt = yield* Clock.currentTimeMillis;
                   const batch = yield* speech.transcribe({
@@ -321,11 +537,24 @@ const make = Effect.gen(function* () {
                     0,
                     (yield* Clock.currentTimeMillis) - batchStartedAt,
                   );
-                  return batch;
-                });
-            settlement.path = streamed.ok ? "realtime" : "batch";
+                  return { text: batch.text, path: "batch" as const };
+                }).pipe(
+                  // The words already shown live are better than losing the dictation.
+                  Effect.catch((error) =>
+                    lastPartialText.trim()
+                      ? Effect.succeed({ text: lastPartialText, path: "realtime" as const })
+                      : Effect.fail(error),
+                  ),
+                );
+            const rawText = sanitizeTranscript(applyVoiceDictionary(transcript.text, entries));
+            if (!rawText.trim()) {
+              return yield* new VoiceTranscriptionError({
+                code: "empty_transcript",
+                detail: "No speech was detected.",
+              });
+            }
+            settlement.path = transcript.path;
             settlement.finalAtMs = yield* Clock.currentTimeMillis;
-            const rawText = applyVoiceDictionary(result.text, entries);
             const complete = (text: string): VoiceCaptureSessionEvent => {
               settlement.finalChars = text.length;
               return {
@@ -337,16 +566,15 @@ const make = Effect.gen(function* () {
                 ...timing,
               };
             };
-            // A user may revoke consent while audio is being transcribed.
+            const skip = yield* Deferred.make<void>();
+            // Watch for revocation before reading the settings, so no change falls in between.
+            cleanupRevoked = skip;
             const cleanup = yield* settings.getSettings.pipe(
-              Effect.map(({ voice }) => voice.cleanup),
+              Effect.map(({ voice }) => permittedCleanup(voice)),
               Effect.orElseSucceed(() => null),
             );
-            if (!cleanup?.enabled || !cleanup.consentedAt || !cleanup.modelSelection) {
-              return Stream.succeed(complete(rawText));
-            }
+            if (!cleanup) return Stream.succeed(complete(rawText));
             const { modelSelection } = cleanup;
-            const skip = yield* Deferred.make<void>();
             yield* Effect.acquireRelease(
               Ref.update(pending, (current) =>
                 new Map(current).set(captureId, { owner: ownerConnection, skip }),
@@ -372,7 +600,7 @@ const make = Effect.gen(function* () {
                 modelSelection,
                 projectId: input.projectId,
               });
-              const trimmed = text.trim();
+              const trimmed = sanitizeTranscript(text).trim();
               if (!trimmed) return keepRaw("empty");
               if (trimmed === rawText) return keepRaw("unchanged");
               return { text: trimmed, outcome: "cleaned" as const };
@@ -401,28 +629,43 @@ const make = Effect.gen(function* () {
       }),
     ).pipe(
       Stream.catch((error) =>
-        Stream.succeed<VoiceCaptureSessionEvent>({
-          type: "error",
-          captureId,
-          code: error.code,
-          message: error.detail,
-        }),
+        Stream.fromEffect(Fiber.interrupt(realtime)).pipe(
+          Stream.drain,
+          Stream.concat(
+            Stream.succeed<VoiceCaptureSessionEvent>({
+              type: "error",
+              captureId,
+              code: error.code,
+              message: error.detail,
+            }),
+          ),
+        ),
+      ),
+      // Waiting inside the stream lets a cancel or disabled voice still drop the text.
+      Stream.tap((event) =>
+        event.type === "completed"
+          ? Effect.forEach(session.predecessors, ({ settled }) => Deferred.await(settled), {
+              discard: true,
+            })
+          : Effect.void,
       ),
     );
-    const disabled = changes.pipe(
-      Stream.filter(({ voice }) => !voice.enabled),
-      Stream.runHead,
-      Effect.flatMap((change) =>
-        Option.isNone(change) ? Effect.never : capture.cancelCapture(ownerConnection, captureId),
-      ),
-      Effect.andThen(Effect.fail("disabled" as const)),
+    const aborted = Deferred.await(session.cancel).pipe(
+      Effect.raceFirst(Deferred.await(disabled)),
+      // Signal realtime first: the recorder closing its audio would otherwise commit it as final.
+      Effect.andThen(Effect.forkChild(Fiber.interrupt(realtime), { startImmediately: true })),
+      Effect.andThen(capture.cancelCapture(ownerConnection, captureId)),
+      Effect.andThen(Effect.fail("aborted" as const)),
     );
     return ready.pipe(
       Stream.concat(live),
       Stream.concat(finish),
-      Stream.interruptWhen(disabled),
+      Stream.interruptWhen(aborted),
+      // The recorder reports the same abort, so its terminal event may already be out.
       Stream.catch(() =>
-        Stream.succeed<VoiceCaptureSessionEvent>({ type: "cancelled", captureId }),
+        settlement.outcome === "interrupted"
+          ? Stream.succeed<VoiceCaptureSessionEvent>({ type: "cancelled", captureId })
+          : Stream.empty,
       ),
       Stream.tap((event) =>
         Effect.sync(() => {
@@ -461,29 +704,32 @@ const make = Effect.gen(function* () {
   });
   const captureSession = (owner: symbol, input: VoiceCaptureSessionInput) =>
     Stream.unwrap(start(owner, input));
-  const controlLock = yield* Semaphore.make(1);
-  let remote: Fiber.Fiber<void> | undefined;
-  const control = Effect.fn("VoiceSessionService.control")(function* (
+
+  const resolveTarget = Effect.fnUntraced(function* (requestedThreadId: string | undefined) {
+    if (requestedThreadId !== undefined) {
+      const thread = yield* resolveDraftThread(projections, requestedThreadId);
+      return thread.ok
+        ? ({ ok: true, threadId: thread.id, projectId: thread.projectId } as const)
+        : thread;
+    }
+    const { hasConnectedOwner, threadId, projectId } = yield* commands.getFocusedOwnerTarget;
+    if (!hasConnectedOwner) {
+      return { ok: false, status: 503, error: "cockpit_unavailable" } as const;
+    }
+    if (threadId === null || projectId !== null) return { ok: true, threadId, projectId } as const;
+    const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
+    return { ok: true, threadId, projectId: thread?.projectId ?? null } as const;
+  });
+
+  /** Records, finalizes and delivers one CLI capture, settling `started` once the microphone is live. */
+  const runRemote = Effect.fnUntraced(function* (
+    session: Capture,
     input: DictationControlInput,
-  ): Effect.fn.Return<ControlResult> {
-    const thread =
-      input.threadId === undefined
-        ? undefined
-        : yield* resolveDraftThread(projections, input.threadId);
-    if (thread && !thread.ok) return thread;
-    if (input.action === "cancel") {
-      if (remote) yield* Fiber.interrupt(remote);
-      return { ok: true, status: "cancelled", captureId: null };
-    }
-    if (input.action === "stop" || (input.action === "toggle" && remote)) {
-      const { stopping } = yield* capture.stopCapture(CLI_VOICE_OWNER);
-      return stopping
-        ? { ok: true, status: "stopping", captureId: null }
-        : { ok: false, status: 409, error: "not_recording" };
-    }
-    if (remote) return { ok: false, status: 409, error: "busy" };
-    const targetThreadId: ThreadId | null = thread?.id ?? null;
-    const started = yield* Deferred.make<ControlResult>();
+    target: { readonly threadId: ThreadId | null; readonly projectId: ProjectId | null },
+    started: Deferred.Deferred<ControlResult>,
+  ) {
+    const targetThreadId = target.threadId;
+    let finished = false;
     const state = (
       phase: CockpitUiVoiceStateCommand["phase"],
       captureId: string | null,
@@ -492,33 +738,36 @@ const make = Effect.gen(function* () {
         "startedAtMs" | "truncatedByCap" | "partialText" | "errorMessage"
       > = {},
     ) =>
-      commands.dispatchVoiceState({
-        type: "voiceStateChanged",
-        source: "voice_control",
-        phase,
-        captureId,
-        targetThreadId,
-        ...extra,
+      Effect.suspend(() => {
+        if (phase === "idle" || phase === "error") finished = true;
+        return commands.dispatchVoiceState({
+          type: "voiceStateChanged",
+          source: "voice_control",
+          phase,
+          captureId,
+          targetThreadId,
+          ...extra,
+        });
       });
-    let preStartFailure: ControlResult | null = null;
     const failed = Effect.fnUntraced(function* (
       captureId: string | null,
       code: string,
       message: string,
     ) {
       yield* state("error", captureId, { errorMessage: message });
-      preStartFailure = {
+      // Free the microphone before answering, so the caller can retry at once.
+      yield* settle(session);
+      yield* Deferred.succeed(started, {
         ok: false,
         status: code === "busy" ? 409 : code === "voice_disabled" ? 403 : 503,
         error: code,
-      };
+      });
     });
     let startedAtMs: number | undefined;
     const handle = Effect.fnUntraced(function* (event: VoiceCaptureSessionEvent) {
       const { captureId } = event;
       switch (event.type) {
         case "ready":
-          remoteId = event.captureId;
           startedAtMs = event.startedAtMs;
           yield* state("recording", captureId, { startedAtMs });
           yield* Deferred.succeed(started, { ok: true, status: "recording", captureId });
@@ -542,6 +791,7 @@ const make = Effect.gen(function* () {
           const delivered = yield* commands.dispatchDictation({
             type: "insertDictation",
             source: "voice_control",
+            captureId,
             targetThreadId,
             mode: "append",
             text: event.text,
@@ -549,59 +799,117 @@ const make = Effect.gen(function* () {
             cleaned: event.cleaned,
             receivedAt: DateTime.formatIso(yield* DateTime.now),
           });
-          if (delivered) yield* state("idle", null, { truncatedByCap: event.truncatedByCap });
+          if (delivered) yield* state("idle", captureId, { truncatedByCap: event.truncatedByCap });
           else
             yield* state("error", captureId, {
-              errorMessage: "Could not deliver dictation to a visible cockpit window.",
+              errorMessage: "Could not deliver dictation to a cockpit window.",
             });
           break;
         }
         case "cancelled":
-          yield* state("idle", null);
+          yield* state("idle", captureId);
+          yield* Deferred.succeed(started, { ok: true, status: "cancelled", captureId });
           break;
         case "error":
           yield* failed(captureId, event.code, event.message);
           break;
       }
     });
-    remote = yield* captureSession(CLI_VOICE_OWNER, {
-      projectId: thread?.projectId ?? null,
-      ...(thread ? { threadId: thread.id } : {}),
-      ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
-    }).pipe(
+    yield* Stream.unwrap(
+      start(
+        CLI_VOICE_OWNER,
+        {
+          projectId: target.projectId,
+          threadId: targetThreadId,
+          ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
+          ...(input.language === undefined ? {} : { language: input.language }),
+        },
+        session,
+      ),
+    ).pipe(
       Stream.runForEach(handle),
       Effect.catch((error) => failed(null, error.code, error.detail)),
-      Effect.onInterrupt(() => state("idle", null)),
+      // Every pinned capture needs a terminal state, or its window keeps showing live controls.
       Effect.ensuring(
-        Effect.gen(function* () {
-          remoteId = undefined;
-          remote = undefined;
-          const outcome: ControlResult = preStartFailure ?? {
-            ok: false,
-            status: 503,
-            error: "capture_failed",
-          };
-          yield* Deferred.succeed(started, outcome);
-        }),
+        Effect.suspend(() =>
+          finished || session.captureId === null ? Effect.void : state("idle", session.captureId),
+        ),
       ),
-      Effect.forkIn(scope),
     );
+  });
+
+  const startRemote = Effect.fnUntraced(function* (input: DictationControlInput) {
+    const session = yield* makeCapture(CLI_VOICE_OWNER);
+    const started = yield* Deferred.make<ControlResult>();
+    const pipeline = Effect.gen(function* () {
+      const target = yield* resolveTarget(input.threadId);
+      if (!target.ok) {
+        yield* settle(session);
+        yield* Deferred.succeed(started, target);
+        return;
+      }
+      yield* runRemote(session, input, target, started);
+    }).pipe(
+      Effect.ensuring(
+        Effect.andThen(
+          settle(session),
+          Deferred.succeed(started, { ok: false, status: 503, error: "capture_failed" }),
+        ),
+      ),
+    );
+    // Claim before resolving the thread, so a stop that follows finds this capture and waits for it.
+    const claimed = yield* claim(
+      session,
+      input.action === "start" ? input.issuedAtMs : undefined,
+    ).pipe(
+      Effect.tap(({ type }) => (type === "claimed" ? Effect.forkIn(pipeline, scope) : Effect.void)),
+      Effect.uninterruptible,
+    );
+    if (claimed.type === "stale") {
+      return { ok: true, status: "cancelled", captureId: null } satisfies ControlResult;
+    }
+    if (claimed.type === "busy") {
+      return { ok: false, status: 409, error: "busy" } satisfies ControlResult;
+    }
     return yield* Deferred.await(started);
-  }, controlLock.withPermits(1));
+  });
+
+  const control = Effect.fn("VoiceSessionService.control")(function* (
+    input: DictationControlInput,
+  ): Effect.fn.Return<ControlResult> {
+    const { action, issuedAtMs } = input;
+    // The CLI acts for the workstation owner, so it also controls a recording started in Cockpit.
+    const endsRecording = yield* Ref.modify(sessions, (state) => {
+      const { activeRecording, lastStopOrCancelIssuedAtMs: last } = state;
+      const ends =
+        action === "stop" ||
+        action === "cancel" ||
+        (action === "toggle" && activeRecording !== null && !activeRecording.stopping);
+      if (!ends || issuedAtMs === undefined) return [ends, state] as const;
+      const lastStopOrCancelIssuedAtMs = Math.max(last ?? issuedAtMs, issuedAtMs);
+      return [ends, { ...state, lastStopOrCancelIssuedAtMs }] as const;
+    });
+    if (!endsRecording) return yield* startRemote(input);
+    if (action === "cancel") {
+      const cancelled = yield* cancelNewest(() => true);
+      return { ok: true, status: "cancelled", captureId: cancelled?.captureId ?? null };
+    }
+    const captureId = yield* stopRecording(() => true);
+    return captureId === null
+      ? { ok: false, status: 409, error: "not_recording" }
+      : { ok: true, status: "stopping", captureId };
+  });
   return VoiceSessionService.of({
     control,
     skipCleanup,
     getStatus: capture.getStatus,
     stopCapture: Effect.fn("VoiceSessionService.stopCapture")(function* (owner, captureId) {
-      return yield* capture.stopCapture(controlOwner(owner, captureId), captureId);
+      const stopped = yield* stopRecording((target) => matches(target, owner, captureId));
+      return { stopping: stopped !== null };
     }),
     cancelCapture: Effect.fn("VoiceSessionService.cancelCapture")(function* (owner, captureId) {
-      if (remote && controlOwner(owner, captureId) === CLI_VOICE_OWNER) {
-        // Interrupt the entire pipeline, including transcription or cleanup after the recorder exits.
-        yield* Fiber.interrupt(remote);
-        return { cancelled: true };
-      }
-      return yield* capture.cancelCapture(owner, captureId);
+      const cancelled = yield* cancelNewest((target) => matches(target, owner, captureId));
+      return { cancelled: cancelled !== null };
     }),
     testEndpoint,
     captureSession,

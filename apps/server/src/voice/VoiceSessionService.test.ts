@@ -9,6 +9,7 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import type { TranscriptCleanupInput } from "@hobotnica/provider-core/server/textGeneration";
 import {
+  VoiceCaptureError,
   type VoiceCaptureSessionEvent,
   type VoiceSettingsPatch,
   type OrchestrationV2AppThread,
@@ -28,6 +29,7 @@ import { HttpClient, HttpClientResponse, type HttpClientRequest } from "effect/h
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeRecorder } from "./VoiceCapture.testkit.ts";
+import * as VoiceCapture from "./VoiceCapture.ts";
 import * as VoiceSessionService from "./VoiceSessionService.ts";
 import * as VoiceTranscription from "./VoiceTranscription.ts";
 
@@ -39,6 +41,8 @@ const setup = Effect.fn("VoiceTest.session")(function* (
     clean?: TextGeneration["Service"]["cleanTranscript"];
     branch?: string | null;
     streamTranscribe?: VoiceTranscription.VoiceTranscription["Service"]["streamTranscribe"];
+    text?: string;
+    capture?: Layer.Layer<VoiceCapture.VoiceCapture>;
   } = {},
 ) {
   const recorder = yield* makeRecorder();
@@ -46,7 +50,10 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   const client = HttpClient.make((request) =>
     Effect.sync(() => {
       requests.push(request);
-      return HttpClientResponse.fromWeb(request, Response.json({ text: " Hello " }, { status }));
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json({ text: options.text ?? " Hello " }, { status }),
+      );
     }),
   );
   const calls: TranscriptCleanupInput[] = [];
@@ -70,7 +77,7 @@ const setup = Effect.fn("VoiceTest.session")(function* (
     VoiceSessionService.layer.pipe(
       Layer.provideMerge(
         Layer.mergeAll(
-          recorder.layer,
+          options.capture ?? recorder.layer,
           hubLayer,
           Layer.mock(ProjectionStoreV2)({
             findThread: (id) =>
@@ -149,11 +156,12 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   const stream = session
     .captureSession(owner, { deviceId: null, draftContext: "context" })
     .pipe(Stream.tap((event) => Queue.offer(events, event)));
+  const update = (voice: VoiceSettingsPatch) =>
+    settings.updateSettings({ voice }).pipe(Effect.flatMap((value) => Queue.offer(changes, value)));
   return {
     ...recorder,
-    disable: settings
-      .updateSettings({ voice: { enabled: false } })
-      .pipe(Effect.flatMap((value) => Queue.offer(changes, value))),
+    disable: update({ enabled: false }),
+    update,
     session,
     calls,
     hub,
@@ -162,6 +170,70 @@ const setup = Effect.fn("VoiceTest.session")(function* (
     stream,
     requests,
     next: Queue.take(events),
+  };
+});
+
+/** A microphone that can record repeatedly. `holdRelease` keeps it busy after a stop, as a slow recorder does. */
+const makeMicrophone = Effect.fn("VoiceTest.microphone")(function* () {
+  const released = yield* Deferred.make<void>();
+  const started: string[] = [];
+  let holdRelease = false;
+  let active: {
+    readonly owner: symbol;
+    readonly captureId: string;
+    readonly finish: Deferred.Deferred<boolean>;
+  } | null = null;
+  const finish = (recorded: boolean) => (owner: symbol, captureId?: string) =>
+    Effect.suspend(() =>
+      active?.owner === owner && (captureId === undefined || captureId === active.captureId)
+        ? Deferred.succeed(active.finish, recorded)
+        : Effect.succeed(false),
+    );
+  const layer = Layer.mock(VoiceCapture.VoiceCapture)({
+    startCapture: ({ ownerConnection }) =>
+      Effect.gen(function* () {
+        if (active) return yield* new VoiceCaptureError({ code: "busy", detail: "busy" });
+        const slot = {
+          owner: ownerConnection,
+          captureId: String(started.length + 1),
+          finish: yield* Deferred.make<boolean>(),
+        };
+        active = slot;
+        started.push(slot.captureId);
+        const worker = yield* Deferred.await(slot.finish).pipe(
+          Effect.tap(() => (holdRelease ? Deferred.await(released) : Effect.void)),
+          Effect.ensuring(
+            Effect.sync(() => {
+              active = null;
+            }),
+          ),
+          Effect.map((recorded) =>
+            recorded
+              ? { wavBytes: new Uint8Array(44), durationMs: 10, truncatedByCap: false }
+              : null,
+          ),
+          Effect.forkScoped,
+        );
+        const closed = Stream.fromEffect(Fiber.await(worker)).pipe(Stream.drain);
+        return {
+          captureId: slot.captureId,
+          startedAtMs: 0,
+          levels: closed,
+          pcmChunks: closed,
+          result: Fiber.join(worker),
+        };
+      }),
+    stopCapture: (owner, id) => Effect.map(finish(true)(owner, id), (stopping) => ({ stopping })),
+    cancelCapture: (owner, id) =>
+      Effect.map(finish(false)(owner, id), (cancelled) => ({ cancelled })),
+  });
+  return {
+    layer,
+    started,
+    holdRelease: Effect.sync(() => {
+      holdRelease = true;
+    }),
+    release: Deferred.succeed(released, undefined),
   };
 });
 
@@ -221,10 +293,11 @@ it.effect("disabling voice discards a live recording and emits cancellation", ()
     yield* write(Uint8Array.of(0, 128));
     expect((yield* next).type).toBe("level");
     yield* disable;
-    expect((yield* Fiber.join(worker)).at(-1)).toEqual({
-      type: "cancelled",
-      captureId: ready.captureId,
-    });
+    const events = yield* Fiber.join(worker);
+    expect(events.filter(({ type }) => type !== "level")).toEqual([
+      ready,
+      { type: "cancelled", captureId: ready.captureId },
+    ]);
     expect(yield* Queue.take(signals)).toBe("SIGTERM");
     expect((yield* session.getStatus).activeCaptureId).toBeNull();
     expect(requests).toEqual([]);
@@ -578,26 +651,26 @@ it.effect.each(["skip", "cancel"] as const)(
     }),
 );
 
-it.effect("clears the previous window when CLI dictation moves to a newly focused owner", () =>
+it.effect("keeps CLI dictation in the window that started it when focus moves", () =>
   Effect.gen(function* () {
     const { session, hub, owner } = yield* setup();
     const first = yield* hub
       .subscribe({ ownerConnection: owner, windowId: "first", focused: true })
       .pipe(Stream.toQueue({ capacity: 6 }));
-    yield* session.control({ action: "start" });
-    expect(yield* Queue.take(first)).toMatchObject({ phase: "recording" });
+    const started = yield* session.control({ action: "start" });
+    if (!started.ok) return yield* Effect.die("Expected a recording");
+    const { captureId } = started;
+    expect(yield* Queue.take(first)).toMatchObject({ phase: "recording", captureId });
     const second = yield* hub
       .subscribe({ ownerConnection: Symbol(), focused: true })
       .pipe(Stream.toQueue({ capacity: 6 }));
     yield* TestClock.adjust(0);
+    yield* hub.markWindowPresence(owner, { windowId: "first", visible: false, focused: false });
     yield* session.control({ action: "stop" });
-    expect(yield* Queue.take(second)).toMatchObject({ phase: "transcribing" });
-    expect(yield* Queue.take(second)).toMatchObject({ type: "insertDictation" });
-    expect(yield* Queue.take(second)).toMatchObject({ phase: "idle" });
-    yield* hub.markWindowPresence(owner, { windowId: "first", visible: true, focused: true });
-    yield* hub.dispatchFocus({ type: "focus", threadId: ThreadId.make("target"), issuedAtMs: 0 });
-    expect(yield* Queue.take(first)).toMatchObject({ phase: "idle" });
-    expect(yield* Queue.take(first)).toMatchObject({ type: "focus" });
+    expect(yield* Queue.take(first)).toMatchObject({ phase: "transcribing", captureId });
+    expect(yield* Queue.take(first)).toMatchObject({ type: "insertDictation", captureId });
+    expect(yield* Queue.take(first)).toMatchObject({ phase: "idle", captureId });
+    expect(yield* Queue.size(second)).toBe(0);
   }),
 );
 
@@ -669,7 +742,7 @@ it.effect(
       expect(yield* Queue.take(queue)).toMatchObject({
         type: "voiceStateChanged",
         phase: "idle",
-        captureId: null,
+        captureId: readyState.captureId,
       });
       expect(requests).toEqual([]);
     }),
@@ -807,6 +880,250 @@ it.effect("keeps only the latest partial for a slow client", () =>
       "completed",
     ]);
   }),
+);
+
+const ownerQueue = (hub: CockpitUiCommandHub["Service"]) =>
+  hub
+    .subscribe({ ownerConnection: Symbol(), windowId: "window", focused: true })
+    .pipe(Stream.toQueue({ capacity: 32 }));
+
+it.effect("records again while earlier captures finalize and inserts them in start order", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const cleanups = yield* Queue.unbounded<Deferred.Deferred<{ text: string }>>();
+    const { session, hub } = yield* setup(true, 200, {
+      capture: microphone.layer,
+      voice: { cleanup },
+      clean: () =>
+        Effect.gen(function* () {
+          const result = yield* Deferred.make<{ text: string }>();
+          yield* Queue.offer(cleanups, result);
+          return yield* Deferred.await(result);
+        }),
+    });
+    const queue = yield* ownerQueue(hub);
+    const record = Effect.gen(function* () {
+      expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "recording" });
+      expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "stopping" });
+      return yield* Queue.take(cleanups);
+    });
+    const first = yield* record;
+    const second = yield* record;
+    expect(yield* session.control({ action: "toggle" })).toEqual({
+      ok: false,
+      status: 409,
+      error: "busy",
+    });
+    yield* Deferred.succeed(second, { text: "second" });
+    yield* TestClock.adjust(0);
+    const early = yield* Queue.clear(queue);
+    expect(early.some(({ type }) => type === "insertDictation")).toBe(false);
+    yield* Deferred.succeed(first, { text: "first" });
+    yield* TestClock.adjust(0);
+    expect(yield* Queue.clear(queue)).toMatchObject([
+      { type: "insertDictation", captureId: "1", text: "first" },
+      { phase: "idle", captureId: "1" },
+      { type: "insertDictation", captureId: "2", text: "second" },
+      { phase: "idle", captureId: "2" },
+    ]);
+    expect(yield* session.control({ action: "start" })).toMatchObject({ captureId: "3" });
+  }),
+);
+
+it.effect("cancels the recording first, then the newest capture still being finalized", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const { session, hub, entered } = yield* setup(true, 200, {
+      capture: microphone.layer,
+      voice: { cleanup },
+      clean: () => Effect.never,
+    });
+    const queue = yield* ownerQueue(hub);
+    yield* session.control({ action: "start" });
+    yield* session.control({ action: "stop" });
+    yield* entered;
+    yield* session.control({ action: "start" });
+    yield* TestClock.adjust(0);
+    yield* Queue.clear(queue);
+    for (const captureId of ["2", "1"]) {
+      expect(yield* session.control({ action: "cancel" })).toMatchObject({ captureId });
+      yield* TestClock.adjust(0);
+      expect(yield* Queue.clear(queue)).toMatchObject([{ phase: "idle", captureId }]);
+    }
+    expect(yield* session.control({ action: "cancel" })).toEqual({
+      ok: true,
+      status: "cancelled",
+      captureId: null,
+    });
+  }),
+);
+
+it.effect("starts the next recording as soon as a stopping microphone is released", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const { session, hub } = yield* setup(true, 200, { capture: microphone.layer });
+    yield* ownerQueue(hub);
+    yield* session.control({ action: "start" });
+    yield* microphone.holdRelease;
+    yield* session.control({ action: "stop" });
+    const next = yield* Effect.forkChild(session.control({ action: "toggle" }));
+    yield* TestClock.adjust(0);
+    expect(microphone.started).toEqual(["1"]);
+    yield* microphone.release;
+    expect(yield* Fiber.join(next)).toMatchObject({ status: "recording", captureId: "2" });
+  }),
+);
+
+it.effect("stops the microphone without resolving the thread and refuses a stale start", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const { session, hub } = yield* setup(true, 200, { capture: microphone.layer });
+    yield* ownerQueue(hub);
+    yield* session.control({ action: "start", issuedAtMs: 100 });
+    expect(
+      yield* session.control({ action: "stop", threadId: "missing", issuedAtMs: 300 }),
+    ).toMatchObject({ status: "stopping", captureId: "1" });
+    for (const issuedAtMs of [200, 300]) {
+      expect(yield* session.control({ action: "start", issuedAtMs })).toMatchObject({
+        status: "cancelled",
+      });
+    }
+    expect(microphone.started).toEqual(["1"]);
+    expect(yield* session.control({ action: "start", issuedAtMs: 301 })).toMatchObject({
+      status: "recording",
+    });
+  }),
+);
+
+it.effect("requires a connected cockpit owner and targets the thread it shows", () =>
+  Effect.gen(function* () {
+    const { session, hub, requests, commands } = yield* setup();
+    expect(yield* session.control({ action: "start" })).toEqual({
+      ok: false,
+      status: 503,
+      error: "cockpit_unavailable",
+    });
+    expect(commands).toEqual([]);
+    const queue = yield* hub
+      .subscribe({ ownerConnection: Symbol(), activeThreadId: ThreadId.make("target") })
+      .pipe(Stream.toQueue({ capacity: 8 }));
+    yield* TestClock.adjust(0);
+    yield* session.control({ action: "start", language: "fr" });
+    expect(yield* Queue.take(queue)).toMatchObject({ targetThreadId: "target" });
+    yield* session.control({ action: "stop" });
+    expect(yield* Queue.take(queue)).toMatchObject({ phase: "transcribing" });
+    expect(yield* Queue.take(queue)).toMatchObject({
+      type: "insertDictation",
+      targetThreadId: "target",
+      text: "Хоботница",
+    });
+    const body = requests[0]!.body;
+    if (body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
+    expect(body.formData.get("prompt")).toBe("test, repo, Хоботница.");
+    expect(body.formData.get("language")).toBe("fr");
+  }),
+);
+
+it.effect.each(["stop", "toggle", "cancel"] as const)(
+  "lets CLI %s end a recording started in cockpit",
+  (action) =>
+    Effect.gen(function* () {
+      const { session, stream, next } = yield* setup();
+      const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+      const { captureId } = yield* next;
+      expect(yield* session.control({ action: "start" })).toMatchObject({ status: 409 });
+      expect(yield* session.control({ action })).toEqual({
+        ok: true,
+        status: action === "cancel" ? "cancelled" : "stopping",
+        captureId,
+      });
+      const events = (yield* Fiber.join(worker)).map(({ type }) => type);
+      expect(events).toEqual(
+        action === "cancel" ? ["ready", "cancelled"] : ["ready", "transcribing", "completed"],
+      );
+      expect(yield* session.control({ action: "stop" })).toMatchObject({ status: 409 });
+    }),
+);
+
+it.effect("keeps the live words when realtime and batch transcription both fail", () =>
+  Effect.gen(function* () {
+    const { session, owner, stream, next, requests } = yield* setup(true, 500, {
+      streamTranscribe: () =>
+        Stream.concat(
+          Stream.succeed({ type: "partial" as const, text: "kept words" }),
+          Stream.die("realtime defect"),
+        ),
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    expect(yield* next).toMatchObject({ type: "partial" });
+    yield* session.stopCapture(owner);
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+      type: "completed",
+      text: "kept words",
+    });
+    expect(requests).toHaveLength(1);
+  }),
+);
+
+it.effect.each([
+  ["a\u0000\u202eb\r\nc\td\u2069", { type: "completed", text: "ab\nc\td" }],
+  ["\u202e\u0007", { type: "error", code: "empty_transcript" }],
+  ["Ћ".repeat(40_000), { type: "completed", text: "Ћ".repeat(32_768) }],
+] as const)("sanitizes and bounds the final transcript %#", ([text, expected]) =>
+  Effect.gen(function* () {
+    const { session, owner, stream, next } = yield* setup(true, 200, { text });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject(expected);
+  }),
+);
+
+it.effect.each([{ consentedAt: null }, { enabled: false }])(
+  "delivers raw text at once when cleanup is withdrawn midway %o",
+  (withdrawn) =>
+    Effect.gen(function* () {
+      const { session, owner, stream, next, entered, update } = yield* setup(true, 200, {
+        voice: { cleanup },
+        clean: () => Effect.never,
+      });
+      const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+      yield* next;
+      yield* session.stopCapture(owner);
+      yield* entered;
+      yield* update({ cleanup: withdrawn });
+      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+        type: "completed",
+        text: "Hello",
+        cleaned: false,
+      });
+    }),
+);
+
+it.effect.each(["cancel", "disable"] as const)(
+  "interrupts realtime before %s ends its audio, so nothing is committed",
+  (action) =>
+    Effect.gen(function* () {
+      let committed = false;
+      const { session, owner, stream, next, disable } = yield* setup(true, 200, {
+        streamTranscribe: (input) =>
+          Stream.fromEffect(
+            Stream.runDrain(input.pcmChunks).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  committed = true;
+                }),
+              ),
+            ),
+          ).pipe(Stream.drain),
+      });
+      const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+      yield* next;
+      yield* action === "cancel" ? session.cancelCapture(owner) : disable;
+      expect((yield* Fiber.join(worker)).map(({ type }) => type)).toEqual(["ready", "cancelled"]);
+      expect(committed).toBe(false);
+    }),
 );
 
 it.effect("logs one settlement without transcript, draft, prompt or device text", () => {

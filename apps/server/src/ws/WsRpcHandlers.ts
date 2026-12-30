@@ -588,6 +588,8 @@ export const makeLayerWsRpc = (
                     windowId: input.windowId,
                     visible: input.visible,
                     focused: ownerConnection !== undefined && input.focused === true,
+                    activeThreadId: input.activeThreadId,
+                    activeProjectId: input.activeProjectId,
                     ownerConnection,
                   }) ?? Stream.never,
                 ),

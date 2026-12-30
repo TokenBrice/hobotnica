@@ -1,5 +1,21 @@
 {
   "iconPath": "apps/cockpit/public/favicon.svg",
+  "voiceDictionary": [
+    { "term": "Hobotnica", "aliases": ["hobotnitsa", "hobot nica", "hobo tnica", "hobbit nica"] },
+    { "term": "Effect.fn", "aliases": ["effect dot fn", "effect dot f n", "effect dot eff en"] },
+    { "term": "PipeWire", "aliases": ["pipe wire"] },
+    { "term": "WhisperLiveKit", "aliases": ["whisper live kit", "whisper livekit"] },
+    { "term": "TypeScript", "aliases": ["type script"] },
+    { "term": "WebKitGTK", "aliases": ["webkit gtk", "web kit gtk", "webkit g t k"] },
+    { "term": "Hyprland", "aliases": ["hyper land", "hyperland", "hypr land"] },
+    { "term": "Zustand", "aliases": ["zoo stand", "zu stand", "tsushtand"] },
+    { "term": "ClaudeVille", "aliases": ["claude ville", "cloud ville", "claudeville"] },
+    {
+      "term": "CockpitUiCommandHub",
+      "aliases": ["cockpit ui command hub", "cockpit u i command hub"]
+    },
+    { "term": "VoiceSessionService", "aliases": ["voice session service"] }
+  ],
   "scripts": [
     {
       "name": "Dev",
