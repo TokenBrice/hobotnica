@@ -17,6 +17,7 @@ import type * as SourceControlHost from "@hobotnica/source-control-core/server/S
 import { applyServerSettingsPatch } from "@hobotnica/shared/serverSettings";
 import * as TestSourceControlHost from "@hobotnica/source-control-testing/TestSourceControlHost";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 
 const TOKEN_VARIABLES = [
   "GH_TOKEN",
@@ -221,10 +222,38 @@ describe("GitHubCredentials", () => {
     });
     return Effect.gen(function* () {
       const credentials = yield* GitHubCredentials.GitHubCredentials;
-      expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
-        "GitHubHostDisabledError",
-      );
+      const error = yield* Effect.flip(credentials.get("github.com"));
+      expect(error._tag).toBe("GitHubHostDisabledError");
+      expect(error.message).toContain("sourceControlHosts.github");
+      expect(error.message).toContain("Settings → General → System");
+      expect(error.message).not.toContain("Source control & issues");
     }).pipe(Effect.provide(layer));
+  });
+
+  it("directs GitHub credential and auth errors to Settings → General → System", () => {
+    const messages = [
+      new GitHubCredentials.GitHubNotSignedInError({ host: "github.com", account: "octo" }).message,
+      new GitHubCredentials.GitHubHostDisabledError({ host: "github.com" }).message,
+      new GitHubRequestPolicy.GitHubApiAuthenticationError({
+        host: "github.com",
+        operation: "user",
+        credential: "settings",
+      }).message,
+      new GitHubRequestPolicy.GitHubApiAuthenticationError({
+        host: "github.com",
+        operation: "user",
+        credential: "app",
+      }).message,
+      new GitHubRequestPolicy.GitHubApiAuthenticationError({
+        host: "github.com",
+        operation: "user",
+      }).message,
+    ];
+    for (const message of messages) {
+      expect(message).toContain("sourceControlHosts.github");
+      expect(message).toContain("Settings → General → System");
+      expect(message).not.toContain("Source control & issues");
+    }
   });
 
   it.effect.each(ENTERPRISE_TOKEN_VARIABLES)(

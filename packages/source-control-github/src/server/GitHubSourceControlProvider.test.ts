@@ -1,4 +1,8 @@
-import { ServerSettingsError, SourceControlProviderKind } from "@hobotnica/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ServerSettingsError,
+  SourceControlProviderKind,
+} from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1093,7 +1097,7 @@ it("reports unauthenticated when Settings turn off every signed-in host", () => 
   assert.deepStrictEqual(
     auth.detail,
     Option.some(
-      "Every GitHub host gh is signed in to is turned off in Settings → Source control & issues.",
+      "Every GitHub host gh is signed in to is turned off under sourceControlHosts.github in userdata/settings.json (Settings → General → System).",
     ),
   );
 });
@@ -1371,3 +1375,63 @@ it.effect("keeps gh-resolved base target when a GitLab mirror remote is present"
     assert.deepStrictEqual(targets, ["github.com/repos/me/web", "github.com/repos/me/web/pulls"]);
   }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
 });
+
+it.effect(
+  "points refused saved-token and app sign-in discovery errors to Settings → General → System",
+  () =>
+    Effect.gen(function* () {
+      const probeRefused = (mode: "savedToken" | "appSignIn") => {
+        const host = TestSourceControlHost.layer({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sourceControlHosts: {
+              github:
+                mode === "savedToken"
+                  ? { tokens: { "github.com": "ghp_bad" } }
+                  : { signIns: { "github.com": "ghu_bad" } },
+            },
+          },
+          process: {
+            run: ({ args }) =>
+              Effect.succeed(
+                processResult(args[0] === "--version" ? "gh version 2.81.0" : '{"hosts":{}}'),
+              ),
+          },
+        });
+        return GitHubSourceControlProvider.makeDiscovery.pipe(
+          Effect.flatMap((discovery) => discovery.probe("/example")),
+          Effect.provide(
+            Layer.mergeAll(
+              host,
+              Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
+                enabled: mode === "appSignIn",
+                token: () => Effect.succeedNone,
+                invalidate: () => Effect.void,
+              }),
+              Layer.mock(GitHubRest.GitHubRest)({
+                rest: () =>
+                  Effect.fail(
+                    new GitHubRequestPolicy.GitHubApiAuthenticationError({
+                      host: "github.com",
+                      operation: "discovery",
+                      credential: mode === "savedToken" ? "settings" : "app",
+                    }),
+                  ),
+              }),
+              FileSystem.layerNoop({}),
+            ),
+          ),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+      };
+
+      for (const mode of ["savedToken", "appSignIn"] as const) {
+        const result = yield* probeRefused(mode);
+        assert.strictEqual(result.auth.status, "unauthenticated");
+        const detail = Option.getOrUndefined(result.auth.detail) ?? "";
+        assert.include(detail, "sourceControlHosts.github");
+        assert.include(detail, "Settings → General → System");
+        assert.notInclude(detail, "Source control & issues");
+      }
+    }),
+);

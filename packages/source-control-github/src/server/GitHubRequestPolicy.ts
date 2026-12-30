@@ -54,15 +54,15 @@ export class GitHubApiAuthenticationError extends Schema.TaggedError<GitHubApiAu
   override get message(): string {
     switch (this.credential) {
       case "settings":
-        return `GitHub refused the token saved in Settings for ${this.host}. Replace or remove it in Settings → Source control & issues.`;
+        return `GitHub refused the token saved in Settings for ${this.host}. Replace or remove it in Settings → General → System (sourceControlHosts.github in userdata/settings.json).`;
       case "app":
-        return `GitHub refused the app sign-in for ${this.host}. Sign in again in Settings → Source control & issues.`;
+        return `GitHub refused the app sign-in for ${this.host}. Sign in again in Settings → General → System (update sourceControlHosts.github in userdata/settings.json, or set GH_TOKEN).`;
       case "env":
         return `GitHub refused the server's environment token for ${this.host}. Replace it, or unset it to use \`gh auth login\`.`;
       case "gh":
         return `GitHub refused the gh login for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
       default:
-        return `GitHub refused the credential for ${this.host}. Check it in Settings → Source control & issues.`;
+        return `GitHub refused the credential for ${this.host}. Check sourceControlHosts.github in userdata/settings.json (Settings → General → System), GH_TOKEN, or \`gh auth login --hostname ${this.host}\`.`;
     }
   }
 }

@@ -42,7 +42,7 @@ export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
 export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__";
 export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
-  "Sign in with Google or import your agy CLI sign-in in Settings → Providers to use Antigravity.";
+  "To use Antigravity, sign in with Google or import your agy CLI sign-in in Settings → Providers & Auth.";
 export { AGY_CLI_IMPORT_METHOD_ID };
 
 const AGY_CLI_OAUTH_TOKEN_FILE = "antigravity-oauth-token";

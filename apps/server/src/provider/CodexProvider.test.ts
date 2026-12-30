@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as CodexErrors from "effect-codex-app-server/errors";
 
 import {
   applyPreferredCodexDefaultModel,
@@ -559,3 +560,26 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
 });
+
+it.effect(
+  "directs missing Codex CLI probe errors to Settings → Providers & Auth and Settings → General → System",
+  () =>
+    Effect.gen(function* () {
+      const snapshot = yield* checkCodexProviderStatus(
+        yield* decodeCodexSettings({}),
+        () =>
+          Effect.fail(
+            new CodexErrors.CodexAppServerSpawnError({
+              command: "codex",
+              cause: new Error("ENOENT"),
+            }),
+          ),
+        {},
+      );
+      assert.strictEqual(snapshot.installed, false);
+      assert.strictEqual(snapshot.status, "error");
+      assert.include(snapshot.message ?? "", "Settings → Providers & Auth");
+      assert.include(snapshot.message ?? "", "Settings → General → System");
+      assert.notInclude(snapshot.message ?? "", "Settings → Providers →");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

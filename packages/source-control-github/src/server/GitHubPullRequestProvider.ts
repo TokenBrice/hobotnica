@@ -82,7 +82,7 @@ const CAPABILITIES: PullRequestCapabilities = {
 const UNAVAILABLE_REQUIREMENT = {
   missing: MISSING_CREDENTIAL,
   unauthenticated:
-    "GitHub has no working credential for this host. Check the saved token, app sign-in, account and hosts in Settings → Source control & issues, or the server's GH_TOKEN or gh login.",
+    "GitHub has no working credential for this host. Check sourceControlHosts.github in userdata/settings.json (Settings → General → System), or the server's GH_TOKEN or `gh auth login`.",
 };
 
 /**
@@ -160,9 +160,9 @@ function gitHubProviderFailure(error: GitHubPullRequestApiError): PullRequestPro
 
 const REPOSITORY_ACCESS_HINTS: Record<Exclude<GitHubCredentialSource, "app">, string> = {
   settings:
-    "Your saved GitHub token can't see it. Give it access, or change it in Settings → Source control & issues.",
+    "Your saved GitHub token can't see it. Give it access, or change it under sourceControlHosts.github in userdata/settings.json (Settings → General → System).",
   env: "The server's environment token can't see it. Give it access, or unset it.",
-  gh: "Your gh login can't see it. Give it access, or save a token in Settings → Source control & issues.",
+  gh: "Your gh login can't see it. Give it access, or save a token under sourceControlHosts.github in userdata/settings.json (Settings → General → System).",
 };
 
 const isRateLimited = Schema.is(

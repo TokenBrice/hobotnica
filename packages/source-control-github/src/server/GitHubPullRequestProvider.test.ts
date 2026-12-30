@@ -1291,4 +1291,44 @@ describe("respondToThread", () => {
         expect(calls).toEqual(["check", "reply"]);
       }),
   );
+
+  it.effect(
+    "directs unauthenticated requirements and repository access hints to Settings → General → System",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* make;
+        const unauthenticated = provider.unavailableRequirement?.unauthenticated ?? "";
+        expect(unauthenticated).toContain("sourceControlHosts.github");
+        expect(unauthenticated).toContain("Settings → General → System");
+        expect(unauthenticated).not.toContain("Source control & issues");
+
+        for (const credential of ["settings", "gh"] as const) {
+          const withNotFound = yield* make.pipe(
+            Effect.provide(
+              Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+                getPullRequestDetail: () =>
+                  Effect.fail(
+                    new GitHubRequestPolicy.GitHubApiNotFoundError({
+                      host: "github.com",
+                      operation: "getPullRequestDetail",
+                      credential,
+                    }),
+                  ),
+              }),
+            ),
+          );
+          const error = yield* Effect.flip(
+            withNotFound.getChangeRequest({
+              cwd: "/w",
+              repository: "acme/web",
+              host: "github.com",
+              number: 7,
+            }),
+          );
+          expect(error.accessHint).toContain("sourceControlHosts.github");
+          expect(error.accessHint).toContain("Settings → General → System");
+          expect(error.accessHint).not.toContain("Source control & issues");
+        }
+      }).pipe(Effect.provide(Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({}))),
+  );
 });

@@ -384,7 +384,11 @@ describe("GitHubAppSignIn", () => {
       });
       return Effect.gen(function* () {
         const signIn = yield* GitHubAppSignIn.GitHubAppSignIn;
-        expect((yield* Effect.flip(signIn.token("github.com")))._tag).toBe("GitHubAppSessionError");
+        const error = yield* Effect.flip(signIn.token("github.com"));
+        expect(error._tag).toBe("GitHubAppSessionError");
+        expect(error.message).toContain("sourceControlHosts.github");
+        expect(error.message).toContain("Settings → General → System");
+        expect(error.message).not.toContain("Source control & issues");
         expect(Object.keys(yield* savedSignIns)).toEqual(["github.com"]);
       }).pipe(Effect.provide(layer));
     });

@@ -1560,3 +1560,22 @@ it.effect.each([
     }),
   ),
 );
+
+it.effect("directs invalid worktreesDirectory errors to Settings → General → System", () =>
+  Effect.gen(function* () {
+    for (const worktreesDirectory of ["relative/worktrees", "/"]) {
+      const error = yield* TaskFolders.TaskFolders.pipe(
+        Effect.flatMap((folders) => folders.worktreesDirectory),
+        Effect.flip,
+        Effect.provide(
+          layerFor({ workspaceRoot: "/repo", thread: null }, { settings: { worktreesDirectory } }),
+        ),
+      );
+      assert.include(
+        error.detail,
+        "worktreesDirectory in userdata/settings.json (Settings → General → System)",
+      );
+      assert.notInclude(error.detail, "Settings → Worktrees");
+    }
+  }),
+);

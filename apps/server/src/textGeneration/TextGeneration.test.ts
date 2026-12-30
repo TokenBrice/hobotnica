@@ -226,3 +226,66 @@ it.effect("surfaces TextGenerators settings read error when id is not a register
     expect(error.detail).toBe("Couldn't read this environment's settings.");
   }).pipe(Effect.provide(layerNodePlatform)),
 );
+
+it.effect("directs disabled text-generation provider errors to Settings → Providers & Auth", () =>
+  Effect.gen(function* () {
+    const disabledInstance = (name: string): ProviderInstance => {
+      const instanceId = ProviderInstanceId.make(name);
+      const driverKind = ProviderDriverKind.make(name);
+      const getSnapshot = Effect.succeed<ServerProvider>({
+        instanceId,
+        driver: driverKind,
+        enabled: false,
+        installed: true,
+        status: "disabled",
+        auth: { status: "authenticated" },
+        version: null,
+        checkedAt: "1970-01-01T00:00:00Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      });
+      return {
+        instanceId,
+        driverKind,
+        displayName: undefined,
+        enabled: false,
+        continuationIdentity: { driverKind, continuationKey: name },
+        orchestrationAdapter: makeStubAdapter("unused"),
+        snapshot: {
+          getSnapshot,
+          refresh: getSnapshot,
+          streamChanges: Stream.empty,
+          resolveMaintenance: () => Effect.die("unused"),
+          applyUsageLimits: () => Effect.void,
+        },
+        textGeneration: unsupportedTextGeneration("unused"),
+      };
+    };
+    const instances = [disabledInstance("codex")];
+    const service = yield* TextGeneration.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ProviderInstanceRegistry)({
+            getInstance: (id) => Effect.succeed(instances.find((entry) => entry.instanceId === id)),
+            listInstances: Effect.succeed(instances),
+          }),
+          Layer.mock(TextGenerators)({ runner: () => Effect.undefined }),
+          Layer.mock(SourceControlProviderRegistry)({ resolveLink: () => Effect.die("unused") }),
+          ProviderInstallationGate.layer,
+          ServerSettings.layerTest(),
+        ),
+      ),
+    );
+    const error = yield* Effect.flip(
+      service.generateBranchName({
+        cwd: "/tmp",
+        message: "hello",
+        modelSelection: selection,
+      }),
+    );
+    expect(error.detail).toBe(
+      "No text generation provider is available. Enable a provider that can generate text in Settings → Providers & Auth.",
+    );
+  }).pipe(Effect.provide(layerNodePlatform)),
+);

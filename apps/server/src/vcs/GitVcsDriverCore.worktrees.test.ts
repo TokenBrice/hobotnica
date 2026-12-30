@@ -1225,6 +1225,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           )
           .pipe(Effect.flip);
         assert.match(error.detail, /must be an absolute folder on this machine/);
+        assert.include(
+          error.detail,
+          "worktreesDirectory in userdata/settings.json (Settings → General → System)",
+        );
+        assert.notInclude(error.detail, "Settings → Worktrees");
 
         const rootError = yield* driver
           .createWorktree(
@@ -1233,6 +1238,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           )
           .pipe(Effect.flip);
         assert.match(rootError.detail, /not a drive root/);
+        assert.include(
+          rootError.detail,
+          "worktreesDirectory in userdata/settings.json (Settings → General → System)",
+        );
+        assert.notInclude(rootError.detail, "Settings → Worktrees");
       }),
     );
 

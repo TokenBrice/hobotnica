@@ -911,8 +911,9 @@ it.layer(layerNodePlatform)("agy CLI credential inspection and import", (it) => 
       ...overrides,
     });
 
-  it("directs sign-in errors to Settings → Providers and resolves default agy CLI token path", () => {
-    expect(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE).toContain("Settings → Providers");
+  it("directs sign-in errors to Settings → Providers & Auth and resolves default agy CLI token path", () => {
+    expect(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE).toContain("Settings → Providers & Auth");
+    expect(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE).not.toContain("Settings → Providers to");
     expect(AGY_CLI_IMPORT_METHOD_ID).toBe("agy-cli-import");
     expect(resolveAgyCliTokenPath("/synthetic/home")).toBe(
       "/synthetic/home/.gemini/antigravity-cli/antigravity-oauth-token",

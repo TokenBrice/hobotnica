@@ -393,7 +393,7 @@ export const makeWorktrees = Effect.fnUntraced(function* ({
           operation: "GitVcsDriver.createWorktree",
           command: "git worktree add",
           cwd: input.cwd,
-          detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
+          detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change worktreesDirectory in userdata/settings.json (Settings → General → System).`,
         });
       }
       const identity = `${yield* ops.readGitCommonDir(input.cwd)}\0${targetBranch}`;
