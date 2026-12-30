@@ -2,23 +2,19 @@ import { useStoppedRun } from "../state/useStoppedRun.ts";
 import { registerVoicePaneTarget, queueSubmitAfterVoice } from "../state/voiceBridge.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type {
-  WireChatAttachment,
   WireModelSelection,
   WireOrchestrationV2PendingBackgroundTask,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
-  WirePastedTextAttachmentSource,
   WireProviderInteractionMode,
   WireProviderStatus,
   WireRuntimeMode,
-  WireSendableChatAttachment,
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
 import {
   ArrowUp,
-  Check,
   CircleDashed,
   CornerDownRight,
   ListPlus,
@@ -37,9 +33,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
   type CSSProperties,
-  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
@@ -48,14 +42,13 @@ import { useShallow } from "zustand/react/shallow";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
 import { useT, type Translator } from "../i18n/index.ts";
-import { usePopoverDismiss, useTopLayerPopover } from "./useTopLayerPopover.ts";
+import { usePopoverDismiss } from "./useTopLayerPopover.ts";
 import {
   beginDraftSubmission,
   endDraftSubmission,
   hasBlockingDraftUploads,
 } from "../state/boardFeedbackRouting.ts";
 import {
-  clipboardFiles,
   hasBlockingModal,
   newClientId,
   IS_MAC,
@@ -65,7 +58,7 @@ import {
   type ComposerSendIntent,
   type ComposerSubmitPayload,
 } from "../state/cockpitHelpers.ts";
-import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   ACTION_LABEL,
   activeMessageAction,
@@ -82,7 +75,6 @@ import {
   resolveEffectiveDefaultRuntimeMode,
   resolveModelOptionDescriptors,
   resolveProviderIdentityMeta,
-  RUNTIME_MODE_OPTIONS,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { triggerHudImpulse } from "../state/hudImpulse.ts";
@@ -94,171 +86,23 @@ import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/hud-composer.css";
+import {
+  elementBoxHeight,
+  syncComposerLayoutHeight,
+  syncHighlightMirror,
+  tokenizeComposerHighlight,
+  useComposerPopup,
+} from "./composer/composerLayout.ts";
+import { PermissionsPill, resolveRuntimeSecurity } from "./composer/PermissionsPill.tsx";
+import {
+  isSendableChatAttachment,
+  uploadPreviewFile,
+  useComposerAttachments,
+} from "./composer/useComposerAttachments.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { GitHobotnicaDraftStrip } from "./GitHobotnicaDraftUI.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { HudLedMeter } from "./synaptic/SynapticMeters.tsx";
-
-function supportsFieldSizingContent(): boolean {
-  return (
-    typeof globalThis.CSS !== "undefined" &&
-    typeof globalThis.CSS.supports === "function" &&
-    globalThis.CSS.supports("field-sizing", "content")
-  );
-}
-
-const DEFAULT_TEXTAREA_MIN_HEIGHT = 48;
-const DEFAULT_TEXTAREA_MAX_HEIGHT = 220;
-
-interface ComposerHeightBudget {
-  readonly maxTextareaHeight: number;
-  readonly needsScrollFallback: boolean;
-}
-
-function computeComposerHeightBudget(input: {
-  readonly availableComposerHeight: number | null;
-  readonly composerChromeHeight: number;
-  readonly minTextareaHeight: number;
-}): ComposerHeightBudget {
-  if (input.availableComposerHeight === null) {
-    return { maxTextareaHeight: DEFAULT_TEXTAREA_MAX_HEIGHT, needsScrollFallback: false };
-  }
-  const remaining = Math.floor(input.availableComposerHeight - input.composerChromeHeight);
-  if (remaining < input.minTextareaHeight) {
-    return { maxTextareaHeight: input.minTextareaHeight, needsScrollFallback: true };
-  }
-  return {
-    maxTextareaHeight: Math.min(DEFAULT_TEXTAREA_MAX_HEIGHT, remaining),
-    needsScrollFallback: false,
-  };
-}
-
-function elementBoxHeight(el: HTMLElement): number {
-  const offset = el.offsetHeight;
-  if (offset > 0) return offset;
-  return el.getBoundingClientRect().height;
-}
-
-function resolveTextareaMinHeight(el: HTMLTextAreaElement): number {
-  const computed = Number.parseFloat(globalThis.getComputedStyle(el).minHeight);
-  return Number.isFinite(computed) && computed > 0 ? computed : DEFAULT_TEXTAREA_MIN_HEIGHT;
-}
-
-function measurePaneComposerBudget(
-  shell: HTMLElement,
-  inner: HTMLElement,
-  card: HTMLElement,
-  textarea: HTMLTextAreaElement,
-): ComposerHeightBudget {
-  const pane = shell.parentElement;
-  if (pane === null || !pane.hasAttribute("data-chat-pane") || pane.clientHeight <= 0) {
-    return { maxTextareaHeight: DEFAULT_TEXTAREA_MAX_HEIGHT, needsScrollFallback: false };
-  }
-  const minTextareaHeight = resolveTextareaMinHeight(textarea);
-
-  let reservedSiblings = 0;
-  for (const child of Array.from(pane.children)) {
-    if (!(child instanceof HTMLElement) || child === shell) continue;
-    const style = globalThis.getComputedStyle(child);
-    if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
-      continue;
-    }
-    if (Number.parseFloat(style.flexGrow) > 0) {
-      const minH = Number.parseFloat(style.minHeight);
-      if (Number.isFinite(minH) && minH > 0) reservedSiblings += minH;
-      continue;
-    }
-    reservedSiblings +=
-      elementBoxHeight(child) +
-      (Number.parseFloat(style.marginTop) || 0) +
-      (Number.parseFloat(style.marginBottom) || 0);
-  }
-
-  const shellStyle = globalThis.getComputedStyle(shell);
-  const shellPadY =
-    (Number.parseFloat(shellStyle.paddingTop) || 0) +
-    (Number.parseFloat(shellStyle.paddingBottom) || 0);
-  let innerExtras = 0;
-  for (const child of Array.from(inner.children)) {
-    if (!(child instanceof HTMLElement) || child === card) continue;
-    const style = globalThis.getComputedStyle(child);
-    if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
-      continue;
-    }
-    innerExtras += elementBoxHeight(child);
-  }
-  const cardStyle = globalThis.getComputedStyle(card);
-  const cardOverhead =
-    (Number.parseFloat(cardStyle.borderTopWidth) || 0) +
-    (Number.parseFloat(cardStyle.borderBottomWidth) || 0) +
-    (Number.parseFloat(cardStyle.paddingTop) || 0) +
-    (Number.parseFloat(cardStyle.paddingBottom) || 0);
-  let cardExtras = 0;
-  for (const child of Array.from(card.children)) {
-    if (!(child instanceof HTMLElement) || child === textarea || child.contains(textarea)) continue;
-    const style = globalThis.getComputedStyle(child);
-    if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
-      continue;
-    }
-    cardExtras += elementBoxHeight(child);
-  }
-
-  return computeComposerHeightBudget({
-    availableComposerHeight: Math.max(0, pane.clientHeight - reservedSiblings),
-    composerChromeHeight: Math.ceil(shellPadY + innerExtras + cardOverhead + cardExtras),
-    minTextareaHeight,
-  });
-}
-
-function measureFallbackTextareaHeight(
-  el: HTMLTextAreaElement,
-  maxHeight = DEFAULT_TEXTAREA_MAX_HEIGHT,
-  minHeight = DEFAULT_TEXTAREA_MIN_HEIGHT,
-): void {
-  el.style.height = "auto";
-  const nextHeight = Math.min(maxHeight, Math.max(minHeight, el.scrollHeight));
-  el.style.height = `${nextHeight}px`;
-}
-
-function syncComposerLayoutHeight(
-  shell: HTMLElement | null,
-  inner: HTMLElement | null,
-  card: HTMLElement | null,
-  textarea: HTMLTextAreaElement | null,
-): boolean {
-  if (!textarea) return false;
-  let maxHeight = DEFAULT_TEXTAREA_MAX_HEIGHT;
-  let needsScroll = false;
-  let constrained = false;
-  if (shell && inner && card) {
-    const pane = shell.parentElement;
-    if (pane !== null && pane.hasAttribute("data-chat-pane") && pane.clientHeight > 0) {
-      const budget = measurePaneComposerBudget(shell, inner, card, textarea);
-      maxHeight = budget.maxTextareaHeight;
-      needsScroll = budget.needsScrollFallback;
-      constrained = true;
-    }
-  }
-  if (shell) {
-    if (constrained) {
-      shell.style.setProperty("--hud-composer-input-max", `${maxHeight}px`);
-    } else {
-      shell.style.removeProperty("--hud-composer-input-max");
-    }
-    if (needsScroll) {
-      shell.setAttribute("data-composer-scroll", "true");
-    } else {
-      shell.removeAttribute("data-composer-scroll");
-    }
-  }
-  if (textarea.value.length === 0) {
-    textarea.style.height = "";
-    return needsScroll;
-  }
-  if (supportsFieldSizingContent()) return needsScroll;
-  measureFallbackTextareaHeight(textarea, maxHeight, resolveTextareaMinHeight(textarea));
-  return needsScroll;
-}
 
 interface ComposerContextAlert {
   readonly band: "warn" | "critical" | null;
@@ -319,104 +163,7 @@ export interface ComposerProps {
   readonly onSettleThread?: (() => void) | undefined;
 }
 
-interface PermissionsPillProps {
-  readonly runtimeMode: WireRuntimeMode;
-  readonly defaultRuntimeMode: WireRuntimeMode;
-  readonly align?: "left" | "right" | undefined;
-  readonly compact?: boolean | undefined;
-  readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
-}
-
-interface ComposerHighlightSegment {
-  readonly kind: "plain" | "slash" | "roster";
-  readonly offset: number;
-  readonly text: string;
-}
-
-function escapeHighlightRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
-function tokenizeComposerHighlight(
-  text: string,
-  matchedRosters: ReadonlyArray<WireTeamRoster>,
-): ReadonlyArray<ComposerHighlightSegment> | null {
-  if (text.length === 0) return null;
-
-  const ranges: Array<{
-    readonly start: number;
-    readonly end: number;
-    readonly kind: "slash" | "roster";
-  }> = [];
-
-  const leadingSlash = /^\/[^\s]+/u.exec(text);
-  if (leadingSlash !== null) {
-    ranges.push({ start: 0, end: leadingSlash[0].length, kind: "slash" });
-  }
-
-  for (const match of text.matchAll(/(?:^|\s)(@[^\s@]+)/gu)) {
-    const token = match[1]!;
-    const start = match.index + match[0].length - token.length;
-    ranges.push({ start, end: start + token.length, kind: "roster" });
-  }
-
-  const keywords = [
-    ...new Set(
-      matchedRosters
-        .flatMap((roster) => roster.keywords)
-        .map((keyword) => keyword.trim())
-        .filter((keyword) => keyword.length > 0),
-    ),
-  ].sort((a, b) => b.length - a.length);
-
-  if (keywords.length > 0) {
-    const pattern = new RegExp(
-      `(?<![\\p{L}\\p{M}\\p{N}_])(?:${keywords.map(escapeHighlightRegex).join("|")})(?![\\p{L}\\p{M}\\p{N}_])`,
-      "giu",
-    );
-    for (const match of text.matchAll(pattern)) {
-      const start = match.index;
-      const end = start + match[0].length;
-      ranges.push({ start, end, kind: "roster" });
-    }
-  }
-
-  if (ranges.length === 0) return null;
-
-  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
-  const segments: ComposerHighlightSegment[] = [];
-  let cursor = 0;
-  for (const range of ranges) {
-    if (range.start < cursor) continue;
-    if (range.start > cursor) {
-      segments.push({ kind: "plain", offset: cursor, text: text.slice(cursor, range.start) });
-    }
-    segments.push({
-      kind: range.kind,
-      offset: range.start,
-      text: text.slice(range.start, range.end),
-    });
-    cursor = range.end;
-  }
-  if (cursor < text.length) {
-    segments.push({ kind: "plain", offset: cursor, text: text.slice(cursor) });
-  }
-  return segments;
-}
-
-function syncHighlightMirror(
-  textarea: HTMLTextAreaElement | null,
-  mirror: HTMLDivElement | null,
-): void {
-  if (!textarea || !mirror) return;
-  mirror.scrollTop = textarea.scrollTop;
-  mirror.scrollLeft = textarea.scrollLeft;
-  const scrollbarWidth = Math.max(0, textarea.offsetWidth - textarea.clientWidth);
-  mirror.style.paddingRight = scrollbarWidth > 0 ? `calc(1rem + ${scrollbarWidth}px)` : "";
-}
-
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
-const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_IDS: ReadonlyArray<string> = [];
 
@@ -472,38 +219,6 @@ function rosterSeatSummary(seat: WireTeamRoster["seats"][number], t: Translator)
   return parts.join(" · ");
 }
 
-const previewFilesByDraft = new Map<string, Map<string, File>>();
-
-function trackUploadPreviews(draftKey: string) {
-  if (previewFilesByDraft.has(draftKey)) return;
-  const previews = new Map<string, File>();
-  previewFilesByDraft.set(draftKey, previews);
-  // The store removes one upload and appends its result atomically, even across pane switches.
-  const unsubscribe = useCockpitStore.subscribe((state, previous) => {
-    const pending = state.pendingUploadsByDraftKey[draftKey];
-    const before = previous.pendingUploadsByDraftKey[draftKey];
-    const attachments = state.draftsByThreadId[draftKey]?.attachments;
-    const oldAttachments = previous.draftsByThreadId[draftKey]?.attachments;
-    if (pending === before && attachments === oldAttachments) return;
-    if (
-      before &&
-      before.length === (pending?.length ?? 0) + 1 &&
-      attachments?.length === (oldAttachments?.length ?? 0) + 1
-    ) {
-      const upload = before.find((entry) => !pending?.some((other) => other.id === entry.id));
-      const added = attachments.at(-1);
-      if (upload && added?.type === "image") previews.set(added.id, upload.file);
-    }
-    for (const id of previews.keys()) {
-      if (!attachments?.some((attachment) => attachment.id === id)) previews.delete(id);
-    }
-    if (!pending?.length && previews.size === 0) {
-      previewFilesByDraft.delete(draftKey);
-      unsubscribe();
-    }
-  });
-}
-
 const LocalAttachmentPreview = memo(function LocalAttachmentPreview({
   file,
 }: {
@@ -528,12 +243,6 @@ const LocalAttachmentPreview = memo(function LocalAttachmentPreview({
     />
   );
 });
-
-function isSendableChatAttachment(
-  attachment: WireChatAttachment,
-): attachment is WireSendableChatAttachment {
-  return attachment.type === "image" || attachment.type === "file";
-}
 
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "";
@@ -735,49 +444,6 @@ const RunActivity = memo(function RunActivity({ threadId }: { readonly threadId:
   return translatable ? t(label) : label;
 });
 
-type RuntimeSecurityPosture = "elevated" | "default-full" | "balanced" | "scoped" | "strict";
-
-interface RuntimeModeVisualMeta {
-  readonly security: Exclude<RuntimeSecurityPosture, "default-full">;
-  readonly postureTag: string;
-  readonly scopeCue: string;
-  readonly cautionNote?: string;
-}
-
-function resolveRuntimeSecurity(
-  mode: WireRuntimeMode,
-  defaultMode: WireRuntimeMode,
-): RuntimeSecurityPosture {
-  if (mode === "full-access" && defaultMode === "full-access") {
-    return "default-full";
-  }
-  return RUNTIME_MODE_VISUALS[mode].security;
-}
-
-const RUNTIME_MODE_VISUALS: Readonly<Record<WireRuntimeMode, RuntimeModeVisualMeta>> = {
-  "full-access": {
-    security: "elevated",
-    postureTag: "Elevated",
-    scopeCue: "No prompts",
-    cautionNote: "Shell commands and file edits execute without approval prompts.",
-  },
-  auto: {
-    security: "balanced",
-    postureTag: "Balanced",
-    scopeCue: "Safe auto",
-  },
-  "auto-accept-edits": {
-    security: "scoped",
-    postureTag: "Scoped",
-    scopeCue: "Edits only",
-  },
-  "approval-required": {
-    security: "strict",
-    postureTag: "Strict",
-    scopeCue: "Always ask",
-  },
-};
-
 function AttachMediaGlyph({ className }: { readonly className?: string }) {
   return (
     <svg
@@ -796,399 +462,6 @@ function AttachMediaGlyph({ className }: { readonly className?: string }) {
       <circle cx="5.75" cy="5.5" r="1" fill="currentColor" stroke="none" />
       <path d="M12.25 1.75V5.25M10.5 3.5H14" />
     </svg>
-  );
-}
-
-function PermissionsGlyph({
-  mode,
-  className,
-}: {
-  readonly mode: WireRuntimeMode;
-  readonly className?: string;
-}) {
-  switch (mode) {
-    case "full-access":
-      return (
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-          data-perm-glyph="full-access"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V5.75" />
-          <path d="M8 5.25V8.75" strokeWidth="1.6" />
-          <rect x="7.2" y="10.4" width="1.6" height="1.6" fill="currentColor" stroke="none" />
-          <path d="M11.25 2L14 4.75M14 2L11.25 4.75" strokeWidth="1.25" />
-        </svg>
-      );
-    case "auto-accept-edits":
-      return (
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-          data-perm-glyph="auto-accept-edits"
-          className={className}
-          aria-hidden="true"
-        >
-          <path
-            d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25V1.75Z"
-            fill="currentColor"
-            fillOpacity="0.18"
-            stroke="none"
-          />
-          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V3.75L8 1.75Z" />
-          <path d="M5.4 7.8L7.1 9.5L10.85 5.75" />
-        </svg>
-      );
-    case "approval-required":
-      return (
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-          data-perm-glyph="approval-required"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V3.75L8 1.75Z" />
-          <path d="M6.4 7.25V6.15C6.4 5.25 7.1 4.6 8 4.6C8.9 4.6 9.6 5.25 9.6 6.15V7.25" />
-          <rect x="5.6" y="7.25" width="4.8" height="3.6" fill="currentColor" stroke="none" />
-        </svg>
-      );
-    case "auto":
-    default:
-      return (
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-          data-perm-glyph="auto"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V3.75L8 1.75Z" />
-          <path d="M8 5.15L10.35 7.5L8 9.85L5.65 7.5L8 5.15Z" />
-          <rect x="7.35" y="6.85" width="1.3" height="1.3" fill="currentColor" stroke="none" />
-        </svg>
-      );
-  }
-}
-
-function PermChevronGlyph({ className }: { readonly className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 10 10"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="square"
-      strokeLinejoin="miter"
-      className={className}
-      aria-hidden="true"
-    >
-      <path d="M2.25 6.25L5 3.5L7.75 6.25" />
-    </svg>
-  );
-}
-
-// Scrolling is allowed on very short panes. Keep popups in the same DOM subtree for
-// keyboard routing, but outside those scroll clips in WebKit's top layer.
-function useComposerPopup(
-  menuRef: RefObject<HTMLDivElement | null>,
-  anchorRef: RefObject<HTMLElement | null>,
-  kind: "permissions" | "slash" | "roster" | "seats" | null,
-) {
-  useTopLayerPopover({
-    open: kind !== null,
-    panelRef: menuRef,
-    lifecycleKey: kind,
-    mode: "imperative",
-    setup: () => {
-      const anchor = anchorRef.current;
-      const shell = anchor?.closest<HTMLElement>("[data-composer-shell]") ?? null;
-      return anchor && shell ? [shell, anchor] : null;
-    },
-    place: (menu) => {
-      const anchor = anchorRef.current;
-      const shell = anchor?.closest<HTMLElement>("[data-composer-shell]") ?? null;
-      if (!anchor || !shell) return;
-      const box = anchor.getBoundingClientRect();
-      const frame = shell.getBoundingClientRect();
-      const edge = 8;
-      const available = Math.max(0, window.innerWidth - edge * 2);
-      const isPermission = kind === "permissions";
-      const width = Math.min(available, isPermission ? Math.min(314, frame.width) : box.width);
-      const x = menu.dataset.align === "right" ? box.right - width : box.left;
-      const left = Math.max(
-        edge,
-        Math.min(x, frame.right - width - edge, window.innerWidth - width - edge),
-      );
-      const top = Math.max(frame.top, box.top);
-      const above = top - edge * 2;
-      const below = window.innerHeight - box.bottom - edge * 2;
-      const opensBelow = above < 200 && below > above;
-      menu.style.width = width + "px";
-      menu.style.left = left + "px";
-      menu.style.top = opensBelow ? box.bottom + edge + "px" : "auto";
-      menu.style.bottom = opensBelow ? "auto" : window.innerHeight - top + edge + "px";
-      menu.style.maxHeight =
-        Math.max(0, Math.min(isPermission ? 460 : 224, opensBelow ? below : above)) + "px";
-    },
-  });
-}
-
-function PermissionsPill({
-  runtimeMode,
-  defaultRuntimeMode,
-  align = "left",
-  compact = false,
-  onChangeRuntimeMode,
-}: PermissionsPillProps) {
-  const t = useT("composer");
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [focusedIndex, setFocusedIndex] = useState(0);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const permMenuId = useId();
-  const permMenuRef = useRef<HTMLDivElement | null>(null);
-  useComposerPopup(permMenuRef, triggerRef, menuOpen ? "permissions" : null);
-
-  const activeIndex = Math.max(
-    0,
-    RUNTIME_MODE_OPTIONS.findIndex((option) => option.id === runtimeMode),
-  );
-  const activeOption = RUNTIME_MODE_OPTIONS[activeIndex] ?? null;
-  const label = activeOption ? t(activeOption.label) : runtimeMode;
-  const activeVisual = RUNTIME_MODE_VISUALS[runtimeMode];
-  const activeSecurity = resolveRuntimeSecurity(runtimeMode, defaultRuntimeMode);
-  const activePostureTag = activeSecurity === "default-full" ? "Default" : activeVisual.postureTag;
-
-  const openMenuAt = (index: number) => {
-    setFocusedIndex(index);
-    setMenuOpen(true);
-  };
-
-  const closeMenu = (restoreFocus: boolean) => {
-    setMenuOpen(false);
-    if (restoreFocus) {
-      triggerRef.current?.focus();
-    }
-  };
-
-  const selectMode = (mode: WireRuntimeMode) => {
-    onChangeRuntimeMode?.(mode);
-    closeMenu(true);
-  };
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves DOM focus to the roving permissions menu item when opened or navigated by keyboard
-  useEffect(() => {
-    if (!menuOpen) return;
-    optionRefs.current[focusedIndex]?.focus();
-  }, [focusedIndex, menuOpen]);
-
-  usePopoverDismiss({
-    open: menuOpen,
-    isInside: (target) =>
-      !containerRef.current || (target instanceof Node && containerRef.current.contains(target)),
-    onOutsideDismiss: () => setMenuOpen(false),
-    onEscape: () => {
-      if (containerRef.current?.closest("[inert]")) return false;
-      setMenuOpen(false);
-      triggerRef.current?.focus();
-      return true;
-    },
-  });
-
-  if (!onChangeRuntimeMode) {
-    return (
-      <span
-        data-runtime-mode={runtimeMode}
-        data-security={activeSecurity}
-        data-permissions-compact={compact ? "true" : undefined}
-        title={t("Permissions: {mode} · {cue}", { mode: label, cue: t(activeVisual.scopeCue) })}
-        className="hud-perm"
-      >
-        <span className="hud-perm-rail" aria-hidden="true" />
-        <PermissionsGlyph mode={runtimeMode} className="hud-perm-glyph" />
-        <span className="hud-perm-label">{label}</span>
-      </span>
-    );
-  }
-
-  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (isImeKeyEvent(event)) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      openMenuAt(activeIndex);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      openMenuAt(RUNTIME_MODE_OPTIONS.length - 1);
-    }
-  };
-
-  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isImeKeyEvent(event)) return;
-    const count = RUNTIME_MODE_OPTIONS.length;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setFocusedIndex((prev) => (prev + 1) % count);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setFocusedIndex((prev) => (prev - 1 + count) % count);
-      return;
-    }
-    if (event.key === "Home") {
-      event.preventDefault();
-      setFocusedIndex(0);
-      return;
-    }
-    if (event.key === "End") {
-      event.preventDefault();
-      setFocusedIndex(count - 1);
-      return;
-    }
-    if (event.key === "Tab") {
-      setMenuOpen(false);
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeMenu(true);
-      return;
-    }
-    if (event.key === "Enter" || event.key === " ") {
-      const option = RUNTIME_MODE_OPTIONS[focusedIndex];
-      if (option) {
-        event.preventDefault();
-        selectMode(option.id);
-      }
-      return;
-    }
-    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      const query = event.key.toLowerCase();
-      for (let offset = 1; offset <= count; offset += 1) {
-        const idx = (focusedIndex + offset) % count;
-        const candidate = RUNTIME_MODE_OPTIONS[idx];
-        if (candidate && t(candidate.label).toLowerCase().startsWith(query)) {
-          event.preventDefault();
-          setFocusedIndex(idx);
-          return;
-        }
-      }
-    }
-  };
-
-  const showFullAccessWarning = runtimeMode === "full-access";
-  const fullAccessCautionNote = RUNTIME_MODE_VISUALS["full-access"].cautionNote;
-
-  return (
-    <div ref={containerRef} className="hud-perm-wrap">
-      <button
-        ref={triggerRef}
-        type="button"
-        data-runtime-mode={runtimeMode}
-        data-security={activeSecurity}
-        data-permissions-compact={compact ? "true" : undefined}
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        aria-controls={menuOpen ? permMenuId : undefined}
-        aria-label={t("Permissions: {mode}", { mode: label })}
-        title={t("Permissions: {mode} · {cue}", { mode: label, cue: t(activeVisual.scopeCue) })}
-        onClick={() => (menuOpen ? setMenuOpen(false) : openMenuAt(activeIndex))}
-        onKeyDown={handleTriggerKeyDown}
-        className="hud-perm"
-      >
-        <span className="hud-perm-rail" aria-hidden="true" />
-        <PermissionsGlyph mode={runtimeMode} className="hud-perm-glyph" />
-        <span className="hud-perm-label">{label}</span>
-        <PermChevronGlyph className="hud-perm-chevron" />
-      </button>
-
-      {menuOpen ? (
-        <div
-          ref={permMenuRef}
-          id={permMenuId}
-          role="menu"
-          aria-label={t("Permissions mode")}
-          data-align={align}
-          data-active-security={activeSecurity}
-          onKeyDown={handleMenuKeyDown}
-          className="hud-perm-menu"
-        >
-          <div className="hud-perm-menu-head" aria-hidden="true">
-            <span className="hud-perm-menu-title">{t("Permissions")}</span>
-            <span className="hud-perm-menu-posture">{t(activePostureTag)}</span>
-          </div>
-
-          <div className="hud-perm-menu-list">
-            {RUNTIME_MODE_OPTIONS.map((option, idx) => {
-              const selected = option.id === runtimeMode;
-              const visual = RUNTIME_MODE_VISUALS[option.id];
-              const optionSecurity = resolveRuntimeSecurity(option.id, defaultRuntimeMode);
-              return (
-                <button
-                  key={option.id}
-                  ref={(node) => {
-                    optionRefs.current[idx] = node;
-                  }}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  tabIndex={idx === focusedIndex ? 0 : -1}
-                  data-option-mode={option.id}
-                  data-security={optionSecurity}
-                  onFocus={() => setFocusedIndex(idx)}
-                  onClick={() => selectMode(option.id)}
-                  className="hud-perm-option"
-                >
-                  <span className="hud-perm-option-icon" aria-hidden="true">
-                    <PermissionsGlyph mode={option.id} className="h-4 w-4" />
-                  </span>
-                  <span className="hud-perm-option-body">
-                    <span className="hud-perm-option-row">
-                      <span className="hud-perm-option-label">{t(option.label)}</span>
-                      <span className="hud-perm-option-cue">{t(visual.scopeCue)}</span>
-                    </span>
-                    <span className="hud-perm-option-desc">{t(option.description)}</span>
-                  </span>
-                  <span className="hud-perm-option-check" aria-hidden="true">
-                    {selected ? <Check className="h-3 w-3" /> : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {showFullAccessWarning && fullAccessCautionNote ? (
-            <div className="hud-perm-warning" data-perm-warning="full-access">
-              <PermissionsGlyph mode="full-access" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{t(fullAccessCautionNote)}</span>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -1248,12 +521,6 @@ export const Composer = memo(function Composer({
   const restoreRawTranscript = useCockpitStore((state) => state.useRawDictationTranscript);
   const submitAfterVoice = useRef<((key: string, intent: ComposerSendIntent) => void) | null>(null);
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
-  const pendingUploads = useCockpitStore(
-    (state) => state.pendingUploadsByDraftKey[draftKey] ?? EMPTY_PENDING_UPLOADS,
-  );
-  const startDraftImageUploads = useCockpitStore((state) => state.startDraftImageUploads);
-  const retryDraftImageUpload = useCockpitStore((state) => state.retryDraftImageUpload);
-  const removeDraftImageUpload = useCockpitStore((state) => state.removeDraftImageUpload);
 
   const pendingFreshContext = useCockpitStore((state) =>
     state.freshContextByThreadId.get(draftKey),
@@ -1263,7 +530,6 @@ export const Composer = memo(function Composer({
   const [composerError, setComposerError] = useState<ComposerErrorState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [inspectedRosterId, setInspectedRosterId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1275,7 +541,6 @@ export const Composer = memo(function Composer({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const overdriveRailRef = useRef<HTMLSpanElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
-  const dragDepthRef = useRef(0);
   const lastSubmitAtRef = useRef(Number.NEGATIVE_INFINITY);
   const latestModelSelectionRef = useRef(modelSelection);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks latest modelSelection across async sends so post-send ultrathink cleanup never reverts a concurrent switch
@@ -1286,18 +551,29 @@ export const Composer = memo(function Composer({
   const menuId = `${composerId}-menu`;
   const recipientId = `${composerId}-recipient`;
 
-  const uploadingItems = useMemo(
-    () => pendingUploads.filter((entry) => entry.status === "uploading"),
-    [pendingUploads],
-  );
-  const hasUploadingAttachments = uploadingItems.length > 0;
-  const hasFailedAttachments = pendingUploads.some((entry) => entry.status === "failed");
-  const unsupportedAttachmentCount = storedDraft.attachments.filter(
-    (entry) => !isSendableChatAttachment(entry),
-  ).length;
-  const hasUnsupportedAttachments = unsupportedAttachmentCount > 0;
-  const hasBlockingAttachments =
-    hasUploadingAttachments || hasFailedAttachments || hasUnsupportedAttachments;
+  const {
+    handleDragEnter,
+    handleDragLeave,
+    handleDragOver,
+    handleDrop,
+    handlePaste,
+    handleRemovePendingUpload,
+    handleRetryUpload,
+    hasBlockingAttachments,
+    hasFailedAttachments,
+    hasUnsupportedAttachments,
+    hasUploadingAttachments,
+    isDragOver,
+    pendingUploads,
+    unsupportedAttachmentCount,
+    uploadFiles,
+    uploadingItems,
+  } = useComposerAttachments({
+    draftKey,
+    threadId,
+    attachments: storedDraft.attachments,
+    setComposerError,
+  });
 
   const activeProvider = useMemo(
     () =>
@@ -1732,110 +1008,6 @@ export const Composer = memo(function Composer({
   const muteRoster = (rosterId: string) => {
     if (inspectedRosterId === rosterId) setInspectedRosterId(null);
     updateDraft({ suppressedRosterIds: [...suppressedRosterIds, rosterId] });
-  };
-
-  const uploadFiles = (
-    files: ReadonlyArray<File>,
-    options?: { readonly source?: WirePastedTextAttachmentSource },
-  ) => {
-    if (files.length === 0) return;
-    setComposerError(null);
-    if (options === undefined) startDraftImageUploads(draftKey, threadId ?? draftKey, files);
-    else startDraftImageUploads(draftKey, threadId ?? draftKey, files, options);
-    if (
-      typeof URL.createObjectURL === "function" &&
-      files.some((file) => file.type.startsWith("image/")) &&
-      useCockpitStore.getState().pendingUploadsByDraftKey[draftKey]?.length
-    ) {
-      trackUploadPreviews(draftKey);
-    }
-  };
-
-  const handleRetryUpload = (uploadId: string) => {
-    setComposerError(null);
-    retryDraftImageUpload(draftKey, threadId ?? draftKey, uploadId);
-  };
-
-  const handleRemovePendingUpload = (uploadId: string) => {
-    removeDraftImageUpload(draftKey, uploadId);
-  };
-
-  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    const hasFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files");
-    if (!hasFiles) return;
-    event.preventDefault();
-    dragDepthRef.current += 1;
-    setIsDragOver(true);
-  };
-
-  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    const hasFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files");
-    if (!hasFiles) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    if (!isDragOver) setIsDragOver(true);
-  };
-
-  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
-    if (!isDragOver && dragDepthRef.current === 0) return;
-    event.preventDefault();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragOver(false);
-    }
-  };
-
-  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    dragDepthRef.current = 0;
-    setIsDragOver(false);
-    const dataTransfer = event.dataTransfer;
-    const allFiles = Array.from(dataTransfer?.files ?? []);
-    const fileItems = Array.from(dataTransfer?.items ?? []).filter((item) => item.kind === "file");
-    if (allFiles.length === 0 && fileItems.length === 0) return;
-    event.preventDefault();
-    const files: File[] = [];
-    let skipped = false;
-    if (fileItems.length > 0) {
-      for (const item of fileItems) {
-        // Linux Chromium/WebKit report dropped folders with non-zero size, so prefer FileSystemEntry.
-        const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
-        if (entry?.isDirectory) {
-          skipped = true;
-          continue;
-        }
-        const file = item.getAsFile();
-        if (file === null || (entry === null && file.size === 0 && file.type === "")) {
-          skipped = true;
-          continue;
-        }
-        files.push(file);
-      }
-    } else {
-      for (const file of allFiles) {
-        if (file.size === 0 && file.type === "") {
-          skipped = true;
-          continue;
-        }
-        files.push(file);
-      }
-    }
-    uploadFiles(files);
-    if (skipped) setComposerError({ kind: "skipped_entries" });
-  };
-
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = clipboardFiles(event.clipboardData);
-    if (files.length > 0) {
-      event.preventDefault();
-      uploadFiles(files);
-      return;
-    }
-    const text = event.clipboardData.getData("text/plain");
-    if (text.length < 16_000 && text.split(/\r\n?|\n/u, 250).length < 250) return;
-    event.preventDefault();
-    uploadFiles([new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" })], {
-      source: { _tag: "pasted-text" },
-    });
   };
 
   /** `at` is on the `event.timeStamp` clock. */
@@ -2559,7 +1731,7 @@ export const Composer = memo(function Composer({
                     </span>
                   );
                 }
-                const previewFile = previewFilesByDraft.get(draftKey)?.get(attachment.id);
+                const previewFile = uploadPreviewFile(draftKey, attachment.id);
                 const sizeLabel = formatFileSize(attachment.sizeBytes);
                 return (
                   <span
