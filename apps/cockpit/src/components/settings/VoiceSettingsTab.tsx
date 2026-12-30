@@ -15,13 +15,13 @@ import {
 } from "@hobotnica/shared/wireConstants";
 import { Cable, Mic, AudioLines, Keyboard, BookOpen, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useT } from "../../i18n/index.ts";
+import { getT, useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import { setVoiceShortcutRecorderActive } from "../../state/voiceBridge.ts";
 import { SHORTCUT, workspaceCommand } from "../../state/workspaceShortcuts.ts";
-import { KEYBINDING_REFERENCE_ROWS } from "./KeybindingsTab.tsx";
+import { formatShortcut, KEYBINDING_REFERENCE_ROWS } from "./KeybindingsTab.tsx";
 import { HudSelect } from "../HudSelect.tsx";
 import {
   encodeModelSelectionKey,
@@ -76,16 +76,143 @@ function useVoiceStatus() {
 function EndpointTestResult({ result }: { readonly result: WireVoiceTestEndpointResult | null }) {
   const t = useT("preferences");
   if (!result) return null;
+  const { ok, loadedModels, modelMatched, realtimeReady, realtimeDetail } = result;
   return (
-    <p
-      className="stg-note"
-      role={result.ok ? "status" : "alert"}
-      data-tone={result.ok ? "ready" : "fail"}
-    >
-      {result.ok
-        ? t("OK · {latency} ms", { latency: result.latencyMs })
-        : (result.detail ?? t("Connection failed"))}
-    </p>
+    <div className="space-y-2" role={ok ? "status" : "alert"}>
+      <div className="stg-note" data-tone={ok ? "ready" : "fail"}>
+        <div>
+          {ok
+            ? t("OK · {latency} ms", { latency: result.latencyMs })
+            : (result.detail ?? t("Connection failed"))}
+          {!!loadedModels?.length && (
+            <p>{t("Loaded models: {models}", { models: loadedModels.join(", ") })}</p>
+          )}
+          {realtimeReady !== undefined && (
+            <p>
+              {realtimeReady
+                ? t("Realtime handshake: Ready")
+                : t("Realtime handshake: Unavailable")}
+              {realtimeDetail && ` · ${realtimeDetail}`}
+            </p>
+          )}
+        </div>
+      </div>
+      {modelMatched === false && (
+        <p className="stg-note" data-tone="warn">
+          {t("The configured model was not found in the loaded models.")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const METER_BARS = 24;
+type MicLevel = { readonly rms: number; readonly peak: number };
+
+function MicrophoneTest({
+  deviceId,
+  epoch,
+}: {
+  readonly deviceId: string | null;
+  readonly epoch: number;
+}) {
+  const t = useT("preferences");
+  const [levels, setLevels] = useState<readonly MicLevel[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const testing = levels !== null;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Own the microphone stream only while this device and session are being tested.
+  useEffect(() => {
+    if (!testing) return;
+    const runtime = () => useCockpitStore.getState().getVoiceRuntime();
+    const { client, epoch: currentEpoch } = runtime();
+    let disposed = false;
+    const stop = (message?: string) => {
+      if (disposed) return;
+      setLevels(null);
+      if (message && runtime().epoch === epoch) setError(message);
+    };
+    if (currentEpoch !== epoch) return stop();
+    if (!client) return stop(getT("shell")("Connect to the server to record audio."));
+    try {
+      const stream = client.subscribe(
+        "voice.captureSession",
+        { mode: "test_mic", deviceId },
+        {
+          onValue(event) {
+            if (disposed) return;
+            if (runtime().epoch !== epoch) return stop();
+            if (event.type === "level") {
+              setLevels((previous) => previous && [...previous.slice(1 - METER_BARS), event]);
+            } else if (event.type === "error") stop(event.message);
+            else if (event.type === "cancelled" || event.type === "completed") stop();
+          },
+          onError: (reason) => stop(errorMessageOf(reason)),
+          onEnd: () => stop(),
+        },
+      );
+      return () => {
+        disposed = true;
+        stream.unsubscribe();
+      };
+    } catch (reason) {
+      stop(errorMessageOf(reason));
+    }
+  }, [testing, deviceId, epoch]);
+
+  return (
+    <>
+      {levels && (
+        <>
+          <svg
+            role="meter"
+            aria-label={t("Microphone input")}
+            aria-valuemin={0}
+            aria-valuemax={1}
+            aria-valuenow={levels.at(-1)?.peak ?? 0}
+            width="72"
+            height="18"
+            viewBox="0 0 72 18"
+            shapeRendering="crispEdges"
+          >
+            {Array.from({ length: METER_BARS }, (_, i) => {
+              const { rms, peak } = levels.at(i - METER_BARS) ?? { rms: 0, peak: 0 };
+              const height = 2 + Math.round(Math.sqrt(rms) * 8) * 2;
+              return (
+                <rect
+                  key={i}
+                  x={i * 3}
+                  y={(18 - height) / 2}
+                  width={2}
+                  height={height}
+                  fill={peak >= 0.98 ? "var(--status-failed)" : "var(--accent-brand)"}
+                />
+              );
+            })}
+          </svg>
+          {levels.length > 0 && levels.every(({ peak }) => peak < 0.01) && (
+            <span role="status" className="stg-stamp" data-tone="warn">
+              {t("No sound detected")}
+            </span>
+          )}
+        </>
+      )}
+      <button
+        type="button"
+        className="stg-btn"
+        onClick={() => {
+          setError(null);
+          setLevels(testing ? null : []);
+        }}
+      >
+        {testing ? t("Stop test") : t("Test microphone")}
+      </button>
+      {error && (
+        <p role="alert" className="stg-note" data-tone="fail">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -104,6 +231,7 @@ export function VoiceSettingsTab({
   const ready =
     status?.platformSupported && status.pwRecordAvailable && status.pipewireSocketPresent;
   const deviceId = voice?.deviceId ?? "";
+  const epoch = useCockpitStore((state) => state.getVoiceRuntime().epoch);
   const [urlInput, setUrlInput] = useState<string | null>(null);
   const [modelInput, setModelInput] = useState<string | null>(null);
   const [finalUrlInput, setFinalUrlInput] = useState<string | null>(null);
@@ -191,9 +319,16 @@ export function VoiceSettingsTab({
             })
           }
           control={
-            <button type="button" className="stg-btn" disabled={probing} onClick={refresh}>
-              {t("Refresh")}
-            </button>
+            <>
+              <MicrophoneTest
+                key={`${epoch}:${deviceId}`}
+                deviceId={voice.deviceId}
+                epoch={epoch}
+              />
+              <button type="button" className="stg-btn" disabled={probing} onClick={refresh}>
+                {t("Refresh")}
+              </button>
+            </>
           }
           footer={
             <>
@@ -229,7 +364,9 @@ export function VoiceSettingsTab({
               ) : null}
               {status?.devices.map((device) => (
                 <option key={device.id} value={device.id}>
-                  {device.label}
+                  {device.isDefault
+                    ? t("{label} (Default)", { label: device.label })
+                    : device.label}
                 </option>
               ))}
             </HudSelect>
@@ -550,14 +687,6 @@ interface VoiceGroupProps {
   readonly voice: WireVoiceSettings;
   readonly saving: boolean;
   readonly runPatch: ReturnType<typeof useSettingsPatch>["runPatch"];
-}
-
-function formatShortcut(binding: WireVoiceShortcutBinding) {
-  const { ctrlKey, altKey, shiftKey, metaKey, key, code } = binding;
-  const label = key.length === 1 && key.trim() ? key.toUpperCase() : code;
-  return [ctrlKey && "Ctrl", altKey && "Alt", shiftKey && "Shift", metaKey && "Meta", label]
-    .filter(Boolean)
-    .join("+");
 }
 
 function shortcutConflict(binding: WireVoiceShortcutBinding) {

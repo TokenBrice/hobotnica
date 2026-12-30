@@ -1,5 +1,8 @@
+import type { WireVoiceShortcutBinding } from "@hobotnica/contracts/cockpitWireTypes";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { useT } from "../../i18n/index.ts";
+import { SettingsRow } from "./shared.tsx";
 
 interface KeybindingReferenceRow {
   readonly shortcut: string;
@@ -52,8 +55,17 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   { shortcut: "Esc", description: "Close active modal, popover, or panel" },
 ];
 
+export function formatShortcut(binding: WireVoiceShortcutBinding) {
+  const { ctrlKey, altKey, shiftKey, metaKey, key, code } = binding;
+  const label = key.length === 1 && key.trim() ? key.toUpperCase() : code;
+  return [ctrlKey && "Ctrl", altKey && "Alt", shiftKey && "Shift", metaKey && "Meta", label]
+    .filter(Boolean)
+    .join("+");
+}
+
 export function KeybindingsTab() {
   const t = useT("preferences");
+  const voice = useCockpitStore((state) => state.settings?.voice);
   return (
     <div className="space-y-4 text-xs">
       <p className="text-2xs text-[var(--ink-secondary)]">
@@ -82,6 +94,29 @@ export function KeybindingsTab() {
           </tbody>
         </table>
       </div>
+      {voice && (
+        <SettingsRow
+          label={t("Voice dictation shortcut")}
+          description={t("Change this shortcut in Settings -> Voice.")}
+          control={
+            <>
+              <kbd className="cockpit-kbd">
+                {voice.shortcut ? formatShortcut(voice.shortcut) : t("Not set")}
+              </kbd>
+              <span>
+                {voice.shortcutMode === "auto"
+                  ? t("Auto")
+                  : voice.shortcutMode === "hold"
+                    ? t("Hold")
+                    : t("Toggle")}
+              </span>
+              <span className="stg-stamp" data-tone={voice.enabled ? "ready" : "muted"}>
+                {voice.enabled ? t("Enabled") : t("Disabled")}
+              </span>
+            </>
+          }
+        />
+      )}
     </div>
   );
 }

@@ -5,6 +5,12 @@ const ROSTERS = { one: "састав", few: "састава", other: "саста
 
 export default {
   Voice: "Глас",
+  "Voice dictation shortcut": "Пречица за диктирање",
+  "Change this shortcut in Settings -> Voice.":
+    "Пречицу можете променити у одељку Подешавања -> Глас.",
+  "Not set": "Није подешено",
+  Hold: "Држање",
+  Enabled: "Укључено",
   "Shortcut & trigger": "Пречица и начин активирања",
   "Press a key...": "Притисните тастер...",
   "Enabled by project": "Омогућено у пројекту",
@@ -64,6 +70,10 @@ export default {
   "PipeWire and pw-record": "PipeWire и pw-record",
   "PipeWire: {socket} · pw-record: {recorder}": "PipeWire: {socket} · pw-record: {recorder}",
   "Microphone input": "Микрофонски улаз",
+  "{label} (Default)": "{label} (подразумевани)",
+  "Test microphone": "Провери микрофон",
+  "Stop test": "Заустави проверу",
+  "No sound detected": "Звук није откривен",
   "System default": "Системски подразумеван",
   "Maximum duration": "Најдуже трајање снимка",
   "{seconds} s": "{seconds} с",
@@ -75,6 +85,11 @@ export default {
   "Test reachability without recording audio.": "Проверите доступност сервиса без снимања звука.",
   "Test connection": "Провери везу",
   "OK · {latency} ms": "У реду · {latency} мс",
+  "Loaded models: {models}": "Учитани модели: {models}",
+  "The configured model was not found in the loaded models.":
+    "Подешени модел није пронађен међу учитаним моделима.",
+  "Realtime handshake: Ready": "Успостављање везе у реалном времену: доступно",
+  "Realtime handshake: Unavailable": "Успостављање везе у реалном времену: недоступно",
   "Connection failed": "Повезивање није успело",
   "Offline final pass": "Завршна транскрипција након снимања",
   "Re-transcribe the full recording after stopping for higher accuracy while keeping live streaming preview.":

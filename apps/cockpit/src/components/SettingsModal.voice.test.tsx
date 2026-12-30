@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
 import {
   T0,
@@ -306,6 +307,111 @@ describe("SettingsModal voice", () => {
     expect(warning()).toBeNull();
   });
 
+  it("shows the current voice binding separately from workspace shortcuts", async () => {
+    const settings = voiceSettings();
+    const voice = settings.voice!;
+    useCockpitStore.setState({ settings });
+    act(() =>
+      root.render(<SettingsModal open tab="keybindings" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const row = container.querySelector("table")!.parentElement!.nextElementSibling!;
+    expect(row.textContent).toContain("Voice dictation shortcut");
+    expect(row.textContent).toContain("Settings -> Voice");
+    expect(row.querySelector("kbd")?.textContent).toBe("Alt+V");
+    expect(row.textContent).toContain("Auto");
+    expect(row.textContent).toContain("Disabled");
+
+    const shortcut = { ...voice.shortcut!, code: "F13", key: "F13", altKey: false };
+    act(() =>
+      useCockpitStore.setState({
+        settings: {
+          ...settings,
+          voice: { ...voice, enabled: true, shortcut, shortcutMode: "hold" },
+        },
+      }),
+    );
+    expect(row.querySelector("kbd")?.textContent).toBe("F13");
+    expect(row.textContent).toContain("Hold");
+    expect(row.textContent).toContain("Enabled");
+    act(() =>
+      useCockpitStore.setState({
+        settings: { ...settings, voice: { ...voice, shortcut: null, shortcutMode: "toggle" } },
+      }),
+    );
+    expect(row.querySelector("kbd")?.textContent).toBe("Not set");
+    expect(row.textContent).toContain("Toggle");
+  });
+
+  it("meters the selected input with dictation disabled and releases it on stop, device change, reset and unmount", async () => {
+    const settings = voiceSettings();
+    const client = new CockpitRpcClient();
+    const unsubscribe = vi.fn();
+    const subscribe = vi
+      .spyOn(client, "subscribe")
+      .mockReturnValue({ requestId: "1", unsubscribe });
+    useCockpitStore.setState({
+      settings: { ...settings, voice: { ...settings.voice!, deviceId: "mic0" } },
+      getVoiceRuntime: () => ({ epoch: 1, client }),
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const start = () => act(() => findButtonByText(container, "Test microphone")!.click());
+    const meter = () => container.querySelector('[role="meter"]');
+    start();
+    expect(subscribe).toHaveBeenCalledWith(
+      "voice.captureSession",
+      { mode: "test_mic", deviceId: "mic0" },
+      expect.anything(),
+    );
+    const handlers = subscribe.mock.calls[0]![2];
+    const level = (rms: number, peak: number) =>
+      act(() => {
+        handlers.onValue({ type: "level", captureId: "test", rms, peak, elapsedMs: 50 });
+      });
+    level(0, 0);
+    expect(container.textContent).toContain("No sound detected");
+    expect(meter()?.querySelectorAll("rect")).toHaveLength(24);
+    level(0.25, 0.97);
+    expect(container.textContent).not.toContain("No sound detected");
+    expect(meter()?.lastElementChild?.getAttribute("fill")).toBe("var(--accent-brand)");
+    expect(meter()?.lastElementChild?.getAttribute("height")).toBe("10");
+    level(0.5, 0.98);
+    expect(meter()?.lastElementChild?.getAttribute("fill")).toBe("var(--status-failed)");
+    act(() => findButtonByText(container, "Stop test")!.click());
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(meter()).toBeNull();
+
+    start();
+    level(1, 1);
+    expect(meter()?.getAttribute("aria-valuenow")).toBe("0");
+    act(() => useCockpitStore.setState({ settings }));
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    expect(meter()).toBeNull();
+    start();
+    expect(subscribe.mock.calls.at(-1)?.[1]).toEqual({ mode: "test_mic", deviceId: null });
+    act(() => useCockpitStore.setState({ getVoiceRuntime: () => ({ epoch: 2, client }) }));
+    expect(unsubscribe).toHaveBeenCalledTimes(3);
+    expect(meter()).toBeNull();
+    start();
+    act(() => {
+      subscribe.mock.calls.at(-1)![2].onValue({
+        type: "error",
+        captureId: null,
+        code: "busy",
+        message: "Microphone is busy",
+      });
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Microphone is busy");
+    expect(unsubscribe).toHaveBeenCalledTimes(4);
+    start();
+    act(() => root.render(null));
+    expect(unsubscribe).toHaveBeenCalledTimes(5);
+  });
+
   it("probes local capture, validates speech settings and controls the independent dictation bridge in Voice", async () => {
     const settings = voiceSettings();
     const local = settings.voice!.local;
@@ -315,7 +421,7 @@ describe("SettingsModal voice", () => {
       pwRecordAvailable: true,
       pipewireSocketPresent: true,
       activeCaptureId: null,
-      devices: [{ id: "mic0", label: "USB mic" }],
+      devices: [{ id: "mic0", label: "USB mic", isDefault: true }],
       issues: [],
     };
     const getVoiceStatus = vi
@@ -328,7 +434,21 @@ describe("SettingsModal voice", () => {
       });
     const testVoiceEndpoint = vi
       .fn()
-      .mockResolvedValueOnce({ ok: true, latencyMs: 21 })
+      .mockResolvedValueOnce({
+        ok: true,
+        latencyMs: 21,
+        loadedModels: ["large-v3", "small"],
+        modelMatched: false,
+        realtimeReady: true,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        latencyMs: 27,
+        loadedModels: [local.model],
+        modelMatched: true,
+        realtimeReady: false,
+        realtimeDetail: "Upgrade refused",
+      })
       .mockResolvedValueOnce({ ok: false, latencyMs: 0, detail: "Service refused connection" });
     useCockpitStore.setState({ settings, updateSettings, getVoiceStatus, testVoiceEndpoint });
     act(() => {
@@ -344,13 +464,23 @@ describe("SettingsModal voice", () => {
     );
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { enabled: true } } });
     const input = container.querySelector<HTMLSelectElement>('select[aria-hidden="true"]')!;
-    expect(input.textContent).toContain("USB mic");
+    expect(input.textContent).toContain("USB mic (Default)");
     await act(async () => setSelectValue(input, "mic0"));
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { deviceId: "mic0" } } });
     const probe = findButtonByText(container, "Test connection")!;
     await act(async () => probe.click());
     expect(testVoiceEndpoint).toHaveBeenCalledWith({ baseUrl: local.baseUrl, model: local.model });
     expect(container.textContent).toContain("OK · 21 ms");
+    const speech = container.querySelector("#settings-group-speech")!;
+    expect(speech.textContent).toContain("Loaded models: large-v3, small");
+    expect(speech.textContent).toContain("Realtime handshake: Ready");
+    expect(speech.querySelector('[data-tone="warn"]')?.textContent).toContain(
+      "The configured model was not found in the loaded models.",
+    );
+    await act(async () => probe.click());
+    expect(speech.querySelector('[data-tone="warn"]')).toBeNull();
+    expect(speech.textContent).toContain("Realtime handshake: Unavailable");
+    expect(speech.textContent).toContain("Upgrade refused");
     const url = container.querySelector<HTMLInputElement>("#settings-voice-url")!;
     const save = findButtonByText(container, /^Save$/)!;
     for (const invalid of [
@@ -365,7 +495,7 @@ describe("SettingsModal voice", () => {
       expect(probe.disabled).toBe(true);
       expect(save.disabled).toBe(true);
       expect(url.getAttribute("aria-invalid")).toBe("true");
-      expect(container.textContent).not.toContain("OK · 21 ms");
+      expect(container.textContent).not.toContain("OK · 27 ms");
     }
     const custom = { baseUrl: "http://[::1]:8888/stt", model: "local-model" };
     act(() => {

@@ -4,14 +4,34 @@ Dictation inserts text into the composer for review. It sends only if you choose
 
 ## Set up built-in recording
 
-1. On the Linux machine running the Hobotnica server, start PipeWire and make sure the server can run `pw-record`. The microphone belongs to that machine, even if you open the cockpit elsewhere.
-2. Run a local OpenAI-compatible speech-to-text service on loopback. For live streaming directly into the composer, use a server that exposes `/v1/realtime` such as WhisperLiveKit (`wlk --backend faster-whisper --backend-policy simulstreaming --model large-v3-turbo --asr-coalesce-min-s 0.35`, ~2.6 GB VRAM), vLLM with `mistralai/Voxtral-Mini-4B-Realtime-2602` (16 GB+ GPU), or Speaches. Batch-only servers exposing `/v1/audio/transcriptions` also work and are used automatically as a fallback.
-3. Open **Settings -> Voice**. Check the PipeWire and `pw-record` status. Choose **System default** or a detected microphone. **Refresh** checks the devices again. Device discovery uses `pactl`. The system default still works without a device list.
-4. Under **Local speech-to-text**, enter the base URL (default `http://127.0.0.1:8000`) and model (default `large-v3-turbo`). Use an HTTP or HTTPS loopback address without credentials, query or fragment. Leave off `/v1/realtime` and `/v1/audio/transcriptions`, which Hobotnica adds automatically.
-5. Select **Test connection** to check reachability and latency without recording audio. This checks `/v1/models` and falls back to `/health` on a 404. A successful probe does not verify the model. Choose **Save** to apply changes to the URL and model.
-6. Choose **Auto (multilingual)** or a language, select a maximum duration of 60, 120, 180 or 300 seconds, and turn on **Enable voice recording**.
+1. On the Linux machine running the Hobotnica server, start PipeWire and make sure the server can run `pw-record`. The microphone belongs to that machine, even if you open Cockpit elsewhere.
+2. Open **Settings -> Voice** and check the PipeWire and `pw-record` status. Choose **System default** or a specific **Microphone input**. **Refresh** reads device descriptions from `pactl`, marks the default input and excludes playback monitors. The system default still works without a device list.
+3. Select **Test microphone** and speak. Watch for moving bars. **No sound detected** suggests a muted or incorrect input. Red bars indicate clipping, so lower the input gain. Select **Stop test** when done. Changing the input or leaving the tab also stops the test. This works with voice recording disabled and sends no audio to speech recognition.
+4. Run a local speech service (see below). Under **Local speech-to-text**, enter the base URL (default `http://127.0.0.1:8000`) and model (default `large-v3-turbo`). Use HTTP or HTTPS on loopback without credentials, query or fragment. Port zero is invalid. Leave off the API path.
+5. Choose **Test connection**. The probe reports reachability and latency, checks `/v1/models` (falling back to `/health` on a 404) and lists loaded models when available. If the configured model is missing, check its ID and what the server loaded. **Realtime handshake** reports whether the server accepts a connection at `/v1/realtime`. Neither check records or sends audio. A successful handshake alone cannot verify transcription, and a batch server can work without it.
+6. Choose **Save** to apply the URL and model. Pick **Auto (multilingual)** or a language, select a maximum duration of 60, 120, 180 or 300 seconds and turn on **Enable voice recording**.
 
-Example local GPU server for live English and French dictation via vLLM:
+If speakers feed back into the microphone, you can enable echo cancellation in PipeWire and select its virtual microphone. Hobotnica leaves this system setting under your control.
+
+## Choose a local speech service
+
+Hobotnica detects WhisperLiveKit from `/v1/models` and tries its binary `/v1/listen` stream first (16 kHz mono PCM). It also supports OpenAI-compatible `/v1/realtime` streaming. If streaming is unavailable, a compatible `/v1/audio/transcriptions` endpoint can transcribe the full recording after you stop.
+
+For live preview and a second, offline transcription on the same server, use [hobotnica-wlk-server.py](../../packaging/linux/hobotnica-wlk-server.py). Install WhisperLiveKit, faster-whisper and the model locally first. Run this command from the repository root.
+
+```sh
+python3 packaging/linux/hobotnica-wlk-server.py \
+  --host 127.0.0.1 --port 8000 \
+  --backend faster-whisper --backend-policy simulstreaming \
+  --model large-v3-turbo --asr-coalesce-min-s 0.35 \
+  --min-silence-ms 600 --offline-model reuse
+```
+
+The example groups short audio chunks for recognition and waits for 600 ms of silence before splitting speech. `--offline-model reuse` shares the live faster-whisper model. For a dedicated final model, replace `reuse` with a cached model name or local path. Add `--offline-only` with an explicit model to run just the batch service on a separate port.
+
+In **Settings -> Voice**, turn on **Offline final pass** for dual-pass dictation. Leave **Final pass URL** and **Final pass model** blank to inherit the live settings, or enter the separate service and model. Choose **Test final pass** to check reachability and **Save** to apply edits. Disable **Send dictionary prompt to final pass** if that service rejects prompts. When you stop, the server transcribes the entire recording again. A successful final pass replaces the preview. If it fails, Hobotnica can still use the live result.
+
+You can also run a local GPU server for live English and French dictation with vLLM.
 
 ```sh
 vllm serve mistralai/Voxtral-Mini-4B-Realtime-2602 \
@@ -24,17 +44,17 @@ vllm serve mistralai/Voxtral-Mini-4B-Realtime-2602 \
 
 ## Dictate into a draft
 
-Place the cursor or select text in the composer. Click the microphone, speak, then click **Stop recording**. When your local speech service supports `/v1/realtime`, words stream live into the composer at the cursor while you speak and finalize when you stop. Batch-only services transcribe once recording stops. The meter and timer show recording activity. Reaching the time limit also stops recording and finalizes the captured audio. To discard a recording or pending transcript, click **Cancel recording** or press **Esc**; unedited live text is reverted to the pre-dictation draft. Open menus and overlays close first.
+Place the cursor or select text in the composer. Click the microphone, speak, then click **Stop recording**. Live words appear at the caret or replace the selection. The tentative text is visually marked while recognition can still revise it. Batch-only services return text after recording stops.
 
-You can switch panes and stop or cancel from another pane. The transcript goes to the draft where you started. It replaces the selection or lands at the cursor. If you edit that draft while dictating, your edits are preserved and subsequent dictated words append at the end. Other panes stay usable.
+The meter shows microphone activity for both in-app and CLI recordings. Watch for silence, red clipping peaks and the countdown near the duration limit. Reaching the limit stops recording and finalizes the audio automatically.
 
-To send without waiting, press **Enter**, **Ctrl+Enter**, or click the composer’s send or queue button while recording, transcribing or cleaning. The composer stops recording if needed and remembers the [selected action](./composer.md) for that draft. **Sending after transcription...** appears until the transcript arrives. A cancellation, error or connection reset drops the request. If uploads, unsupported attachments or a change of run require attention, review the draft and send again. Empty text is never sent this way.
-
-**Undo** restores the draft text from immediately before insertion, including edits made during recording. It remains available until you edit, submit or clear that draft, dictate again, or reset the session.
+- **Keep editing.** Edits before or after the live words stay in place as the transcript changes. Editing inside the tentative text protects your changes and can cause new words to append. You can switch panes and stop from another pane. The transcript stays with its starting draft.
+- **Cancel or recover.** **Cancel recording** or **Esc** discards a pending recording and reverts unedited live words. Menus and overlays close first. If transcription fails after words appear, they stay in the draft with **Undo**. Undo restores the text from before insertion, including surrounding edits. Use it before editing, sending, clearing the draft or dictating again.
+- **Queue a send.** During recording or transcription, press **Enter**, **Ctrl+Enter**, or click the send or queue button. Cockpit stops recording if needed and remembers the [selected action](./composer.md) for that draft. While **Sending after transcription...** is visible, the first **Esc** disarms the send and a second **Esc** cancels the pending capture. A cancellation, error or connection reset drops the send request. If uploads, unsupported attachments or a change of run require attention, review and send again. Empty text is never sent this way.
 
 ## Record a shortcut
 
-Open **Settings -> Voice -> Shortcut & trigger**. Choose **Record shortcut**, then press a key with any modifiers. The default is **Alt+V**. For a mouse button such as Razer M6, map it to a spare key such as **F13** through **F24** in the mouse profile, then press it while recording the shortcut. The binding uses the physical key and exact modifiers. Voice takes priority over a conflicting workspace shortcut while enabled. The warning identifies the affected action.
+Check the current binding, trigger mode and whether voice recording is enabled in **Settings -> Keybindings**. To change the binding or mode, open **Settings -> Voice -> Shortcut & trigger**. Choose **Record shortcut**, then press a key with any modifiers. The default is **Alt+V**. For a mouse button such as Razer M6, map it to a spare key such as **F13** through **F24** in the mouse profile, then press it while recording the shortcut. The binding uses the physical key and exact modifiers. Voice takes priority over a conflicting workspace shortcut while enabled. The warning identifies the affected action.
 
 Press **Esc** to abandon the change. **Clear** disables the in-app shortcut and **Reset** restores **Alt+V**. The microphone button and global bindings still work with the shortcut cleared.
 
@@ -48,7 +68,7 @@ In Auto and Hold, losing window focus with the key held also stops recording. Th
 
 ## Razer M6 on Hyprland
 
-Enable voice recording and keep a signed-in Cockpit window visible. Run `wev` and press M6. Replace `mouse:275` with the [reported button](https://wiki.hypr.land/configuring/core/binds/devices/mouse/) or the key sent by the mouse profile, such as `F13`. Bind each button only once. Global bindings use the installed CLI and work independently of the in-app trigger mode and external dictation switch.
+Enable voice recording and focus the desired draft in a signed-in Cockpit window. Run `wev` and press M6. Replace `mouse:275` with the [reported button](https://wiki.hypr.land/configuring/core/binds/devices/mouse/) or the key sent by the mouse profile, such as `F13`. Bind each button only once. Global bindings use the installed CLI and work independently of the in-app trigger mode and external dictation switch.
 
 Use press and release for push-to-talk in your [Hyprland configuration](https://wiki.hypr.land/configuring/core/binds/).
 
@@ -66,11 +86,22 @@ bindr = , mouse:275, exec, hobotnica voice stop
 
 For tap-to-toggle, replace both lines with a single press binding that runs `hobotnica voice toggle`. Run `hobotnica voice cancel` to discard the recording or pending transcript. Cockpit also offers **Stop recording**, **Esc** and **Skip cleanup** for CLI captures. The CLI reads the private bridge token itself.
 
-CLI dictation appends to a draft in the most recently focused visible owner window. Keep that window visible through completion. Use `hobotnica voice start --thread-id <id>` to target an exact thread and include its project dictionary. See the [CLI reference](./cli.md) for server selection.
+## Target a draft from the CLI
+
+CLI dictation pins the capture to the starting Cockpit window, even when you switch workspaces. With the composer focused, dictation uses the caret or selection. Otherwise it appends to the target draft. You can start another CLI recording while the previous one is finalizing. Captures in the same draft retain their order. Only one recording can use the microphone at a time.
+
+Use `hobotnica voice start --thread-id <id>` to target an exact thread and include its project dictionary. Override the spoken language with `--language` (or `-l`, for example `-l sr-Latn`) and the microphone with `--device-id` for a single recording. Use the source name from `pactl list short sources`, excluding monitors. These options also work when `toggle` starts a recording. See the [CLI reference](./cli.md) for server selection.
+
+```sh
+hobotnica voice start --language en --device-id "$(pactl get-default-source)"
+hobotnica voice stop
+```
 
 ## Dictionary
 
-Under **Settings -> Voice -> Dictionary**, enter a preferred **Term**, optionally add comma-separated spoken aliases, then choose **Add**. Use **Remove** to delete an entry. You can keep up to 100 personal entries with up to 8 aliases each. Each term or alias can contain up to 128 characters. Cyrillic and other Unicode spellings are supported.
+Under **Settings -> Voice -> Dictionary**, enter a preferred **Term**, optionally add comma-separated spoken aliases, then choose **Add**. Choose **Edit** to change an entry inline, then **Save** or **Cancel**. Use **Remove** to delete it. A warning flags terms or aliases already used in personal or loaded project entries. You can still save.
+
+Enable **Prompt only** for a spelling that should hint recognition without automatically replacing matching words. In a project file, set `"promptOnly": true` on that entry. You can keep up to 100 personal entries with up to 8 aliases each. Each term or alias can contain up to 128 characters. Cyrillic and other Unicode spellings are supported.
 
 To share spellings, check a `voiceDictionary` into the project’s [hobotnica.json](./hobotnica-json.md). Voice settings show loaded project terms for reference. Edit them in the project file.
 
@@ -78,24 +109,31 @@ To share spellings, check a `voiceDictionary` into the project’s [hobotnica.js
 {
   "voiceDictionary": [
     { "term": "Effect.fn", "aliases": ["effect dot fn"] },
-    { "term": "Хоботница", "aliases": ["hobotnica"] }
+    { "term": "Хоботница", "aliases": ["hobotnica"] },
+    { "term": "Go", "promptOnly": true }
   ]
 }
 ```
 
-Project spellings take priority. Hobotnica combines up to 100 entries, appends the active project name, repository folder name and non-default Git branch as local recognition hints, and applies whole-word spelling corrections both to live partials and before optional cleanup.
+Project spellings take priority over personal ones. Hobotnica combines up to 100 entries and compiles the replacement rules once per recording. The longest matching phrase wins. A rule for `Effect` can fix `effect` in prose without rewriting `--effect`, `src/effect/index.ts` or longer kebab-case names like `my-effect`. Rules apply to live text and to the transcript before optional cleanup.
+
+Recognition hints can include the project name, repository folder, non-default Git branch and dictionary terms. The speech service never receives your draft as a prompt.
 
 ## Transcript cleanup (optional)
 
 Cleanup starts off. Choose **Cleanup model** in **Settings -> Voice**. Select a text-generation-capable provider and model, or choose a configured [text generator](./text-generation.md), enter its exact model ID if needed and choose **Save**. Read the notice before switching on **Enable transcript cleanup**.
 
-Audio goes to the local speech service. With cleanup enabled and consent recorded, the pinned model can receive the raw transcript, spelling hints and up to 4,096 characters of the current draft for in-app recordings. The model may be remote. Cleanup runs in an empty directory outside the repository and never falls back to a different provider or model. If the model is unavailable, times out or returns no text, you get the raw transcript.
+Audio goes to the local speech service. With cleanup enabled and consent recorded, the pinned model can receive the raw transcript, spelling hints and up to 4,096 characters of the current draft for in-app recordings. The model may be remote. Cleanup runs in an empty directory outside the repository and never falls back to a different provider or model. Consent applies to the selected provider instance, model and backing endpoint. Changing the recipient requires fresh consent.
+
+The raw transcript, including dictionary corrections, goes into your draft immediately. You can edit or send it while cleanup runs in the background. If the draft stays unchanged, the cleaned version replaces the raw words automatically. If you edit the draft, **Use cleaned transcript** offers the replacement when the original words can still be identified unambiguously. Otherwise your edits stay in place.
+
+Hobotnica keeps the raw text if cleanup fails, times out, returns no text or appears to drop a flag, path or negation. Review the result before sending, especially for commands.
 
 Set **Correction cue** to a phrase you say before correcting yourself, such as `actually` or `исправка`, and choose **Save**. Clear and save to remove it.
 
 - **Skip cleanup** stops waiting and uses the raw transcript. A request may already have reached the model.
-- **Use raw transcript** replaces a cleaned insertion with the version before model cleanup, including dictionary spellings. **Undo** still restores the draft from before dictation.
-- Switch cleanup off to pause it. **Revoke consent** turns it off and clears the consent record. Changing the pinned model also requires fresh consent.
+- **Use raw transcript** and **Use cleaned transcript** let you switch back and forth before further edits. **Undo** still restores the draft from before dictation.
+- Switch cleanup off to pause it. **Revoke consent** turns it off and clears the consent record.
 
 ## External Wayland dictation bridge
 
