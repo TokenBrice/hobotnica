@@ -2893,7 +2893,7 @@ function buildCockpitWireGoldenFixtures() {
         pwRecordAvailable: true,
         pipewireSocketPresent: true,
         activeCaptureId: null,
-        devices: [{ id: "mic", label: "Microphone" }],
+        devices: [{ id: "mic", label: "Microphone", isDefault: true }],
         issues: [],
       }),
     ),
@@ -2919,6 +2919,7 @@ function buildCockpitWireGoldenFixtures() {
       encodeCockpitUiCommand({
         type: "insertDictation",
         source: "external_dictation",
+        captureId: "voice-1",
         targetThreadId: THREAD_ID,
         text: "Здраво",
         mode: "append",

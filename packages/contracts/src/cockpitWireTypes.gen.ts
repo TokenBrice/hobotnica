@@ -4723,12 +4723,12 @@ export interface WireServerProviderModel {
   readonly capabilities: WireModelCapabilities | null;
   readonly slug: string;
   readonly isCustom: boolean;
+  readonly isDefault?: boolean;
   readonly supportsTextGeneration?: boolean;
   readonly shortName?: string;
   readonly subProvider?: string;
   readonly aliases?: ReadonlyArray<string>;
   readonly badge?: "new";
-  readonly isDefault?: boolean;
   readonly isLegacy?: boolean;
 }
 
@@ -5347,6 +5347,7 @@ export interface WireVoiceSettings {
 export interface WireVoiceAudioDevice {
   readonly id: string;
   readonly label: string;
+  readonly isDefault?: boolean;
 }
 
 export interface WireVoiceStatusIssue {
@@ -6431,6 +6432,7 @@ export interface WireCockpitUiInsertDictationCommand {
   readonly source: "external_dictation" | "voice_control";
   readonly targetThreadId: string | null;
   readonly receivedAt: string;
+  readonly captureId?: string | null;
   readonly rawText?: string;
   readonly cleaned?: boolean;
 }
@@ -6463,6 +6465,8 @@ export interface WireCockpitSubscribeUiCommandsInput {
   readonly focused?: boolean;
   readonly windowId?: string;
   readonly visible?: boolean;
+  readonly activeThreadId?: string | null;
+  readonly activeProjectId?: string | null;
 }
 
 export interface WireLocalAuthSessionState {
@@ -6757,9 +6761,11 @@ export interface WireWsUnaryRpcMap {
   };
   readonly "cockpit.markWindowPresence": {
     readonly payload: {
+      readonly focused: boolean;
       readonly windowId: string;
       readonly visible: boolean;
-      readonly focused: boolean;
+      readonly activeThreadId?: string | null;
+      readonly activeProjectId?: string | null;
     };
     readonly response: boolean;
     readonly stream: false;

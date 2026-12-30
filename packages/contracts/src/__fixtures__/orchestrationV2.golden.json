@@ -7019,7 +7019,8 @@
       "devices": [
         {
           "id": "mic",
-          "label": "Microphone"
+          "label": "Microphone",
+          "isDefault": true
         }
       ],
       "issues": []
@@ -7041,6 +7042,7 @@
     "insertDictation": {
       "type": "insertDictation",
       "source": "external_dictation",
+      "captureId": "voice-1",
       "targetThreadId": "thread-main-1",
       "text": "Здраво",
       "mode": "append",

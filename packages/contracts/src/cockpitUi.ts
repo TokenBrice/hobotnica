@@ -5,6 +5,7 @@ import {
   NonNegativeInt,
   IsoDateTime,
   PositiveInt,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -85,6 +86,7 @@ export const DictationDraftInput = Schema.Struct({
 export const CockpitUiInsertDictationCommand = Schema.Struct({
   type: Schema.Literal("insertDictation"),
   source: Schema.Literals(["external_dictation", "voice_control"]),
+  captureId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   rawText: Schema.optionalKey(Schema.String),
   cleaned: Schema.optionalKey(Schema.Boolean),
   targetThreadId: Schema.NullOr(ThreadId),
@@ -117,6 +119,8 @@ export const CockpitSubscribeUiCommandsInput = Schema.Struct({
   windowId: Schema.optionalKey(TrimmedNonEmptyString),
   visible: Schema.optionalKey(Schema.Boolean),
   focused: Schema.optionalKey(Schema.Boolean),
+  activeThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  activeProjectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
 });
 export type CockpitSubscribeUiCommandsInput = typeof CockpitSubscribeUiCommandsInput.Type;
 
@@ -124,4 +128,6 @@ export const CockpitMarkWindowPresenceInput = Schema.Struct({
   windowId: TrimmedNonEmptyString,
   visible: Schema.Boolean,
   focused: Schema.Boolean,
+  activeThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  activeProjectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
 });

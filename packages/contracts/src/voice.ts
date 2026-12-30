@@ -122,6 +122,8 @@ export const DictationControlInput = Schema.Struct({
   action: DictationControlAction,
   threadId: Schema.optionalKey(Schema.String),
   deviceId: Schema.optionalKey(DeviceId),
+  language: Schema.optionalKey(VoiceLanguage),
+  issuedAtMs: Schema.optionalKey(NonNegativeInt),
 });
 export const VoiceRemoteStatePhase = Schema.Literals([
   "idle",
@@ -226,7 +228,11 @@ export class VoiceTranscriptionError extends Schema.TaggedError<VoiceTranscripti
   }
 }
 
-export const VoiceAudioDevice = Schema.Struct({ id: Schema.String, label: Schema.String });
+export const VoiceAudioDevice = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  isDefault: Schema.optionalKey(Schema.Boolean),
+});
 export const VoiceStatusIssue = Schema.Struct({ code: CaptureCode, message: Schema.String });
 export const VoiceStatusResult = Schema.Struct({
   platformSupported: Schema.Boolean,
