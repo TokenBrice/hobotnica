@@ -541,6 +541,43 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       ),
     );
 
+  const lineageDepth = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const seen = new Set<ThreadId>();
+    let current: ThreadId | null = threadId;
+    while (current !== null && !seen.has(current)) {
+      seen.add(current);
+      const thread: OrchestrationV2AppThread | null = yield* findThread(current);
+      current = thread?.lineage.parentThreadId ?? null;
+    }
+    return seen.size;
+  });
+
+  // Implementing a plan completes it on its own thread, so both threads stay locked. Ordering by
+  // lineage depth keeps every parent ahead of its children, and the id settles the rest.
+  const withSourcePlanLocks = Effect.fnUntraced(function* <A, E, R>(
+    message: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
+    planThreadId: ThreadId,
+    dispatch: Effect.Effect<A, E, R>,
+  ) {
+    const parentThreadId = mayStartSubagentFollowup(message)
+      ? yield* appOwnedSubagentParentThreadId(message.threadId).pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: message.threadId, cause }),
+          ),
+        )
+      : undefined;
+    const threadIds = new Set([message.threadId, planThreadId]);
+    if (parentThreadId !== undefined) threadIds.add(parentThreadId);
+    const ordered = yield* Effect.forEach(threadIds, (threadId) =>
+      Effect.map(lineageDepth(threadId), (depth) => ({ threadId, depth })),
+    );
+    ordered.sort((a, b) => a.depth - b.depth || (a.threadId < b.threadId ? -1 : 1));
+    return yield* ordered.reduceRight(
+      (locked, { threadId }) => threadDispatch.withLock(threadId, locked),
+      dispatch,
+    );
+  });
+
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestratorDispatchCommand) {
     const dispatch = threadDispatch.withLock(
@@ -592,10 +629,12 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
         command.threadId,
         liveSideChatIds(command.threadId).pipe(
           Effect.flatMap((sideChatIds) =>
-            sideChatIds.reduce(
-              (locked, sideChatId) => threadDispatch.withLock(sideChatId, locked),
-              dispatchWithReceiptEffect(command, sideChatIds),
-            ),
+            sideChatIds
+              .toSorted()
+              .reduceRight(
+                (locked, sideChatId) => threadDispatch.withLock(sideChatId, locked),
+                dispatchWithReceiptEffect(command, sideChatIds),
+              ),
           ),
         ),
       );
@@ -605,13 +644,17 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     // place ahead of later messages to the same thread.
     const message =
       command.type === "thread.metadata.update" ? metadataUpdateContinuation(command) : command;
-    if (message?.type === "message.dispatch")
+    if (message?.type === "message.dispatch") {
+      const planThreadId = message.sourcePlanRef?.threadId;
       return yield* messageIntake.withLock(
         message.threadId,
-        mayStartSubagentFollowup(message)
-          ? withSubagentParentLock(message.threadId, dispatch)
-          : dispatch,
+        planThreadId !== undefined && planThreadId !== message.threadId
+          ? withSourcePlanLocks(message, planThreadId, dispatchWithReceiptEffect(command))
+          : mayStartSubagentFollowup(message)
+            ? withSubagentParentLock(message.threadId, dispatch)
+            : dispatch,
       );
+    }
     // Answering a message-mode question can also start a follow-up.
     return yield* command.type === "runtime-request.respond"
       ? withSubagentParentLock(command.threadId, dispatch)

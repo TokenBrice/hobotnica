@@ -487,6 +487,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
   const dispatchPreparedRunRetry = Effect.fn("Orchestrator.dispatchPreparedRunRetry")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.retry" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const projection = yield* loadProjectionForCommand(
       command,
@@ -550,6 +551,13 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       ...scope,
       type: "run.updated",
       payload: { ...state.run, status: "preparing", completedAt: null },
+    });
+    // The caller can disconnect once this commits, so the worker owns the preparation.
+    yield* appendEffects(effects, {
+      id: `effect:${command.commandId}:prepare`,
+      commandId: command.commandId,
+      threadId: command.threadId,
+      request: { type: "run.workspace.prepare", runId: state.run.id },
     });
     if (command.suppressedRosterIds !== undefined) {
       const message = yield* projectionStore

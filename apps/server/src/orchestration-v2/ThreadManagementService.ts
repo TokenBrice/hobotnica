@@ -1,5 +1,5 @@
 import { isDelegatedTaskLifecyclePaused } from "@hobotnica/shared/delegatedTaskLifecycle";
-import { delegatedChildStopCommandId } from "./orchestrator/helpers.ts";
+import { delegatedChildStopCommandId, delegatedTasksOwnedRunIds } from "./orchestrator/helpers.ts";
 import {
   decodeDelegatedTaskRow,
   lifecycleHasActiveWork,
@@ -553,6 +553,7 @@ export interface ThreadManagementServiceShape extends Pick<
   >;
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
+  readonly disposeDelegatedNotice: Orchestrator.OrchestratorV2["Service"]["disposeDelegatedNotice"];
 }
 
 export class ThreadManagementService extends Context.Service<
@@ -1152,17 +1153,33 @@ const make = Effect.gen(function* () {
     // A restart cuts a run and continues it as a new run. Follow that chain,
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
-    const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
-      const current = runs.find((candidate) => candidate.id === selectedRun.id);
-      if (current === undefined) {
-        return yield* new ThreadManagementRunNotFoundError({
-          threadId: input.threadId,
-          runId: selectedRun.id,
-        });
+    const outcome = Effect.fnUntraced(function* (read: ReadonlyArray<OrchestrationV2Run>) {
+      let runs = read;
+      const continuedRun = Effect.suspend(() => {
+        const current = runs.find((candidate) => candidate.id === selectedRun.id);
+        return current === undefined
+          ? Effect.fail(
+              new ThreadManagementRunNotFoundError({
+                threadId: input.threadId,
+                runId: selectedRun.id,
+              }),
+            )
+          : Effect.succeed(latestRestartContinuation(runs, current));
+      });
+      let run = yield* continuedRun;
+      let pending = false;
+      while (isTerminalRunStatus(run.status)) {
+        pending = yield* orchestrator
+          .restartContinuationPending(run)
+          .pipe(Effect.mapError(loadError));
+        if (pending) break;
+        // A continuation commits its run before its effect settles, so a settled effect
+        // may have started one after these runs were read.
+        const checkedRunId = run.id;
+        runs = (yield* readRuns).runs;
+        run = yield* continuedRun;
+        if (run.id === checkedRunId) break;
       }
-      const run = latestRestartContinuation(runs, current);
-      const pending =
-        isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
       if (pending) watchContinuation(run);
       const owesOutput =
         input.untilOutput === true &&
@@ -1285,7 +1302,10 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
     const trySettle = Effect.gen(function* () {
       const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);
-      const records = yield* getProjectThreadRecords(input, ["runs"]);
+      const records = yield* getProjectThreadRecords(input, ["runs"]).pipe(
+        Effect.catchTags({ ThreadManagementThreadNotFoundError: () => Effect.succeed(null) }),
+      );
+      if (records === null) return true;
       // Settling ends every watch; one the agent started after asking to settle must outlive it.
       if (
         threadPullRequestsOf(records.thread).some(
@@ -1367,16 +1387,33 @@ const make = Effect.gen(function* () {
         }),
       );
     });
-    yield* Stream.fromEffect(trySettle).pipe(
-      Stream.concat(
-        orchestrator
-          .streamStoredEventsFrom({
-            threadId: input.threadId,
-            afterSequence,
-            eventType: "run.updated",
-          })
-          .pipe(Stream.mapEffect(() => trySettle)),
+    // Background work, open requests and delegated tasks each refuse a settle, and clearing one
+    // writes no run update. The slot keeps one recheck owed however many events arrive meanwhile.
+    const unblocked = Stream.mergeAll(
+      (
+        [
+          "run.updated",
+          "provider-thread.updated",
+          "turn-item.updated",
+          "runtime-request.updated",
+          "subagent.updated",
+          "wave.settled",
+          "thread.deleted",
+        ] as const
+      ).map((eventType) =>
+        orchestrator.streamStoredEventsFrom({ threadId: input.threadId, afterSequence, eventType }),
       ),
+      { concurrency: "unbounded" },
+    ).pipe(
+      Stream.filter(({ event }) =>
+        event.type === "turn-item.updated"
+          ? !["pending", "running", "waiting"].includes(event.payload.status)
+          : event.type !== "runtime-request.updated" || event.payload.status !== "pending",
+      ),
+      Stream.buffer({ capacity: 1, strategy: "sliding" }),
+    );
+    yield* Stream.fromEffect(trySettle).pipe(
+      Stream.concat(unblocked.pipe(Stream.mapEffect(() => trySettle))),
       Stream.filter((done) => done),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(SETTLE_AFTER_RUN_WAIT_MS)),
@@ -1813,11 +1850,11 @@ const make = Effect.gen(function* () {
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
       if (task.remoteChild !== undefined) {
-        if (waveStop && limit !== undefined) {
+        if (limit !== undefined) {
           failures.push(
             new Orchestrator.OrchestratorDispatchError({
               commandId: input.commandId,
-              commandType: "wave.stop",
+              commandType: waveStop ? "wave.stop" : "thread.stop",
               reason: "invalid",
               cause: "Cannot verify stop authority over a delegated task in a linked environment.",
             }),
@@ -1888,8 +1925,19 @@ const make = Effect.gen(function* () {
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           });
         }
-        for (const task of tasks) {
-          if (task.runId === null || !isDelegatedTaskLifecyclePaused(decodeDelegatedTaskRow(task)))
+        // The child can pause or settle while its Stop waits on the locks.
+        const { subagents: currentTasks } = yield* orchestrator.getThreadRecords(
+          input.threadId,
+          ["subagents"],
+          { subagentIds: tasks.map((task) => task.id) },
+        );
+        const stoppedTaskIds = new Set(tasks.map((task) => task.id));
+        for (const task of currentTasks) {
+          if (
+            !stoppedTaskIds.has(task.id) ||
+            task.runId === null ||
+            !isDelegatedTaskLifecyclePaused(decodeDelegatedTaskRow(task))
+          )
             continue;
           yield* (input.remoteDispatch ?? dispatch)({
             type: "subagent.stop",
@@ -1899,12 +1947,35 @@ const make = Effect.gen(function* () {
             subagentId: task.id,
           });
         }
-        if (hasAppOwnedChildren) {
+        if (waveStop) {
+          // A settled seat can host later direct user work, which outlives the wave.
+          const child = yield* orchestrator.getThreadRecords(
+            threadId,
+            ["runs", "messages", "subagents"],
+            { messageRoles: ["user"] },
+          );
+          const childOwnerRunIds = delegatedTasksOwnedRunIds(tasks, child);
+          if (
+            child.subagents.some(
+              (childTask) =>
+                childTask.origin === "app_owned" &&
+                childTask.runId !== null &&
+                childOwnerRunIds.has(childTask.runId),
+            )
+          ) {
+            yield* stopDelegatedTasks({
+              threadId,
+              commandId: input.commandId,
+              reason: input.reason,
+              waveSubtree: true,
+              ownerRunIds: [...childOwnerRunIds],
+            });
+          }
+        } else if (hasAppOwnedChildren) {
           yield* stopDelegatedTasks({
             threadId,
             commandId: input.commandId,
             reason: input.reason,
-            ...(waveStop ? { waveSubtree: true } : {}),
           });
         }
       }).pipe(
@@ -2021,6 +2092,7 @@ const make = Effect.gen(function* () {
     awaitBackgroundTasks,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
+    disposeDelegatedNotice: orchestrator.disposeDelegatedNotice,
   });
 });
 

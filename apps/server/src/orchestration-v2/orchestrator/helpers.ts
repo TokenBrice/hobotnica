@@ -340,6 +340,52 @@ export function delegatedTaskOwnsRun(
   );
 }
 
+/**
+ * The runs of a child thread that belong to `tasks`: their own runs and continuations, and the
+ * automatic wakes those runs caused. A later direct message to the thread starts work of its own.
+ */
+export function delegatedTasksOwnedRunIds(
+  tasks: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "id" | "cancelledRunId" | "pause" | "completedAt">
+  >,
+  child: Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "subagents"> & {
+    readonly thread: Pick<OrchestrationV2AppThread, "forkedFrom">;
+  },
+): ReadonlySet<RunId> {
+  const { forkedFrom } = child.thread;
+  const originalTaskId = forkedFrom?.type === "node" ? forkedFrom.nodeId : undefined;
+  const messages = new Map(child.messages.map((message) => [message.id, message]));
+  const taskRunIds = new Map(child.subagents.map((task) => [task.id, task.runId]));
+  const owned = new Set<RunId>();
+  let previousOwned = false;
+  for (const run of child.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
+    const message = messages.get(run.userMessageId);
+    const { delegatedCompletion, notification } = message ?? {};
+    const ownsRun: boolean =
+      tasks.some((task) =>
+        task.id === originalTaskId
+          ? delegatedTaskOwnsRun(task, run, child.runs) ||
+            // Until it settles, the original task waits on everything its thread runs.
+            (run.delegatedTaskId === undefined &&
+              (task.completedAt === null || DateTime.isLessThan(run.requestedAt, task.completedAt)))
+          : run.delegatedTaskId === task.id,
+      ) ||
+      (run.delegatedTaskId === undefined &&
+        (delegatedCompletion !== undefined
+          ? owned.has(delegatedCompletion.parentRunId)
+          : notification?.source.kind === "delegated_task"
+            ? notification.source.taskIds.some((taskId) => {
+                const ownerRunId = taskRunIds.get(taskId);
+                return ownerRunId != null && owned.has(ownerRunId);
+              })
+            : // Other wakes name no owner; they report on the work of the run before them.
+              notification !== undefined && previousOwned));
+    if (ownsRun) owned.add(run.id);
+    previousOwned = ownsRun;
+  }
+  return owned;
+}
+
 /** Stop ended this task, so its result is not delivered to the parent agent. */
 export function cancelledAppOwnedTask(
   task: OrchestrationV2Subagent,
@@ -379,6 +425,13 @@ export function metadataUpdateContinuation(
       };
 }
 
+/** A server wake about a delegated task continues work a task may already own; it starts none. */
+export const isDelegatedTaskWake = (
+  command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+): boolean =>
+  command.delegatedCompletion !== undefined ||
+  command.notification?.source.kind === "delegated_task";
+
 // Provider wakes can start follow-up work; monitor updates only report progress.
 // Dispatch takes the parent's lock for follow-ups because intake writes the parent.
 export function mayStartSubagentFollowup(
@@ -387,6 +440,8 @@ export function mayStartSubagentFollowup(
   if (command.scheduledTaskId !== undefined || command.restartContinuationOfRunId !== undefined)
     return false;
   if (isCompactionCommandMessage({ role: "user", ...command })) return false;
+  // Pause wakes are sent under this thread's lock alone, so they must not write its parent.
+  if (isDelegatedTaskWake(command)) return false;
   if (command.notification !== undefined)
     return (
       command.notification.source.kind !== "monitor" || command.notification.outcome !== "updated"

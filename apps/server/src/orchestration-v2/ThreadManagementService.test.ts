@@ -1647,3 +1647,122 @@ it.effect("Force stop refuses once a newer run has started, before killing anyth
     expect(killed).toBe(false);
   }),
 );
+
+it.effect("waitForThread follows a continuation that starts between its two reads", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:wait-race");
+    const threadId = ThreadId.make("thread:thread-management:wait-race");
+    const runId = RunId.make("run:thread-management:wait-race");
+    const continuationId = RunId.make("run:thread-management:wait-race:2");
+    let runs: Array<object> = [{ id: runId, status: "cancelled" }];
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.succeed(0),
+          // The continuation commits its run and settles its effect right before this read.
+          restartContinuationPending: () =>
+            Effect.sync(() => {
+              runs = [
+                { id: runId, status: "cancelled" },
+                { id: continuationId, status: "completed", restartContinuationOfRunId: runId },
+              ];
+              return false;
+            }),
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: () =>
+            Effect.sync(
+              () =>
+                ({
+                  thread: { id: threadId, projectId, deletedAt: null },
+                  runs,
+                }) as unknown as OrchestrationV2ThreadProjection,
+            ),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    expect(
+      yield* service.waitForThread({ projectId, threadId, runId, timeoutMs: 60_000 }),
+    ).toMatchObject({ timedOut: false, run: { id: continuationId } });
+  }),
+);
+
+it.effect.each([
+  { type: "provider-thread.updated", payload: {}, deleted: false },
+  { type: "turn-item.updated", payload: { status: "completed" }, deleted: false },
+  { type: "runtime-request.updated", payload: { status: "resolved" }, deleted: false },
+  { type: "subagent.updated", payload: { status: "completed" }, deleted: false },
+  { type: "wave.settled", payload: {}, deleted: false },
+  { type: "thread.deleted", payload: {}, deleted: true },
+])("settleAfterRun rechecks a blocked thread on $type", ({ type, payload, deleted }) =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:settle-blocked");
+    const threadId = ThreadId.make("thread:thread-management:settle-blocked");
+    const runId = RunId.make("run:thread-management:settle-blocked");
+    const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+    const refused = yield* Deferred.make<void>();
+    let blocked = true;
+    let sequence = 0;
+    const dispatched: Array<string> = [];
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.sync(() => sequence),
+          restartContinuationPending: () => Effect.succeed(false),
+          streamStoredEventsFrom: (input) =>
+            input?.eventType === type ? Stream.fromQueue(events) : Stream.never,
+          getThreadRecords: () =>
+            Effect.sync(
+              () =>
+                ({
+                  thread: {
+                    id: threadId,
+                    projectId,
+                    deletedAt: blocked || !deleted ? null : "now",
+                  },
+                  runs: [{ id: runId, ordinal: 1, status: "completed", userMessageId: "original" }],
+                  messages: [{ id: "original", runId, role: "user" }],
+                  turnItems: [],
+                }) as unknown as OrchestrationV2ThreadProjection,
+            ),
+          dispatch: (command) =>
+            Effect.gen(function* () {
+              if (blocked) {
+                yield* Deferred.succeed(refused, undefined);
+                return yield* new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Thread still has work",
+                });
+              }
+              dispatched.push(command.type);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    const fiber = yield* service
+      .settleAfterRun({ projectId, threadId, runId })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(refused);
+    blocked = false;
+    sequence = 1;
+    yield* Queue.offer(events, {
+      sequence,
+      event: { type, threadId, payload },
+    } as unknown as OrchestrationV2StoredEvent);
+    yield* Fiber.join(fiber);
+    expect(dispatched).toEqual(deleted ? [] : ["thread.settle"]);
+  }),
+);

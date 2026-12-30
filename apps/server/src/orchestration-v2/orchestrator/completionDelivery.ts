@@ -54,6 +54,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     loadProjectionForCommand,
     mapDelegatedCompletionError,
     mapDispatchError,
+    nextTurnItemOrdinal,
     projectionStore,
     wakeGroups,
     writeSystemEvents,
@@ -637,6 +638,77 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
         for (const item of settledItems) reopened.add(item.id);
       }
       return reopened;
+    },
+  );
+
+  /** Callers hold the thread lock. */
+  const disposeDelegatedNotice = Effect.fn("Orchestrator.disposeDelegatedNotice")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly parentRunId: RunId;
+      readonly generation: number;
+      readonly messageId: OrchestrationV2ConversationMessage["id"];
+    }) {
+      const { threadId, parentRunId } = input;
+      const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "subagents"], {
+        runIds: [parentRunId],
+        subagentRunIds: [parentRunId],
+      });
+      const parentRun = projection.runs.find((run) => run.id === parentRunId);
+      const cohort = parentRun?.delegatedCompletion;
+      const delivery = cohort?.delivery;
+      const notice = delivery?.waveNotice;
+      if (
+        parentRun === undefined ||
+        cohort?.disposition !== "open" ||
+        notice === undefined ||
+        delivery?.generation !== input.generation ||
+        delivery.messageId !== input.messageId
+      )
+        return;
+      const now = yield* DateTime.now;
+      const source = notice.wakeGroup === undefined ? "A wave" : `Wake group ${notice.wakeGroup}`;
+      yield* settleDelegatedCompletionTasks({
+        projection,
+        parentRun,
+        cohort: { ...cohort, delivery: null },
+        nextTaskStates: new Map(),
+        now,
+        leadingEvents: [
+          ...(notice.wakeGroup === undefined
+            ? []
+            : [wakeGroupUpdate(threadId, parentRunId, notice.wakeGroup, "disposed", now)]),
+          {
+            type: "turn-item.updated",
+            threadId,
+            runId: parentRunId,
+            ...(parentRun.rootNodeId === null ? {} : { nodeId: parentRun.rootNodeId }),
+            providerInstanceId: parentRun.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: idAllocator.derive.runSignalTurnItem({
+                runId: parentRunId,
+                signal: `disabled-provider-notice:${notice.id}`,
+              }),
+              threadId,
+              runId: parentRunId,
+              nodeId: parentRun.rootNodeId,
+              providerThreadId: parentRun.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: yield* nextTurnItemOrdinal(projection),
+              type: "system_notice",
+              status: "completed",
+              title: "Delegated results not delivered",
+              message: `${source} reported results, but this thread's provider is disabled, so its agent was not told. The results stay readable on each task.`,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
     },
   );
 
@@ -1412,6 +1484,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     acceptDelegatedCompletionDelivery,
     emitQueuedRunCancellation,
     dispatchDelegatedTaskCompletionDeliveryResolution,
+    disposeDelegatedNotice,
     disposeDelegatedCompletionCohort,
     awaitsRestartContinuation,
     childAwaitsRestartContinuation,

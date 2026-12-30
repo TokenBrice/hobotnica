@@ -18,7 +18,12 @@ import { reportLabel } from "@hobotnica/provider-core/server/notification";
 import * as KeyedLock from "../lib/KeyedLock.ts";
 
 import { forkParked } from "../serverActivation.ts";
+import {
+  decodeDelegatedTaskRow,
+  lifecycleHasActiveWork,
+} from "./orchestrator/delegatedTaskReducer.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { delegatedTaskOwnsRun } from "./orchestrator/helpers.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class DelegatedTaskQuestionReactor extends Context.Service<
@@ -166,7 +171,10 @@ const make = Effect.gen(function* () {
     function* (event) {
       if (event.type === "run.updated") {
         if (!["completed", "failed", "waiting"].includes(event.payload.status)) return;
-        const parent = yield* projections.getThreadRecords(event.threadId, ["subagents"]);
+        const parent = yield* projections.getThreadRecords(event.threadId, ["subagents"], {
+          subagentRunIds: [event.payload.id],
+          omitSettledSubagents: true,
+        });
         if (parent.thread.archivedAt !== null || parent.thread.deletedAt !== null) return;
         for (const task of parent.subagents) {
           if (
@@ -175,21 +183,26 @@ const make = Effect.gen(function* () {
             task.completionWake !== "settled_only" ||
             task.completionDelivery?.state === "disposed" ||
             task.childThreadId === null ||
-            ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(task.status)
+            !lifecycleHasActiveWork(decodeDelegatedTaskRow(task))
           ) {
             continue;
           }
-          const child = yield* projections.getThreadRecords(task.childThreadId, [
+          const { runtimeRequests } = yield* projections.getThreadRecords(task.childThreadId, [
             "runtimeRequests",
           ]);
-          for (const request of child.runtimeRequests) {
-            if (
-              request.kind !== "user_input" ||
-              request.status !== "pending" ||
-              request.responseCapability.type !== "live"
-            ) {
-              continue;
-            }
+          const questions = runtimeRequests.filter(
+            (request) =>
+              request.kind === "user_input" &&
+              request.status === "pending" &&
+              request.responseCapability.type === "live",
+          );
+          if (questions.length === 0) continue;
+          const child = yield* projections.getThreadRecords(task.childThreadId, ["runs", "nodes"]);
+          for (const request of questions) {
+            const node = child.nodes.find((candidate) => candidate.id === request.nodeId);
+            const asking = child.runs.find((run) => run.id === node?.runId);
+            // A question from the user's own follow-up in the child is theirs to answer.
+            if (asking !== undefined && !delegatedTaskOwnsRun(task, asking, child.runs)) continue;
             yield* wakeParent(task, request).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("catching up a delegated task question failed", {
@@ -221,13 +234,7 @@ const make = Effect.gen(function* () {
         const child = yield* projections.getThreadRecords(task.childThreadId, ["runs", "nodes"]);
         const taskRunIds = new Set(
           child.runs
-            .filter(
-              (run) =>
-                run.delegatedTaskId === task.id ||
-                (run.delegatedTaskId === undefined &&
-                  child.thread.forkedFrom?.type === "node" &&
-                  child.thread.forkedFrom.nodeId === task.id),
-            )
+            .filter((run) => delegatedTaskOwnsRun(task, run, child.runs))
             .map((run) => run.id),
         );
         const taskNodeIds = new Set(
@@ -254,7 +261,6 @@ const make = Effect.gen(function* () {
         yield* cancelQueuedWakes(parentThreadId, [event.payload.id]);
         return;
       }
-      const parent = yield* projections.getThreadRecords(parentThreadId, ["subagents", "runs"]);
       const { runs } = yield* projections.getThreadRecords(child.id, ["runs"]);
       const run =
         runs.find((run) => run.id === event.runId) ??
@@ -262,11 +268,18 @@ const make = Effect.gen(function* () {
       const taskId =
         run?.delegatedTaskId ??
         (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined);
+      if (run === undefined || taskId === undefined) return;
+      const parent = yield* projections.getThreadRecords(parentThreadId, ["subagents", "runs"], {
+        subagentIds: [taskId],
+      });
       const task = parent.subagents.find(
         (candidate) => candidate.origin === "app_owned" && candidate.id === taskId,
       );
       if (
         task === undefined ||
+        task.completionDelivery?.state === "disposed" ||
+        !lifecycleHasActiveWork(decodeDelegatedTaskRow(task)) ||
+        !delegatedTaskOwnsRun(task, run, runs) ||
         parent.thread.archivedAt !== null ||
         parent.thread.deletedAt !== null
       ) {

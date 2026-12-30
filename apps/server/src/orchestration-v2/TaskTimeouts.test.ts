@@ -1,7 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import { NodeId, RunAttemptId, RunId, ThreadId } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
@@ -91,5 +93,49 @@ it.effect("only synchronous requests block a delegated execution deadline", () =
     assert.deepEqual(yield* sql`SELECT timeout_at FROM orchestration_v2_projection_task_timeouts`, [
       { timeout_at: 100 },
     ]);
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
+);
+
+it.effect("a slow claim finish does not hold up another task's deadline", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const task = (name: string, timeoutAt: number) => ({
+      task_id: NodeId.make(name),
+      parent_thread_id: ThreadId.make("parent"),
+      child_thread_id: ThreadId.make(`child:${name}`),
+      child_run_id: RunId.make(`run:${name}`),
+      attempt_id: RunAttemptId.make(`attempt:${name}`),
+      timeout_at: timeoutAt,
+    });
+    let armed = [task("slow", 100)];
+    const changes = yield* Queue.unbounded<void>();
+    const release = yield* Deferred.make<void>();
+    const finished: Array<string> = [];
+    yield* TaskTimeouts.runTimers(
+      {
+        ...TaskTimeouts.make(sql),
+        deadlines: Effect.sync(() => armed),
+        claim: ({ task_id }) =>
+          Effect.sync(() => {
+            armed = armed.filter((row) => row.task_id !== task_id);
+            return true;
+          }),
+      },
+      Queue.take(changes),
+      ({ task_id }) =>
+        (task_id === "slow" ? Deferred.await(release) : Effect.void).pipe(
+          Effect.andThen(Effect.sync(() => finished.push(task_id))),
+          Effect.asVoid,
+        ),
+    ).pipe(Effect.forkScoped);
+    yield* TestClock.adjust("100 millis");
+    // The claim cleared the first deadline, so this reconcile removes its timer.
+    armed = [task("prompt", 200)];
+    yield* Queue.offer(changes, undefined);
+    yield* TestClock.adjust("100 millis");
+    assert.deepEqual(finished, ["prompt"]);
+    yield* Deferred.succeed(release, undefined);
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(finished, ["prompt", "slow"]);
   }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );

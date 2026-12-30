@@ -25,6 +25,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as Orchestrator from "./Orchestrator.ts";
+import { OrchestratorProjectionError } from "./orchestrator/errors.ts";
+import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -113,6 +115,14 @@ function layerTest(input: {
   );
   return Layer.merge(ProviderContinuationRequests.layer, layerWorker);
 }
+
+const workerLayer = (threads: Layer.Layer<ThreadManagementService.ThreadManagementService>) =>
+  Layer.merge(
+    ProviderContinuationRequests.layer,
+    ProviderContinuationService.layer.pipe(
+      Layer.provide(Layer.mergeAll(IdAllocator.layer, ProviderContinuationRequests.layer, threads)),
+    ),
+  );
 
 describe("ProviderContinuationService", () => {
   it.effect("recovers an unaccepted persisted steer using the same delivery identity", () =>
@@ -706,5 +716,123 @@ describe("ProviderContinuationService", () => {
         );
       });
     },
+  );
+
+  it.effect.each(["wake group", "wave"] as const)(
+    "disposes a disabled provider's %s notice, which names no tasks",
+    (kind) =>
+      Effect.gen(function* () {
+        const disposed = yield* Queue.unbounded<unknown>();
+        const owed = delegatedProjection();
+        const run = owed.runs[0]!;
+        const noticeProjection = {
+          ...owed,
+          runs: [
+            {
+              ...run,
+              delegatedCompletion: {
+                ...run.delegatedCompletion,
+                delivery: {
+                  generation: 1,
+                  messageId: delegatedMessageId,
+                  taskIds: [],
+                  waveNotice: {
+                    id: "notice",
+                    text: "Settled.",
+                    ...(kind === "wave" ? {} : { wakeGroup: "Batch" }),
+                  },
+                },
+              },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(noticeProjection),
+          dispatch: () =>
+            Effect.fail(
+              new ThreadManagementService.ThreadManagementProviderInstanceDisabledError({
+                projectId: ProjectId.make("project-provider-continuation-disabled"),
+                instanceId: ProviderInstanceId.make("instance-provider-continuation-disabled"),
+              }),
+            ),
+          disposeDelegatedNotice: (input) => Queue.offer(disposed, input).pipe(Effect.asVoid),
+        });
+        const delegatedCompletion = { parentRunId, generation: 1, messageId: delegatedMessageId };
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({ ...request(), delegatedCompletion });
+          assert.deepEqual(yield* Queue.take(disposed), { threadId, ...delegatedCompletion });
+        }).pipe(Effect.provide(workerLayer(layerThreads)));
+      }),
+  );
+
+  const dispatchError = (reason: "busy" | "invalid" | "not_found") =>
+    new Orchestrator.OrchestratorDispatchError({
+      commandId: CommandId.make("refused"),
+      commandType: "message.dispatch",
+      reason,
+    });
+
+  it.effect.each([
+    { name: "an invalid dispatch", error: dispatchError("invalid"), attempts: 1 },
+    { name: "a dispatch to a missing thread", error: dispatchError("not_found"), attempts: 1 },
+    { name: "a busy thread", error: dispatchError("busy"), attempts: 2 },
+    {
+      name: "a deleted thread",
+      error: new OrchestratorProjectionError({
+        threadId,
+        cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+      }),
+      attempts: 1,
+    },
+  ])("dispatches $attempts time(s) after $name refuses the delivery", ({ error, attempts }) =>
+    Effect.gen(function* () {
+      let dispatches = 0;
+      const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadRecords: () => Effect.succeed(delegatedProjection()),
+        dispatch: () =>
+          Effect.suspend(() =>
+            ++dispatches === 1 ? Effect.fail(error) : Effect.succeed({} as never),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          ...request(),
+          delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+        });
+        yield* TestClock.adjust("10 minutes");
+        assert.equal(dispatches, attempts);
+      }).pipe(Effect.provide(workerLayer(layerThreads)));
+    }),
+  );
+
+  it.effect("stops retrying once the thread is gone when the retry checks it", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadRecords: () =>
+          Effect.suspend(() =>
+            ++reads === 1
+              ? Effect.succeed(delegatedProjection())
+              : Effect.fail(
+                  new OrchestratorProjectionError({
+                    threadId,
+                    cause: new ProjectionStoreThreadNotFoundError({ threadId }),
+                  }),
+                ),
+          ),
+        dispatch: () => Effect.fail(dispatchError("busy")),
+      });
+      yield* Effect.gen(function* () {
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          ...request(),
+          delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+        });
+        yield* TestClock.adjust("10 minutes");
+        assert.equal(reads, 2);
+      }).pipe(Effect.provide(workerLayer(layerThreads)));
+    }),
   );
 });

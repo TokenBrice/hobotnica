@@ -78,7 +78,11 @@ import {
   withUntil,
   withoutChecksAnswer,
 } from "./helpers.ts";
-import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
+import {
+  assertThreadLockHeld,
+  type OrchestratorServices,
+  type ReceiptDispatch,
+} from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
 import type { QueuedRuns } from "./queuedRuns.ts";
@@ -1774,7 +1778,9 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    if (!mayStartSubagentFollowup(command)) return;
+    // A delegated task's wake may join an open follow-up, which writes only this thread's run.
+    const startsFollowup = mayStartSubagentFollowup(command);
+    if (!startsFollowup && command.notification?.source.kind !== "delegated_task") return;
     const pending = yield* Ref.get(events);
     const message = pending
       .flatMap((event) =>
@@ -1865,8 +1871,10 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       });
       return;
     }
+    if (!startsFollowup) return;
     const owner = followUpOwnerRun(parent.runs);
     if (owner === null || owner.rootNodeId === null) return;
+    yield* assertThreadLockHeld(parentThreadId);
     const ownerRecords = yield* projectionStore
       .getRunProviderRecords(parentThreadId, owner.id, owner.rootNodeId)
       .pipe(mapDispatchError(command));

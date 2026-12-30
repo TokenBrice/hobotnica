@@ -2069,7 +2069,8 @@ const make = Effect.gen(function* () {
   const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
-    const dispatched = yield* threads.dispatch({
+    // The commit enqueues the preparation, so a caller that goes away cannot strand the run.
+    return yield* threads.dispatch({
       type: "prepared-run.retry",
       commandId: input.commandId,
       threadId: input.threadId,
@@ -2078,8 +2079,6 @@ const make = Effect.gen(function* () {
         ? {}
         : { suppressedRosterIds: input.suppressedRosterIds }),
     });
-    yield* prepareRun(input, false).pipe(Effect.orDie);
-    return dispatched;
   });
 
   const scheduleRunPreparation = Effect.fn("ThreadLaunchService.scheduleRunPreparation")(function* (

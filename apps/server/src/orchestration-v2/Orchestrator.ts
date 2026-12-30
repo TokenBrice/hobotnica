@@ -234,7 +234,19 @@ export interface OrchestratorV2Shape {
     /** Called with the cut run whose undecided restart continuation holds the result. */
     onPendingContinuation?: (run: OrchestrationV2Run) => void,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
-  readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  /**
+   * Drops a wave or wake group notice whose provider is disabled, so its barrier closes. Only the
+   * named delivery is dropped; the next owed notice is offered in its place.
+   */
+  readonly disposeDelegatedNotice: (input: {
+    readonly threadId: ThreadId;
+    readonly parentRunId: RunId;
+    readonly generation: number;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<void, OrchestratorProjectionError>;
+  readonly restartContinuationPending: (
+    run: OrchestrationV2Run,
+  ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly hasOutstandingDelegationBarrier: (
@@ -487,6 +499,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     dispatchWaveRequest,
     dispatchWaveSeat,
     dispatchWithReceipt,
+    disposeDelegatedNotice,
     emit,
     findThread,
     getProjectionWithPendingEvents,
@@ -958,7 +971,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchPreparedRunFail(command, events);
         break;
       case "prepared-run.retry":
-        yield* dispatchPreparedRunRetry(command, events);
+        yield* dispatchPreparedRunRetry(command, events, effects);
         break;
       case "runtime-request.respond":
         yield* dispatchRuntimeRequestRespond(command, events, effects);
@@ -1795,9 +1808,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTask,
     cancelDelegatedTask,
     delegatedTaskResultPending,
+    disposeDelegatedNotice: Effect.fn("OrchestratorV2.disposeDelegatedNotice")(function (input) {
+      return threadDispatch
+        .withLock(input.threadId, disposeDelegatedNotice(input))
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+          ),
+        );
+    }),
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
-        return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
+        return awaitsRestartContinuation(run).pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: run.threadId, cause }),
+          ),
+        );
       },
     ),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {

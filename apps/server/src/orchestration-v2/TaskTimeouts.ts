@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
 import * as Schedule from "effect/Schedule";
 import * as FiberMap from "effect/FiberMap";
+import * as FiberSet from "effect/FiberSet";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 export const EXECUTION_TIMEOUT_INTERRUPT_REASON = "Delegated task execution timed out.";
@@ -328,6 +329,14 @@ export const make = (sql: SqlClient.SqlClient) => {
         RETURNING task_id
       `)
         .pipe(Effect.map((rows) => rows.length > 0)),
+    /** Moves a claim to the attempt that replaced its own, keeping the budget spent. */
+    transferClaim: (task: TaskTimeoutAttempt, liveAttemptId: RunAttemptId, at: DateTime.Utc) =>
+      sql`
+        UPDATE orchestration_v2_projection_task_timeouts
+        SET claimed_attempt_id = ${liveAttemptId}, attempt_id = ${liveAttemptId},
+          remaining_ms = 0, timeout_at = NULL, updated_at = ${DateTime.formatIso(at)}
+        WHERE task_id = ${task.task_id} AND claimed_attempt_id = ${task.attempt_id}
+      `.pipe(Effect.asVoid),
     disarm: (task: TaskTimeoutAttempt, at: DateTime.Utc) =>
       sql`
         UPDATE orchestration_v2_projection_task_timeouts
@@ -344,6 +353,9 @@ export const runTimers = Effect.fn("DelegatedTaskTimeouts.runTimers")(function* 
   finishClaim: (task: TaskTimeoutAttempt) => Effect.Effect<void>,
 ) {
   const timers = yield* FiberMap.make<NodeId>();
+  // Claiming clears the row's deadline, so a reconcile removes that timer. Finishing runs outside
+  // it: the removal would otherwise wait for the finish and hold up every other task's deadline.
+  const finishing = yield* FiberSet.make<void>();
   let scheduled = new Map<NodeId, TaskTimeoutDeadline>();
   const readDeadlines = timeouts.deadlines.pipe(
     Effect.tapError((cause) =>
@@ -366,7 +378,9 @@ export const runTimers = Effect.fn("DelegatedTaskTimeouts.runTimers")(function* 
       const claimed = yield* Effect.uninterruptible(
         Effect.gen(function* () {
           if (!(yield* timeouts.claim(task, yield* DateTime.now))) return false;
-          yield* finishClaim(task);
+          yield* FiberSet.run(finishing, Effect.uninterruptible(finishClaim(task)), {
+            startImmediately: true,
+          });
           return true;
         }),
       ).pipe(

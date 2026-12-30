@@ -1143,6 +1143,20 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     }
   });
 
+  /** An interrupt that leaves children running stops no paused seat, so it must stay resumable. */
+  const hasPausedWaveMember = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { type: "run.interrupt" }>,
+    waveId: string,
+    members: ReadonlyArray<{ readonly task_id: NodeId | null }>,
+  ) {
+    const { subagents } = yield* loadProjectionForCommand(command, ["subagents"], {
+      subagentIds: members.flatMap((member) => (member.task_id === null ? [] : [member.task_id])),
+    });
+    return subagents.some(
+      (task) => task.waveId === waveId && decodeDelegatedTaskRow(task)._tag === "Paused",
+    );
+  });
+
   const cancelQueuedWaveSeats = Effect.fn("Orchestrator.cancelQueuedWaveSeats")(function* (
     command: Extract<
       OrchestrationV2ServerCommand,
@@ -1259,6 +1273,26 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         command.commandId,
         true,
       );
+      // Its launched seats end after this commit, so the wave must refuse their pauses until then.
+      // The interrupt or stop itself disposes the cohort and the notices it still owed.
+      if (
+        command.type !== "wave.stop" &&
+        wave.status === "running" &&
+        !plan.events.some((event) => event.type === "wave.settled") &&
+        !(
+          command.type === "run.interrupt" &&
+          command.holdQueue !== true &&
+          (yield* hasPausedWaveMember(command, wave.wave_id, members))
+        )
+      ) {
+        yield* emitEvent({
+          type: "wave.stopping",
+          threadId: command.threadId,
+          runId: wave.parent_run_id,
+          occurredAt: now,
+          payload: { waveId: wave.wave_id },
+        });
+      }
       for (const event of plan.events) yield* emitEvent<OrchestrationV2DomainEvent>(event);
     }
   });
@@ -2399,6 +2433,21 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     Effect.Success<ReturnType<typeof settleAppOwnedSubagentTask>>
   >;
 
+  /** A follow-up reopens a stopped cohort, so an older Stop on that run no longer speaks for it. */
+  const parentCohortStopped = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    parentRunId: RunId | null,
+  ) {
+    if (parentRunId === null) return false;
+    const cohort = (yield* projectionStore.getRun(parentThreadId, parentRunId))
+      ?.delegatedCompletion;
+    if (cohort !== undefined && cohort.disposition !== "open") return true;
+    return (
+      cohort?.reopenedAfterStop !== true &&
+      (yield* projectionStore.hasRunInterruptRequest(parentThreadId, parentRunId))
+    );
+  });
+
   /**
    * A turn-limit or timeout stop pauses the task instead of delivering it. Returns true when the
    * task paused, or the pause was refused, so nothing is delivered.
@@ -2469,19 +2518,24 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           })
         : null;
     const timeoutPause = timeoutSessionId !== null;
+    const wouldPauseAtCap =
+      !settlingTimeout &&
+      !owningWaveStopping &&
+      !rolledBackBarrierMember &&
+      lifecycle._tag === "Active" &&
+      (capped || startupFailed);
+    // Stop disposes this task's delivery before it reaches the child. A pause here would wait on a
+    // wake that nothing offers, so the child's own outcome settles the task instead.
+    const parentStopped =
+      wouldPauseAtCap &&
+      (lifecycle.delivery._tag === "Disposed" ||
+        (yield* parentCohortStopped(parentThreadId, task.runId)));
     const sessionId = timeoutPause
       ? timeoutSessionId
       : (providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
         providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
         null);
-    if (
-      timeoutPause ||
-      (!settlingTimeout &&
-        !owningWaveStopping &&
-        !rolledBackBarrierMember &&
-        lifecycle._tag === "Active" &&
-        (capped || startupFailed))
-    ) {
+    if (timeoutPause || (wouldPauseAtCap && !parentStopped)) {
       const evidence = failure?.turnLimit;
       const output =
         childResult.messages

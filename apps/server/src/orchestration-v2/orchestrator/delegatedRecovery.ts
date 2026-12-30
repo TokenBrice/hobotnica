@@ -10,6 +10,7 @@ import * as Cause from "effect/Cause";
 import {
   CommandId,
   type NodeId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
@@ -59,6 +60,15 @@ type DelegatedRecoveryDeps = OrchestratorServices &
   ThreadCommands &
   DelegatedTasks;
 
+const REACTION_RETRY_MIN_MS = 250;
+const REACTION_RETRY_MAX_MS = 30_000;
+
+const timeoutClaimRetry = Schedule.exponential("200 millis").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+);
+
 // Startup recovery settles whatever is still missed after this window.
 const parentTaskSyncRetry = Schedule.exponential("1 second").pipe(
   Schedule.modifyDelay(({ duration }) =>
@@ -104,6 +114,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
     threadDispatch,
     unreadResultRunIds,
     wakeGroups,
+    withSubagentParentLock,
     writeSystemEvents,
   } = ctx;
 
@@ -201,8 +212,10 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
           Effect.orElseSucceed(() => false),
         );
         if (!hasUnsettledSteer) {
-          yield* threadDispatch
-            .withLock(
+          // Requeuing an unread steer can start a follow-up, which writes the parent.
+          yield* withSubagentParentLock(
+            threadId,
+            threadDispatch.withLock(
               threadId,
               (run.status === "completed"
                 ? releaseUnattendedHolds(threadId, run.id).pipe(
@@ -286,15 +299,15 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
                   }),
                 ),
               ),
-            )
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to unpark steers after a V2 run ended", {
-                  threadId,
-                  cause,
-                }),
-              ),
-            );
+            ),
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to unpark steers after a V2 run ended", {
+                threadId,
+                cause,
+              }),
+            ),
+          );
         } else {
           // The steer's settlement sends its unread result again and then settles this child.
           return;
@@ -320,100 +333,136 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
 
   // Projections already contain historical terminals; replaying them delays startup queue promotion with database size.
   const terminalEventsAfterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
-  // Filter run updates before buffering so blocked queue promotion does not retain unrelated tool bodies.
-  yield* eventSink
-    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "run.updated" })
-    .pipe(
-      Stream.filter(
-        (stored) =>
-          stored.event.type === "run.updated" &&
-          (!String(stored.commandId).startsWith("command:runtime-reconcile:") ||
-            (stored.event.payload.delegatedTaskId !== undefined &&
-              stored.event.payload.status === "queued" &&
-              stored.event.payload.queueHeld === true)) &&
-          ((stored.event.payload.delegatedTaskId !== undefined &&
-            (stored.event.payload.status === "queued" ||
-              stored.event.payload.status === "starting" ||
-              stored.event.payload.status === "waiting")) ||
-            stored.event.payload.status === "completed" ||
-            stored.event.payload.status === "interrupted" ||
-            stored.event.payload.status === "failed" ||
-            stored.event.payload.status === "cancelled" ||
-            stored.event.payload.status === "rolled_back"),
-      ),
-      Stream.runForEach((stored) =>
-        threadReactions.run(stored.event.threadId, handleRunUpdate(stored)),
-      ),
-      Effect.forkScoped,
-    );
-
-  yield* eventSink
-    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "provider-turn.updated" })
-    .pipe(
-      Stream.filter(
-        (stored) =>
-          stored.event.type === "provider-turn.updated" &&
-          stored.event.payload.status === "running",
-      ),
-      Stream.runForEach(
-        Effect.fn("Orchestrator.deliverDeferredSteers")(
-          function* (stored) {
-            if (stored.event.type !== "provider-turn.updated") return;
-            const threadId = stored.event.threadId;
-            const turn = stored.event.payload;
-            const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-              runStatuses: ["queued", "running"],
-            });
-            const run = projection.runs.find(
-              (candidate) =>
-                candidate.activeAttemptId === turn.runAttemptId && candidate.status === "running",
-            );
-            if (run === undefined) return;
-            const pending = projection.runs
-              .filter(
-                (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
-              )
-              .toSorted(
-                (left, right) =>
-                  (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
-              );
-            for (const queued of pending) {
-              yield* dispatchWithReceiptEffect({
-                type: "queued-message.promote-to-steer",
-                commandId: CommandId.make(
-                  `${DEFERRED_STEER_COMMAND_PREFIX}${queued.id}:${run.id}:${turn.runAttemptId}`,
-                ),
-                threadId,
-                queuedRunId: queued.id,
-                targetRunId: run.id,
-              }).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to deliver a deferred steer", {
-                    threadId,
-                    runId: queued.id,
-                    cause,
-                  }),
-                ),
-              );
-            }
-          },
-          (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to deliver deferred steering", { cause }),
+  /**
+   * Runs one reaction until the layer closes. Nothing else promotes queues or settles children
+   * before a restart, so a failed stream resumes after the last event it handed over.
+   */
+  const superviseReaction = (
+    eventType: OrchestrationV2DomainEvent["type"],
+    react: (stored: OrchestrationV2StoredEvent) => Effect.Effect<void>,
+  ) => {
+    let afterSequence = terminalEventsAfterSequence;
+    let stalledFailures = 0;
+    return Effect.suspend(() => {
+      const from = afterSequence;
+      return eventSink.stream({ afterSequence, eventType }).pipe(
+        Stream.runForEach((stored) =>
+          react(stored).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                afterSequence = stored.sequence;
+              }),
+            ),
           ),
-          (effect, stored) => threadReactions.run(stored.event.threadId, effect),
         ),
-      ),
-      Effect.forkScoped,
-    );
+        Effect.as(false),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          Effect.fnUntraced(function* (cause) {
+            stalledFailures = afterSequence > from ? 0 : stalledFailures + 1;
+            yield* Effect.logWarning("Orchestrator reaction stream failed; resubscribing", {
+              eventType,
+              afterSequence,
+              stalledFailures,
+              cause,
+            });
+            yield* Effect.sleep(
+              Math.min(REACTION_RETRY_MIN_MS * 2 ** stalledFailures, REACTION_RETRY_MAX_MS),
+            );
+            return true;
+          }),
+        ),
+      );
+    }).pipe(Effect.repeat({ while: (failed) => failed }), Effect.asVoid);
+  };
+
+  yield* superviseReaction("run.updated", (stored) =>
+    stored.event.type === "run.updated" &&
+    (!String(stored.commandId).startsWith("command:runtime-reconcile:") ||
+      (stored.event.payload.delegatedTaskId !== undefined &&
+        stored.event.payload.status === "queued" &&
+        stored.event.payload.queueHeld === true)) &&
+    ((stored.event.payload.delegatedTaskId !== undefined &&
+      (stored.event.payload.status === "queued" ||
+        stored.event.payload.status === "starting" ||
+        stored.event.payload.status === "waiting")) ||
+      stored.event.payload.status === "completed" ||
+      stored.event.payload.status === "interrupted" ||
+      stored.event.payload.status === "failed" ||
+      stored.event.payload.status === "cancelled" ||
+      stored.event.payload.status === "rolled_back")
+      ? threadReactions.run(stored.event.threadId, handleRunUpdate(stored))
+      : Effect.void,
+  ).pipe(Effect.forkScoped);
+
+  const deliverDeferredSteers = Effect.fn("Orchestrator.deliverDeferredSteers")(
+    function* (stored: OrchestrationV2StoredEvent) {
+      if (stored.event.type !== "provider-turn.updated") return;
+      const threadId = stored.event.threadId;
+      const turn = stored.event.payload;
+      const projection = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued", "running"],
+      });
+      const run = projection.runs.find(
+        (candidate) =>
+          candidate.activeAttemptId === turn.runAttemptId && candidate.status === "running",
+      );
+      if (run === undefined) return;
+      const pending = projection.runs
+        .filter((queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id)
+        .toSorted(
+          (left, right) =>
+            (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
+        );
+      for (const queued of pending) {
+        yield* dispatchWithReceiptEffect({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(
+            `${DEFERRED_STEER_COMMAND_PREFIX}${queued.id}:${run.id}:${turn.runAttemptId}`,
+          ),
+          threadId,
+          queuedRunId: queued.id,
+          targetRunId: run.id,
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to deliver a deferred steer", {
+              threadId,
+              runId: queued.id,
+              cause,
+            }),
+          ),
+        );
+      }
+    },
+    (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to deliver deferred steering", { cause }),
+    ),
+    (effect, stored) => threadReactions.run(stored.event.threadId, effect),
+  );
+  yield* superviseReaction("provider-turn.updated", (stored) =>
+    stored.event.type === "provider-turn.updated" && stored.event.payload.status === "running"
+      ? deliverDeferredSteers(stored)
+      : Effect.void,
+  ).pipe(Effect.forkScoped);
 
   // A child whose run ends while its background tasks or its own subagents still run has no
   // result yet. When that work settles there is no run update to finalize it, so these events
   // do it. A roster counts when a task seen holding leaves it, since that may be one follow-up's.
-  const holdingTaskIdsByProviderThread = new Map<string, ReadonlySet<string>>();
+  // So does the first roster of a provider thread older than this process, which may have held.
+  const holdingTaskIdsByProviderThread = new Map<
+    string,
+    { readonly threadId: ThreadId; readonly taskIds: ReadonlySet<string> }
+  >();
+  const reactionsStartedAt = yield* DateTime.now;
   const settlesChildWork = (stored: OrchestrationV2StoredEvent) => {
     const { event } = stored;
     if (event.type === "wave.settled") return true;
+    if (event.type === "thread.deleted") {
+      for (const [providerThreadId, { threadId }] of holdingTaskIdsByProviderThread)
+        if (threadId === event.threadId) holdingTaskIdsByProviderThread.delete(providerThreadId);
+      return false;
+    }
     if (event.type === "subagent.updated")
       return !lifecycleHasActiveWork(decodeDelegatedTaskRow(event.payload));
     if (event.type !== "provider-thread.updated") return false;
@@ -422,29 +471,29 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
         .filter((task) => backgroundWorkHoldsCompletion([task]))
         .map((task) => task.taskId),
     );
-    const previous = holdingTaskIdsByProviderThread.get(event.payload.id);
-    if (holding.size > 0) holdingTaskIdsByProviderThread.set(event.payload.id, holding);
-    else holdingTaskIdsByProviderThread.delete(event.payload.id);
-    return previous !== undefined && [...previous].some((taskId) => !holding.has(taskId));
+    const { id, createdAt } = event.payload;
+    const previous = holdingTaskIdsByProviderThread.get(id);
+    const predatesReactions = DateTime.isLessThan(createdAt, reactionsStartedAt);
+    // An older thread keeps an empty entry, which records that its first roster was seen.
+    if (holding.size > 0 || predatesReactions)
+      holdingTaskIdsByProviderThread.set(id, { threadId: event.threadId, taskIds: holding });
+    else holdingTaskIdsByProviderThread.delete(id);
+    return previous === undefined
+      ? predatesReactions
+      : [...previous.taskIds].some((taskId) => !holding.has(taskId));
   };
-  yield* Stream.merge(
-    eventSink.stream({
-      afterSequence: terminalEventsAfterSequence,
-      eventType: "provider-thread.updated",
-    }),
-    Stream.merge(
-      eventSink.stream({
-        afterSequence: terminalEventsAfterSequence,
-        eventType: "subagent.updated",
-      }),
-      eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "wave.settled" }),
-    ),
-  ).pipe(
-    Stream.filter(settlesChildWork),
-    Stream.runForEach((stored) =>
-      threadReactions.run(stored.event.threadId, updateDelegatedParentTask(stored.event.threadId)),
-    ),
-    Effect.forkScoped,
+  yield* Effect.forEach(
+    ["provider-thread.updated", "subagent.updated", "wave.settled", "thread.deleted"] as const,
+    (eventType) =>
+      superviseReaction(eventType, (stored) =>
+        settlesChildWork(stored)
+          ? threadReactions.run(
+              stored.event.threadId,
+              updateDelegatedParentTask(stored.event.threadId),
+            )
+          : Effect.void,
+      ).pipe(Effect.forkScoped),
+    { discard: true },
   );
 
   const recoverDelegatedTasks = Effect.gen(function* () {
@@ -557,12 +606,20 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
                 Effect.flatMap((closed) =>
                   closed ? updateDelegatedParentTask(group.parent_thread_id) : Effect.void,
                 ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to reconcile a wake group during recovery", {
+                    parentThreadId: group.parent_thread_id,
+                    parentRunId: group.parent_run_id,
+                    wakeGroup: group.wake_group,
+                    cause,
+                  }),
+                ),
               ),
           { discard: true },
         ),
       ),
       Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to reconcile wake groups during recovery", { cause }),
+        Effect.logWarning("Failed to inspect wake groups during recovery", { cause }),
       ),
     );
     yield* projectionStore.getRecoveryThreadIds("delegated-completions").pipe(
@@ -633,7 +690,10 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
         Effect.forEach(
           threadIds,
           (threadId) =>
-            threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)).pipe(
+            withSubagentParentLock(
+              threadId,
+              threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)),
+            ).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to requeue an unread steer during recovery", {
                   threadId,
@@ -720,7 +780,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
     ) {
       const completedRunId = options?.completedRunId;
       if (completedRunId !== undefined) {
-        yield* threadDispatch.withLock(
+        const settleCompletedRun = threadDispatch.withLock(
           threadId,
           Effect.gen(function* () {
             const message = yield* projectionStore.getRunMessage(threadId, completedRunId);
@@ -757,6 +817,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
             }
           }),
         );
+        yield* withSubagentParentLock(threadId, settleCompletedRun);
       }
       const sourceRunId = options?.sourceRunId;
       const parentThreadId = yield* appOwnedSubagentParentThreadId(threadId);
@@ -868,10 +929,19 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
         const stopTarget = child.runs.findLast(isLiveRun);
         if (timeout !== undefined) {
           const claimedRun = child.runs.find((run) => run.id === timeout.child_run_id);
-          if (
-            claimedRun === undefined ||
-            (isLiveRun(claimedRun) && claimedRun.activeAttemptId !== timeout.attempt_id)
-          ) {
+          const liveAttemptId =
+            claimedRun !== undefined && isLiveRun(claimedRun)
+              ? claimedRun.activeAttemptId
+              : timeout.attempt_id;
+          // The budget is spent, and the attempt that took over started while the claim blocked it
+          // from arming a deadline of its own.
+          if (liveAttemptId !== null && liveAttemptId !== timeout.attempt_id) {
+            yield* taskTimeouts
+              .transferClaim(timeout, liveAttemptId, now)
+              .pipe(mapDispatchError(command));
+            return;
+          }
+          if (claimedRun === undefined || liveAttemptId === null) {
             yield* taskTimeouts.disarm(timeout, now).pipe(mapDispatchError(command));
             return;
           }
@@ -951,92 +1021,116 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
   const cancelDelegatedTask: OrchestratorV2Shape["cancelDelegatedTask"] = (input) =>
     threadDispatch.withLock(input.parentThreadId, cancelDelegatedTaskUnderParentLock(input));
 
-  const finishTimeoutClaim = Effect.fn("Orchestrator.finishTimeoutClaim")(function* (
-    task: TaskTimeouts.TaskTimeoutAttempt,
-  ) {
-    const { parent_thread_id: parentThreadId, child_thread_id: threadId, task_id: taskId } = task;
-    const cancel = threadDispatch.withLock(
-      parentThreadId,
-      Effect.gen(function* () {
-        const parent = yield* projectionStore.getThreadShell(parentThreadId);
-        if (parent === null || parent.deletedAt !== null) {
-          yield* taskTimeouts.disarm(task, yield* DateTime.now);
-          return;
-        }
-        if (!(yield* taskTimeouts.isClaimed(taskId, task))) return;
-        const command = {
-          type: "thread.stop" as const,
-          commandId: TaskTimeouts.timeoutStopCommandId(task),
-          threadId,
-          cancelQueuedTaskIds: [taskId],
-          reason: TaskTimeouts.EXECUTION_TIMEOUT_INTERRUPT_REASON,
-        };
-        yield* cancelDelegatedTaskUnderParentLock(
-          {
-            parentThreadId,
-            taskId,
-            command,
-            stopDescendants: () => Effect.void,
-          },
-          task,
-        ).pipe(
-          Effect.provideService(DispatchModeLimit, {
-            runtimeMode: parent.runtimeMode,
-            interactionMode: parent.interactionMode,
-          }),
-          Effect.catchTags({
-            OrchestratorThreadAboveModeLimitError: Effect.fn("Orchestrator.refuseTimeoutClaim")(
-              function* (error) {
-                yield* taskTimeouts.disarm(task, yield* DateTime.now);
-                yield* Effect.logWarning(
-                  "Delegated task timeout refused above the parent mode limit",
-                  { taskId, error },
-                );
-                yield* finalizeAppOwnedSubagent(threadId);
-              },
-            ),
-          }),
-        );
-      }),
-    );
-    const logFailure = (cause: unknown) =>
-      Effect.logError("Failed to finish a delegated task timeout claim", { taskId, cause });
-    yield* cancel.pipe(
-      Effect.catch((initialError) =>
-        Effect.logWarning("Retrying delegated task timeout claim finish after transient failure", {
-          taskId,
-          cause: initialError,
-        }).pipe(
-          Effect.andThen(Effect.sleep("100 millis")),
-          Effect.andThen(
-            cancel.pipe(
-              Effect.retry({
-                schedule: Schedule.exponential("200 millis").pipe(
-                  Schedule.modifyDelay(({ duration }) =>
-                    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-                  ),
-                ),
-                while: () =>
-                  taskTimeouts.isClaimed(taskId, task).pipe(Effect.orElseSucceed(() => true)),
-              }),
-            ),
-          ),
-          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), logFailure),
-          Effect.interruptible,
-          Effect.forkIn(scope),
-          Effect.asVoid,
+  const finishTimeoutClaim: (task: TaskTimeouts.TaskTimeoutAttempt) => Effect.Effect<void> =
+    Effect.fn("Orchestrator.finishTimeoutClaim")(function* (task) {
+      const { parent_thread_id: parentThreadId, child_thread_id: threadId, task_id: taskId } = task;
+      const cancel = threadDispatch.withLock(
+        parentThreadId,
+        Effect.gen(function* () {
+          const parent = yield* projectionStore.getThreadShell(parentThreadId);
+          if (parent === null || parent.deletedAt !== null) {
+            yield* taskTimeouts.disarm(task, yield* DateTime.now);
+            return;
+          }
+          if (!(yield* taskTimeouts.isClaimed(taskId, task))) return;
+          const command = {
+            type: "thread.stop" as const,
+            commandId: TaskTimeouts.timeoutStopCommandId(task),
+            threadId,
+            cancelQueuedTaskIds: [taskId],
+            reason: TaskTimeouts.EXECUTION_TIMEOUT_INTERRUPT_REASON,
+          };
+          yield* cancelDelegatedTaskUnderParentLock(
+            {
+              parentThreadId,
+              taskId,
+              command,
+              stopDescendants: () => Effect.void,
+            },
+            task,
+          ).pipe(
+            Effect.provideService(DispatchModeLimit, {
+              runtimeMode: parent.runtimeMode,
+              interactionMode: parent.interactionMode,
+            }),
+            Effect.catchTags({
+              OrchestratorThreadAboveModeLimitError: Effect.fn("Orchestrator.refuseTimeoutClaim")(
+                function* (error) {
+                  yield* taskTimeouts.disarm(task, yield* DateTime.now);
+                  yield* Effect.logWarning(
+                    "Delegated task timeout refused above the parent mode limit",
+                    { taskId, error },
+                  );
+                  yield* finalizeAppOwnedSubagent(threadId);
+                },
+              ),
+            }),
+          );
+        }),
+      );
+      const finishTransferredClaim = Effect.suspend(() => taskTimeouts.getClaim(taskId)).pipe(
+        Effect.flatMap((claim) =>
+          claim === undefined || claim.attempt_id === task.attempt_id
+            ? Effect.void
+            : finishTimeoutClaim(claim),
         ),
-      ),
-      Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), logFailure),
-    );
-  });
+      );
+      const logFailure = (cause: unknown) =>
+        Effect.logError("Failed to finish a delegated task timeout claim", { taskId, cause });
+      yield* cancel.pipe(
+        Effect.andThen(finishTransferredClaim),
+        Effect.catch((initialError) =>
+          Effect.logWarning(
+            "Retrying delegated task timeout claim finish after transient failure",
+            {
+              taskId,
+              cause: initialError,
+            },
+          ).pipe(
+            Effect.andThen(Effect.sleep("100 millis")),
+            Effect.andThen(
+              cancel.pipe(
+                Effect.andThen(finishTransferredClaim),
+                Effect.retry({
+                  schedule: timeoutClaimRetry,
+                  while: () =>
+                    taskTimeouts.isClaimed(taskId, task).pipe(Effect.orElseSucceed(() => true)),
+                }),
+              ),
+            ),
+            Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), logFailure),
+            Effect.interruptible,
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          ),
+        ),
+        Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), logFailure),
+      );
+    });
 
   const startTaskTimeouts = yield* Effect.cached(
     Effect.gen(function* () {
-      yield* taskTimeouts.claimed.pipe(
+      const recoverClaims = taskTimeouts.claimed.pipe(
         Effect.flatMap((tasks) => Effect.forEach(tasks, finishTimeoutClaim, { discard: true })),
+      );
+      // A claim leaves no deadline for the timers to find, so only this scan can finish it.
+      yield* recoverClaims.pipe(
         Effect.catch((cause) =>
-          Effect.logError("Failed to recover delegated task timeout claims", { cause }),
+          Effect.logWarning("Retrying delegated task timeout claim recovery", { cause }).pipe(
+            Effect.andThen(
+              recoverClaims.pipe(
+                Effect.retry(timeoutClaimRetry),
+                Effect.delay("100 millis"),
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) =>
+                    Effect.logError("Failed to recover delegated task timeout claims", { cause }),
+                ),
+                Effect.forkIn(scope),
+              ),
+            ),
+            Effect.asVoid,
+          ),
         ),
       );
       yield* Effect.scoped(

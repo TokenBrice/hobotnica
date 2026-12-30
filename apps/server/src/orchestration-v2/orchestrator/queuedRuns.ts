@@ -53,6 +53,7 @@ import {
   isHandoffSourceRun,
   isStalePullRequestWatchWake,
   lastDeliveredRunForProviderThread,
+  mayStartSubagentFollowup,
   nextQueuedRun,
   nextRunOrdinal,
   pendingForkTransferForThread,
@@ -78,7 +79,7 @@ import {
   unstartedRunEndEvents,
   workspacePreparationTurnItem,
 } from "./runTransition.ts";
-import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
+import { threadLockHeld, type OrchestratorServices, type ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
 
@@ -121,6 +122,7 @@ const refusedQueuedStart = (
 /** Queued run starts, holds, resumes and steer requeues. */
 export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
   const {
+    appOwnedSubagentParentThreadId,
     commandPolicy,
     dispatchWithReceiptEffect,
     effectOutbox,
@@ -354,10 +356,12 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
   const cancelStaleTaskWakes = Effect.fn("Orchestrator.cancelStaleTaskWakes")(function* (
     projection: OrchestrationV2ThreadProjection,
   ) {
+    const queued = projection.runs.filter((run) => run.status === "queued");
+    if (queued.length === 0) return false;
     const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
-    for (const run of projection.runs) {
-      if (run.status !== "queued") continue;
-      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+    const messages = new Map(projection.messages.map((message) => [message.id, message]));
+    for (const run of queued) {
+      const message = messages.get(run.userMessageId);
       if (
         message === undefined ||
         !(yield* isStaleTaskWake(projection, message.id, message.notification).pipe(
@@ -1554,9 +1558,11 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
+    const parentThreadId = yield* appOwnedSubagentParentThreadId(threadId);
+    const parentLocked = parentThreadId === undefined || (yield* threadLockHeld(parentThreadId));
     for (const { run, message, steer, afterRunOrdinal } of placed) {
-      yield* dispatchWithReceiptEffect({
-        type: "message.dispatch",
+      const command = {
+        type: "message.dispatch" as const,
         commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
         threadId,
         messageId: message.id,
@@ -1575,7 +1581,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           ? {}
           : { delegatedCompletion: message.delegatedCompletion }),
         ...(message.notification === undefined ? {} : { notification: message.notification }),
-        dispatchMode: { type: "queue_after_active" },
+        dispatchMode: { type: "queue_after_active" as const },
         createdBy: message.createdBy,
         creationSource: message.creationSource,
         ...(message.scheduledTaskId === undefined
@@ -1583,7 +1589,11 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
-      }).pipe(
+      };
+      // A follow-up writes the parent, whose lock cannot be taken after this thread's. The run's
+      // end or the steer's settlement requeues it under both.
+      if (!parentLocked && mayStartSubagentFollowup(command)) continue;
+      yield* dispatchWithReceiptEffect(command).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {
             threadId,

@@ -4,16 +4,23 @@ import {
   type OrchestrationV2ThreadProjection,
   type ThreadId,
 } from "@hobotnica/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as KeyedLock from "../lib/KeyedLock.ts";
-import type * as Orchestrator from "./Orchestrator.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import {
+  OrchestratorCommandPreviouslyRejectedError,
+  OrchestratorProjectionError,
+} from "./orchestrator/errors.ts";
+import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
@@ -59,6 +66,30 @@ function delegatedCompletionRetryKey(
   return `${request.threadId}:${completion.parentRunId}:${completion.generation}:${completion.messageId}`;
 }
 
+const isPermanentError = Schema.is(
+  Schema.Union([
+    ProjectionStoreThreadNotFoundError,
+    ThreadManagementService.ThreadManagementThreadNotFoundError,
+    Orchestrator.OrchestratorCommandRejectedError,
+    OrchestratorCommandPreviouslyRejectedError,
+  ]),
+);
+const isProjectionError = Schema.is(OrchestratorProjectionError);
+const isDispatchError = Schema.is(Orchestrator.OrchestratorDispatchError);
+
+/** The same delivery can never succeed, so retrying it would only repeat the refusal. */
+function isPermanentFailure(error: unknown): boolean {
+  if (isPermanentError(error)) return true;
+  if (isProjectionError(error)) return isPermanentFailure(error.cause);
+  if (!isDispatchError(error)) return false;
+  return error.reason === undefined
+    ? isPermanentFailure(error.cause)
+    : error.reason === "invalid" || error.reason === "not_found";
+}
+
+const hasPermanentFailure = (cause: Cause.Cause<unknown>) =>
+  cause.reasons.some((reason) => Cause.isFailReason(reason) && isPermanentFailure(reason.error));
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const ids = yield* IdAllocator.IdAllocatorV2;
@@ -74,6 +105,21 @@ export const layer = Layer.effectDiscard(
         updated.delete(key);
         return updated;
       });
+
+    const haltDelivery = Effect.fn("ProviderContinuationService.haltDelivery")(function* (
+      request: ProviderContinuationRequests.ProviderContinuationRequest,
+      retryKey: string,
+      cause: Cause.Cause<unknown>,
+    ) {
+      yield* clearRetryAttempt(retryKey);
+      yield* Effect.logWarning("orchestration-v2.provider-continuation.delivery-halted", {
+        threadId: request.threadId,
+        providerThreadId: request.providerThreadId,
+        messageId: request.delegatedCompletion?.messageId,
+        cause,
+      });
+      if (request.clearIfCurrent !== undefined) yield* request.clearIfCurrent();
+    });
 
     const nextRetryDelay = (key: string) =>
       Ref.modify(retryAttempts, (current) => {
@@ -138,13 +184,10 @@ export const layer = Layer.effectDiscard(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
         const projection = yield* threads.getThreadRecords(
           request.threadId,
-          ["messages", "runs", "providerTurns"],
-          {
-            messageIds:
-              request.delegatedCompletion === undefined
-                ? []
-                : [request.delegatedCompletion.messageId],
-          },
+          request.delegatedCompletion === undefined ? [] : ["messages", "runs", "providerTurns"],
+          request.delegatedCompletion === undefined
+            ? undefined
+            : { messageIds: [request.delegatedCompletion.messageId] },
         );
         if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
           yield* Effect.logInfo("orchestration-v2.provider-continuation.thread-archived", {
@@ -164,11 +207,9 @@ export const layer = Layer.effectDiscard(
           return;
         }
         if (request.delegatedCompletion !== undefined) {
-          const retryKey = delegatedCompletionRetryKey(request, request.delegatedCompletion);
-          const delivery = currentDelegatedCompletionDelivery(
-            projection,
-            request.delegatedCompletion,
-          );
+          const completion = request.delegatedCompletion;
+          const retryKey = delegatedCompletionRetryKey(request, completion);
+          const delivery = currentDelegatedCompletionDelivery(projection, completion);
           if (delivery === undefined) {
             yield* clearRetryAttempt(retryKey);
             return;
@@ -189,7 +230,7 @@ export const layer = Layer.effectDiscard(
               createdBy: "agent",
               creationSource: "server",
               delegatedCompletion: {
-                parentRunId: request.delegatedCompletion.parentRunId,
+                parentRunId: completion.parentRunId,
                 generation: delivery.generation,
                 taskIds: delivery.taskIds,
               },
@@ -227,6 +268,15 @@ export const layer = Layer.effectDiscard(
                         { discard: true },
                       ),
                     ),
+                    // A wave or wake group notice names no tasks, so it is disposed on its own.
+                    Effect.andThen(
+                      delivery.waveNotice === undefined
+                        ? Effect.void
+                        : threads.disposeDelegatedNotice({
+                            threadId: request.threadId,
+                            ...completion,
+                          }),
+                    ),
                     Effect.andThen(
                       request.clearIfCurrent !== undefined
                         ? request.clearIfCurrent()
@@ -244,7 +294,7 @@ export const layer = Layer.effectDiscard(
           request.messageId ??
           (yield* ids.allocate.message({
             threadId: request.threadId,
-            ordinal: projection.messages.length + 1,
+            ordinal: 1,
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
         const dispatch = threads
@@ -309,6 +359,10 @@ export const layer = Layer.effectDiscard(
               if (request.delegatedCompletion !== undefined) {
                 const completion = request.delegatedCompletion;
                 const retryKey = delegatedCompletionRetryKey(request, completion);
+                if (hasPermanentFailure(cause)) {
+                  yield* haltDelivery(request, retryKey, cause);
+                  return;
+                }
                 const retry = yield* nextRetryDelay(retryKey);
                 if (retry.attempt === 10) {
                   yield* Effect.logWarning(
@@ -325,12 +379,7 @@ export const layer = Layer.effectDiscard(
                   const projection = yield* threads.getThreadRecords(
                     request.threadId,
                     ["messages", "runs", "providerTurns"],
-                    {
-                      messageIds:
-                        request.delegatedCompletion === undefined
-                          ? []
-                          : [request.delegatedCompletion.messageId],
-                    },
+                    { messageIds: [completion.messageId] },
                   );
                   if (currentDelegatedCompletionDelivery(projection, completion) !== undefined) {
                     yield* requests.offer(request);
@@ -339,11 +388,16 @@ export const layer = Layer.effectDiscard(
                   }
                 }).pipe(
                   Effect.catchCause((retryCause) =>
-                    Effect.logWarning("orchestration-v2.provider-continuation.retry-check-failed", {
-                      threadId: request.threadId,
-                      providerThreadId: request.providerThreadId,
-                      cause: retryCause,
-                    }).pipe(Effect.andThen(requests.offer(request))),
+                    hasPermanentFailure(retryCause)
+                      ? haltDelivery(request, retryKey, retryCause)
+                      : Effect.logWarning(
+                          "orchestration-v2.provider-continuation.retry-check-failed",
+                          {
+                            threadId: request.threadId,
+                            providerThreadId: request.providerThreadId,
+                            cause: retryCause,
+                          },
+                        ).pipe(Effect.andThen(requests.offer(request))),
                   ),
                   Effect.forkScoped,
                 );

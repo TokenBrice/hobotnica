@@ -1816,6 +1816,22 @@ it.effect.each(["fails", "is interrupted"] as const)(
             threadId: launched.threadId,
             runId: launched.projection.runs[0]!.id,
           });
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          assert.deepEqual(
+            (yield* outbox.listByCommandId(
+              CommandId.make("command:launch:queued-setup-retry"),
+            )).map(({ request, status }) => ({ request, status })),
+            [
+              {
+                request: {
+                  type: "run.workspace.prepare",
+                  runId: launched.projection.runs[0]!.id,
+                },
+                status: "pending",
+              },
+            ],
+            "the retry's commit owns the preparation, so an interrupted caller cannot strand it",
+          );
           const retried = yield* threads.getThreadProjection(launched.threadId);
           assert.equal(retried.runs.at(-1)?.queueHeld, false);
         }
