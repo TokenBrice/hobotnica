@@ -1,5 +1,6 @@
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import type { WireServerUpdateSettingsInput } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
@@ -320,6 +321,130 @@ describe("SettingsModal voice", () => {
     expect(container.textContent).toContain(
       "$HOBOTNICA_HOME/userdata/secrets/dictation-bridge-token",
     );
+  });
+
+  it("configures, tests and clears the offline final pass", async () => {
+    const settings = voiceSettings();
+    const live = { baseUrl: settings.voice!.local.baseUrl, model: settings.voice!.local.model };
+    // Merges the final-pass patch the way the server does, so saves round-trip through the store.
+    const updateSettings = vi.fn(async ({ patch }: WireServerUpdateSettingsInput) => {
+      const current = useCockpitStore.getState().settings!;
+      const voice = current.voice!;
+      const next = {
+        ...current,
+        voice: {
+          ...voice,
+          local: {
+            ...voice.local,
+            finalPass: { ...voice.local.finalPass, ...patch.voice?.local?.finalPass },
+          },
+        },
+      };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    const testVoiceEndpoint = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, latencyMs: 34 })
+      .mockResolvedValueOnce({ ok: false, latencyMs: 0, detail: "Final pass refused" })
+      .mockResolvedValue({ ok: true, latencyMs: 55 });
+    useCockpitStore.setState({
+      settings,
+      updateSettings,
+      testVoiceEndpoint,
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const input = (id: string) => container.querySelector<HTMLInputElement>(`#${id}`);
+    const toggle = (id: string) => container.querySelector<HTMLButtonElement>(`#${id}`)!;
+    const finalPassPatch = (finalPass: object) => ({ patch: { voice: { local: { finalPass } } } });
+
+    expect(input("settings-voice-final-pass-url")).toBeNull();
+    await act(async () => toggle("settings-voice-final-pass-enabled").click());
+    expect(updateSettings).toHaveBeenLastCalledWith(finalPassPatch({ enabled: true }));
+    const url = input("settings-voice-final-pass-url")!;
+    const model = input("settings-voice-final-pass-model")!;
+    const liveUrl = input("settings-voice-url")!;
+    expect([url.value, model.value]).toEqual(["", ""]);
+    expect(url.getAttribute("aria-invalid")).toBe("false");
+
+    const probe = findButtonByText(container, "Test final pass")!;
+    const save = findButtonByText(probe.parentElement!, /^Save$/)!;
+    expect(save.disabled).toBe(true);
+    await act(async () => probe.click());
+    expect(testVoiceEndpoint).toHaveBeenLastCalledWith(live);
+    expect(container.textContent).toContain("OK · 34 ms");
+    // An inherited endpoint follows live edits, so its result and validity must too.
+    act(() => setInputValue(liveUrl, "https://example.com"));
+    expect(container.textContent).not.toContain("OK · 34 ms");
+    expect(probe.disabled).toBe(true);
+    act(() => setInputValue(liveUrl, live.baseUrl));
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => setInputValue(url, "https://example.com"));
+    expect(url.getAttribute("aria-invalid")).toBe("true");
+    expect(probe.disabled).toBe(true);
+    expect(save.disabled).toBe(true);
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+
+    const custom = { baseUrl: "http://127.0.0.1:8001", model: "large-v3" };
+    act(() => {
+      setInputValue(url, ` ${custom.baseUrl} `);
+      setInputValue(model, custom.model);
+    });
+    expect(url.getAttribute("aria-invalid")).toBe("false");
+    await act(async () => probe.click());
+    expect(testVoiceEndpoint).toHaveBeenLastCalledWith(custom);
+    expect(container.textContent).toContain("Final pass refused");
+    await act(async () => save.click());
+    expect(updateSettings).toHaveBeenLastCalledWith(finalPassPatch(custom));
+    expect([url.value, model.value]).toEqual([custom.baseUrl, custom.model]);
+    expect(save.disabled).toBe(true);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    await act(async () => toggle("settings-voice-final-pass-prompt").click());
+    expect(updateSettings).toHaveBeenLastCalledWith(finalPassPatch({ sendPrompt: false }));
+    expect(toggle("settings-voice-final-pass-prompt").getAttribute("aria-checked")).toBe("false");
+
+    act(() => {
+      setInputValue(url, "");
+      setInputValue(model, "");
+    });
+    await act(async () => save.click());
+    expect(updateSettings).toHaveBeenLastCalledWith(finalPassPatch({ baseUrl: null, model: null }));
+    await act(async () => probe.click());
+    expect(testVoiceEndpoint).toHaveBeenLastCalledWith(live);
+    expect(container.textContent).toContain("OK · 55 ms");
+  });
+
+  it("drops a final pass result that settles after the voice runtime epoch changes", async () => {
+    const settings = voiceSettings();
+    const voice = settings.voice!;
+    const local = { ...voice.local, finalPass: { ...voice.local.finalPass, enabled: true } };
+    let settle!: (result: { ok: boolean; latencyMs: number }) => void;
+    const runtime = useCockpitStore.getState().getVoiceRuntime();
+    const getVoiceRuntime = vi.fn(() => runtime);
+    useCockpitStore.setState({
+      settings: { ...settings, voice: { ...voice, local } },
+      getVoiceRuntime,
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+      testVoiceEndpoint: () => new Promise((resolve) => (settle = resolve)),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const probe = findButtonByText(container, "Test final pass")!;
+    act(() => probe.click());
+    expect(probe.disabled).toBe(true);
+    expect(probe.textContent).toBe("Testing...");
+    getVoiceRuntime.mockReturnValue({ ...runtime, epoch: runtime.epoch + 1 });
+    await act(async () => settle({ ok: true, latencyMs: 34 }));
+    expect(container.textContent).not.toContain("OK · 34 ms");
+    expect(probe.disabled).toBe(false);
   });
 
   it("guards voice endpoint and correction edits independently", async () => {

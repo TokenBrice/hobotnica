@@ -71,6 +71,18 @@ export default {
   "Test connection": "Провери везу",
   "OK · {latency} ms": "У реду · {latency} мс",
   "Connection failed": "Повезивање није успело",
+  "Offline final pass": "Завршна транскрипција након снимања",
+  "Re-transcribe the full recording after stopping for higher accuracy while keeping live streaming preview.":
+    "Након заустављања поново транскрибује цео снимак ради веће тачности, уз задржан приказ текста уживо.",
+  "Final pass URL": "URL адреса завршне транскрипције",
+  "Same as live endpoint": "Иста као адреса за препознавање уживо",
+  "Final pass model": "Модел завршне транскрипције",
+  "Same as live model": "Исти као модел за препознавање уживо",
+  "Send dictionary prompt to final pass": "Шаљи речник као упит завршној транскрипцији",
+  "Turn off if your final-pass server rejects prompts.":
+    "Искључите ако сервер за завршну транскрипцију одбија упите.",
+  "Final pass endpoint": "Сервис за завршну транскрипцију",
+  "Test final pass": "Провери завршну транскрипцију",
   Language: "Језик",
   "Auto (multilingual)": "Аутоматски (више језика)",
   English: "Енглески",

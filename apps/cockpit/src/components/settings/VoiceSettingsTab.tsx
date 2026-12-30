@@ -72,6 +72,22 @@ function useVoiceStatus() {
   return { status, error, refresh };
 }
 
+function EndpointTestResult({ result }: { readonly result: WireVoiceTestEndpointResult | null }) {
+  const t = useT("preferences");
+  if (!result) return null;
+  return (
+    <p
+      className="stg-note"
+      role={result.ok ? "status" : "alert"}
+      data-tone={result.ok ? "ready" : "fail"}
+    >
+      {result.ok
+        ? t("OK · {latency} ms", { latency: result.latencyMs })
+        : (result.detail ?? t("Connection failed"))}
+    </p>
+  );
+}
+
 export function VoiceSettingsTab({
   onActionError,
 }: {
@@ -89,29 +105,54 @@ export function VoiceSettingsTab({
   const deviceId = voice?.deviceId ?? "";
   const [urlInput, setUrlInput] = useState<string | null>(null);
   const [modelInput, setModelInput] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
+  const [finalUrlInput, setFinalUrlInput] = useState<string | null>(null);
+  const [finalModelInput, setFinalModelInput] = useState<string | null>(null);
+  const [testTarget, setTestTarget] = useState<"live" | "final" | null>(null);
+  const testing = testTarget !== null;
   const [result, setResult] = useState<WireVoiceTestEndpointResult | null>(null);
+  const [finalResult, setFinalResult] = useState<WireVoiceTestEndpointResult | null>(null);
   const baseUrl = (urlInput ?? voice?.local.baseUrl ?? "").trim();
   const model = (modelInput ?? voice?.local.model ?? "").trim();
   const changed = !!voice && (baseUrl !== voice.local.baseUrl || model !== voice.local.model);
-  useSettingsDraft(changed);
+  const finalUrl = (finalUrlInput ?? voice?.local.finalPass.baseUrl ?? "").trim();
+  const finalModel = (finalModelInput ?? voice?.local.finalPass.model ?? "").trim();
+  const finalPassChanged =
+    !!voice &&
+    (finalUrl !== (voice.local.finalPass.baseUrl ?? "") ||
+      finalModel !== (voice.local.finalPass.model ?? ""));
+  useSettingsDraft(changed || finalPassChanged);
   if (!voice) return <span role="status">{t("Loading...")}</span>;
   const { local } = voice;
+  const { finalPass } = local;
   const validUrl = isValidLoopbackSttBaseUrl(baseUrl);
   const valid = validUrl && model.length > 0;
-  const test = async () => {
+  const validFinalUrl = finalUrl === "" || isValidLoopbackSttBaseUrl(finalUrl);
+  const effectiveFinalUrl = finalUrl || baseUrl;
+  const effectiveFinalModel = finalModel || model;
+  const validFinalTarget =
+    isValidLoopbackSttBaseUrl(effectiveFinalUrl) && effectiveFinalModel.length > 0;
+  // An empty final-pass field inherits the live value, so live edits invalidate both results.
+  const clearResults = () => {
+    setResult(null);
+    setFinalResult(null);
+  };
+  const test = async (
+    target: "live" | "final",
+    endpoint: { readonly baseUrl: string; readonly model: string },
+  ) => {
     const { getVoiceRuntime, testVoiceEndpoint } = useCockpitStore.getState();
     const { epoch } = getVoiceRuntime();
-    setTesting(true);
-    setResult(null);
+    const publish = target === "live" ? setResult : setFinalResult;
+    setTestTarget(target);
+    publish(null);
     try {
-      const response = await testVoiceEndpoint({ baseUrl, model });
-      if (epoch === getVoiceRuntime().epoch) setResult(response);
+      const response = await testVoiceEndpoint(endpoint);
+      if (epoch === getVoiceRuntime().epoch) publish(response);
     } catch (reason) {
       if (epoch === getVoiceRuntime().epoch)
-        setResult({ ok: false, latencyMs: 0, detail: errorMessageOf(reason) });
+        publish({ ok: false, latencyMs: 0, detail: errorMessageOf(reason) });
     } finally {
-      setTesting(false);
+      setTestTarget(null);
     }
   };
   return (
@@ -240,7 +281,7 @@ export function VoiceSettingsTab({
               aria-invalid={!validUrl}
               onChange={(event) => {
                 setUrlInput(event.target.value);
-                setResult(null);
+                clearResults();
               }}
             />
           }
@@ -268,7 +309,7 @@ export function VoiceSettingsTab({
               aria-invalid={!model}
               onChange={(event) => {
                 setModelInput(event.target.value);
-                setResult(null);
+                clearResults();
               }}
             />
           }
@@ -282,9 +323,9 @@ export function VoiceSettingsTab({
                 type="button"
                 className="stg-btn"
                 disabled={!valid || testing || saving}
-                onClick={() => void test()}
+                onClick={() => void test("live", { baseUrl, model })}
               >
-                {testing ? t("Testing...") : t("Test connection")}
+                {testTarget === "live" ? t("Testing...") : t("Test connection")}
               </button>
               <button
                 type="button"
@@ -308,20 +349,135 @@ export function VoiceSettingsTab({
               </button>
             </div>
           }
-          footer={
-            result && (
-              <p
-                className="stg-note"
-                role={result.ok ? "status" : "alert"}
-                data-tone={result.ok ? "ready" : "fail"}
-              >
-                {result.ok
-                  ? t("OK · {latency} ms", { latency: result.latencyMs })
-                  : (result.detail ?? t("Connection failed"))}
-              </p>
-            )
+          footer={<EndpointTestResult result={result} />}
+        />
+        <SettingsSwitchRow
+          id="settings-voice-final-pass-enabled"
+          title={t("Offline final pass")}
+          description={t(
+            "Re-transcribe the full recording after stopping for higher accuracy while keeping live streaming preview.",
+          )}
+          checked={finalPass.enabled}
+          disabled={saving || testing}
+          onToggle={(enabled) =>
+            void runPatch("voice", { voice: { local: { finalPass: { enabled } } } })
           }
         />
+        {finalPass.enabled ? (
+          <>
+            <SettingsRow
+              nested
+              labelFor="settings-voice-final-pass-url"
+              label={t("Final pass URL")}
+              control={
+                <input
+                  id="settings-voice-final-pass-url"
+                  type="url"
+                  className="stg-input"
+                  data-mono="true"
+                  maxLength={2048}
+                  placeholder={t("Same as live endpoint")}
+                  disabled={saving || testing}
+                  value={finalUrlInput ?? finalPass.baseUrl ?? ""}
+                  aria-invalid={!validFinalUrl}
+                  onChange={(event) => {
+                    setFinalUrlInput(event.target.value);
+                    setFinalResult(null);
+                  }}
+                />
+              }
+              footer={
+                !validFinalUrl && (
+                  <p className="stg-note" role="alert" data-tone="fail">
+                    {t(
+                      "Use HTTP or HTTPS on localhost, 127.x.x.x or [::1] without credentials, query or fragment.",
+                    )}
+                  </p>
+                )
+              }
+            />
+            <SettingsRow
+              nested
+              labelFor="settings-voice-final-pass-model"
+              label={t("Final pass model")}
+              control={
+                <input
+                  id="settings-voice-final-pass-model"
+                  className="stg-input"
+                  data-mono="true"
+                  maxLength={256}
+                  placeholder={t("Same as live model")}
+                  disabled={saving || testing}
+                  value={finalModelInput ?? finalPass.model ?? ""}
+                  onChange={(event) => {
+                    setFinalModelInput(event.target.value);
+                    setFinalResult(null);
+                  }}
+                />
+              }
+            />
+            <SettingsSwitchRow
+              nested
+              id="settings-voice-final-pass-prompt"
+              title={t("Send dictionary prompt to final pass")}
+              description={t("Turn off if your final-pass server rejects prompts.")}
+              checked={finalPass.sendPrompt}
+              disabled={saving}
+              onToggle={(sendPrompt) =>
+                void runPatch("voice", { voice: { local: { finalPass: { sendPrompt } } } })
+              }
+            />
+            <SettingsRow
+              nested
+              label={t("Final pass endpoint")}
+              description={t("Test reachability without recording audio.")}
+              control={
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="stg-btn"
+                    disabled={!validFinalTarget || testing || saving}
+                    onClick={() =>
+                      void test("final", {
+                        baseUrl: effectiveFinalUrl,
+                        model: effectiveFinalModel,
+                      })
+                    }
+                  >
+                    {testTarget === "final" ? t("Testing...") : t("Test final pass")}
+                  </button>
+                  <button
+                    type="button"
+                    className="stg-btn"
+                    data-variant="primary"
+                    disabled={!finalPassChanged || !validFinalUrl || testing || saving}
+                    onClick={() =>
+                      void runPatch(
+                        "voice",
+                        {
+                          voice: {
+                            local: {
+                              finalPass: { baseUrl: finalUrl || null, model: finalModel || null },
+                            },
+                          },
+                        },
+                        {
+                          onSuccess: () => {
+                            setFinalUrlInput(null);
+                            setFinalModelInput(null);
+                          },
+                        },
+                      )
+                    }
+                  >
+                    {t("Save")}
+                  </button>
+                </div>
+              }
+              footer={<EndpointTestResult result={finalResult} />}
+            />
+          </>
+        ) : null}
         <SettingsRow
           labelFor="settings-voice-language"
           label={t("Language")}
