@@ -281,7 +281,8 @@ impl Tray {
 
 pub struct Geometry {
     path: PathBuf,
-    state: Mutex<WindowState>,
+    state: Arc<Mutex<WindowState>>,
+    save_lock: Arc<Mutex<()>>,
 }
 
 impl Geometry {
@@ -302,12 +303,26 @@ impl Geometry {
         }
         Self {
             path,
-            state: Mutex::new(state),
+            state: Arc::new(Mutex::new(state)),
+            save_lock: Arc::new(Mutex::new(())),
         }
     }
 
     pub fn flush(&self) {
-        self.state.lock().unwrap().save(&self.path);
+        let _guard = self.save_lock.lock().unwrap();
+        let state = *self.state.lock().unwrap();
+        state.save(&self.path);
+    }
+
+    pub fn flush_async(&self) {
+        let path = self.path.clone();
+        let state = Arc::clone(&self.state);
+        let save_lock = Arc::clone(&self.save_lock);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = save_lock.lock().unwrap();
+            let snapshot = *state.lock().unwrap();
+            snapshot.save(&path);
+        });
     }
 }
 
@@ -446,7 +461,7 @@ impl Shell {
                     let pending_save = Rc::clone(&pending_save);
                     move || {
                         pending_save.borrow_mut().take();
-                        app.state::<Geometry>().flush();
+                        app.state::<Geometry>().flush_async();
                     }
                 });
                 *pending_save.borrow_mut() = Some(source);

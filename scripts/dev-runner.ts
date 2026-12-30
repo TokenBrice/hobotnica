@@ -26,8 +26,6 @@ import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-mem
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 
-Object.assign(process.env, loadRepoEnv());
-
 const BASE_SERVER_PORT = 13873;
 const BASE_WEB_PORT = 5833;
 const MAX_HASH_OFFSET = 3000;
@@ -322,6 +320,21 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
   delete output.T3_BOOT_SERVICE_UNIT;
 
+  // Strip inherited live hobotnica.service, systemd, bridge, and thread vars so dev servers
+  // started from agent sessions stay isolated from the operator's production instance.
+  delete output.HOBOTNICA_SERVICE_MANAGED;
+  delete output.HOBOTNICA_MODE;
+  delete output.HOBOTNICA_ALLOW_NON_LOOPBACK;
+  delete output.HOBOTNICA_BOOTSTRAP_FD;
+  delete output.HOBOTNICA_URL;
+  delete output.HOBOTNICA_CLAUDEVILLE_BRIDGE;
+  delete output.HOBOTNICA_CLAUDEVILLE_URL;
+  delete output.HOBOTNICA_HYPRLAND_FOCUS;
+  delete output.HOBOTNICA_WAYLAND_PRESENCE;
+  delete output.HOBOTNICA_THREAD_ID;
+  delete output.INVOCATION_ID;
+  delete output.SYSTEMD_EXEC_PID;
+
   output.HOBOTNICA_PORT = String(serverPort);
   // An inherited HOST can pin Vite's HMR socket.
   delete output.HOST;
@@ -482,7 +495,6 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   mode,
   startOffset,
   explicitServerPort,
-  hasExplicitDevUrl,
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.fn.Return<
   { readonly serverOffset: number; readonly webOffset: number },
@@ -492,13 +504,19 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   const checkPort = (checkPortAvailability ??
     defaultCheckPortAvailability) as PortAvailabilityCheck<R>;
 
-  const requireWebPort = !hasExplicitDevUrl || explicitServerPort === BASE_WEB_PORT + startOffset;
   const checkCandidate: PortAvailabilityCheck<R> = (port, role) =>
     role === "web" && port === explicitServerPort ? Effect.succeed(false) : checkPort(port, role);
 
   if (mode === "dev:cockpit") {
-    if (!requireWebPort) {
-      return { serverOffset: startOffset, webOffset: startOffset };
+    if (explicitServerPort === undefined && BASE_SERVER_PORT + startOffset > MAX_PORT) {
+      return yield* new DevRunnerPortExhaustedError({
+        startOffset,
+        requireServerPort: false,
+        requireWebPort: true,
+        baseServerPort: BASE_SERVER_PORT,
+        baseWebPort: BASE_WEB_PORT,
+        maximumPort: MAX_PORT,
+      });
     }
 
     const webOffset = yield* findFirstAvailableOffset({
@@ -527,7 +545,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   const sharedOffset = yield* findFirstAvailableOffset({
     startOffset,
     requireServerPort: explicitServerPort === undefined,
-    requireWebPort,
+    requireWebPort: true,
     checkPortAvailability: checkCandidate,
   });
 
@@ -775,6 +793,7 @@ const cliRuntimeLayer = Layer.mergeAll(
 );
 
 if (import.meta.main) {
+  Object.assign(process.env, loadRepoEnv());
   // runMain interrupts (running finalizers such as the --share unmapping) only
   // on SIGINT/SIGTERM; a closed terminal or dropped SSH session sends SIGHUP.
   process.on("SIGHUP", () => process.kill(process.pid, "SIGTERM"));

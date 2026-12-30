@@ -16,6 +16,8 @@ import * as PlatformError from "effect/PlatformError";
 import * as Config from "effect/Config";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as CodexClient from "effect-codex-app-server/client";
@@ -61,7 +63,6 @@ const CODEX_CLIENT_CAPABILITIES = {
   extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
 } as const;
 const CODEX_REPLAY_DEFAULT_MODEL = "gpt-6-luna";
-const CODEX_REPLAY_MODEL_OVERRIDE = readArgValue("--model") ?? process.env.T3_CODEX_REPLAY_MODEL;
 
 const SCENARIO_NAMES = [
   "simple",
@@ -166,17 +167,6 @@ interface Recorder {
   readonly flush: () => Effect.Effect<void, PlatformError.PlatformError>;
 }
 
-function readArgValue(name: string): string | undefined {
-  const args = process.argv.slice(2);
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-}
-
-function readArgValues(name: string): ReadonlyArray<string> {
-  const args = process.argv.slice(2);
-  return args.flatMap((arg, index) => (arg === name && args[index + 1] ? [args[index + 1]!] : []));
-}
-
 function defaultTranscriptUrl(scenario: ReplayScenario): URL {
   return new URL(
     `../src/orchestration-v2/testkit/fixtures/${scenario.name}/codex_transcript.ndjson`,
@@ -188,11 +178,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function parseScenarios(): ReadonlyArray<ScenarioName> {
-  const rawValues = [
-    ...readArgValues("--scenario"),
-    ...(process.env.T3_CODEX_REPLAY_SCENARIOS ? [process.env.T3_CODEX_REPLAY_SCENARIOS] : []),
-  ];
+export function parseCodexReplayScenarios(
+  scenarioFlags: ReadonlyArray<string>,
+  envScenarios?: string,
+): ReadonlyArray<ScenarioName> {
+  const rawValues = [...scenarioFlags, ...(envScenarios ? [envScenarios] : [])];
   const requested = rawValues.length > 0 ? rawValues : ["simple"];
   const names = requested.flatMap((value) =>
     value
@@ -318,8 +308,8 @@ function granularApprovalPolicy(): ApprovalPolicy {
   };
 }
 
-function scenarioModel(scenario: ReplayScenario): string {
-  return CODEX_REPLAY_MODEL_OVERRIDE ?? scenario.model ?? CODEX_REPLAY_DEFAULT_MODEL;
+function scenarioModel(scenario: ReplayScenario, modelOverride?: string): string {
+  return modelOverride ?? scenario.model ?? CODEX_REPLAY_DEFAULT_MODEL;
 }
 
 function planCollaborationMode(model: string): CodexSchema.V2TurnStartParams__CollaborationMode {
@@ -895,10 +885,12 @@ const makeRecorder = Effect.fn("record-codex-app-server-replay-fixture.makeRecor
   outPath,
   scenario,
   checkout,
+  modelOverride,
 }: {
   readonly outPath: string;
   readonly scenario: ReplayScenario;
   readonly checkout: string;
+  readonly modelOverride?: string | undefined;
 }): Effect.fn.Return<Recorder, PlatformError.PlatformError, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem;
   let version = "unknown";
@@ -933,7 +925,7 @@ const makeRecorder = Effect.fn("record-codex-app-server-replay-fixture.makeRecor
             source: "record-codex-app-server-replay-fixture",
             fileName: scenario.fileName,
             description: scenario.description,
-            model: scenarioModel(scenario),
+            model: scenarioModel(scenario, modelOverride),
             ...recorderThreadConfigMetadata(scenario),
           },
         },
@@ -1131,10 +1123,12 @@ const runReplaySession = Effect.fn("record-codex-app-server-replay-fixture.runRe
     scenario,
     run,
     recorder,
+    modelOverride,
   }: {
     readonly scenario: ReplayScenario;
     readonly run: ReplayRun;
     readonly recorder: Recorder;
+    readonly modelOverride?: string | undefined;
   }) {
     const startedTurns = yield* makeReplayRecorderDeferredRegistry();
     const completedTurns = yield* makeReplayRecorderDeferredRegistry();
@@ -1148,7 +1142,7 @@ const runReplaySession = Effect.fn("record-codex-app-server-replay-fixture.runRe
     const startCommandExecution = startedCommandExecutions.succeed;
     const beforeApprovalResponse = () =>
       approvalGate ? Deferred.await(approvalGate) : Effect.void;
-    const model = scenarioModel(scenario);
+    const model = scenarioModel(scenario, modelOverride);
     const threadRuntimeParams = { cwd: process.cwd(), model, config: CODEX_THREAD_CONFIG };
     const lastTurnIdByThread = new Map<string, string>();
     const runningCommandProcessIds = new Map<string, Map<string, string>>();
@@ -1393,21 +1387,27 @@ const runReplaySession = Effect.fn("record-codex-app-server-replay-fixture.runRe
 const runScenario = Effect.fn("record-codex-app-server-replay-fixture.runScenario")(function* ({
   scenario,
   outPath,
+  modelOverride,
 }: {
   readonly scenario: ReplayScenario;
   readonly outPath: string;
+  readonly modelOverride?: string | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const checkout = path.resolve(yield* path.fromFileUrl(new URL("../../..", import.meta.url)));
-  const recorder = yield* makeRecorder({ outPath, scenario, checkout });
+  const recorder = yield* makeRecorder({ outPath, scenario, checkout, modelOverride });
 
   yield* fs.makeDirectory(path.dirname(outPath), { recursive: true });
   yield* Console.log(`Writing ${scenario.name} Codex replay events to ${recorder.path}`);
 
-  yield* Effect.forEach(scenario.runs, (run) => runReplaySession({ scenario, run, recorder }), {
-    concurrency: 1,
-  });
+  yield* Effect.forEach(
+    scenario.runs,
+    (run) => runReplaySession({ scenario, run, recorder, modelOverride }),
+    {
+      concurrency: 1,
+    },
+  );
 
   yield* recorder.writeRecord({
     type: "runtime_exit",
@@ -1425,37 +1425,93 @@ const RecorderEnv = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
+  T3_CODEX_REPLAY_MODEL: Config.String("T3_CODEX_REPLAY_MODEL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  T3_CODEX_REPLAY_SCENARIOS: Config.String("T3_CODEX_REPLAY_SCENARIOS").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
 });
 
-const program = Effect.gen(function* () {
-  const recorderEnv = yield* RecorderEnv;
-  const path = yield* Path.Path;
-  const requestedScenarios = parseScenarios();
-  const allScenarios = scenarios();
-  const outDir = readArgValue("--out-dir") ?? recorderEnv.T3_CODEX_REPLAY_OUT_DIR;
-  const singleOutPath = readArgValue("--out") ?? recorderEnv.T3_CODEX_REPLAY_OUT;
-  const selected = allScenarios.filter((scenario) => requestedScenarios.includes(scenario.name));
-
-  if (selected.length === 0) {
-    throw new Error("No replay scenarios selected.");
+class CodexReplayCliError extends Schema.TaggedError<CodexReplayCliError>()("CodexReplayCliError", {
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return this.detail;
   }
-  if (singleOutPath && selected.length !== 1) {
-    throw new Error("--out / T3_CODEX_REPLAY_OUT can only be used with exactly one --scenario.");
-  }
+}
 
-  yield* Effect.forEach(
-    selected,
-    (scenario) =>
-      Effect.gen(function* () {
-        const defaultOutPath = yield* path.fromFileUrl(defaultTranscriptUrl(scenario));
-        yield* runScenario({
-          scenario,
-          outPath:
-            singleOutPath ?? (outDir ? path.join(outDir, scenario.fileName) : defaultOutPath),
+export const recordCodexReplayCommand = Command.make(
+  "record-codex-app-server-replay-fixture",
+  {
+    scenario: Flag.String("scenario").pipe(
+      Flag.withDescription(
+        "Scenario name(s) to record (repeatable or comma-separated; supports 'all' and 'tool_call'). Defaults to 'simple'.",
+      ),
+      Flag.atLeast(0),
+    ),
+    model: Flag.String("model").pipe(
+      Flag.withDescription("Override the Codex model for recorded scenarios."),
+      Flag.optional,
+    ),
+    outDir: Flag.String("out-dir").pipe(
+      Flag.withDescription("Directory where scenario transcript files are written."),
+      Flag.optional,
+    ),
+    out: Flag.String("out").pipe(
+      Flag.withDescription("Output transcript path (only valid when recording a single scenario)."),
+      Flag.optional,
+    ),
+  },
+  ({ scenario: scenarioFlags, model, outDir: outDirFlag, out: outFlag }) =>
+    Effect.gen(function* () {
+      const recorderEnv = yield* RecorderEnv;
+      const path = yield* Path.Path;
+      const requestedScenarios = parseCodexReplayScenarios(
+        scenarioFlags,
+        recorderEnv.T3_CODEX_REPLAY_SCENARIOS,
+      );
+      const allScenarios = scenarios();
+      const outDir = Option.getOrUndefined(outDirFlag) ?? recorderEnv.T3_CODEX_REPLAY_OUT_DIR;
+      const singleOutPath = Option.getOrUndefined(outFlag) ?? recorderEnv.T3_CODEX_REPLAY_OUT;
+      const modelOverride = Option.getOrUndefined(model) ?? recorderEnv.T3_CODEX_REPLAY_MODEL;
+      const selected = allScenarios.filter((candidate) =>
+        requestedScenarios.includes(candidate.name),
+      );
+
+      if (selected.length === 0) {
+        return yield* new CodexReplayCliError({ detail: "No replay scenarios selected." });
+      }
+      if (singleOutPath && selected.length !== 1) {
+        return yield* new CodexReplayCliError({
+          detail: "--out / T3_CODEX_REPLAY_OUT can only be used with exactly one --scenario.",
         });
-      }),
-    { concurrency: 1 },
-  );
-});
+      }
 
-program.pipe(Effect.scoped, Effect.provide(NodeServices.layer), NodeRuntime.runMain);
+      yield* Effect.forEach(
+        selected,
+        (selectedScenario) =>
+          Effect.gen(function* () {
+            const defaultOutPath = yield* path.fromFileUrl(defaultTranscriptUrl(selectedScenario));
+            yield* runScenario({
+              scenario: selectedScenario,
+              outPath:
+                singleOutPath ??
+                (outDir ? path.join(outDir, selectedScenario.fileName) : defaultOutPath),
+              modelOverride,
+            });
+          }),
+        { concurrency: 1 },
+      );
+    }),
+).pipe(Command.withDescription("Record Codex app-server replay fixture transcripts."));
+
+if (import.meta.main) {
+  Command.run(recordCodexReplayCommand, { version: "0.0.0" }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    NodeRuntime.runMain,
+  );
+}

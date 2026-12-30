@@ -341,13 +341,34 @@ describe("Linux production cutover packaging", () => {
         expect(appUrl()).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo");
         expect(NodeFS.readdirSync(profile)).toEqual([]);
         const devUrl = "http://127.0.0.1:5833/";
-        const dev = launchChromium(["--thread", "demo", "--dev-url", devUrl], {
-          HOBOTNICA_PORT: "5833",
-        });
+        const dev = launchChromium(["--thread", "demo", "--dev-url", devUrl]);
         expect(dev.status, dev.stderr).toBe(0);
         const devArgs = NodeFS.readFileSync(browserArgsLog, "utf8");
         expect(appUrl()).toBe(`${devUrl}#nonce=TESTNONCE&thread=demo`);
         expect(devArgs).not.toContain("--dev-url");
+
+        const envUrl = "http://localhost:5844/";
+        const fromEnvUrl = launchChromium(["--thread", "demo"], { HOBOTNICA_URL: envUrl });
+        expect(fromEnvUrl.status, fromEnvUrl.stderr).toBe(0);
+        expect(appUrl()).toBe(`${envUrl}#nonce=TESTNONCE&thread=demo`);
+
+        // Non-loopback or malformed --dev-url / HOBOTNICA_URL must fail non-zero.
+        for (const badUrl of [
+          "http://example.com:5833/",
+          "https://127.0.0.1:5833/",
+          "http://127.0.0.1:0/",
+          "http://127.0.0.1:70000/",
+          "http://127.0.0.1:05833/",
+          "http://127.0.0.1:5833@evil.test/",
+        ]) {
+          expect(launchChromium(["--dev-url", badUrl]).status, `--dev-url ${badUrl}`).toBe(1);
+          expect(
+            launchChromium([], { HOBOTNICA_URL: badUrl }).status,
+            `HOBOTNICA_URL=${badUrl}`,
+          ).toBe(1);
+        }
+        // Restore browserArgsLog to devArgs for the invalid-arg invariance assertion below.
+        NodeFS.writeFileSync(browserArgsLog, devArgs, "utf8");
         for (const args of [
           ...["", " ", "-demo", "demo\n", "a\u0085b", "🦑".repeat(513)].map((id) => [
             "--thread",
@@ -522,8 +543,8 @@ describe("Linux production cutover packaging", () => {
           stubDesktop,
           [
             "#!/usr/bin/env bash",
-            `printf 'HOME=%s\\nHOST=%s\\nPORT=%s\\nNODE=%s\\nBIN=%s\\nARGS=%s\\n' \\`,
-            '  "${HOBOTNICA_HOME:-}" "${HOBOTNICA_HOST:-}" "${HOBOTNICA_PORT:-}" \\',
+            `printf 'HOME=%s\\nHOST=%s\\nPORT=%s\\nURL=%s\\nNODE=%s\\nBIN=%s\\nARGS=%s\\n' \\`,
+            '  "${HOBOTNICA_HOME:-}" "${HOBOTNICA_HOST:-}" "${HOBOTNICA_PORT:-}" "${HOBOTNICA_URL:-}" \\',
             `  "\${HOBOTNICA_NODE_BIN:-}" "\${HOBOTNICA_BIN:-}" "$*" > ${JSON.stringify(desktopLog)}`,
           ].join("\n"),
           { encoding: "utf8", mode: 0o755 },
@@ -641,6 +662,21 @@ describe("Linux production cutover packaging", () => {
           expect(launched.status, launched.stderr).toBe(0);
           expect(NodeFS.readFileSync(desktopLog, "utf8")).toContain(`ARGS=${forwarded}\n`);
         }
+
+        // --dev-url exports HOBOTNICA_URL to desktop shell instead of silently opening live port.
+        const desktopDevLaunch = NodeChildProcess.spawnSync(
+          openBinPath,
+          ["--dev-url", "http://127.0.0.1:5833/", "--thread", "demo"],
+          {
+            cwd: tempHome,
+            env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
+            encoding: "utf8",
+          },
+        );
+        expect(desktopDevLaunch.status, desktopDevLaunch.stderr).toBe(0);
+        const desktopDevOut = NodeFS.readFileSync(desktopLog, "utf8");
+        expect(desktopDevOut).toContain("URL=http://127.0.0.1:5833/\n");
+        expect(desktopDevOut).toContain("ARGS=--thread demo\n");
 
         // Explicit HOBOTNICA_LAUNCHER=chrome bypasses desktop shell and launches browser fallback.
         const chromeLaunch = NodeChildProcess.spawnSync(openBinPath, [], {
@@ -1127,6 +1163,230 @@ describe("Linux production cutover packaging", () => {
         );
         expect(desktop.status, desktop.stderr).toBe(0);
         expect(desktop.stdout.trim()).toBe(expected);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces ~/.t3 rejection on hobotnica-open executable overrides and handles unset HOME under set -u",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "hbt-open-sec-" }),
+        );
+        const home = NodePath.join(root, "home");
+        const data = NodePath.join(root, "data");
+        const t3Dir = NodePath.join(home, ".t3");
+        NodeFS.mkdirSync(t3Dir, { recursive: true });
+        NodeFS.mkdirSync(data, { recursive: true });
+
+        const t3Exec = NodePath.join(t3Dir, "tool");
+        NodeFS.writeFileSync(t3Exec, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        const goodBin = NodePath.join(root, "bin.mjs");
+        NodeFS.writeFileSync(goodBin, "console.log('ok');\n", "utf8");
+        const goodDesktop = NodePath.join(root, "desktop");
+        NodeFS.writeFileSync(goodDesktop, '#!/bin/sh\nprintf "ok:%s\\n" "$HOBOTNICA_HOME"\n', {
+          mode: 0o755,
+        });
+        const goodBrowser = NodePath.join(root, "browser");
+        NodeFS.writeFileSync(goodBrowser, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+        const baseEnv: NodeJS.ProcessEnv = {
+          HOME: home,
+          PATH: "/usr/bin:/bin",
+          HOBOTNICA_HOME: data,
+          HOBOTNICA_NODE_BIN: process.execPath,
+          HOBOTNICA_BIN: goodBin,
+        };
+
+        const badDesktop = runScript(OPEN_SCRIPT, [], {
+          ...baseEnv,
+          HOBOTNICA_LAUNCHER: "desktop",
+          HOBOTNICA_DESKTOP_BIN: t3Exec,
+        });
+        expect(badDesktop.status).toBe(1);
+        expect(badDesktop.stderr).toMatch(/refusing HOBOTNICA_DESKTOP_BIN/i);
+
+        const badNode = runScript(OPEN_SCRIPT, [], {
+          ...baseEnv,
+          HOBOTNICA_LAUNCHER: "chrome",
+          HOBOTNICA_NODE_BIN: t3Exec,
+          HOBOTNICA_BROWSER_EXECUTABLE: goodBrowser,
+        });
+        expect(badNode.status).toBe(1);
+        expect(badNode.stderr).toMatch(/refusing HOBOTNICA_NODE_BIN/i);
+
+        const badCli = runScript(OPEN_SCRIPT, [], {
+          ...baseEnv,
+          HOBOTNICA_LAUNCHER: "chrome",
+          HOBOTNICA_BIN: t3Exec,
+          HOBOTNICA_BROWSER_EXECUTABLE: goodBrowser,
+        });
+        expect(badCli.status).toBe(1);
+        expect(badCli.stderr).toMatch(/refusing HOBOTNICA_BIN/i);
+
+        const badBrowser = runScript(OPEN_SCRIPT, [], {
+          ...baseEnv,
+          HOBOTNICA_LAUNCHER: "chrome",
+          HOBOTNICA_BROWSER_EXECUTABLE: t3Exec,
+        });
+        expect(badBrowser.status).toBe(1);
+        expect(badBrowser.stderr).toMatch(/refusing HOBOTNICA_BROWSER_EXECUTABLE/i);
+
+        // Minimal environment with HOME completely unset must not crash with unbound variable.
+        const cliNoHome = runScript(CLI_SCRIPT, [], {
+          PATH: "/usr/bin:/bin",
+          HOBOTNICA_HOME: data,
+          HOBOTNICA_NODE_BIN: process.execPath,
+          HOBOTNICA_BIN: goodBin,
+        });
+        expect(cliNoHome.status, cliNoHome.stderr).toBe(0);
+        expect(cliNoHome.stdout.trim()).toBe("ok");
+
+        const openNoHome = runScript(OPEN_SCRIPT, [], {
+          PATH: "/usr/bin:/bin",
+          HOBOTNICA_HOME: data,
+          HOBOTNICA_LAUNCHER: "desktop",
+          HOBOTNICA_DESKTOP_BIN: goodDesktop,
+        });
+        expect(openNoHome.status, openNoHome.stderr).toBe(0);
+        expect(openNoHome.stdout.trim()).toBe(`ok:${data}`);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "hardens install-user-service.sh for relative HOBOTNICA_BIN, systemd escaping, SIGPIPE, grok/dsh PATH, ACCOUNT_HOME, and fail-closed canonicalization",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "hbt-install-harden-" }),
+        );
+        const home = NodePath.join(root, "home");
+        const tools = NodePath.join(root, "tools");
+        const grokDir = NodePath.join(root, "grok-bin");
+        const dshDir = NodePath.join(root, "dsh-bin");
+        const dollarDir = NodePath.join(root, "dir$HOME");
+        for (const dir of [home, tools, grokDir, dshDir, dollarDir]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+        }
+        NodeFS.symlinkSync(process.execPath, NodePath.join(tools, "node"));
+        NodeFS.writeFileSync(NodePath.join(grokDir, "grok"), "#!/bin/sh\nexit 0\n", {
+          mode: 0o755,
+        });
+        NodeFS.writeFileSync(NodePath.join(dshDir, "dsh"), "#!/bin/sh\nexit 0\n", {
+          mode: 0o755,
+        });
+
+        // Large (>128 KB) systemd environment tests that grep does not trigger SIGPIPE under pipefail.
+        const largeEnvScript = [
+          "#!/usr/bin/env bash",
+          'if [[ "$1" == "--user" && "$2" == "show-environment" ]]; then',
+          '  printf "Z_AI_API_KEY=present\\nHYPRLAND_INSTANCE_SIGNATURE=sig-1\\n"',
+          '  head -c 163840 /dev/zero | tr "\\0" "A" | fold -w 100 | sed "s/^/PAD=/"',
+          "  exit 0",
+          "fi",
+          "exit 0",
+        ].join("\n");
+        NodeFS.writeFileSync(NodePath.join(tools, "systemctl"), largeEnvScript, { mode: 0o755 });
+
+        const dollarBin = NodePath.join(dollarDir, "bin$USER.mjs");
+        NodeFS.writeFileSync(dollarBin, "#!/usr/bin/env node\n", "utf8");
+        const dollarHome = NodePath.join(dollarDir, "data$HOME");
+        NodeFS.mkdirSync(dollarHome, { recursive: true });
+
+        // 1. Relative HOBOTNICA_BIN is canonicalized into ExecStart and wrappers, $ is doubled in ExecStart only,
+        //    grok & dsh are discovered in PATH, and large systemd env produces zero SIGPIPE false warnings.
+        const relBin = NodePath.relative(REPO_ROOT, dollarBin);
+        expect(NodePath.isAbsolute(relBin)).toBe(false);
+        const relResult = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          HOME: home,
+          PATH: `${tools}:${grokDir}:${dshDir}:/usr/bin:/bin`,
+          HOBOTNICA_BIN: relBin,
+          HOBOTNICA_HOME: dollarHome,
+          HOBOTNICA_DESKTOP_BIN: NodePath.join(root, "missing-desktop"),
+          XDG_CURRENT_DESKTOP: "Hyprland",
+        });
+        expect(relResult.status, relResult.stderr).toBe(0);
+        expect(relResult.stderr).not.toMatch(/Z_AI_API_KEY|HYPRLAND_INSTANCE_SIGNATURE/);
+        expect(relResult.stdout).toContain(`"${dollarBin.replaceAll("$", () => "$$")}" serve`);
+        expect(relResult.stdout).toContain(`Environment="HOBOTNICA_HOME=${dollarHome}"`);
+        const pathLine = relResult.stdout
+          .split("\n")
+          .find((line) => line.startsWith('Environment="PATH='));
+        expect(pathLine).toContain(grokDir);
+        expect(pathLine).toContain(dshDir);
+
+        // 2. ACCOUNT_HOME ~/.t3 is refused even when HOME is overridden elsewhere.
+        const accountRoot = NodePath.join(root, "os-account");
+        const accountT3 = NodePath.join(accountRoot, ".t3");
+        NodeFS.mkdirSync(accountT3, { recursive: true });
+        const getentStub = NodePath.join(root, "getent-bin");
+        NodeFS.mkdirSync(getentStub, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(getentStub, "getent"),
+          `#!/bin/sh\nprintf 'test:x:1000:1000::%s:/bin/bash\\n' ${JSON.stringify(accountRoot)}\n`,
+          { mode: 0o755 },
+        );
+        const accountT3Result = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          HOME: home,
+          PATH: `${getentStub}:${tools}:/usr/bin:/bin`,
+          HOBOTNICA_HOME: NodePath.join(accountT3, "data"),
+          HOBOTNICA_BIN: dollarBin,
+        });
+        expect(accountT3Result.status).toBe(1);
+        expect(accountT3Result.stderr).toMatch(/refusing HOBOTNICA_HOME/i);
+
+        // 3. Fail-closed resolve_canonical_path when neither realpath nor python3 is available.
+        const bareBin = NodePath.join(root, "bare-bin");
+        NodeFS.mkdirSync(bareBin, { recursive: true });
+        for (const tool of ["bash", "id", "getent", "cut", "awk", "tr", "dirname"]) {
+          const target = `/usr/bin/${tool}`;
+          if (NodeFS.existsSync(target)) {
+            NodeFS.symlinkSync(target, NodePath.join(bareBin, tool));
+          }
+        }
+        const noCanonical = runScript(INSTALL_SCRIPT, ["--dry-run"], {
+          HOME: home,
+          PATH: bareBin,
+          HOBOTNICA_HOME: dollarHome,
+          HOBOTNICA_BIN: dollarBin,
+        });
+        expect(noCanonical.status).toBe(1);
+        expect(noCanonical.stderr).toContain("without realpath or python3");
+
+        // 4. Trailing backslash in HOBOTNICA_WORKDIR (repo root) is rejected.
+        const backslashInstaller = NodePath.join(root, "repo\\");
+        NodeFS.mkdirSync(NodePath.join(backslashInstaller, "packaging"), { recursive: true });
+        NodeFS.cpSync(PACKAGING_DIR, NodePath.join(backslashInstaller, "packaging", "linux"), {
+          recursive: true,
+        });
+        NodeFS.mkdirSync(NodePath.join(backslashInstaller, "apps/cockpit/public"), {
+          recursive: true,
+        });
+        NodeFS.copyFileSync(
+          NodePath.join(REPO_ROOT, "apps/cockpit/public/favicon.svg"),
+          NodePath.join(backslashInstaller, "apps/cockpit/public/favicon.svg"),
+        );
+        NodeFS.mkdirSync(NodePath.join(backslashInstaller, "apps/desktop/icons"), {
+          recursive: true,
+        });
+        NodeFS.copyFileSync(
+          NodePath.join(REPO_ROOT, "apps/desktop/icons/128x128.png"),
+          NodePath.join(backslashInstaller, "apps/desktop/icons/128x128.png"),
+        );
+        const backslashResult = runScript(
+          NodePath.join(backslashInstaller, "packaging/linux/install-user-service.sh"),
+          ["--dry-run"],
+          {
+            HOME: home,
+            PATH: `${tools}:/usr/bin:/bin`,
+            HOBOTNICA_BIN: dollarBin,
+            HOBOTNICA_DESKTOP_BIN: NodePath.join(root, "missing-desktop"),
+          },
+        );
+        expect(backslashResult.status).toBe(1);
+        expect(backslashResult.stderr).toContain("must not end with a backslash");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

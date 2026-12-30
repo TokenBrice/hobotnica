@@ -152,12 +152,12 @@ export function streamChunks(text: string): ReadonlyArray<string> {
 }
 
 /** Fills the live session, workspace, and per-prompt tool ids, so repeated turns add rows. */
-function materialize(
+export function materializeReplayFrame(
   value: unknown,
   live: { readonly sessionId: string; readonly workspace: string; readonly turnKey: string },
 ): unknown {
-  if (typeof value === "string") return value.replaceAll("<workspace>", live.workspace);
-  if (Array.isArray(value)) return value.map((entry) => materialize(entry, live));
+  if (typeof value === "string") return value.replaceAll("<workspace>", () => live.workspace);
+  if (Array.isArray(value)) return value.map((entry) => materializeReplayFrame(entry, live));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
@@ -166,7 +166,7 @@ function materialize(
         ? live.sessionId
         : key === "toolCallId"
           ? `${live.turnKey}-${String(entry)}`
-          : materialize(entry, live),
+          : materializeReplayFrame(entry, live),
     ]),
   );
 }
@@ -255,7 +255,7 @@ function runAgent(): void {
     // Random, so a session loaded after a restart cannot reuse earlier tool rows.
     const live = { sessionId, workspace: session.cwd, turnKey: NodeCrypto.randomUUID() };
     for (const recorded of turn.frames) {
-      const frame = materialize(recorded.frame, live) as LogicalFrame;
+      const frame = materializeReplayFrame(recorded.frame, live) as LogicalFrame;
       if (frame.kind === "request") {
         await sleep(recorded.afterMs ?? FRAME_DELAY_MS, signal);
         if (signal.aborted) return;

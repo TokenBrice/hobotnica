@@ -334,6 +334,36 @@ const cloneInto = Effect.fn("cloneInto")(function* (
   return commit;
 });
 
+export const replacePathAtomically = Effect.fn("sync-reference-repos.replacePathAtomically")(
+  function* (source: string, target: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const exists = yield* fs.lstat(target).pipe(
+      Effect.as(true),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+    );
+    if (!exists) {
+      yield* fs.rename(source, target);
+      return;
+    }
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const backupDir = yield* fs.makeTempDirectoryScoped({
+          directory: path.dirname(target),
+          prefix: `.${path.basename(target)}-backup-`,
+        });
+        const backup = path.join(backupDir, path.basename(target));
+        yield* fs.rename(target, backup);
+        yield* fs
+          .rename(source, target)
+          .pipe(Effect.tapError(() => fs.rename(backup, target).pipe(Effect.ignore)));
+        yield* fs.remove(backup, { recursive: true, force: true });
+      }),
+    );
+  },
+);
+
 const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
   rootDir: string,
   plan: ReferenceRepoSyncPlan,
@@ -359,10 +389,7 @@ const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
     const checkout = path.join(staged, path.relative(reposDir, target));
     yield* fs.makeDirectory(path.dirname(checkout), { recursive: true }).pipe(mapFsError);
     const commit = yield* cloneInto(rootDir, plan, checkout);
-    yield* Effect.gen(function* () {
-      yield* fs.remove(reposDir);
-      yield* fs.rename(staged, reposDir);
-    }).pipe(mapFsError);
+    yield* replacePathAtomically(staged, reposDir).pipe(mapFsError);
     yield* Console.log(
       `Replaced the ${reposDir} symlink to ${link.value} with a private directory.`,
     );
@@ -379,8 +406,7 @@ const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
   const commit = yield* cloneInto(rootDir, plan, checkout);
   yield* Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(target), { recursive: true });
-    yield* fs.remove(target, { recursive: true, force: true });
-    yield* fs.rename(checkout, target);
+    yield* replacePathAtomically(checkout, target);
   }).pipe(mapFsError);
 
   yield* Console.log(`Synced ${repo.prefix} to ${plan.ref} (${commit.slice(0, 12)}).`);

@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { hasVpInDirectory } from "./setup-worktree.ts";
 
 const offline = "i --frozen-lockfile --offline --prefer-offline -- --yes";
 const standard = "i --frozen-lockfile -- --yes";
@@ -115,12 +116,28 @@ if (args.includes('--offline')) {
     console.error('ERR_PNPM_NO_OFFLINE_TARBALL');
     process.exit(23);
   }
+  if (process.env.FIXTURE_MODE === 'hold-until-signal') {
+    fs.writeFileSync('.hobotnica/vp-ready', String(process.pid));
+    const release = () => {
+      const result = spawnSync('vp', args, {
+        stdio: 'inherit',
+        env: { ...process.env, PATH: process.env.FIXTURE_ORIGINAL_PATH },
+      });
+      process.exit(result.status ?? 1);
+    };
+    process.on('SIGUSR1', release);
+    new MessageChannel().port1.on('message', () => {});
+    return;
+  }
 }
 const result = spawnSync('vp', args, {
   stdio: 'inherit',
   env: { ...process.env, PATH: process.env.FIXTURE_ORIGINAL_PATH },
 });
 if (result.error) throw result.error;
+if (process.env.FIXTURE_MODE === 'remove-modules-yaml') {
+  fs.rmSync('node_modules/.modules.yaml', { force: true });
+}
 process.exitCode = result.status ?? 1;
 `,
     0o755,
@@ -377,5 +394,102 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("HOBOTNICA_PROJECT_ROOT is not set");
     expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-failed"))).toBe(true);
+  });
+
+  it("prevents overlapping setup runs from clobbering markers and reclaims stale PID locks", async () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { parent, worktree } = fixture(temp.path);
+    const env = {
+      ...fixtureEnv(temp.path),
+      HOBOTNICA_PROJECT_ROOT: parent,
+      PATH: [NodePath.join(temp.path, "bin"), process.env.PATH].join(NodePath.delimiter),
+      FIXTURE_ORIGINAL_PATH: process.env.PATH,
+    };
+
+    // Seed a stale dead PID in setup-running; the first real invocation must reclaim it.
+    write(NodePath.join(worktree, ".hobotnica/setup-running"), "999999999\n");
+
+    const first = NodeChildProcess.spawn(process.execPath, ["scripts/setup-worktree.ts"], {
+      cwd: worktree,
+      env: { ...env, FIXTURE_MODE: "hold-until-signal" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const readyPath = NodePath.join(worktree, ".hobotnica/vp-ready");
+    const firstDone = new Promise<number | null>((resolve) => {
+      first.once("close", (code) => resolve(code));
+    });
+    const vpPid = await new Promise<number>((resolve, reject) => {
+      const watcher = NodeFS.watch(NodePath.join(worktree, ".hobotnica"), () => {
+        if (!NodeFS.existsSync(readyPath)) return;
+        const pidText = NodeFS.readFileSync(readyPath, "utf8").trim();
+        if (pidText.length > 0) {
+          watcher.close();
+          resolve(Number.parseInt(pidText, 10));
+        }
+      });
+      first.once("close", (code) => {
+        watcher.close();
+        reject(new Error(`First setup exited early with code ${String(code)}`));
+      });
+      if (NodeFS.existsSync(readyPath)) {
+        const pidText = NodeFS.readFileSync(readyPath, "utf8").trim();
+        if (pidText.length > 0) {
+          watcher.close();
+          resolve(Number.parseInt(pidText, 10));
+        }
+      }
+    });
+
+    // Launch a concurrent second setup while the first holds setup-running.
+    const second = NodeChildProcess.spawnSync(process.execPath, ["scripts/setup-worktree.ts"], {
+      cwd: worktree,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...env, FIXTURE_MODE: "matching lockfile" },
+    });
+    expect(second.status).toBe(1);
+    expect(second.stderr).toContain("Worktree setup is already running");
+    // Second process must NOT disturb setup-running or write setup-failed.
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-running"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-failed"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-done"))).toBe(false);
+
+    // Release the first setup's vp stub and confirm exactly one terminal marker (setup-done).
+    process.kill(vpPid, "SIGUSR1");
+    expect(await firstDone).toBe(0);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-running"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-done"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-failed"))).toBe(false);
+    expect(
+      NodeFS.readFileSync(NodePath.join(worktree, "install-calls"), "utf8").trimEnd().split("\n"),
+    ).toEqual([offline]);
+  });
+
+  it("completes with setup-done when post-install .modules.yaml is missing", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { run } = fixture(temp.path);
+
+    const result = run("remove-modules-yaml");
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.done).toBe(true);
+    expect(result.failed).toBe(false);
+    expect(result.stderr).toContain("Skipping cross-device pnpm store check");
+  });
+
+  it("discovers vp.cmd and vp.exe shims on win32", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-vp-win-"));
+    const cmdDir = NodePath.join(temp.path, "cmd");
+    const exeDir = NodePath.join(temp.path, "exe");
+    const emptyDir = NodePath.join(temp.path, "empty");
+    write(NodePath.join(cmdDir, "vp.cmd"), "@echo off\r\n");
+    write(NodePath.join(exeDir, "vp.exe"), "");
+    NodeFS.mkdirSync(emptyDir, { recursive: true });
+
+    expect(hasVpInDirectory(cmdDir, "win32")).toBe(true);
+    expect(hasVpInDirectory(exeDir, "win32")).toBe(true);
+    expect(hasVpInDirectory(emptyDir, "win32")).toBe(false);
+    expect(hasVpInDirectory(cmdDir, "linux")).toBe(false);
   });
 });

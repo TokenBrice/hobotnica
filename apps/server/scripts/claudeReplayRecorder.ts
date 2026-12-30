@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import {
   forkSession,
   query,
@@ -127,17 +129,36 @@ function parentDirectory(input: string): string {
   return trimmed.slice(0, lastSlash);
 }
 
-function sanitizeReplayText(input: { readonly text: string; readonly scenario: string }): string {
+const SERVER_ROOT = parentDirectory(import.meta.dirname);
+const REPO_ROOT = parentDirectory(parentDirectory(SERVER_ROOT));
+const SANITIZED_REPLAY_HOME = "/home/replay-user";
+const SANITIZED_REPLAY_HOME_SLUG = "-home-replay-user";
+
+export function sanitizeReplayText(input: {
+  readonly text: string;
+  readonly scenario: string;
+  readonly homeDir?: string | undefined;
+}): string {
   const sanitizedCwd = sanitizedReplayCwd(input.scenario);
-  const repoRoot = parentDirectory(parentDirectory(process.cwd()));
-  return [repoRoot, process.cwd()]
+  let sanitized = [REPO_ROOT, SERVER_ROOT]
     .toSorted((left, right) => right.length - left.length)
-    .reduce((text, localPath) => text.replaceAll(localPath, sanitizedCwd), input.text);
+    .reduce((text, localPath) => text.replaceAll(localPath, () => sanitizedCwd), input.text);
+
+  const homeDir = (input.homeDir ?? NodeOS.homedir()).replace(/\/+$/u, "");
+  if (homeDir.length > 1) {
+    sanitized = sanitized.replaceAll(homeDir, () => SANITIZED_REPLAY_HOME);
+    const homeSlug = homeDir.replace(/[^A-Za-z0-9]/gu, "-");
+    if (homeSlug.length > 1) {
+      sanitized = sanitized.replaceAll(homeSlug, () => SANITIZED_REPLAY_HOME_SLUG);
+    }
+  }
+  return sanitized;
 }
 
-function sanitizeSdkMessageForReplay(input: {
+export function sanitizeSdkMessageForReplay(input: {
   readonly message: SDKMessage;
   readonly scenario: string;
+  readonly homeDir?: string | undefined;
 }): SDKMessage {
   const { message } = input;
   if (message.type === "system" && message.subtype === "init") {
@@ -168,6 +189,20 @@ function sanitizeSdkMessageForReplay(input: {
   if (message.type === "system" && message.subtype === "commands_changed") {
     return { ...message, commands: [] };
   }
+  if (
+    message.type === "system" &&
+    message.subtype === "task_notification" &&
+    typeof message.output_file === "string"
+  ) {
+    return {
+      ...message,
+      output_file: sanitizeReplayText({
+        text: message.output_file,
+        scenario: input.scenario,
+        homeDir: input.homeDir,
+      }),
+    };
+  }
   if (message.type === "rate_limit_event") {
     return {
       ...message,
@@ -180,19 +215,30 @@ function sanitizeSdkMessageForReplay(input: {
     return {
       ...message,
       errors: message.errors.map((error) =>
-        sanitizeReplayText({ text: error, scenario: input.scenario }),
+        sanitizeReplayText({ text: error, scenario: input.scenario, homeDir: input.homeDir }),
       ),
     };
   }
   return message;
 }
 
-class RecordingMessageReader implements AsyncIterator<SDKMessage> {
+export class RecordingMessageReader implements AsyncIterator<SDKMessage> {
   private pending: Promise<IteratorResult<SDKMessage>> | undefined;
   private readonly iterator: AsyncIterator<SDKMessage>;
+  private readonly timers: {
+    readonly setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
+    readonly clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
+  };
 
-  constructor(iterator: AsyncIterator<SDKMessage>) {
+  constructor(
+    iterator: AsyncIterator<SDKMessage>,
+    timers: {
+      readonly setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
+      readonly clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
+    } = { setTimeout, clearTimeout },
+  ) {
     this.iterator = iterator;
+    this.timers = timers;
   }
 
   next(): Promise<IteratorResult<SDKMessage>> {
@@ -204,13 +250,25 @@ class RecordingMessageReader implements AsyncIterator<SDKMessage> {
   async peekWithin(ms: number): Promise<SDKMessage | undefined> {
     const pending = this.pending ?? this.iterator.next();
     this.pending = pending;
-    return Promise.race([
-      pending.then(
-        (result) => (result.done === true ? undefined : result.value),
-        () => undefined,
-      ),
-      Effect.runPromise(Effect.sleep(Duration.millis(ms))).then(() => undefined),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pending.then(
+          (result) => (result.done === true ? undefined : result.value),
+          () => undefined,
+        ),
+        new Promise<undefined>((resolve) => {
+          timer = this.timers.setTimeout(() => {
+            timer = undefined;
+            resolve(undefined);
+          }, ms);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        this.timers.clearTimeout(timer);
+      }
+    }
   }
 }
 

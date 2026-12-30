@@ -76,15 +76,27 @@ reject_control_chars() {
   fi
 }
 
+ACCOUNT_UID="$(id -u)"
+ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
+if [[ "$ACCOUNT_HOME" != /* ]]; then
+  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
+fi
+if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
+  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
+  exit 1
+fi
+INSTALL_HOME="${HOME:-$ACCOUNT_HOME}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 HOBOTNICA_CUSTOM_BIN="${HOBOTNICA_BIN:-}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-${REPO_ROOT}/apps/server/dist/bin.mjs}"
 HOBOTNICA_DESKTOP_BIN="${HOBOTNICA_DESKTOP_BIN:-${REPO_ROOT}/apps/desktop/target/release/hobotnica-desktop}"
 HOBOTNICA_FOCUS_PEER_BIN="${HOBOTNICA_FOCUS_PEER_BIN:-${REPO_ROOT}/apps/desktop/target/release/hobotnica-focus-peer}"
-HOBOTNICA_HOME="${HOBOTNICA_HOME:-${HOME}/.local/share/hobotnica}"
+HOBOTNICA_HOME="${HOBOTNICA_HOME:-${INSTALL_HOME%/}/.local/share/hobotnica}"
 
-reject_control_chars "HOME" "$HOME"
+reject_control_chars "HOME" "${HOME:-}"
+reject_control_chars "ACCOUNT_HOME" "$ACCOUNT_HOME"
 reject_control_chars "HOBOTNICA_HOME" "$HOBOTNICA_HOME"
 reject_control_chars "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
 reject_control_chars "HOBOTNICA_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
@@ -92,9 +104,9 @@ reject_control_chars "HOBOTNICA_FOCUS_PEER_BIN" "$HOBOTNICA_FOCUS_PEER_BIN"
 reject_control_chars "REPO_ROOT" "$REPO_ROOT"
 
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
-  HOBOTNICA_HOME="$HOME"
+  HOBOTNICA_HOME="$INSTALL_HOME"
 elif [[ "$HOBOTNICA_HOME" == "~/"* ]]; then
-  HOBOTNICA_HOME="${HOME}/${HOBOTNICA_HOME:2}"
+  HOBOTNICA_HOME="${INSTALL_HOME%/}/${HOBOTNICA_HOME:2}"
 fi
 
 resolve_canonical_path() {
@@ -104,21 +116,28 @@ resolve_canonical_path() {
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$target"
   else
-    printf '%s\n' "$target"
+    printf 'Error: cannot resolve %s without realpath or python3.\n' "$target" >&2
+    return 1
   fi
 }
 
 is_forbidden_stock_path() {
   local candidate="$1"
-  local raw_stock="${HOME%/}/.t3"
-  local canonical_stock
-  canonical_stock="$(resolve_canonical_path "$raw_stock")"
   local canonical_candidate
-  canonical_candidate="$(resolve_canonical_path "$candidate")"
+  canonical_candidate="$(resolve_canonical_path "$candidate")" || return 0
 
-  if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
-     || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "$canonical_stock/"* \
-     || "$candidate" == *"/.t3" || "$candidate" == *"/.t3/"* \
+  local home raw_stock canonical_stock
+  for home in "${HOME:-}" "$ACCOUNT_HOME"; do
+    [[ -n "$home" ]] || continue
+    raw_stock="${home%/}/.t3"
+    canonical_stock="$(resolve_canonical_path "$raw_stock")" || return 0
+    if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
+       || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "${canonical_stock%/}/"* ]]; then
+      return 0
+    fi
+  done
+
+  if [[ "$candidate" == *"/.t3" || "$candidate" == *"/.t3/"* \
      || "$canonical_candidate" == *"/.t3" || "$canonical_candidate" == *"/.t3/"* ]]; then
     return 0
   fi
@@ -134,20 +153,20 @@ reject_t3_path() {
   local name="$1"
   local value="$2"
   if is_forbidden_stock_path "$value"; then
-    printf 'Error: refusing %s=%s because it resolves inside a forbidden ~/.t3 path.\n' \
+    printf 'Error: refusing %s=%s because it resolves inside a forbidden ~/.t3 or t3code path.\n' \
       "$name" "$value" >&2
     exit 1
   fi
 }
 
 if is_forbidden_stock_path "$HOBOTNICA_HOME"; then
-  printf 'Error: refusing HOBOTNICA_HOME=%s because it resolves inside stock %s/.t3.\n' \
-    "$HOBOTNICA_HOME" "${HOME%/}" >&2
+  printf 'Error: refusing HOBOTNICA_HOME=%s because it resolves inside a forbidden ~/.t3 or t3code path.\n' \
+    "$HOBOTNICA_HOME" >&2
   exit 1
 fi
 
 if is_forbidden_stock_path "$HOBOTNICA_DESKTOP_BIN"; then
-  printf 'Error: refusing HOBOTNICA_DESKTOP_BIN=%s because it resolves inside a forbidden path.\n' \
+  printf 'Error: refusing HOBOTNICA_DESKTOP_BIN=%s because it resolves inside a forbidden ~/.t3 or t3code path.\n' \
     "$HOBOTNICA_DESKTOP_BIN" >&2
   exit 1
 fi
@@ -166,7 +185,6 @@ if ((STAGED == 1)) || [[ -z "$HOBOTNICA_CUSTOM_BIN" && -L "$RELEASE_DIR/current"
   fi
   HOBOTNICA_WORKDIR="$RELEASE_DIR/current"
   HOBOTNICA_BIN="$HOBOTNICA_WORKDIR/dist/bin.mjs"
-  reject_t3_path "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
 fi
 
 if [[ ! -f "$HOBOTNICA_BIN" ]]; then
@@ -174,6 +192,12 @@ if [[ ! -f "$HOBOTNICA_BIN" ]]; then
   printf 'Build it first with:\n  vp run --filter hobotnica build\n' >&2
   exit 1
 fi
+
+if ((STAGED == 0)) && [[ "$HOBOTNICA_BIN" != /* ]]; then
+  HOBOTNICA_BIN="$(resolve_canonical_path "$HOBOTNICA_BIN")"
+  reject_control_chars "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
+fi
+reject_t3_path "HOBOTNICA_BIN" "$HOBOTNICA_BIN"
 
 # The build stamps dist/build-info.json with the commit it was built from.
 read_build_commit() {
@@ -226,8 +250,8 @@ print_release_selection() {
   fi
 }
 
-XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
-XDG_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
+XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-${INSTALL_HOME%/}/.config}"
+XDG_DATA_DIR="${XDG_DATA_HOME:-${INSTALL_HOME%/}/.local/share}"
 reject_control_chars "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
 reject_control_chars "XDG_DATA_HOME" "$XDG_DATA_DIR"
 reject_t3_path "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
@@ -247,7 +271,7 @@ if ((DRY_RUN == 0)); then
     NODE_BIN="$NODE_EXEC_PATH"
   fi
 fi
-NODE_BIN="$(realpath -- "$NODE_BIN")"
+NODE_BIN="$(resolve_canonical_path "$NODE_BIN")"
 reject_control_chars "NODE_BIN" "$NODE_BIN"
 reject_t3_path "NODE_BIN" "$NODE_BIN"
 
@@ -281,7 +305,7 @@ collect_extra_path() {
   local -a dirs=()
   local -A seen=()
   local dir cmd resolved_cmd
-  local xdg_data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
+  local xdg_data_home="${XDG_DATA_HOME:-${INSTALL_HOME%/}/.local/share}"
   local xdg_glm_root="${xdg_data_home%/}/glm-acp-agent"
   local canonical_glm_root
   canonical_glm_root="$(resolve_canonical_path "$xdg_glm_root")"
@@ -312,7 +336,7 @@ collect_extra_path() {
   }
 
   add_dir "$(dirname "$NODE_BIN")"
-  for cmd in codex claude agy glm-acp-agent hyprctl pw-record wpctl pactl; do
+  for cmd in codex claude agy glm-acp-agent grok dsh hyprctl pw-record wpctl pactl; do
     resolved_cmd="$(command -v "$cmd" 2>/dev/null || true)"
     if [[ -n "$resolved_cmd" ]]; then
       add_dir "$(dirname "$resolved_cmd")"
@@ -320,11 +344,11 @@ collect_extra_path() {
   done
 
   for dir in \
-    "${HOME}/.local/bin" \
-    "${HOME}/.local/share/mise/shims" \
-    "${HOME}/.bun/bin" \
-    "${HOME}/.cargo/bin" \
-    "${HOME}/.npm-global/bin"; do
+    "${INSTALL_HOME%/}/.local/bin" \
+    "${INSTALL_HOME%/}/.local/share/mise/shims" \
+    "${INSTALL_HOME%/}/.bun/bin" \
+    "${INSTALL_HOME%/}/.cargo/bin" \
+    "${INSTALL_HOME%/}/.npm-global/bin"; do
     add_dir "$dir"
   done
 
@@ -338,7 +362,7 @@ warn_missing_systemd_env() {
   if ! command -v systemctl >/dev/null 2>&1 || ! sd_env="$(systemctl --user show-environment 2>/dev/null)"; then
     return 0
   fi
-  if ! printf '%s\n' "$sd_env" | grep -Eq '^(Z_AI_API_KEY|ZAI_API_KEY)=.+'; then
+  if ! grep -Eq '^(Z_AI_API_KEY|ZAI_API_KEY)=.+' <<<"$sd_env"; then
     printf 'Warning: neither Z_AI_API_KEY nor ZAI_API_KEY is set in `systemctl --user show-environment`; GLM ACP sessions may fail to authenticate until imported.\n' >&2
   fi
   local runtime="${PIPEWIRE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-}}"
@@ -347,14 +371,14 @@ warn_missing_systemd_env() {
     printf 'Warning: PIPEWIRE_RUNTIME_DIR or PIPEWIRE_REMOTE is missing from the systemd user environment. Voice uses PipeWire defaults. For a custom socket, run systemctl --user import-environment PIPEWIRE_RUNTIME_DIR PIPEWIRE_REMOTE.\n' >&2
   fi
   if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${current_desktop,,}" == *hyprland* ]] &&
-     ! printf '%s\n' "$sd_env" | grep -Eq '^HYPRLAND_INSTANCE_SIGNATURE=.+'; then
+     ! grep -Eq '^HYPRLAND_INSTANCE_SIGNATURE=.+' <<<"$sd_env"; then
     printf 'Warning: HYPRLAND_INSTANCE_SIGNATURE is missing from the systemd user environment. For Hyprland focus, run systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY from your Hyprland session.\n' >&2
   fi
 }
 
 hyprland_uses_lua() {
-  local cfg_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
-  if [[ -f "${cfg_home%/}/hypr/hyprland.lua" || -f "${HOME%/}/.config/hypr/hyprland.lua" ]]; then
+  local cfg_home="${XDG_CONFIG_HOME:-${INSTALL_HOME%/}/.config}"
+  if [[ -f "${cfg_home%/}/hypr/hyprland.lua" || -f "${INSTALL_HOME%/}/.config/hypr/hyprland.lua" ]]; then
     return 0
   fi
   if ! command -v hyprctl >/dev/null 2>&1; then
@@ -398,6 +422,15 @@ escape_systemd_quoted() {
   printf '%s' "$s"
 }
 
+escape_systemd_exec_arg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//%/%%}"
+  s="${s//\$/\$\$}"
+  printf '%s' "$s"
+}
+
 escape_systemd_unquoted_path() {
   local s="$1"
   s="${s//%/%%}"
@@ -435,10 +468,10 @@ TARGET_SERVICE="${XDG_CONFIG_DIR%/}/systemd/user/hobotnica.service"
 TARGET_DESKTOP="${XDG_DATA_DIR%/}/applications/hobotnica.desktop"
 TARGET_ICON="${XDG_DATA_DIR%/}/icons/hicolor/scalable/apps/hobotnica.svg"
 TARGET_ICON_PNG="${XDG_DATA_DIR%/}/icons/hicolor/128x128/apps/hobotnica.png"
-TARGET_CLI_BIN="${HOME}/.local/bin/hobotnica"
-TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
-TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
-TARGET_FOCUS_PEER_BIN="${HOME}/.local/bin/hobotnica-focus-peer"
+TARGET_CLI_BIN="${INSTALL_HOME%/}/.local/bin/hobotnica"
+TARGET_OPEN_BIN="${INSTALL_HOME%/}/.local/bin/hobotnica-open"
+TARGET_DESKTOP_BIN="${INSTALL_HOME%/}/.local/bin/hobotnica-desktop"
+TARGET_FOCUS_PEER_BIN="${INSTALL_HOME%/}/.local/bin/hobotnica-focus-peer"
 reject_t3_path "TARGET_SERVICE" "$TARGET_SERVICE"
 reject_t3_path "TARGET_DESKTOP" "$TARGET_DESKTOP"
 reject_t3_path "TARGET_ICON" "$TARGET_ICON"
@@ -470,6 +503,7 @@ else
 fi
 
 ICON_PATH="${REPO_ROOT}/apps/cockpit/public/favicon.svg"
+reject_t3_path "ICON_PATH" "$ICON_PATH"
 if [[ ! -f "$ICON_PATH" ]]; then
   printf 'Error: missing Hobotnica icon at %s.\n' "$ICON_PATH" >&2
   exit 1
@@ -492,13 +526,19 @@ DESKTOP_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.desktop")"
 CLI_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica.sh")"
 OPEN_TEMPLATE="$(<"${SCRIPT_DIR}/hobotnica-open.sh")"
 
-DEFAULT_HOBOTNICA_HOME="${HOME%/}/.local/share/hobotnica"
+DEFAULT_HOBOTNICA_HOME="${INSTALL_HOME%/}/.local/share/hobotnica"
 RESOLVED_HOBOTNICA_HOME="$(resolve_canonical_path "$HOBOTNICA_HOME")"
 RESOLVED_DEFAULT_HOME="$(resolve_canonical_path "$DEFAULT_HOBOTNICA_HOME")"
 reject_control_chars "RESOLVED_HOBOTNICA_HOME" "$RESOLVED_HOBOTNICA_HOME"
 
+if [[ "$HOBOTNICA_WORKDIR" == *'\' ]]; then
+  printf 'Error: HOBOTNICA_WORKDIR must not end with a backslash: %s\n' "$HOBOTNICA_WORKDIR" >&2
+  exit 1
+fi
+
 SD_NODE_BIN="$(escape_systemd_quoted "$NODE_BIN")"
-SD_HOBOTNICA_BIN="$(escape_systemd_quoted "$HOBOTNICA_BIN")"
+SD_EXEC_NODE_BIN="$(escape_systemd_exec_arg "$NODE_BIN")"
+SD_EXEC_HOBOTNICA_BIN="$(escape_systemd_exec_arg "$HOBOTNICA_BIN")"
 SD_WORKDIR="$(escape_systemd_unquoted_path "$HOBOTNICA_WORKDIR")"
 RELEASE_HOOKS=""
 if ((STAGED == 1)); then
@@ -508,13 +548,15 @@ ExecStopPost=:/bin/sh -c 'if test "$SERVICE_RESULT" != success && test -f ../han
 TimeoutStartSec=630s
 EOF
 )"
+  # ExecStartPost=:/ExecStopPost=: suppress systemd $VAR expansion, so keep literal $.
+  RELEASE_HOOKS="${RELEASE_HOOKS//"@NODE_BIN@"/$SD_NODE_BIN}"
 fi
 SD_EXTRA_PATH="$(escape_systemd_quoted "$EXTRA_PATH")"
 SD_CUSTOM_HOME="$(escape_systemd_quoted "$RESOLVED_HOBOTNICA_HOME")"
 
-RENDERED_SERVICE="${SERVICE_TEMPLATE//"@HOBOTNICA_RELEASE_HOOKS@"/$RELEASE_HOOKS}"
-RENDERED_SERVICE="${RENDERED_SERVICE//"@NODE_BIN@"/$SD_NODE_BIN}"
-RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_BIN@"/$SD_HOBOTNICA_BIN}"
+RENDERED_SERVICE="${SERVICE_TEMPLATE//"@NODE_BIN@"/$SD_EXEC_NODE_BIN}"
+RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_BIN@"/$SD_EXEC_HOBOTNICA_BIN}"
+RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_RELEASE_HOOKS@"/$RELEASE_HOOKS}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_WORKDIR@"/$SD_WORKDIR}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"--port 3873"/"--port ${PORT}"}"
 if [[ -n "$EXTRA_PATH" ]]; then
@@ -627,8 +669,9 @@ install_atomic "$TARGET_CLI_BIN" 0755 <(printf '%s\n' "$RENDERED_CLI")
 install_atomic "$TARGET_OPEN_BIN" 0755 <(printf '%s\n' "$RENDERED_OPEN")
 
 if ((HAS_DESKTOP_BIN == 1)); then
-  if ! command -v ldconfig >/dev/null 2>&1 ||
-     ! ldconfig -p 2>/dev/null | awk '/lib(ayatana-)?appindicator3\.so\.1[[:space:]]/ { found = 1 } END { exit !found }'; then
+  LDCONFIG_BIN="$(PATH="$PATH:/sbin:/usr/sbin" command -v ldconfig 2>/dev/null || true)"
+  if [[ -z "$LDCONFIG_BIN" ]] ||
+     ! "$LDCONFIG_BIN" -p 2>/dev/null | awk '/lib(ayatana-)?appindicator3\.so\.1[[:space:]]/ { found = 1 } END { exit !found }'; then
     printf 'Warning: AppIndicator runtime library not found. Install libayatana-appindicator or libappindicator-gtk3 on Arch, or libayatana-appindicator3-1 on Debian, to enable the Hobotnica tray.\n' >&2
   fi
   if [[ "$(resolve_canonical_path "$HOBOTNICA_DESKTOP_BIN")" != "$(resolve_canonical_path "$TARGET_DESKTOP_BIN")" ]]; then

@@ -14,7 +14,8 @@ use navigation::{
     is_same_server_origin, needs_launch, recovery_target, url_origin_root,
 };
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,8 +85,30 @@ fn desktop_background(home: &Path) -> tauri::window::Color {
 }
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path)
-        .map_err(|err| format!("failed to create {}: {err}", path.display()))?;
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_symlink() => {
+            return Err(format!("refusing symlink directory {}", path.display()));
+        }
+        Ok(info) if !info.is_dir() => {
+            return Err(format!("expected directory at {}", path.display()));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path)
+                .map_err(|err| format!("failed to create {}: {err}", path.display()))?;
+        }
+        Err(err) => {
+            return Err(format!("failed to inspect {}: {err}", path.display()));
+        }
+    }
+    let info = fs::symlink_metadata(path)
+        .map_err(|err| format!("failed to inspect {}: {err}", path.display()))?;
+    if info.is_symlink() || !info.is_dir() {
+        return Err(format!("refusing non-directory {}", path.display()));
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         .map_err(|err| format!("failed to set permissions on {}: {err}", path.display()))
 }
@@ -132,9 +155,11 @@ fn installed_binary_changed(running: &Path, installed: &Path, uid: u32) -> bool 
     })
 }
 
-fn replacement_binary(home: &Path) -> Option<PathBuf> {
-    let running = Path::new("/proc/self/exe");
-    let installed = home.join(".local/bin/hobotnica-desktop");
+fn replacement_binary_for(running: &Path, home: &Path, uid: u32) -> Option<PathBuf> {
+    // Canonicalize the parent dir so symlinked $HOME matches /proc/self/exe without
+    // dereferencing a symlink at the hobotnica-desktop binary leaf itself.
+    let bin_dir = fs::canonicalize(home.join(".local/bin")).ok()?;
+    let installed = bin_dir.join("hobotnica-desktop");
     let current_path = fs::read_link(running).ok()?;
     let mut unlinked = installed.as_os_str().to_os_string();
     unlinked.push(" (deleted)");
@@ -142,8 +167,12 @@ fn replacement_binary(home: &Path) -> Option<PathBuf> {
     if current_path != installed && current_path.as_os_str() != unlinked {
         return None;
     }
-    let uid = gtk::gio::Credentials::new().unix_user().ok()?;
     installed_binary_changed(running, &installed, uid).then_some(installed)
+}
+
+fn replacement_binary(home: &Path) -> Option<PathBuf> {
+    let uid = gtk::gio::Credentials::new().unix_user().ok()?;
+    replacement_binary_for(Path::new("/proc/self/exe"), home, uid)
 }
 
 fn replacement_command(path: &Path, target: &Url) -> Command {
@@ -389,21 +418,26 @@ impl LaunchTarget {
 }
 
 /// Parses `hobotnica://thread/<id>`, `--desktop-entry [<uri>]`, `--thread <id>`, and `--needs-you`.
-/// An explicit thread wins over `--needs-you`; other arguments are ignored.
-fn launch_target(mut args: impl Iterator<Item = String>) -> Result<LaunchTarget, &'static str> {
+/// An explicit thread wins over `--needs-you`; other arguments (including non-UTF-8) are ignored.
+fn launch_target_os(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<LaunchTarget, &'static str> {
     const BAD_URI: &str = "invalid Hobotnica thread URI";
     const BAD_ID: &str = "--thread requires a single valid thread ID";
     let Some(first) = args.next() else {
         return Ok(LaunchTarget::Cockpit);
     };
-    if first == "--desktop-entry" || first.starts_with("hobotnica://") {
-        let uri = if first == "--desktop-entry" {
+    let first_str = first.to_str();
+    if first_str == Some("--desktop-entry")
+        || first_str.is_some_and(|value| value.starts_with("hobotnica://"))
+    {
+        let uri = if first_str == Some("--desktop-entry") {
             match args.next() {
-                Some(uri) => uri,
+                Some(uri) => uri.into_string().map_err(|_| BAD_URI)?,
                 None => return Ok(LaunchTarget::Cockpit),
             }
         } else {
-            first
+            first.into_string().map_err(|_| BAD_URI)?
         };
         if args.next().is_some() {
             return Err(BAD_URI);
@@ -415,17 +449,21 @@ fn launch_target(mut args: impl Iterator<Item = String>) -> Result<LaunchTarget,
     let mut args = std::iter::once(first).chain(args);
     let (mut thread, mut needs_you) = (None, false);
     while let Some(arg) = args.next() {
-        if arg == "--desktop-entry" || arg.contains("hobotnica://") {
+        let Some(arg_str) = arg.to_str() else {
+            continue;
+        };
+        if arg_str == "--desktop-entry" || arg_str.contains("hobotnica://") {
             return Err("invalid Hobotnica thread URI placement");
         }
-        if arg == "--needs-you" {
+        if arg_str == "--needs-you" {
             needs_you = true;
-        } else if arg == "--thread" {
+        } else if arg_str == "--thread" {
             if thread.is_some() {
                 return Err(BAD_ID);
             }
             thread = Some(
                 args.next()
+                    .and_then(|id| id.into_string().ok())
                     .filter(|id| navigation::valid_thread_id(id))
                     .ok_or(BAD_ID)?,
             );
@@ -436,6 +474,10 @@ fn launch_target(mut args: impl Iterator<Item = String>) -> Result<LaunchTarget,
         None if needs_you => LaunchTarget::NeedsYou,
         None => LaunchTarget::Cockpit,
     })
+}
+
+fn launch_target(args: impl Iterator<Item = String>) -> Result<LaunchTarget, &'static str> {
+    launch_target_os(args.map(std::ffi::OsString::from))
 }
 
 fn show_window(window: &tauri::WebviewWindow) {
@@ -449,21 +491,36 @@ fn show_window(window: &tauri::WebviewWindow) {
     });
 }
 
-fn instance_bus_id(config: &DesktopConfig) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
+fn instance_bus_id_from_parts(
+    hobotnica_home: &Path,
+    webview_data_dir: &Path,
+    base_url: &Url,
+) -> String {
+    use gtk::glib::{compute_checksum_for_data, ChecksumType};
 
-    let mut hash = DefaultHasher::new();
-    for path in [&config.hobotnica_home, &config.webview_data_dir] {
-        config::canonical_with_missing(path, 40)
-            .unwrap_or_else(|_| path.clone())
-            .hash(&mut hash);
+    let mut payload = Vec::new();
+    for path in [hobotnica_home, webview_data_dir] {
+        let resolved =
+            config::canonical_with_missing(path, 40).unwrap_or_else(|_| path.to_path_buf());
+        payload.extend_from_slice(resolved.as_os_str().as_bytes());
+        payload.push(0);
     }
-    let mut origin = url_origin_root(&config.base_url);
+    let mut origin = url_origin_root(base_url);
     if matches!(origin.host_str(), Some("localhost" | "[::1]")) {
         origin.set_host(Some("127.0.0.1")).unwrap();
     }
-    origin.origin().hash(&mut hash);
-    format!("io.hobotnica.desktop.Profile{:016x}", hash.finish())
+    payload.extend_from_slice(origin.origin().ascii_serialization().as_bytes());
+    let digest =
+        compute_checksum_for_data(ChecksumType::Sha256, &payload).expect("GLib SHA-256 digest");
+    format!("io.hobotnica.desktop.Profile{}", &digest[..16])
+}
+
+fn instance_bus_id(config: &DesktopConfig) -> String {
+    instance_bus_id_from_parts(
+        &config.hobotnica_home,
+        &config.webview_data_dir,
+        &config.base_url,
+    )
 }
 
 fn discard_resume_nonce(config: &mut DesktopConfig, argument: Option<&std::ffi::OsStr>) {
@@ -700,7 +757,7 @@ impl LaunchRecovery {
 }
 
 fn main() {
-    let target = launch_target(std::env::args().skip(1)).unwrap_or_else(|err| {
+    let target = launch_target_os(std::env::args_os().skip(1)).unwrap_or_else(|err| {
         eprintln!("Error: {err}.");
         std::process::exit(1);
     });
@@ -1507,5 +1564,100 @@ mod tests {
             )
         );
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn instance_bus_id_uses_deterministic_sha256_vector() {
+        let home = Path::new("/hobotnica-test-nonexistent-home");
+        let webview = Path::new("/hobotnica-test-nonexistent-home/desktop-webview");
+        let url = Url::parse("http://localhost:3873/").unwrap();
+        let expected_digest = glib::compute_checksum_for_data(
+            glib::ChecksumType::Sha256,
+            b"/hobotnica-test-nonexistent-home\0/hobotnica-test-nonexistent-home/desktop-webview\0http://127.0.0.1:3873",
+        )
+        .unwrap();
+        assert_eq!(
+            instance_bus_id_from_parts(home, webview, &url),
+            format!("io.hobotnica.desktop.Profile{}", &expected_digest[..16])
+        );
+    }
+
+    #[test]
+    fn ensure_private_dir_creates_0700_and_rejects_symlinks() {
+        let root = test_dir();
+        let nested = root.join("nested/private");
+        ensure_private_dir(&nested).unwrap();
+        assert_eq!(fs::symlink_metadata(&nested).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::symlink_metadata(nested.parent().unwrap())
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = root.join("link");
+        symlink(&target, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err());
+        assert_eq!(fs::symlink_metadata(&target).unwrap().mode() & 0o777, 0o755);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replacement_binary_resolves_symlinked_home_and_args_os_handles_non_utf8() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = test_dir();
+        let real_home = root.join("real-home");
+        let linked_home = root.join("linked-home");
+        let bin_dir = real_home.join(".local/bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        symlink(&real_home, &linked_home).unwrap();
+
+        let installed = bin_dir.join("hobotnica-desktop");
+        let canonical_bin_dir = fs::canonicalize(&bin_dir).unwrap();
+        let canonical_installed = canonical_bin_dir.join("hobotnica-desktop");
+        let deleted_binary = canonical_bin_dir.join("hobotnica-desktop (deleted)");
+        let running_link = root.join("proc-self-exe");
+        fs::write(&deleted_binary, "old").unwrap();
+        fs::set_permissions(&deleted_binary, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&installed, "new").unwrap();
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&deleted_binary, &running_link).unwrap();
+
+        let uid = gio::Credentials::new().unix_user().unwrap();
+        // Symlinked $HOME matches canonical /proc/self/exe and returns the replacement binary.
+        assert_eq!(
+            replacement_binary_for(&running_link, &linked_home, uid),
+            Some(canonical_installed.clone())
+        );
+
+        // Same inode as running binary -> no replacement.
+        fs::remove_file(&running_link).unwrap();
+        symlink(&canonical_installed, &running_link).unwrap();
+        assert_eq!(
+            replacement_binary_for(&running_link, &linked_home, uid),
+            None
+        );
+        // Missing home / replacement binary returns None without panicking.
+        assert_eq!(
+            replacement_binary_for(&running_link, &root.join("missing-home"), uid),
+            None
+        );
+
+        // Non-UTF-8 unrelated arg must not panic; non-UTF-8 --thread value returns Err.
+        let non_utf8 = OsString::from_vec(vec![b'-', b'-', 0xff, b'x']);
+        assert_eq!(
+            launch_target_os([non_utf8.clone(), OsString::from("--needs-you")].into_iter()),
+            Ok(LaunchTarget::NeedsYou)
+        );
+        assert!(launch_target_os([OsString::from("--thread"), non_utf8].into_iter()).is_err());
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -233,6 +233,16 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     );
     expect(rejectedPngSource.status).toBe(1);
     expect(rejectedPngSource.stderr).toContain("refusing ICON_PNG_PATH");
+    const stagedSvgIcon = NodePath.join(stagedInstallerPublic, "favicon.svg");
+    NodeFS.unlinkSync(stagedSvgIcon);
+    NodeFS.symlinkSync(excludedIconTarget, stagedSvgIcon);
+    const rejectedSvgSource = installFrom(stagedInstaller)(
+      { HOBOTNICA_HOME: stagedHome, XDG_CONFIG_HOME: stagedConfig, XDG_DATA_HOME: stagedHome },
+      "--staged",
+      "--no-enable",
+    );
+    expect(rejectedSvgSource.status).toBe(1);
+    expect(rejectedSvgSource.stderr).toContain("refusing ICON_PATH");
     NodeFS.unlinkSync(icon);
     NodeFS.symlinkSync(excludedIconTarget, icon);
     const rejected = install({}, "--no-enable");

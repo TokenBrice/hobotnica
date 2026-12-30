@@ -10,21 +10,33 @@ HOBOTNICA_HOST="${HOBOTNICA_HOST:-127.0.0.1}"
 HOBOTNICA_PORT="${HOBOTNICA_PORT:-3873}"
 HOBOTNICA_LAUNCHER="${HOBOTNICA_LAUNCHER:-auto}"
 HOBOTNICA_OZONE_PLATFORM="${HOBOTNICA_OZONE_PLATFORM:-auto}"
+
+ACCOUNT_UID="$(id -u)"
+ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
+if [[ "$ACCOUNT_HOME" != /* ]]; then
+  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
+fi
+if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
+  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
+  exit 1
+fi
+_effective_home="${HOME:-$ACCOUNT_HOME}"
+
 _unexpanded_home='@''HOBOTNICA_HOME''@'
 if [[ -z "${HOBOTNICA_HOME:-}" ]]; then
   if [[ -n "$_default_hobotnica_home" && "$_default_hobotnica_home" != "$_unexpanded_home" ]]; then
     HOBOTNICA_HOME="$_default_hobotnica_home"
   else
-    HOBOTNICA_HOME="${HOME}/.local/share/hobotnica"
+    HOBOTNICA_HOME="${_effective_home%/}/.local/share/hobotnica"
   fi
 fi
 HOBOTNICA_NODE_BIN="${HOBOTNICA_NODE_BIN:-$_default_node_bin}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-$_default_hobotnica_bin}"
 
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
-  HOBOTNICA_HOME="$HOME"
+  HOBOTNICA_HOME="$_effective_home"
 elif [[ "$HOBOTNICA_HOME" == "~/"* ]]; then
-  HOBOTNICA_HOME="${HOME}/${HOBOTNICA_HOME:2}"
+  HOBOTNICA_HOME="${_effective_home%/}/${HOBOTNICA_HOME:2}"
 fi
 
 resolve_canonical_path() {
@@ -40,9 +52,13 @@ resolve_canonical_path() {
 }
 
 reject_stock_t3_path() {
-  local label="$1" candidate="$2" canonical_candidate="$3"
+  local label="$1" candidate="$2" canonical_candidate="${3:-}"
+  if [[ -z "$canonical_candidate" ]]; then
+    canonical_candidate="$(resolve_canonical_path "$candidate")"
+  fi
   local home raw_stock canonical_stock
-  for home in "$HOME" "$ACCOUNT_HOME"; do
+  for home in "${HOME:-}" "$ACCOUNT_HOME"; do
+    [[ -n "$home" ]] || continue
     raw_stock="${home%/}/.t3"
     canonical_stock="$(resolve_canonical_path "$raw_stock")"
     if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
@@ -54,11 +70,35 @@ reject_stock_t3_path() {
   done
 }
 
+validate_loopback_url() {
+  local label="$1" raw_url="$2"
+  if [[ "$raw_url" =~ [[:space:][:cntrl:]] ]] \
+     || ! [[ "$raw_url" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]*)(/[^?#]*)?$ ]]; then
+    printf 'Error: invalid %s=%s (expected http:// loopback URL with port 1-65535).\n' \
+      "$label" "$raw_url" >&2
+    exit 1
+  fi
+  local port="${BASH_REMATCH[2]}"
+  if ((10#$port < 1 || 10#$port > 65535)); then
+    printf 'Error: invalid %s=%s (expected http:// loopback URL with port 1-65535).\n' \
+      "$label" "$raw_url" >&2
+    exit 1
+  fi
+  VALIDATED_URL_PORT="$port"
+}
+
 resolve_node_and_cli_bins() {
   local node_bin="$HOBOTNICA_NODE_BIN"
   local cli_bin="$HOBOTNICA_BIN"
   local node_placeholder='@''NODE_BIN''@'
   local bin_placeholder='@''HOBOTNICA_BIN''@'
+
+  if [[ -n "$node_bin" && "$node_bin" != "$node_placeholder" ]]; then
+    reject_stock_t3_path "HOBOTNICA_NODE_BIN" "$node_bin"
+  fi
+  if [[ -n "$cli_bin" && "$cli_bin" != "$bin_placeholder" ]]; then
+    reject_stock_t3_path "HOBOTNICA_BIN" "$cli_bin"
+  fi
 
   if [[ -z "$node_bin" || "$node_bin" == "$node_placeholder" || ! -x "$node_bin" ]]; then
     node_bin="$(command -v node 2>/dev/null || true)"
@@ -73,6 +113,13 @@ resolve_node_and_cli_bins() {
     fi
   fi
 
+  if [[ -n "$node_bin" ]]; then
+    reject_stock_t3_path "HOBOTNICA_NODE_BIN" "$node_bin"
+  fi
+  if [[ -n "$cli_bin" ]]; then
+    reject_stock_t3_path "HOBOTNICA_BIN" "$cli_bin"
+  fi
+
   RESOLVED_NODE_BIN="$node_bin"
   RESOLVED_CLI_BIN="$cli_bin"
 }
@@ -81,6 +128,7 @@ resolve_desktop_binary() {
   local desktop_placeholder='@''HOBOTNICA_DESKTOP_BIN''@'
 
   if [[ -n "${HOBOTNICA_DESKTOP_BIN:-}" ]]; then
+    reject_stock_t3_path "HOBOTNICA_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
     if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
       printf '%s\n' "$HOBOTNICA_DESKTOP_BIN"
       return 0
@@ -114,6 +162,7 @@ resolve_desktop_binary() {
 
 detect_browser() {
   if [[ -n "${HOBOTNICA_BROWSER_EXECUTABLE:-}" ]]; then
+    reject_stock_t3_path "HOBOTNICA_BROWSER_EXECUTABLE" "$HOBOTNICA_BROWSER_EXECUTABLE"
     if [[ -x "$HOBOTNICA_BROWSER_EXECUTABLE" ]]; then
       printf '%s\n' "$HOBOTNICA_BROWSER_EXECUTABLE"
       return 0
@@ -138,20 +187,23 @@ detect_browser() {
 mint_launch_url() {
   local minted=""
   local -a cli_args=(open --print --base-dir "$HOBOTNICA_HOME")
-  if [[ -n "$DEV_URL" ]]; then cli_args+=(--dev-url "$DEV_URL"); fi
+  if [[ -n "$TARGET_URL" ]]; then cli_args+=(--dev-url "$TARGET_URL"); fi
 
   if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" && -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
     minted="$("$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" "${cli_args[@]}" 2>/dev/null | tail -n 1 || true)"
   elif command -v hobotnica >/dev/null 2>&1; then
-    minted="$(hobotnica "${cli_args[@]}" 2>/dev/null | tail -n 1 || true)"
+    local hobotnica_cmd
+    hobotnica_cmd="$(command -v hobotnica)"
+    reject_stock_t3_path "hobotnica" "$hobotnica_cmd"
+    minted="$("$hobotnica_cmd" "${cli_args[@]}" 2>/dev/null | tail -n 1 || true)"
   fi
 
   if [[ "$minted" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)([/?#].*)?$ ]]; then
-    if [[ "${BASH_REMATCH[2]}" == "$HOBOTNICA_PORT" ]]; then
+    if [[ "${BASH_REMATCH[2]}" == "$EXPECTED_PORT" ]]; then
       printf '%s\n' "$minted"
     else
-      printf 'Warning: ignoring minted launch URL on port %s (expected HOBOTNICA_PORT=%s); falling back to %s.\n' \
-        "${BASH_REMATCH[2]}" "$HOBOTNICA_PORT" "$BASE_URL" >&2
+      printf 'Warning: ignoring minted launch URL on port %s (expected port %s); falling back to %s.\n' \
+        "${BASH_REMATCH[2]}" "$EXPECTED_PORT" "$BASE_URL" >&2
     fi
   fi
 }
@@ -192,6 +244,13 @@ while (($#)); do
       DEV_URL="$2"
       shift
       ;;
+    --dev-url=*)
+      DEV_URL="${1#--dev-url=}"
+      if [[ -z "$DEV_URL" || "$DEV_URL" == -* || "$DEV_URL" == hobotnica://* ]]; then
+        printf 'Error: --dev-url requires a development server URL.\n' >&2
+        exit 1
+      fi
+      ;;
     --needs-you) NEEDS_YOU=1 ;;
     --desktop-entry|*hobotnica://*)
       printf 'Error: invalid Hobotnica thread URI placement.\n' >&2
@@ -203,21 +262,24 @@ while (($#)); do
 done
 set -- "${PASSTHROUGH[@]}"
 
-ACCOUNT_UID="$(id -u)"
-ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
-if [[ "$ACCOUNT_HOME" != /* ]]; then
-  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
-fi
-if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
-  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
-  exit 1
-fi
 CANONICAL_HOME="$(resolve_canonical_path "$HOBOTNICA_HOME")"
 reject_stock_t3_path HOBOTNICA_HOME "$HOBOTNICA_HOME" "$CANONICAL_HOME"
 
 if ! [[ "$HOBOTNICA_PORT" =~ ^[1-9][0-9]*$ ]] || ((10#$HOBOTNICA_PORT < 1 || 10#$HOBOTNICA_PORT > 65535)); then
   printf 'Error: invalid HOBOTNICA_PORT=%s (expected 1-65535).\n' "$HOBOTNICA_PORT" >&2
   exit 1
+fi
+
+TARGET_URL=""
+EXPECTED_PORT="$HOBOTNICA_PORT"
+if [[ -n "$DEV_URL" ]]; then
+  validate_loopback_url "--dev-url" "$DEV_URL"
+  TARGET_URL="$DEV_URL"
+  EXPECTED_PORT="$VALIDATED_URL_PORT"
+elif [[ -n "${HOBOTNICA_URL:-}" ]]; then
+  validate_loopback_url "HOBOTNICA_URL" "$HOBOTNICA_URL"
+  TARGET_URL="$HOBOTNICA_URL"
+  EXPECTED_PORT="$VALIDATED_URL_PORT"
 fi
 
 DESKTOP_BIN=""
@@ -246,12 +308,16 @@ esac
 
 # The native shell validates thread targets and forwards the attention intent without Node.js.
 if [[ -n "$DESKTOP_BIN" ]]; then
+  reject_stock_t3_path "HOBOTNICA_DESKTOP_BIN" "$DESKTOP_BIN"
   TARGET_ARGS=()
   case "$TARGET_KIND" in
     uri) TARGET_ARGS=(--desktop-entry "$TARGET_VALUE") ;;
     thread) TARGET_ARGS=(--thread "$TARGET_VALUE") ;;
     *) if [[ "$NEEDS_YOU" == 1 ]]; then TARGET_ARGS=(--needs-you); fi ;;
   esac
+  if [[ -n "$TARGET_URL" ]]; then
+    export HOBOTNICA_URL="$TARGET_URL"
+  fi
   export HOBOTNICA_HOME HOBOTNICA_HOST HOBOTNICA_PORT
   exec "$DESKTOP_BIN" "${TARGET_ARGS[@]}" "$@"
 fi
@@ -310,13 +376,16 @@ if [[ "$PROFILE_DIR" != "${CANONICAL_HOME%/}/"* ]]; then
   exit 1
 fi
 BROWSER="$(detect_browser)"
+reject_stock_t3_path "HOBOTNICA_BROWSER_EXECUTABLE" "$BROWSER"
 (umask 077 && mkdir -p "$PROFILE_DIR")
 if [[ ! -d "$PROFILE_DIR" || "$(stat -c '%u:%a' -- "$PROFILE_DIR")" != "$ACCOUNT_UID:700" ]]; then
   printf 'Error: expected a private 0700 Chrome profile.\n' >&2
   exit 1
 fi
 
-if [[ "$HOBOTNICA_HOST" == *:* && "$HOBOTNICA_HOST" != \[*\] ]]; then
+if [[ -n "$TARGET_URL" ]]; then
+  BASE_URL="$TARGET_URL"
+elif [[ "$HOBOTNICA_HOST" == *:* && "$HOBOTNICA_HOST" != \[*\] ]]; then
   BASE_URL="http://[${HOBOTNICA_HOST}]:${HOBOTNICA_PORT}"
 else
   BASE_URL="http://${HOBOTNICA_HOST}:${HOBOTNICA_PORT}"

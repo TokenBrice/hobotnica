@@ -166,6 +166,83 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
+    it.effect(
+      "strips inherited live hobotnica.service, systemd, bridge, and thread variables",
+      () =>
+        Effect.gen(function* () {
+          const env = yield* createDevRunnerEnv({
+            mode: "dev",
+            baseEnv: {
+              HOBOTNICA_SERVICE_MANAGED: "1",
+              HOBOTNICA_MODE: "desktop",
+              HOBOTNICA_ALLOW_NON_LOOPBACK: "1",
+              HOBOTNICA_BOOTSTRAP_FD: "9",
+              HOBOTNICA_URL: "http://127.0.0.1:3873",
+              HOBOTNICA_CLAUDEVILLE_BRIDGE: "1",
+              HOBOTNICA_CLAUDEVILLE_URL: "http://127.0.0.1:4000",
+              HOBOTNICA_HYPRLAND_FOCUS: "1",
+              HOBOTNICA_WAYLAND_PRESENCE: "1",
+              HOBOTNICA_THREAD_ID: "thread-live-1",
+              INVOCATION_ID: "systemd-invocation-id",
+              SYSTEMD_EXEC_PID: "4242",
+              KEEP_UNRELATED: "yes",
+            },
+            serverOffset: 0,
+            webOffset: 0,
+            t3Home: undefined,
+            browser: undefined,
+            autoBootstrapProjectFromCwd: undefined,
+            logWebSocketEvents: undefined,
+            host: undefined,
+            port: undefined,
+            devUrl: undefined,
+          });
+
+          for (const key of [
+            "HOBOTNICA_SERVICE_MANAGED",
+            "HOBOTNICA_MODE",
+            "HOBOTNICA_ALLOW_NON_LOOPBACK",
+            "HOBOTNICA_BOOTSTRAP_FD",
+            "HOBOTNICA_URL",
+            "HOBOTNICA_CLAUDEVILLE_BRIDGE",
+            "HOBOTNICA_CLAUDEVILLE_URL",
+            "HOBOTNICA_HYPRLAND_FOCUS",
+            "HOBOTNICA_WAYLAND_PRESENCE",
+            "HOBOTNICA_THREAD_ID",
+            "INVOCATION_ID",
+            "SYSTEMD_EXEC_PID",
+          ]) {
+            assert.equal(env[key], undefined, `expected ${key} to be stripped`);
+          }
+          assert.equal(env.KEEP_UNRELATED, "yes");
+        }),
+    );
+
+    it("does not mutate process.env when imported as a module", () => {
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "dev-runner-import-"));
+      try {
+        NodeFS.writeFileSync(
+          NodePath.join(tempDir, ".env"),
+          "DEV_RUNNER_IMPORT_SENTINEL=should_not_be_loaded\n",
+          "utf8",
+        );
+        const runnerPath = NodePath.resolve(import.meta.dirname, "dev-runner.ts");
+        const result = NodeChildProcess.spawnSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "--eval",
+            `await import(${JSON.stringify(runnerPath)}); console.log(JSON.stringify(process.env.DEV_RUNNER_IMPORT_SENTINEL ?? null));`,
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(result.stdout.trim()), null);
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
     it.effect.each(["dev", "dev:cockpit", "dev:server"] as const)(
       "leaves client backend URLs and legacy single-origin flag unset in %s mode",
       (mode) =>
@@ -549,17 +626,54 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
-    it.effect("respects explicit dev-url override for dev:cockpit", () =>
-      Effect.gen(function* () {
-        const offsets = yield* resolveModePortOffsets({
-          mode: "dev:cockpit",
-          startOffset: 0,
-          explicitServerPort: undefined,
-          hasExplicitDevUrl: true,
-          checkPortAvailability: () => Effect.succeed(false),
-        });
+    it.effect.each(["dev", "dev:cockpit"] as const)(
+      "still requires an available browser-allowed web port when --dev-url is explicit in %s",
+      (mode) =>
+        Effect.gen(function* () {
+          // 5833 + 167 = 6000 (X11 bad port) and 5833 + 168 = 6001 (busy), so offset advances to 169.
+          const busy = new Set([6001]);
+          const offsets = yield* resolveModePortOffsets({
+            mode,
+            startOffset: 167,
+            explicitServerPort: undefined,
+            hasExplicitDevUrl: true,
+            checkPortAvailability: (port) => Effect.succeed(!busy.has(port)),
+          });
 
-        assert.deepStrictEqual(offsets, { serverOffset: 0, webOffset: 0 });
+          assert.equal(offsets.webOffset, 169);
+          assert.equal(offsets.serverOffset, mode === "dev" ? 169 : 167);
+
+          const exhausted = yield* resolveModePortOffsets({
+            mode,
+            startOffset: 0,
+            explicitServerPort: undefined,
+            hasExplicitDevUrl: true,
+            checkPortAvailability: () => Effect.succeed(false),
+          }).pipe(Effect.flip);
+          assert.equal(exhausted._tag, "DevRunnerPortExhaustedError");
+        }),
+    );
+
+    it.effect("bounds-checks serverOffset against MAX_PORT in dev:cockpit mode", () =>
+      Effect.gen(function* () {
+        // 13873 + 51663 = 65536 > 65535
+        const outOfRange = yield* resolveModePortOffsets({
+          mode: "dev:cockpit",
+          startOffset: 51_663,
+          explicitServerPort: undefined,
+          hasExplicitDevUrl: false,
+          checkPortAvailability: () => Effect.succeed(true),
+        }).pipe(Effect.flip);
+        assert.equal(outOfRange._tag, "DevRunnerPortExhaustedError");
+
+        const withExplicitPort = yield* resolveModePortOffsets({
+          mode: "dev:cockpit",
+          startOffset: 51_663,
+          explicitServerPort: 13_873,
+          hasExplicitDevUrl: false,
+          checkPortAvailability: () => Effect.succeed(true),
+        });
+        assert.deepStrictEqual(withExplicitPort, { serverOffset: 51_663, webOffset: 51_663 });
       }),
     );
   });

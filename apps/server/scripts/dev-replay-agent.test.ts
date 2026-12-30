@@ -1,12 +1,20 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  RecordingMessageReader,
+  sanitizeReplayText,
+  sanitizeSdkMessageForReplay,
+} from "./claudeReplayRecorder.ts";
+import {
   createReplaySleep,
+  materializeReplayFrame,
   parseReplayTurns,
   SCENARIOS,
   streamChunks,
@@ -289,6 +297,156 @@ describe("dev replay agent", () => {
       expect(updatesAfterCancel.length).toBeLessThan(20);
     } finally {
       agent.kill();
+    }
+  });
+
+  it("preserves literal $&, $$, and $1 in workspace replacement for both dev and acp replay agents", () => {
+    const workspace = "/tmp/ws-$&-$$-$1";
+    const materialized = materializeReplayFrame(
+      { path: "<workspace>/file.ts", nested: ["<workspace>/a"] },
+      { sessionId: "sess-1", workspace, turnKey: "turn-1" },
+    );
+    expect(materialized).toEqual({
+      path: `${workspace}/file.ts`,
+      nested: [`${workspace}/a`],
+    });
+
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "acp-replay-dollar-"));
+    try {
+      const statusPath = NodePath.join(tempDir, "status.json");
+      const transcript = {
+        scenario: "dollar",
+        entries: [
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/new", params: { cwd: "<workspace>" } },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/new",
+              result: { sessionId: "s1", workspace: "<workspace>" },
+            },
+          },
+        ],
+      };
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        [NodeURL.fileURLToPath(new URL("./acp-replay-agent.ts", import.meta.url))],
+        {
+          input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: { cwd: workspace } })}\n`,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            T3_ACP_REPLAY_TRANSCRIPT: Buffer.from(JSON.stringify(transcript)).toString("base64"),
+            T3_ACP_REPLAY_STATUS_PATH: statusPath,
+            T3_ACP_REPLAY_WORKSPACE: workspace,
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const reply = JSON.parse(result.stdout.trim()) as {
+        readonly result?: { readonly workspace?: string };
+      };
+      expect(reply.result?.workspace).toBe(workspace);
+    } finally {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels RecordingMessageReader.peekWithin timers on early resolution and sanitizes host home paths", async () => {
+    const cleared: Array<number> = [];
+    let nextHandle = 1;
+    const fakeTimers = {
+      setTimeout: (_cb: () => void, _ms: number) =>
+        nextHandle++ as unknown as ReturnType<typeof setTimeout>,
+      clearTimeout: (handle: ReturnType<typeof setTimeout>) => {
+        cleared.push(handle as unknown as number);
+      },
+    };
+    const message = { type: "system", subtype: "status", status: null } as never;
+    const iterator: AsyncIterator<never> = {
+      next: () => Promise.resolve({ done: false, value: message }),
+    };
+    const reader = new RecordingMessageReader(iterator, fakeTimers);
+    const peeked = await reader.peekWithin(5_000);
+    expect(peeked).toBe(message);
+    expect(cleared).toEqual([1]);
+
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+    const sanitizedText = sanitizeReplayText({
+      text: `repo=${repoRoot}/apps/server home=/home/julius/.cache/claude-1001/-home-julius--cache-tmp/task.output`,
+      scenario: "claude_nested_subagent_model",
+      homeDir: "/home/julius",
+    });
+    expect(sanitizedText).not.toContain("/home/julius");
+    expect(sanitizedText).not.toContain("-home-julius");
+    expect(sanitizedText).not.toContain(repoRoot);
+    expect(sanitizedText).toContain(
+      "/home/replay-user/.cache/claude-1001/-home-replay-user--cache-tmp/task.output",
+    );
+
+    const sanitizedNotification = sanitizeSdkMessageForReplay({
+      message: {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "t1",
+        status: "completed",
+        output_file:
+          "/home/julius/.cache/tmp-v2work/claude-1001/-home-julius--cache-tmp-v2work/tasks/t1.output",
+        summary: "ok",
+        uuid: "u1",
+        session_id: "s1",
+      } as never,
+      scenario: "claude_nested_subagent_model",
+      homeDir: "/home/julius",
+    }) as { readonly output_file?: string };
+    expect(sanitizedNotification.output_file).toBe(
+      "/home/replay-user/.cache/tmp-v2work/claude-1001/-home-replay-user--cache-tmp-v2work/tasks/t1.output",
+    );
+  });
+
+  it("handles --help with exit 0 and rejects unknown flags in Codex and Claude replay recorders without touching fixtures", () => {
+    const scripts = [
+      {
+        script: NodeURL.fileURLToPath(
+          new URL("./record-codex-app-server-replay-fixture.ts", import.meta.url),
+        ),
+        fixture: NodeURL.fileURLToPath(
+          new URL(
+            "../src/orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson",
+            import.meta.url,
+          ),
+        ),
+      },
+      {
+        script: NodeURL.fileURLToPath(
+          new URL("./record-claude-agent-sdk-replay-fixture.ts", import.meta.url),
+        ),
+        fixture: NodeURL.fileURLToPath(
+          new URL(
+            "../src/orchestration-v2/testkit/fixtures/simple/claude_transcript.ndjson",
+            import.meta.url,
+          ),
+        ),
+      },
+    ];
+
+    for (const { script, fixture } of scripts) {
+      const mtimeBefore = NodeFS.statSync(fixture).mtimeMs;
+      const help = NodeChildProcess.spawnSync(process.execPath, [script, "--help"], {
+        encoding: "utf8",
+      });
+      expect(help.status, help.stderr).toBe(0);
+      expect(help.stdout).toContain("USAGE");
+      expect(NodeFS.statSync(fixture).mtimeMs).toBe(mtimeBefore);
+
+      const unknown = NodeChildProcess.spawnSync(process.execPath, [script, "--unknown-flag"], {
+        encoding: "utf8",
+      });
+      expect(unknown.status).not.toBe(0);
+      expect(NodeFS.statSync(fixture).mtimeMs).toBe(mtimeBefore);
     }
   });
 });

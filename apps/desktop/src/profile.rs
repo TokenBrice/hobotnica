@@ -97,14 +97,18 @@ impl Zoom {
         true
     }
 
-    pub fn flush(&self) {
+    pub fn flush(&self) -> bool {
         // Serialize background saves and the exit flush without blocking zoom gestures on disk I/O.
         let mut saved = self.saved.lock().unwrap();
         let level = self.level();
         if *saved != level {
-            save_persisted_zoom(&self.directory, level);
-            *saved = level;
+            if save_persisted_zoom(&self.directory, level) {
+                *saved = level;
+                return true;
+            }
+            return false;
         }
+        true
     }
 }
 
@@ -115,16 +119,16 @@ pub fn load_persisted_zoom(webview_data_dir: &Path) -> f64 {
         .unwrap_or(DEFAULT_ZOOM_LEVEL)
 }
 
-pub fn save_persisted_zoom(webview_data_dir: &Path, level: f64) {
+pub fn save_persisted_zoom(webview_data_dir: &Path, level: f64) -> bool {
     write_profile_file(
         webview_data_dir,
         ZOOM_STATE_FILE,
         format!("{:.2}\n", clamp_zoom_level(level)).as_bytes(),
-    );
+    )
 }
 
 /// Atomically replaces a `0600` profile file through a fresh exclusive temp file.
-pub fn write_profile_file(directory: &Path, name: &str, bytes: &[u8]) {
+pub fn write_profile_file(directory: &Path, name: &str, bytes: &[u8]) -> bool {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
@@ -134,7 +138,7 @@ pub fn write_profile_file(directory: &Path, name: &str, bytes: &[u8]) {
         let mut file = match options.open(&tmp) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
@@ -143,9 +147,11 @@ pub fn write_profile_file(directory: &Path, name: &str, bytes: &[u8]) {
             .is_err()
         {
             let _ = fs::remove_file(&tmp);
+            return false;
         }
-        return;
+        return true;
     }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -177,10 +183,9 @@ impl WindowState {
         .unwrap_or_default()
     }
 
-    pub fn save(self, directory: &Path) {
-        if let Ok(bytes) = serde_json::to_vec(&self) {
-            write_profile_file(directory, WINDOW_STATE_FILE, &bytes);
-        }
+    pub fn save(self, directory: &Path) -> bool {
+        serde_json::to_vec(&self)
+            .is_ok_and(|bytes| write_profile_file(directory, WINDOW_STATE_FILE, &bytes))
     }
 
     pub fn clamp_to_monitor(&mut self, width: u32, height: u32) {
@@ -316,6 +321,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(WindowState::load(&dir), WindowState::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn zoom_flush_retries_after_failed_write() {
+        let dir = temp_test_dir("zoom-retry");
+        let missing = dir.join("missing");
+        let zoom = Zoom::restore(missing.clone());
+        assert!(zoom.set(1.5));
+        assert!(!zoom.flush());
+        assert!(!missing.join(ZOOM_STATE_FILE).exists());
+
+        // Once the directory becomes available, a subsequent flush retries and persists the zoom.
+        fs::create_dir_all(&missing).unwrap();
+        assert!(zoom.flush());
+        assert_eq!(load_persisted_zoom(&missing), 1.5);
         fs::remove_dir_all(dir).unwrap();
     }
 }

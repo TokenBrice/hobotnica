@@ -6,10 +6,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import { referenceRepos } from "./lib/reference-repos.ts";
-import { planReferenceRepoSync, resolveReferenceRepoRef } from "./sync-reference-repos.ts";
+import {
+  planReferenceRepoSync,
+  replacePathAtomically,
+  resolveReferenceRepoRef,
+} from "./sync-reference-repos.ts";
 
 const effectRepo = referenceRepos[0]!;
 
@@ -58,6 +64,74 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
         "https://github.com/Effect-TS/effect.git",
       ]);
     }),
+  );
+
+  it.effect(
+    "restores existing symlink or checkout directory when atomic replacement rename fails",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* realFs.makeTempDirectoryScoped({
+          prefix: "sync-reference-repos-atomic-",
+        });
+
+        const failTargetRename = (failSource: string, failTarget: string) =>
+          Layer.succeed(FileSystem.FileSystem, {
+            ...realFs,
+            rename: (oldPath, newPath) =>
+              oldPath === failSource && newPath === failTarget
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Busy",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: newPath,
+                      description: "injected rename failure",
+                    }),
+                  )
+                : realFs.rename(oldPath, newPath),
+          });
+
+        // 1. Symlink replacement rollback (--unlink branch).
+        const sharedRepos = path.join(rootDir, "shared-repos");
+        const reposLink = path.join(rootDir, ".repos");
+        const stagedRepos = path.join(rootDir, "staged-repos");
+        yield* realFs.makeDirectory(sharedRepos, { recursive: true });
+        yield* realFs.makeDirectory(stagedRepos, { recursive: true });
+        yield* realFs.symlink(sharedRepos, reposLink);
+
+        const symlinkErr = yield* replacePathAtomically(stagedRepos, reposLink).pipe(
+          Effect.provide(failTargetRename(stagedRepos, reposLink)),
+          Effect.flip,
+        );
+        assert.equal(symlinkErr._tag, "PlatformError");
+        assert.equal((yield* realFs.lstat(reposLink)).type, "SymbolicLink");
+        assert.equal(yield* realFs.readLink(reposLink), sharedRepos);
+
+        // 2. Private checkout directory replacement rollback.
+        const existingDir = path.join(rootDir, "existing-effect");
+        const newCheckout = path.join(rootDir, "new-effect");
+        yield* realFs.makeDirectory(existingDir, { recursive: true });
+        yield* realFs.makeDirectory(newCheckout, { recursive: true });
+        yield* realFs.writeFileString(path.join(existingDir, "SENTINEL"), "original\n");
+        yield* realFs.writeFileString(path.join(newCheckout, "SENTINEL"), "replacement\n");
+
+        const dirErr = yield* replacePathAtomically(newCheckout, existingDir).pipe(
+          Effect.provide(failTargetRename(newCheckout, existingDir)),
+          Effect.flip,
+        );
+        assert.equal(dirErr._tag, "PlatformError");
+        assert.equal(
+          yield* realFs.readFileString(path.join(existingDir, "SENTINEL")),
+          "original\n",
+        );
+        assert.equal(
+          (yield* realFs.readDirectory(rootDir)).filter((entry) => entry.includes("-backup-"))
+            .length,
+          0,
+        );
+      }),
   );
 });
 

@@ -5,21 +5,32 @@ _default_hobotnica_home='@HOBOTNICA_HOME@'
 _default_node_bin='@NODE_BIN@'
 _default_hobotnica_bin='@HOBOTNICA_BIN@'
 
+ACCOUNT_UID="$(id -u)"
+ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
+if [[ "$ACCOUNT_HOME" != /* ]]; then
+  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
+fi
+if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
+  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
+  exit 1
+fi
+_effective_home="${HOME:-$ACCOUNT_HOME}"
+
 _unexpanded_home='@''HOBOTNICA_HOME''@'
 if [[ -z "${HOBOTNICA_HOME:-}" ]]; then
   if [[ -n "$_default_hobotnica_home" && "$_default_hobotnica_home" != "$_unexpanded_home" ]]; then
     HOBOTNICA_HOME="$_default_hobotnica_home"
   else
-    HOBOTNICA_HOME="${HOME}/.local/share/hobotnica"
+    HOBOTNICA_HOME="${_effective_home%/}/.local/share/hobotnica"
   fi
 fi
 HOBOTNICA_NODE_BIN="${HOBOTNICA_NODE_BIN:-$_default_node_bin}"
 HOBOTNICA_BIN="${HOBOTNICA_BIN:-$_default_hobotnica_bin}"
 
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
-  HOBOTNICA_HOME="$HOME"
+  HOBOTNICA_HOME="$_effective_home"
 elif [[ "$HOBOTNICA_HOME" == "~/"* ]]; then
-  HOBOTNICA_HOME="${HOME}/${HOBOTNICA_HOME:2}"
+  HOBOTNICA_HOME="${_effective_home%/}/${HOBOTNICA_HOME:2}"
 fi
 
 resolve_canonical_path() {
@@ -38,7 +49,8 @@ reject_stock_t3_path() {
   local label="$1" candidate="$2" canonical_candidate
   canonical_candidate="$(resolve_canonical_path "$candidate")"
   local home raw_stock canonical_stock
-  for home in "$HOME" "$ACCOUNT_HOME"; do
+  for home in "${HOME:-}" "$ACCOUNT_HOME"; do
+    [[ -n "$home" ]] || continue
     raw_stock="${home%/}/.t3"
     canonical_stock="$(resolve_canonical_path "$raw_stock")"
     if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
@@ -55,6 +67,13 @@ resolve_node_and_cli_bins() {
   local cli_bin="$HOBOTNICA_BIN"
   local node_placeholder='@''NODE_BIN''@'
   local bin_placeholder='@''HOBOTNICA_BIN''@'
+
+  if [[ -n "$node_bin" && "$node_bin" != "$node_placeholder" ]]; then
+    reject_stock_t3_path "HOBOTNICA_NODE_BIN" "$node_bin"
+  fi
+  if [[ -n "$cli_bin" && "$cli_bin" != "$bin_placeholder" ]]; then
+    reject_stock_t3_path "HOBOTNICA_BIN" "$cli_bin"
+  fi
 
   if [[ -z "$node_bin" || "$node_bin" == "$node_placeholder" || ! -x "$node_bin" ]]; then
     node_bin="$(command -v node 2>/dev/null || true)"
@@ -73,15 +92,6 @@ resolve_node_and_cli_bins() {
   RESOLVED_CLI_BIN="$cli_bin"
 }
 
-ACCOUNT_UID="$(id -u)"
-ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
-if [[ "$ACCOUNT_HOME" != /* ]]; then
-  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
-fi
-if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
-  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
-  exit 1
-fi
 reject_stock_t3_path "HOBOTNICA_HOME" "$HOBOTNICA_HOME"
 resolve_node_and_cli_bins
 
@@ -98,8 +108,11 @@ fi
 reject_stock_t3_path "HOBOTNICA_NODE_BIN" "$RESOLVED_NODE_BIN"
 reject_stock_t3_path "HOBOTNICA_BIN" "$RESOLVED_CLI_BIN"
 
-if [[ -z "${HOBOTNICA_FOCUS_PEER_BIN:-}" && -x "${HOME}/.local/bin/hobotnica-focus-peer" ]]; then
-  export HOBOTNICA_FOCUS_PEER_BIN="${HOME}/.local/bin/hobotnica-focus-peer"
+if [[ -z "${HOBOTNICA_FOCUS_PEER_BIN:-}" && -x "${_effective_home%/}/.local/bin/hobotnica-focus-peer" ]]; then
+  export HOBOTNICA_FOCUS_PEER_BIN="${_effective_home%/}/.local/bin/hobotnica-focus-peer"
+fi
+if [[ -n "${HOBOTNICA_FOCUS_PEER_BIN:-}" ]]; then
+  reject_stock_t3_path "HOBOTNICA_FOCUS_PEER_BIN" "$HOBOTNICA_FOCUS_PEER_BIN"
 fi
 export HOBOTNICA_HOME
 exec "$RESOLVED_NODE_BIN" "$RESOLVED_CLI_BIN" "$@"
