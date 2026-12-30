@@ -161,6 +161,18 @@
       "types": "./src/cliArgs.ts",
       "import": "./src/cliArgs.ts"
     },
+    "./cliExternalPackages": {
+      "types": "./src/cliExternalPackages.ts",
+      "import": "./src/cliExternalPackages.ts"
+    },
+    "./stageRuntimeDeps": {
+      "types": "./src/stageRuntimeDeps.ts",
+      "import": "./src/stageRuntimeDeps.ts"
+    },
+    "./taggedSourceVersion": {
+      "types": "./src/taggedSourceVersion.ts",
+      "import": "./src/taggedSourceVersion.ts"
+    },
     "./symlink": {
       "types": "./src/symlink.ts",
       "import": "./src/symlink.ts"

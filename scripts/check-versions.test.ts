@@ -5,12 +5,14 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  VERSION_MANIFESTS,
   cargoLock,
   cargoManifest,
   extractReleaseNotes,
   hasReleaseNotes,
   isReleaseVersion,
   jsonManifests,
+  parseSemver,
   readChangelogVersion,
   releaseChangelog,
   releaseLinkVersion,
@@ -217,6 +219,23 @@ describe("single-digit minor/patch rollover", () => {
     expect(isReleaseVersion("1.2.10")).toBe(false);
     expect(isReleaseVersion("01.2.3")).toBe(false);
     expect(isReleaseVersion("1.2.3-012")).toBe(false);
+  });
+
+  it("parses valid SemVer with core, prerelease, and build metadata", () => {
+    expect(parseSemver("1.2.3-rc.1+build.7")).toEqual({
+      core: [1n, 2n, 3n],
+      prerelease: ["rc", "1"],
+      build: "build.7",
+    });
+    expect(parseSemver("0.4.9")).toEqual({
+      core: [0n, 4n, 9n],
+      prerelease: [],
+      build: undefined,
+    });
+    expect(parseSemver("01.2.3")).toBeNull();
+    expect(parseSemver("1.2.3-01")).toBeNull();
+    expect(parseSemver(" 1.2.3")).toBeNull();
+    expect(VERSION_MANIFESTS).toEqual([...jsonManifests, cargoManifest, cargoLock, "CHANGELOG.md"]);
   });
 
   it("rolls overflowing minor and patch segments upward", () => {

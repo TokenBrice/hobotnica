@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
-import { releasePackageFiles, resolveTaggedSourceVersion } from "./tagged-source-version.ts";
+import { releasePackageFiles, resolveTaggedSourceVersion } from "./taggedSourceVersion.ts";
 
 function makeRoot() {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tagged-source-version-"));

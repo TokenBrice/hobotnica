@@ -3,10 +3,7 @@
 const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   // Playwright reads package.json and browsers.json beside its runtime modules.
   "playwright-core",
-  "@napi-rs/keyring",
-  "@clerk/electron-passkeys",
   "node-gyp-build",
-  "node-addon-api",
   "bufferutil",
   "utf-8-validate",
 ] as const;
@@ -25,12 +22,18 @@ export function shouldBundleCliDependency(id: string): boolean {
   return !isExternalCliDependency(id);
 }
 
-export function selectCliRuntimeExternalDependencies(
+/** Staged runtime dependencies include bundled-out externals plus dynamically required undici. */
+export function selectStagedRuntimeDependencies(
   dependencies: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  return Object.fromEntries(
+  const selected = Object.fromEntries(
     Object.entries(dependencies).filter(([name]) => isRuntimeExternalCliDependency(name)),
   );
+  // The outbound HTTP bootstrap loads undici via createRequire, outside the bundler's import graph.
+  if (dependencies.undici !== undefined) {
+    selected.undici = dependencies.undici;
+  }
+  return selected;
 }
 
 /** moduleCount distinguishes a clean bundle from a scan that saw no modules. */

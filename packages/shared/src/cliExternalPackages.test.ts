@@ -8,11 +8,11 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import {
-  isRuntimeExternalCliDependency,
   findInlinedExternalPackages,
-  selectCliRuntimeExternalDependencies,
+  isRuntimeExternalCliDependency,
+  selectStagedRuntimeDependencies,
   shouldBundleCliDependency,
-} from "./cli-external-packages.ts";
+} from "./cliExternalPackages.ts";
 
 // Native bindings live in optionalDependencies; checking dependencies alone misses them.
 const PackageManifest = Schema.Struct({
@@ -28,14 +28,45 @@ type PackageManifest = typeof PackageManifest.Type;
 const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(PackageManifest));
 
 describe("shouldBundleCliDependency", () => {
-  it("leaves native addons and their dlopen wrappers external", () => {
-    for (const id of ["@napi-rs/keyring", "@clerk/electron-passkeys", "node-addon-api"]) {
+  it("leaves filesystem-loaded and native addon dependencies external", () => {
+    for (const id of ["playwright-core", "node-gyp-build", "bufferutil", "utf-8-validate"]) {
       assert.strictEqual(shouldBundleCliDependency(id), false, id);
     }
   });
 
   it("treats prefix-matched siblings as external", () => {
     assert.strictEqual(shouldBundleCliDependency("node-gyp-build-optional-packages"), false);
+  });
+
+  it("keeps dynamically required undici and pruned Electron prefixes out of bundler externals", () => {
+    for (const id of ["undici", "@napi-rs/keyring", "@clerk/electron-passkeys", "node-addon-api"]) {
+      assert.strictEqual(shouldBundleCliDependency(id), true, id);
+    }
+  });
+});
+
+describe("selectStagedRuntimeDependencies", () => {
+  it("selects runtime externals and dynamically required undici", () => {
+    assert.deepStrictEqual(
+      selectStagedRuntimeDependencies({
+        "playwright-core": "1.50.0",
+        undici: "catalog:",
+        effect: "4.0.0",
+      }),
+      {
+        "playwright-core": "1.50.0",
+        undici: "catalog:",
+      },
+    );
+    assert.deepStrictEqual(
+      selectStagedRuntimeDependencies({
+        "playwright-core": "1.50.0",
+        effect: "4.0.0",
+      }),
+      {
+        "playwright-core": "1.50.0",
+      },
+    );
   });
 });
 
@@ -48,7 +79,7 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
     const path = yield* Path.Path;
     const storeDir = path.resolve(
       path.dirname(NodeURL.fileURLToPath(import.meta.url)),
-      "../../node_modules/.pnpm",
+      "../../../node_modules/.pnpm",
     );
 
     // Paths under store files such as lock.yaml raise ENOTDIR, not absence.
@@ -131,13 +162,13 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
         yield* fileSystem.readFileString(
           path.resolve(
             path.dirname(NodeURL.fileURLToPath(import.meta.url)),
-            "../../apps/server/package.json",
+            "../../../apps/server/package.json",
           ),
         ),
       );
 
       const staged = new Set<string>();
-      const queue = Object.keys(selectCliRuntimeExternalDependencies(server.dependencies ?? {}));
+      const queue = Object.keys(selectStagedRuntimeDependencies(server.dependencies ?? {}));
       for (const name of queue) {
         if (staged.has(name)) continue;
         staged.add(name);
@@ -167,12 +198,12 @@ describe("findInlinedExternalPackages", () => {
   it("flags an external package that was inlined", () => {
     const result = findInlinedExternalPackages([
       "\0rolldown/runtime.js",
-      "../../../node_modules/.pnpm/node-addon-api@7.1.1/node_modules/node-addon-api/index.js",
+      "../../../node_modules/.pnpm/playwright-core@1.50.0/node_modules/playwright-core/index.js",
       "../../../node_modules/.pnpm/node-gyp-build-optional-packages@5.2.2/node_modules/node-gyp-build-optional-packages/index.js",
       "../src/bin.ts",
     ]);
 
-    assert.deepStrictEqual(result.inlined, ["node-addon-api", "node-gyp-build-optional-packages"]);
+    assert.deepStrictEqual(result.inlined, ["node-gyp-build-optional-packages", "playwright-core"]);
     assert.strictEqual(result.moduleCount, 4);
   });
 

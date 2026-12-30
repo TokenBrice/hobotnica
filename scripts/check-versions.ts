@@ -12,6 +12,12 @@ export const jsonManifests = [
 ];
 export const cargoManifest = "apps/desktop/Cargo.toml";
 export const cargoLock = "apps/desktop/Cargo.lock";
+export const VERSION_MANIFESTS = [
+  ...jsonManifests,
+  cargoManifest,
+  cargoLock,
+  "CHANGELOG.md",
+] as const;
 export const cargoManifestVersion =
   /(^\[package\]\r?\n(?:(?!\[)[^\r\n]*\r?\n)*?version\s*=\s*")([^"\r\n]+)(")/m;
 export const cargoLockVersion =
@@ -24,10 +30,25 @@ const semver =
 const releaseSemver =
   /^(0|[1-9]\d*)\.([0-9])\.([0-9])(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
-export function isSemver(version: unknown): version is string {
-  if (typeof version !== "string" || version !== version.trim()) return false;
+export function parseSemver(version: unknown): {
+  readonly core: readonly [bigint, bigint, bigint];
+  readonly prerelease: ReadonlyArray<string>;
+  readonly build: string | undefined;
+} | null {
+  if (typeof version !== "string" || version !== version.trim()) return null;
   const match = semver.exec(version);
-  return match !== null && !match[4]?.split(".").some((identifier) => /^0\d+$/.test(identifier));
+  if (!match) return null;
+  const prerelease = match[4]?.split(".") ?? [];
+  if (prerelease.some((identifier) => /^0\d+$/.test(identifier))) return null;
+  return {
+    core: [BigInt(match[1]!), BigInt(match[2]!), BigInt(match[3]!)],
+    prerelease,
+    build: match[5],
+  };
+}
+
+export function isSemver(version: unknown): version is string {
+  return parseSemver(version) !== null;
 }
 
 // Project release versions cap minor and patch at a single digit (0-9), rolling
@@ -37,11 +58,9 @@ export function isReleaseVersion(version: unknown): version is string {
 }
 
 export function rolloverVersion(version: string): string {
-  if (!isSemver(version)) throw new Error(`Invalid SemVer version: ${version}`);
-  const match = semver.exec(version)!;
-  let major = BigInt(match[1]!);
-  let minor = BigInt(match[2]!);
-  let patch = BigInt(match[3]!);
+  const parsed = parseSemver(version);
+  if (!parsed) throw new Error(`Invalid SemVer version: ${version}`);
+  let [major, minor, patch] = parsed.core;
   if (patch >= 10n) {
     minor += 1n;
     patch = 0n;
@@ -51,7 +70,7 @@ export function rolloverVersion(version: string): string {
     minor = 0n;
     patch = 0n;
   }
-  const suffix = `${match[4] ? `-${match[4]}` : ""}${match[5] ? `+${match[5]}` : ""}`;
+  const suffix = `${parsed.prerelease.length > 0 ? `-${parsed.prerelease.join(".")}` : ""}${parsed.build ? `+${parsed.build}` : ""}`;
   return `${major}.${minor}.${patch}${suffix}`;
 }
 

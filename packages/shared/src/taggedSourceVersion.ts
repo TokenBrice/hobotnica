@@ -9,8 +9,8 @@ export const releasePackageFiles = [
 
 /**
  * Releases bump the manifests before tagging, and the release workflow verifies they match.
- * Older stable tags may predate the manifest bump. Resolve those tags consistently in both
- * the server and cockpit builds so they report the same version.
+ * Older stable tags may predate the manifest bump. Resolve those tags consistently across the
+ * server build and artifact smoke checks so they report the same version.
  */
 export function resolveTaggedSourceVersion(repoRoot: string, manifestVersion: string): string {
   const git = (...args: ReadonlyArray<string>) =>

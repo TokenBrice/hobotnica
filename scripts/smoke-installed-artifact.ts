@@ -9,12 +9,12 @@ import * as NodeTimersPromises from "node:timers/promises";
 import ts from "typescript-legacy";
 import {
   findInlinedExternalPackages,
-  selectCliRuntimeExternalDependencies,
-} from "./lib/cli-external-packages.ts";
+  selectStagedRuntimeDependencies,
+} from "@hobotnica/shared/cliExternalPackages";
 import { readClientSourceMap, verifyClientBundleBudgets } from "./lib/cockpit-budgets.ts";
 import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
-import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
-import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
+import { deriveRuntimeLockfile } from "@hobotnica/shared/stageRuntimeDeps";
+import { resolveTaggedSourceVersion } from "@hobotnica/shared/taggedSourceVersion";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 const iconSources = {
@@ -273,9 +273,7 @@ function stageRuntimeDependencies(stageRoot: string, declared: Readonly<Record<s
     storeDir?: string;
   };
   assertCondition(storeDir, `Missing pnpm storeDir in ${modulesFile}. ${installHint}`);
-  const runtime = selectCliRuntimeExternalDependencies(declared);
-  // Outbound HTTP loads Undici via createRequire, outside the bundler's import graph.
-  if (declared.undici !== undefined) runtime.undici = declared.undici;
+  const runtime = selectStagedRuntimeDependencies(declared);
   const dependencies = Object.fromEntries(
     Object.keys(runtime).map((name) => {
       const manifest = NodePath.join(serverNodeModulesSource, name, "package.json");

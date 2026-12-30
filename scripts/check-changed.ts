@@ -557,7 +557,7 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ["apps/server/scripts/dev-replay-agent.test.ts"],
   ],
   [
-    /^scripts\/lib\/(?:stage-runtime-deps|cli-external-packages)\.ts$/,
+    /^packages\/shared\/src\/(?:stageRuntimeDeps|cliExternalPackages)\.ts$/,
     ["apps/server/src/cli/update.test.ts"],
   ],
   [
@@ -705,7 +705,8 @@ const SERVER_DOCS_AUDITS = [
   "apps/server/src/binCli.docs.test.ts",
 ];
 const DOCS = /^(docs\/|\.agents\/|\.claude\/|hobotnica\.json$)|\.md$/;
-const VERSION_MANIFESTS = new Set([
+// Keep aligned with VERSION_MANIFESTS in scripts/check-versions.ts (pinned by check-changed.test.ts).
+export const VERSION_MANIFESTS = new Set([
   "apps/server/package.json",
   "apps/cockpit/package.json",
   "packages/contracts/package.json",

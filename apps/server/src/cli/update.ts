@@ -14,8 +14,8 @@ import {
   assertNotStockT3Home,
   assertNotStockT3HomeSync,
 } from "@hobotnica/shared/devHome";
-import { selectCliRuntimeExternalDependencies } from "../../../../scripts/lib/cli-external-packages.ts";
-import { deriveRuntimeLockfile } from "../../../../scripts/lib/stage-runtime-deps.ts";
+import { selectStagedRuntimeDependencies } from "@hobotnica/shared/cliExternalPackages";
+import { deriveRuntimeLockfile } from "@hobotnica/shared/stageRuntimeDeps";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -493,10 +493,7 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
         dependencies: Schema.Record(Schema.String, Schema.String),
       }),
     );
-    const dependencies = selectCliRuntimeExternalDependencies(manifest.dependencies);
-    // The outbound HTTP bootstrap loads undici via createRequire, outside the bundler's import graph.
-    if (manifest.dependencies.undici !== undefined)
-      dependencies.undici = manifest.dependencies.undici;
+    const dependencies = selectStagedRuntimeDependencies(manifest.dependencies);
     for (const [name, specifier] of Object.entries(dependencies)) {
       const installed = readOptional(() =>
         readJson(

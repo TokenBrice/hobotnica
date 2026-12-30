@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { defineConfig, mergeConfig, parseSync } from "vite-plus";
 
 import baseConfig from "../../vite.config.ts";
-import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
+import { resolveTaggedSourceVersion } from "@hobotnica/shared/taggedSourceVersion";
 import packageJson from "./package.json" with { type: "json" };
 import { PARALLEL_SERVER_TESTS, SERIAL_SERVER_TESTS } from "./src/testUtils/parallelServerTests.ts";
 import {
@@ -17,7 +17,7 @@ import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.t
 import {
   isExternalCliDependency,
   shouldBundleCliDependency,
-} from "../../scripts/lib/cli-external-packages.ts";
+} from "@hobotnica/shared/cliExternalPackages";
 
 export { shouldBundleCliDependency };
 

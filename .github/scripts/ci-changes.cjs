@@ -36,11 +36,6 @@ const ALL_JS = [
 
 // Includes cross-package reads absent from package.json dependencies.
 const EXTRA_OWNERS = [
-  // The server's Vite config and `hobotnica update` import these.
-  [
-    /^scripts\/lib\/(cli-external-packages|stage-runtime-deps|tagged-source-version)\.ts$/,
-    ["hobotnica"],
-  ],
   [/^scripts\/lib\/cockpit-budgets\.ts$/, ["@hobotnica/cockpit", "hobotnica"]],
   [/^scripts\/smoke-installed-artifact\.ts$/, ["@hobotnica/cockpit", "hobotnica"]],
   // LinuxPackaging.test.ts asserts on the packaging README too.
@@ -86,6 +81,8 @@ const BUILD_ONLY_DEPS = { hobotnica: ["@hobotnica/cockpit"] };
 
 const OWN_TEST_JOB = new Set(["hobotnica", "@hobotnica/cockpit", "@hobotnica/monorepo"]);
 const DESKTOP = /^(apps\/desktop\/|rust-toolchain\.toml$)/;
+// Paths whose changes make CI run Test Desktop (explicit DESKTOP inputs plus fail-open CI workflow).
+const DESKTOP_INPUTS = ["apps/desktop", "rust-toolchain.toml", ".github/workflows/ci.yml"];
 
 function readWorkspace() {
   const patterns = [];
@@ -232,6 +229,6 @@ function main() {
   for (const [key, value] of Object.entries(outputs)) console.log(`${key}=${value}`);
 }
 
-module.exports = { readWorkspace, decide };
+module.exports = { DESKTOP_INPUTS, readWorkspace, decide };
 
 if (require.main === module) main();

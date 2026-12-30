@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveRuntimeLockfile } from "./stage-runtime-deps.ts";
+import { deriveRuntimeLockfile } from "./stageRuntimeDeps.ts";
 
 const workspace = `---
 lockfileVersion: '9.0'

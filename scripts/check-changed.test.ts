@@ -23,6 +23,7 @@ import {
   RELATED_TESTS,
   SERVER_AUDITS as SELECTED_SERVER_AUDITS,
   SERVER_SUITE_SHARDS,
+  VERSION_MANIFESTS,
   changeInventory,
   comparisonBase,
   compactStepOutput,
@@ -36,6 +37,7 @@ import {
   withinDeadline,
   type Step,
 } from "./check-changed.ts";
+import { VERSION_MANIFESTS as CHECK_VERSIONS_MANIFESTS } from "./check-versions.ts";
 import { EXAMPLE_SOURCE, writeCheckChangedProject } from "./testFixtures/checkChangedProject.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
@@ -43,6 +45,10 @@ const GiB = 1024 ** 3;
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 
 describe("check:changed", () => {
+  it("keeps VERSION_MANIFESTS aligned with scripts/check-versions.ts", () => {
+    assert.deepStrictEqual([...VERSION_MANIFESTS].sort(), [...CHECK_VERSIONS_MANIFESTS].sort());
+  });
+
   it("keeps the first colored diagnostic ahead of fallback errors and trims noise", () => {
     const noise = Array.from({ length: 16 }, (_, i) => `pass ${i}`);
     const diagnostic = "\u001b[31mFAIL\u001b[0m first.test.ts";
@@ -158,11 +164,11 @@ describe("check:changed", () => {
   });
 
   it.each([
-    // A leaf test in scripts/lib stays in scripts; the server reads only its source.
-    { file: "scripts/lib/cli-external-packages.test.ts", affected: ["@hobotnica/scripts"] },
-    ...["cli-external-packages", "stage-runtime-deps", "tagged-source-version"].map((name) => ({
-      file: `scripts/lib/${name}.ts`,
-      affected: ["@hobotnica/scripts", "hobotnica"],
+    // A leaf test in scripts/lib stays in scripts; readers only load its source.
+    { file: "scripts/lib/cockpit-budgets.test.ts", affected: ["@hobotnica/scripts"] },
+    ...["cliExternalPackages", "stageRuntimeDeps", "taggedSourceVersion"].map((name) => ({
+      file: `packages/shared/src/${name}.test.ts`,
+      affected: ["@hobotnica/shared"],
     })),
     {
       file: "scripts/lib/cockpit-budgets.ts",
@@ -1099,8 +1105,8 @@ describe("planChecks test selection", () => {
       file: "apps/server/scripts/dev-replay/showcase_transcript.ndjson",
       tests: ["apps/server/scripts/dev-replay-agent.test.ts"],
     },
-    ...["stage-runtime-deps", "cli-external-packages"].map((name) => ({
-      file: `scripts/lib/${name}.ts`,
+    ...["stageRuntimeDeps", "cliExternalPackages"].map((name) => ({
+      file: `packages/shared/src/${name}.ts`,
       tests: ["apps/server/src/cli/update.test.ts"],
     })),
     {

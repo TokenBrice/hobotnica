@@ -4,23 +4,16 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const SEMVER =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+import { parseSemver } from "../../scripts/check-versions.ts";
+import { DESKTOP_INPUTS } from "./ci-changes.cjs";
+
+export { parseSemver };
+
 const SHA = /^[0-9a-f]{40}$/;
 const DESKTOP_JOB = "Test Desktop";
 const DESKTOP_HISTORY_LIMIT = 200;
 const MAX_BUFFER = 16 * 1024 * 1024;
 export const RELEASES_JQ = "[.[] | {tag_name, draft, prerelease}]";
-// Changes to these paths make CI run Test Desktop (see ci-changes.cjs).
-const DESKTOP_INPUTS = ["apps/desktop", "rust-toolchain.toml", ".github/workflows/ci.yml"];
-
-export function parseSemver(version) {
-  const match = typeof version === "string" ? SEMVER.exec(version) : null;
-  if (!match) return null;
-  const prerelease = match[4]?.split(".") ?? [];
-  if (prerelease.some((identifier) => /^0\d+$/.test(identifier))) return null;
-  return { core: [match[1], match[2], match[3]].map(BigInt), prerelease };
-}
 
 export function compareSemver(a, b) {
   const left = parseSemver(a);
