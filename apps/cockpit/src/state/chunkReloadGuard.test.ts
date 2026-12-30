@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { installChunkReloadGuard, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
-import { PERSISTENCE_KEYS, readPersistedDrafts } from "./localPersistence.ts";
+import {
+  PERSISTENCE_KEYS,
+  readPersistedBoardOperatorNotes,
+  readPersistedBoardSelections,
+  readPersistedDrafts,
+} from "./localPersistence.ts";
 import { makeMemoryStorage } from "../testUtils/cockpitDataFixtures.ts";
 
 function dispatchPreloadError(target: EventTarget): Event {
@@ -26,6 +31,8 @@ describe("stale-chunk reload guard", () => {
         ]);
       store.getState().setBoardOperatorNote("thread-1::att-1", "keep operator note");
       expect(readPersistedDrafts(localStorage)).toEqual({});
+      expect(readPersistedBoardOperatorNotes(localStorage)).toEqual({});
+      expect(localStorage.getItem(PERSISTENCE_KEYS.boards)).toBeNull();
       expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
 
       const target = new EventTarget();
@@ -40,8 +47,14 @@ describe("stale-chunk reload guard", () => {
       const event = dispatchPreloadError(target);
       expect(event.defaultPrevented).toBe(false);
       expect(Object.values(readPersistedDrafts(localStorage))[0]?.text).toBe("keep me");
-      expect(localStorage.getItem(PERSISTENCE_KEYS.boards)).toContain("tighter spacing");
-      expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toContain("keep operator note");
+      expect(readPersistedBoardSelections(localStorage)["thread-1::att-1"]?.items).toEqual([
+        { id: "a", label: "Option A", state: "note", note: "tighter spacing" },
+      ]);
+      expect(readPersistedBoardOperatorNotes(localStorage)["thread-1::att-1"]?.note).toBe(
+        "keep operator note",
+      );
+      expect(localStorage.getItem(PERSISTENCE_KEYS.boards)).toBeNull();
+      expect(localStorage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
       expect(
         createCockpitStore({ storage: localStorage }).getState().boardOperatorNotesByKey[
           "thread-1::att-1"

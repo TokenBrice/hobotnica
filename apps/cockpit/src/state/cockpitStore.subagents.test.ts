@@ -16,7 +16,10 @@ import {
 } from "../testUtils/cockpitDataFixtures.ts";
 import { createTestCockpitStore as createCockpitStore } from "../testUtils/cockpitStoreHarness.ts";
 import { readPersistedDrafts } from "./localPersistence.ts";
-import { ChildForceStopConfirmationRequiredError } from "./store/subagentsSlice.ts";
+import {
+  ChildForceStopConfirmationRequiredError,
+  confirmChildForceStop,
+} from "./store/subagentsSlice.ts";
 
 describe("cockpitStore subagents, fleet telemetry, and inspected child streams", () => {
   beforeEach(() => {
@@ -841,7 +844,7 @@ describe("cockpitStore subagents, fleet telemetry, and inspected child streams",
       await expect(p3a).resolves.toBeUndefined();
 
       // 3b. When childActiveRunId is STILL unknown after that single refresh, stopSubagent MUST NOT
-      // silently fire thread-wide forceStopThread; it rejects with ChildForceStopConfirmationRequiredError.
+      // dispatch parent subagent.stop or thread-wide forceStopThread before explicit confirmation.
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -853,21 +856,46 @@ describe("cockpitStore subagents, fleet telemetry, and inspected child streams",
           latestLocalTurnOrdinal: null,
         }),
       } as unknown as Response);
+      const cmdCountBefore = ws.findRequests("orchestration.dispatchCommand").length;
       const forceStopCountBefore = ws.findRequests("orchestration.forceStopThread").length;
       const p3b = store.getState().stopSubagent("thread-parent", {
         subagentId: "sub-2",
         childThreadId: "child-no-cached-run",
         runId: "run-2",
       });
-      const subStop3b = ws.findRequests("orchestration.dispatchCommand").at(-1)!;
-      ws.receiveJson({
-        _tag: "Exit",
-        requestId: subStop3b.id,
-        exit: { _tag: "Success", value: { sequence: 6 } },
-      });
       await expect(p3b).rejects.toBeInstanceOf(ChildForceStopConfirmationRequiredError);
       expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(ws.findRequests("orchestration.dispatchCommand")).toHaveLength(cmdCountBefore);
       expect(ws.findRequests("orchestration.forceStopThread")).toHaveLength(forceStopCountBefore);
+
+      // Explicit confirmation dispatches BOTH parent subagent.stop and child forceStopThread.
+      const pConfirm = confirmChildForceStop(store.getState(), "thread-parent", {
+        subagentId: "sub-2",
+        childThreadId: "child-no-cached-run",
+        runId: "run-2",
+      });
+      const confirmSubStop = ws.findRequests("orchestration.dispatchCommand").at(-1)!;
+      const confirmForceStop = ws.findRequests("orchestration.forceStopThread").at(-1)!;
+      expect(confirmSubStop.payload).toMatchObject({
+        type: "subagent.stop",
+        threadId: "thread-parent",
+        runId: "run-2",
+        subagentId: "sub-2",
+      });
+      expect(confirmForceStop.payload).toEqual({
+        threadId: "child-no-cached-run",
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: confirmSubStop.id,
+        exit: { _tag: "Success", value: { sequence: 6 } },
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: confirmForceStop.id,
+        exit: { _tag: "Success", value: { outcome: "killed", sharedWithThreadIds: [] } },
+      });
+      await expect(pConfirm).resolves.toBeUndefined();
     } finally {
       fetchSpy.mockRestore();
     }
@@ -947,6 +975,101 @@ describe("cockpitStore subagents, fleet telemetry, and inspected child streams",
     }
 
     store.getState().reset();
+  });
+
+  it("stops a paused delegated task with a fresh idle child (activeRunId: null) cleanly without requiring force-stop confirmation", async () => {
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+
+    const shellReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 1,
+            projects: [],
+            threads: [
+              makeThreadShell("thread-parent", { activeRunId: "parent-run-1" }),
+              makeThreadShell("child-paused-idle", { activeRunId: null }),
+            ],
+            archivedThreads: [],
+          },
+        },
+      ],
+    });
+
+    store.setState({
+      threadSubagentsByThreadId: {
+        "thread-parent": {
+          entries: [
+            makeSubagentSummary({
+              key: "child-paused-idle",
+              subagentId: "sub-paused-idle",
+              threadId: "thread-parent",
+              childThreadId: "child-paused-idle",
+              runId: "parent-run-1",
+              lifecycle: { phase: "paused", atMs: 100 },
+            }),
+          ],
+          nextCursor: null,
+          loading: false,
+          loaded: true,
+        },
+      },
+      subagentTelemetryByKey: {
+        "child-paused-idle": makeTelemetryEntry({
+          key: "child-paused-idle",
+          subagentId: "sub-paused-idle",
+          owningThreadId: "thread-parent",
+          childThreadId: "child-paused-idle",
+          phase: "starting",
+          workState: "paused",
+          lifecycle: { phase: "paused", atMs: 100 },
+          updatedAtMs: 1_000,
+        }),
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        snapshotSequence: 2,
+        projection: makeCommandProjection("child-paused-idle"),
+        historyCursor: null,
+        hasMoreHistory: false,
+        latestLocalTurnOrdinal: null,
+      }),
+    } as unknown as Response);
+
+    try {
+      const stopPromise = store
+        .getState()
+        .stopSubagent("thread-parent", { subagentId: "sub-paused-idle" });
+      const subStop = ws.findRequests("orchestration.dispatchCommand").at(-1)!;
+      expect(subStop.payload).toMatchObject({
+        type: "subagent.stop",
+        threadId: "thread-parent",
+        runId: "parent-run-1",
+        subagentId: "sub-paused-idle",
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: subStop.id,
+        exit: { _tag: "Success", value: { sequence: 2 } },
+      });
+      await expect(stopPromise).resolves.toBeUndefined();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(ws.findRequests("orchestration.forceStopThread")).toHaveLength(0);
+    } finally {
+      fetchSpy.mockRestore();
+      store.getState().reset();
+    }
   });
 
   it("keeps inspectedChild snapshotGeneration monotonic across close/reopen and bails cleanly on stale older-history and deferred-work responses/errors", async () => {

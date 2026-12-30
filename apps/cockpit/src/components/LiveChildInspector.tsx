@@ -72,7 +72,10 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { activeMessageAction, deliveryReceipt, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
-import { ChildForceStopConfirmationRequiredError } from "../state/store/subagentsSlice.ts";
+import {
+  ChildForceStopConfirmationRequiredError,
+  confirmChildForceStop,
+} from "../state/store/subagentsSlice.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
@@ -468,7 +471,7 @@ export function LiveChildInspector({
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
       <LiveChildInspectorBody
-        key={target.subagentId}
+        key={`${target.owningThreadId}:${target.subagentId}`}
         inspectorRef={inspectorRef}
         pendingSiblingFocusRef={pendingSiblingFocusRef}
         sendingSteer={sendingSteerKeys.has(sendKey)}
@@ -573,7 +576,6 @@ function LiveChildInspectorBody({
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
-  const forceStopThread = useCockpitStore((state) => state.forceStopThread);
 
   const isHalfTileViewport = useIsHalfTileViewport(
     showNavToggle === undefined || onBack === undefined,
@@ -600,6 +602,7 @@ function LiveChildInspectorBody({
   >(CV_FEEDBACK_DURATION_MS);
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const stopButtonRef = useRef<HTMLButtonElement | null>(null);
   const tape = useCockpitStore((state) => {
     const key = state.inspectedChild.target?.key;
     return key === undefined ? undefined : state.neuralTapeBySeatKey[key];
@@ -756,6 +759,16 @@ function LiveChildInspectorBody({
   const status = matchedEntry ? describeAgentStatus(matchedEntry, childShell) : null;
 
   const isActive = status ? status.isActive : childActiveRun !== null;
+  const childActiveRunId = childActiveRun?.id ?? childShell?.activeRunId ?? null;
+  const showConfirmForceStop =
+    confirmForceStopThreadId !== null &&
+    confirmForceStopThreadId === target.childThreadId &&
+    childActiveRunId === null &&
+    (isActive || matchedEntry?.isPaused === true);
+  // Disarm if the child thread changed, a runId arrived, or the seat is no longer active/paused.
+  if (confirmForceStopThreadId !== null && !showConfirmForceStop) {
+    setConfirmForceStopThreadId(null);
+  }
   const hasChildShellOperatorRequest =
     childShellPendingRequest !== null &&
     childShellPendingRequest.kind !== "user_input" &&
@@ -1079,7 +1092,11 @@ function LiveChildInspectorBody({
     setStopping(true);
     setStopError(null);
     try {
-      await forceStopThread(threadToStop);
+      await confirmChildForceStop(useCockpitStore.getState(), target.owningThreadId, {
+        subagentId: matchedEntry?.subagentId ?? target.subagentId,
+        childThreadId: threadToStop,
+        runId: resolveStopRunId(),
+      });
       setConfirmForceStopThreadId(null);
     } catch (error) {
       setStopError(error instanceof Error ? error.message : String(error));
@@ -1193,6 +1210,15 @@ function LiveChildInspectorBody({
   const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isImeOrEditableKeyEvent(event)) return;
+
+    if (event.key === "Escape" && showConfirmForceStop) {
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmForceStopThreadId(null);
+      stopButtonRef.current?.focus();
+      return;
+    }
+
     if (siblingEntries.length < 2) return;
 
     if (event.key === "j") {
@@ -1341,6 +1367,7 @@ function LiveChildInspectorBody({
 
             {isActive || matchedEntry?.isPaused ? (
               <button
+                ref={stopButtonRef}
                 type="button"
                 disabled={stopping || childStopStatus !== null}
                 aria-label={stopping || childStopStatus ? t("Stopping agent") : t("Stop agent")}
@@ -1502,7 +1529,7 @@ function LiveChildInspectorBody({
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-3"
         >
           <div ref={contentRef} className="space-y-2.5">
-            {confirmForceStopThreadId !== null && (isActive || matchedEntry?.isPaused) ? (
+            {showConfirmForceStop ? (
               <div
                 role="alert"
                 data-confirm-force-stop-child="true"

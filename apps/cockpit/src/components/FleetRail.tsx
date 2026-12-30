@@ -44,7 +44,10 @@ import {
   isImeOrEditableKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
-import { ChildForceStopConfirmationRequiredError } from "../state/store/subagentsSlice.ts";
+import {
+  ChildForceStopConfirmationRequiredError,
+  confirmChildForceStop,
+} from "../state/store/subagentsSlice.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { clampPercent } from "../state/formatHelpers.ts";
 import {
@@ -237,6 +240,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   isInspected,
   isPinned,
   resolvedRunId,
+  confirmForceStopThreadId,
   waveMaxTokens,
   nowMs,
   onInspect,
@@ -244,6 +248,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
   onOpenFullThread,
   onReview,
   onTogglePin,
+  onArmForceStop,
+  onClearForceStop,
+  onRegisterStopButton,
 }: {
   readonly threadId: string;
   readonly agent: FleetAgentEntry;
@@ -256,21 +263,23 @@ const FleetAgentRow = memo(function FleetAgentRow({
   readonly isInspected: boolean;
   readonly isPinned: boolean;
   readonly resolvedRunId: string | null;
+  readonly confirmForceStopThreadId: string | null;
   readonly onInspect: (agent: FleetAgentEntry) => void;
   readonly onFocusSeat: (seatId: string) => void;
   readonly onOpenFullThread: (childThreadId: string) => void;
   readonly onReview: (agent: FleetAgentEntry) => void;
   readonly onTogglePin: (key: string) => void;
+  readonly onArmForceStop: (agentKey: string, childThreadId: string) => void;
+  readonly onClearForceStop: (agentKey: string) => void;
+  readonly onRegisterStopButton: (agentKey: string, button: HTMLButtonElement | null) => void;
 }) {
   const t = useT("fleet");
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
-  const forceStopThread = useCockpitStore((state) => state.forceStopThread);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key]);
 
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
-  const [confirmForceStopThreadId, setConfirmForceStopThreadId] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
   const { feedback: cvFeedback, showFeedback: showCvFeedback } =
     useTimedFeedback<WireClaudeVilleFocusStatus>(CV_FEEDBACK_DURATION_MS);
@@ -314,7 +323,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
     if (stopping) return;
     setStopping(true);
     setStopError(null);
-    setConfirmForceStopThreadId(null);
+    onClearForceStop(agent.key);
     try {
       await stopSubagent(threadId, {
         subagentId: agent.subagentId,
@@ -323,7 +332,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
       });
     } catch (error) {
       if (error instanceof ChildForceStopConfirmationRequiredError) {
-        setConfirmForceStopThreadId(error.childThreadId);
+        onArmForceStop(agent.key, error.childThreadId);
       } else {
         setStopError(error instanceof Error ? error.message : String(error));
       }
@@ -338,8 +347,12 @@ const FleetAgentRow = memo(function FleetAgentRow({
     setStopping(true);
     setStopError(null);
     try {
-      await forceStopThread(threadToStop);
-      setConfirmForceStopThreadId(null);
+      await confirmChildForceStop(useCockpitStore.getState(), threadId, {
+        subagentId: agent.subagentId,
+        childThreadId: threadToStop,
+        runId: resolvedRunId,
+      });
+      onClearForceStop(agent.key);
     } catch (error) {
       setStopError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -513,6 +526,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
 
             {confirmForceStopThreadId !== null &&
             confirmForceStopThreadId === agent.childThreadId &&
+            (childShell?.activeRunId ?? null) === null &&
             (agent.isActive || agent.isPaused) ? (
               <div
                 role="alert"
@@ -526,7 +540,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     disabled={stopping}
                     onClick={(event) => {
                       event.stopPropagation();
-                      setConfirmForceStopThreadId(null);
+                      onClearForceStop(agent.key);
                     }}
                     className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 hover:bg-[var(--surface-hover)] disabled:opacity-40"
                   >
@@ -640,6 +654,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
         <div className="flex shrink-0 items-center gap-0.5">
           {agent.isActive || agent.isPaused ? (
             <button
+              ref={(node) => onRegisterStopButton(agent.key, node)}
               type="button"
               disabled={stopping}
               onClick={(event) => {
@@ -780,12 +795,33 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const [focusedSeatId, setFocusedSeatId] = useState<string | null>(null);
   const [stoppingWaveIds, setStoppingWaveIds] = useState<Readonly<Record<string, boolean>>>({});
   const [confirmStopBinding, setConfirmStopBinding] = useState<StopWaveBinding | null>(null);
+  const [confirmForceStop, setConfirmForceStop] = useState<{
+    readonly agentKey: string;
+    readonly childThreadId: string;
+  } | null>(null);
   const [waveFailuresById, setWaveFailuresById] = useState<
     Readonly<Record<string, WaveStopFailureBanner>>
   >({});
 
   const waveHeaderRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const stopButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleArmForceStop = useCallback((agentKey: string, childThreadId: string) => {
+    setConfirmForceStop({ agentKey, childThreadId });
+  }, []);
+
+  const handleClearForceStop = useCallback((agentKey: string) => {
+    setConfirmForceStop((prev) => (prev?.agentKey === agentKey ? null : prev));
+  }, []);
+
+  const handleRegisterStopButton = useCallback(
+    (agentKey: string, button: HTMLButtonElement | null) => {
+      if (button === null) stopButtonRefs.current.delete(agentKey);
+      else stopButtonRefs.current.set(agentKey, button);
+    },
+    [],
+  );
 
   // One coarse clock for every row: memoized rows re-render once per tick, not on every frame.
   const hasLiveSeat = allAgents.some((agent) => agent.isActive);
@@ -841,6 +877,22 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     !sameStopBinding(confirmStopBinding, stopBindingByWaveId.get(confirmStopBinding.waveId))
   ) {
     setConfirmStopBinding(null);
+  }
+  const confirmForceStopAgent =
+    confirmForceStop !== null ? (agentsByKey.get(confirmForceStop.agentKey) ?? null) : null;
+  const confirmForceStopChildShell =
+    confirmForceStopAgent?.childThreadId != null
+      ? (childShellsById[confirmForceStopAgent.childThreadId] ?? null)
+      : null;
+  const confirmForceStopActive =
+    confirmForceStop !== null &&
+    confirmForceStopAgent !== null &&
+    confirmForceStopAgent.childThreadId === confirmForceStop.childThreadId &&
+    (confirmForceStopChildShell?.activeRunId ?? null) === null &&
+    (confirmForceStopAgent.isActive || confirmForceStopAgent.isPaused);
+  // Disarm if the seat disappears, switches child thread, gains a known runId, or settles.
+  if (confirmForceStop !== null && !confirmForceStopActive) {
+    setConfirmForceStop(null);
   }
   const waves = useMemo(
     () =>
@@ -1048,6 +1100,14 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const handleRailKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isImeOrEditableKeyEvent(event)) return;
+
+    if (event.key === "Escape" && confirmForceStop !== null && confirmForceStopActive) {
+      event.preventDefault();
+      event.stopPropagation();
+      stopButtonRefs.current.get(confirmForceStop.agentKey)?.focus();
+      setConfirmForceStop(null);
+      return;
+    }
 
     if (event.key === "Escape" && confirmStopBinding !== null) {
       event.preventDefault();
@@ -1645,6 +1705,11 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           isInspected={matchesInspectedTarget(agent, inspectedTarget)}
                           isPinned={pinnedSet.has(agent.key)}
                           resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
+                          confirmForceStopThreadId={
+                            confirmForceStopActive && confirmForceStop?.agentKey === agent.key
+                              ? confirmForceStop.childThreadId
+                              : null
+                          }
                           waveMaxTokens={waveMaxTokens}
                           nowMs={nowMs}
                           onInspect={handleInspect}
@@ -1652,6 +1717,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           onOpenFullThread={handleOpenFullThread}
                           onReview={handleReview}
                           onTogglePin={handleTogglePin}
+                          onArmForceStop={handleArmForceStop}
+                          onClearForceStop={handleClearForceStop}
+                          onRegisterStopButton={handleRegisterStopButton}
                         />
                       );
                     })}

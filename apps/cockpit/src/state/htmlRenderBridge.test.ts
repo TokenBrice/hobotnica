@@ -208,7 +208,13 @@ describe("html render board bridge", () => {
     "/api/assets/tok/my%20charts/v1..v2.png",
   ])("opens a rendered page's asset image: %s", (src) => {
     const images = [{ src, name: "img" }];
-    expect(parseHtmlRenderBridgeMessage({ type: "open-image", src, name: "img" })).toEqual({
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "hobotnica/notifications/open-image",
+        params: { src, name: "img" },
+      }),
+    ).toEqual({
       kind: "open-image",
       images,
       index: 0,
@@ -248,7 +254,34 @@ describe("html render board bridge", () => {
     "/api/other/tok/a.png",
     "https://evil.test/api/assets/tok/a.png",
   ])("rejects an unsafe asset image URL: %s", (src) => {
-    expect(parseHtmlRenderBridgeMessage({ type: "open-image", src })).toBeNull();
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "hobotnica/notifications/open-image",
+        params: { src },
+      }),
+    ).toBeNull();
+  });
+
+  it("rejects retired bare { type } and t3/notifications/* bridge envelopes", () => {
+    const src = "/api/assets/tok123.sig456/plot.png";
+    const shortcut = { key: "&", code: "Digit1", ctrlKey: true };
+    expect(parseHtmlRenderBridgeMessage({ type: "open-image", src, name: "img" })).toBeNull();
+    expect(parseHtmlRenderBridgeMessage({ type: "keydown", ...shortcut })).toBeNull();
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/open-image",
+        params: { src, name: "img" },
+      }),
+    ).toBeNull();
+    expect(
+      parseHtmlRenderBridgeMessage({
+        jsonrpc: "2.0",
+        method: "t3/notifications/keydown",
+        params: shortcut,
+      }),
+    ).toBeNull();
   });
 
   it("builds set-selection messages with item states only", () => {

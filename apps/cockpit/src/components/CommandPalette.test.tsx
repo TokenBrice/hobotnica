@@ -976,6 +976,42 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(waveRow.textContent).not.toContain("GATE 2");
   });
 
+  it("excludes paused seats with stale awaiting_approval from wave GATE counts", () => {
+    operatorSpies();
+    const waveId = "run-1:wave-paused-gate";
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, { title: "Paused wave host" }),
+        makeThreadShell("child-paused-workstate", { title: "Paused workState child" }),
+        makeThreadShell("child-paused-lifecycle", { title: "Paused lifecycle child" }),
+      ],
+      telemetry: [
+        seat("paused-workstate", {
+          title: "Paused workState seat",
+          waveId,
+          rosterName: "Paused Gate Wave",
+          childThreadId: "child-paused-workstate",
+          phase: "awaiting_approval",
+          workState: "paused",
+        }),
+        seat("paused-lifecycle", {
+          title: "Paused lifecycle seat",
+          waveId,
+          rosterName: "Paused Gate Wave",
+          childThreadId: "child-paused-lifecycle",
+          phase: "awaiting_approval",
+          lifecycle: { phase: "paused", atMs: T0_MS },
+        }),
+      ],
+    });
+    mount();
+
+    type("#");
+    const waveRow = options().find((row) => row.textContent?.includes("Paused Gate Wave"))!;
+    expect(waveRow).toBeDefined();
+    expect(waveRow.textContent).not.toContain("GATE");
+  });
+
   it("!ap lists approvals with hazard rails, inline-approves only verified plain requests, and routes secrets to Triage", async () => {
     const spies = operatorSpies();
     const request: WireOrchestrationV2RuntimeRequest = {

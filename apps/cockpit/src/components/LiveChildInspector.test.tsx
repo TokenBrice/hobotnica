@@ -1639,6 +1639,7 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
     const stopSubagent = vi
       .fn()
       .mockRejectedValue(new ChildForceStopConfirmationRequiredError("child-unknown", "sub-u"));
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
     const forceStopThread = vi
       .fn()
       .mockResolvedValue({ outcome: "killed", sharedWithThreadIds: [] });
@@ -1652,6 +1653,7 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
     useCockpitStore.setState({
       activeThreadId: "thread-1",
       stopSubagent,
+      dispatchCommand,
       forceStopThread,
       subagentTelemetryByKey: {
         "child-unknown": makeFleetTelemetry({
@@ -1659,6 +1661,7 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
           subagentId: "sub-u",
           owningThreadId: "thread-1",
           childThreadId: "child-unknown",
+          waveId: "run-parent-1:wave-0",
           phase: "thinking",
         }),
       },
@@ -1683,6 +1686,7 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
       await Promise.resolve();
     });
     expect(stopSubagent).toHaveBeenCalledTimes(1);
+    expect(dispatchCommand).not.toHaveBeenCalled();
     expect(forceStopThread).not.toHaveBeenCalled();
     expect(container.querySelector('[data-confirm-force-stop-child="true"]')).not.toBeNull();
 
@@ -1691,9 +1695,10 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
       findButtonByText(container, "Cancel")!.click();
     });
     expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+    expect(dispatchCommand).not.toHaveBeenCalled();
     expect(forceStopThread).not.toHaveBeenCalled();
 
-    // Re-arm and confirm dispatches thread-wide forceStopThread.
+    // Re-arm and confirm dispatches parent subagent.stop alongside thread-wide forceStopThread.
     await act(async () => {
       stopBtn.click();
       await Promise.resolve();
@@ -1702,8 +1707,156 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
       findButtonByText(container, "Force stop thread")!.click();
       await Promise.resolve();
     });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "subagent.stop",
+        threadId: "thread-1",
+        runId: "run-parent-1",
+        subagentId: "sub-u",
+      }),
+    );
     expect(forceStopThread).toHaveBeenCalledTimes(1);
     expect(forceStopThread).toHaveBeenCalledWith("child-unknown");
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+  });
+
+  it("dismisses child force-stop confirmation on Escape with focus return, guards target changes, and suppresses stale resurface", async () => {
+    const stopSubagent = vi
+      .fn()
+      .mockRejectedValue(new ChildForceStopConfirmationRequiredError("child-unknown", "sub-u"));
+    const target = {
+      key: "child-unknown",
+      owningThreadId: "thread-1",
+      subagentId: "sub-u",
+      childThreadId: "child-unknown",
+      origin: "app_owned" as const,
+    };
+    const makeSeat = (phase: "thinking" | "completed") =>
+      makeFleetTelemetry({
+        key: "child-unknown",
+        subagentId: "sub-u",
+        owningThreadId: "thread-1",
+        childThreadId: "child-unknown",
+        phase,
+        completedAtMs: phase === "completed" ? 2_000 : null,
+      });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      stopSubagent,
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: {
+          "child-unknown": makeChildShell("child-unknown", { activeRunId: null }),
+        },
+      },
+      subagentTelemetryByKey: {
+        "child-unknown": makeSeat("thinking"),
+      },
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-unknown",
+          projection: makeCodexProjection("child-unknown"),
+        },
+      },
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+
+    const arm = async () => {
+      const btn = container.querySelector<HTMLButtonElement>('button[aria-label="Stop agent"]')!;
+      await act(async () => {
+        btn.click();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-confirm-force-stop-child="true"]')).not.toBeNull();
+      return btn;
+    };
+
+    // 1. Escape dismisses confirmation and returns focus to the Stop button.
+    const stopBtn = await arm();
+    const cancelBtn = findButtonByText(container, "Cancel")!;
+    cancelBtn.focus();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => {
+      cancelBtn.dispatchEvent(esc);
+    });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+    expect(document.activeElement).toBe(stopBtn);
+
+    // 2. Arriving childActiveRunId clears confirmation and does not resurface on a later run.
+    await arm();
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            ...state.shell.threadsById,
+            "child-unknown": makeChildShell("child-unknown", { activeRunId: "child-run-9" }),
+          },
+        },
+      }));
+    });
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            ...state.shell.threadsById,
+            "child-unknown": makeChildShell("child-unknown", { activeRunId: null }),
+          },
+        },
+      }));
+    });
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+
+    // 3. Settling clears confirmation and does not resurface when a follow-up run starts.
+    await arm();
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: { "child-unknown": makeSeat("completed") },
+      });
+    });
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: { "child-unknown": makeSeat("thinking") },
+      });
+    });
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+
+    // 4. Switching owningThreadId with the same subagentId remounts body and clears confirmation.
+    await arm();
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "child-other": makeFleetTelemetry({
+            key: "child-other",
+            subagentId: "sub-u",
+            owningThreadId: "thread-2",
+            childThreadId: "child-other",
+            phase: "thinking",
+          }),
+        },
+        inspectedChild: {
+          ...useCockpitStore.getState().inspectedChild,
+          target: {
+            key: "child-other",
+            owningThreadId: "thread-2",
+            subagentId: "sub-u",
+            childThreadId: "child-other",
+            origin: "app_owned",
+          },
+        },
+      });
+    });
     expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
   });
 });

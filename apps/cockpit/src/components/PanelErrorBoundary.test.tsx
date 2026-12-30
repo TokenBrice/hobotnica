@@ -4,7 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { installChunkReloadGuard } from "../state/chunkReloadGuard.ts";
 import { createCockpitStore } from "../state/cockpitStore.ts";
-import { PERSISTENCE_KEYS, readPersistedDrafts } from "../state/localPersistence.ts";
+import {
+  PERSISTENCE_KEYS,
+  readPersistedBoardOperatorNotes,
+  readPersistedDrafts,
+} from "../state/localPersistence.ts";
 import { mountLazy, PanelErrorBoundary, PanelErrorReloadContext } from "./PanelErrorBoundary.tsx";
 import { makeMemoryStorage, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
@@ -55,11 +59,15 @@ describe("PanelErrorBoundary Reload app routing", () => {
     store.getState().setBoardOperatorNote("thread-1::att-1", "keep board note");
 
     expect(readPersistedDrafts(storage)).toEqual({});
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({});
     expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
 
     reloadPage.mockImplementation(() => {
       expect(Object.values(readPersistedDrafts(storage))[0]?.text).toBe("keep draft");
-      expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toContain("keep board note");
+      expect(readPersistedBoardOperatorNotes(storage)["thread-1::att-1"]?.note).toBe(
+        "keep board note",
+      );
+      expect(storage.getItem(PERSISTENCE_KEYS.boardNotes)).toBeNull();
     });
 
     act(() => {

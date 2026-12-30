@@ -219,16 +219,22 @@ describe("cockpitHelpers", () => {
     ).toBeNull();
     expect(
       parseHtmlRenderBridgeMessage({
-        type: "open-image",
-        src: "http://127.0.0.1:9999/internal.png",
-        name: "Internal",
+        jsonrpc: "2.0",
+        method: "hobotnica/notifications/open-image",
+        params: {
+          src: "http://127.0.0.1:9999/internal.png",
+          name: "Internal",
+        },
       }),
     ).toBeNull();
     expect(
       parseHtmlRenderBridgeMessage({
-        type: "open-image",
-        src: "data:image/png;base64,iVBORw0KGgo=",
-        name: "Inline",
+        jsonrpc: "2.0",
+        method: "hobotnica/notifications/open-image",
+        params: {
+          src: "data:image/png;base64,iVBORw0KGgo=",
+          name: "Inline",
+        },
       }),
     ).toEqual({
       kind: "open-image",
@@ -335,7 +341,7 @@ describe("cockpitHelpers", () => {
     );
   });
 
-  it("reads legacy t3 notifications from already published HTML renders", () => {
+  it("rejects retired bare and legacy t3/notifications/* bridge envelopes", () => {
     const shortcut = {
       key: "k",
       code: "KeyK",
@@ -344,21 +350,33 @@ describe("cockpitHelpers", () => {
       metaKey: false,
       shiftKey: false,
     };
+    const image = { src: "/api/assets/tok/chart.png", name: "Chart" };
+    expect(
+      parseHtmlRenderBridgeMessage({
+        type: "open-image",
+        ...image,
+      }),
+    ).toBeNull();
+    expect(
+      parseHtmlRenderBridgeMessage({
+        type: "keydown",
+        ...shortcut,
+      }),
+    ).toBeNull();
     expect(
       parseHtmlRenderBridgeMessage({
         jsonrpc: "2.0",
         method: "t3/notifications/keydown",
         params: shortcut,
       }),
-    ).toEqual({ kind: "keydown", shortcut });
-    const image = { src: "/api/assets/tok/chart.png", name: "Chart" };
+    ).toBeNull();
     expect(
       parseHtmlRenderBridgeMessage({
         jsonrpc: "2.0",
         method: "t3/notifications/open-image",
         params: image,
       }),
-    ).toEqual({ kind: "open-image", images: [image], index: 0 });
+    ).toBeNull();
   });
 
   it("extracts htmlRender metadata, resolves send/steer/queue intents, and parses slash commands", () => {

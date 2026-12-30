@@ -396,6 +396,7 @@ function seatHasOperatorGate(
   seat: WireSubagentTelemetryEntry,
   threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
 ): boolean {
+  if (seat.workState === "paused" || seat.lifecycle?.phase === "paused") return false;
   if (!isSeatLive(seat)) return false;
   let hasOperatorPending = false;
   let parentPendingCount = 0;

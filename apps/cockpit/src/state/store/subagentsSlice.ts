@@ -19,7 +19,12 @@ import {
   omitKey,
 } from "./storeHelpers.ts";
 import { errorMessageOf, nonEmptyString } from "../valueHelpers.ts";
-import type { CockpitStoreState, InspectedChildTarget, ThreadSubagentsCache } from "./types.ts";
+import type {
+  CockpitStoreState,
+  InspectedChildTarget,
+  StopSubagentTarget,
+  ThreadSubagentsCache,
+} from "./types.ts";
 
 /** Thrown when a child's active runId remains unknown after a single refresh; caller must confirm thread-wide force stop. */
 export class ChildForceStopConfirmationRequiredError extends Error {
@@ -102,6 +107,88 @@ export function resolveFocusTarget(
       origin: resolvedChildId !== null ? "app_owned" : "provider_native",
     },
   };
+}
+
+function resolveStopSubagentTarget(
+  state: CockpitStoreState,
+  threadId: string,
+  target: StopSubagentTarget,
+) {
+  const requestedId = target.subagentId;
+  const explicitChildThreadId = nonEmptyString(target.childThreadId);
+  const explicitRunId = nonEmptyString(target.runId);
+  const projectedTasks =
+    rootSession(state, threadId).threadId === threadId
+      ? rootSession(state, threadId).projection?.subagents
+      : undefined;
+  const summaries = state.threadSubagentsByThreadId[threadId]?.entries;
+  const liveTasks = Object.values(state.subagentTelemetryByKey).filter(
+    (candidate) =>
+      candidate.origin !== "root" &&
+      (candidate.owningThreadId === threadId || candidate.parentThreadId === threadId),
+  );
+  const matchesId = (candidate: { readonly subagentId: string }) =>
+    candidate.subagentId === requestedId;
+  let projSub = projectedTasks?.find((candidate) => candidate.id === requestedId);
+  let summary = summaries?.find(matchesId);
+  let telemetry = liveTasks.find(matchesId);
+  let resolvedSubagentId = requestedId;
+  if (projSub === undefined && summary === undefined && telemetry === undefined) {
+    const child = explicitChildThreadId ?? requestedId;
+    const resolved = findFleetTask(selectThreadFleet(state, threadId), requestedId, child);
+    resolvedSubagentId = resolved?.subagentId ?? requestedId;
+    projSub = projectedTasks?.find((candidate) => candidate.id === resolvedSubagentId);
+    summary = summaries?.find((candidate) => candidate.subagentId === resolvedSubagentId);
+    telemetry = liveTasks.find((candidate) => candidate.subagentId === resolvedSubagentId);
+  }
+  const childThreadId =
+    explicitChildThreadId ??
+    projSub?.childThreadId ??
+    summary?.childThreadId ??
+    telemetry?.childThreadId ??
+    null;
+  const parentRunId =
+    explicitRunId ??
+    projSub?.runId ??
+    summary?.runId ??
+    extractRunIdFromWaveId(telemetry?.waveId ?? summary?.waveId) ??
+    null;
+  const observation = selectDelegatedTaskObservation(telemetry, summary, projSub);
+  const isPausedTask = observation
+    ? isDelegatedTaskObservationPaused(observation)
+    : [projSub, summary, telemetry].some(isDelegatedTaskObservationPaused);
+  return { resolvedSubagentId, childThreadId, parentRunId, isPausedTask };
+}
+
+/** Dispatches parent `subagent.stop` alongside thread-wide `forceStopThread` after explicit confirmation. */
+export async function confirmChildForceStop(
+  state: CockpitStoreState,
+  threadId: string,
+  target: StopSubagentTarget,
+): Promise<void> {
+  const { resolvedSubagentId, childThreadId, parentRunId } = resolveStopSubagentTarget(
+    state,
+    threadId,
+    target,
+  );
+  if (childThreadId === null) {
+    throw new Error(`Missing childThreadId for subagent ${resolvedSubagentId}.`);
+  }
+  const runParentStop = async (): Promise<void> => {
+    if (parentRunId === null) return;
+    await state.dispatchCommand({
+      type: "subagent.stop",
+      commandId: newClientId("cmd"),
+      threadId,
+      runId: parentRunId,
+      subagentId: resolvedSubagentId,
+    });
+  };
+  const [, childResult] = await Promise.allSettled([
+    runParentStop(),
+    state.forceStopThread(childThreadId),
+  ]);
+  if (childResult.status === "rejected") throw childResult.reason;
 }
 
 type SubagentActionKeys =
@@ -309,46 +396,8 @@ export function createSubagentsSlice(
 
     stopSubagent: async (threadId, target) => {
       const client = ctx.client();
-      const state = get();
-      const requestedId = target.subagentId;
-      const explicitChildThreadId = nonEmptyString(target.childThreadId);
-      const explicitRunId = nonEmptyString(target.runId);
-      const projectedTasks =
-        rootSession(state, threadId).threadId === threadId
-          ? rootSession(state, threadId).projection?.subagents
-          : undefined;
-      const summaries = state.threadSubagentsByThreadId[threadId]?.entries;
-      const liveTasks = Object.values(state.subagentTelemetryByKey).filter(
-        (candidate) =>
-          candidate.origin !== "root" &&
-          (candidate.owningThreadId === threadId || candidate.parentThreadId === threadId),
-      );
-      const matchesId = (candidate: { readonly subagentId: string }) =>
-        candidate.subagentId === requestedId;
-      let projSub = projectedTasks?.find((candidate) => candidate.id === requestedId);
-      let summary = summaries?.find(matchesId);
-      let telemetry = liveTasks.find(matchesId);
-      let resolvedSubagentId = requestedId;
-      if (projSub === undefined && summary === undefined && telemetry === undefined) {
-        const child = explicitChildThreadId ?? requestedId;
-        const resolved = findFleetTask(selectThreadFleet(state, threadId), requestedId, child);
-        resolvedSubagentId = resolved?.subagentId ?? requestedId;
-        projSub = projectedTasks?.find((candidate) => candidate.id === resolvedSubagentId);
-        summary = summaries?.find((candidate) => candidate.subagentId === resolvedSubagentId);
-        telemetry = liveTasks.find((candidate) => candidate.subagentId === resolvedSubagentId);
-      }
-      const childThreadId =
-        explicitChildThreadId ??
-        projSub?.childThreadId ??
-        summary?.childThreadId ??
-        telemetry?.childThreadId ??
-        null;
-      const parentRunId =
-        explicitRunId ??
-        projSub?.runId ??
-        summary?.runId ??
-        extractRunIdFromWaveId(telemetry?.waveId ?? summary?.waveId) ??
-        null;
+      const { resolvedSubagentId, childThreadId, parentRunId, isPausedTask } =
+        resolveStopSubagentTarget(get(), threadId, target);
 
       if (childThreadId === null && parentRunId === null) {
         throw new Error(`Missing runId for subagent ${resolvedSubagentId}.`);
@@ -372,24 +421,43 @@ export function createSubagentsSlice(
         current.shell.threadsById[childThreadId!]?.activeRunId ??
         null;
 
+      let childActiveRunId = childThreadId !== null ? readChildActiveRunId(get()) : null;
+      if (childThreadId !== null && !isPausedTask && childActiveRunId === null) {
+        // Resolve the child run before mutating the parent so Cancel leaves the parent untouched.
+        const epoch = ctx.runtime.epoch;
+        try {
+          const snapshot = await fetchBoundedThreadSnapshot(childThreadId);
+          if (epoch !== ctx.runtime.epoch) return;
+          childActiveRunId =
+            selectActiveRun(snapshot.projection)?.id ?? readChildActiveRunId(get());
+        } catch (error) {
+          if (epoch !== ctx.runtime.epoch) return;
+          if (ctx.handleHttpAuthError(error)) return;
+          childActiveRunId = readChildActiveRunId(get());
+        }
+        if (childActiveRunId === null) {
+          throw new ChildForceStopConfirmationRequiredError(childThreadId, resolvedSubagentId);
+        }
+      }
+
       const runChildStop = async (): Promise<void> => {
         if (childThreadId === null) return;
-        let childActiveRunId = readChildActiveRunId(get());
-        if (childActiveRunId === null) {
-          // Refresh the child thread once before requiring explicit confirmation for thread-wide force stop.
+        let runId = childActiveRunId;
+        if (runId === null) {
           const epoch = ctx.runtime.epoch;
           try {
             const snapshot = await fetchBoundedThreadSnapshot(childThreadId);
             if (epoch !== ctx.runtime.epoch) return;
-            childActiveRunId =
-              selectActiveRun(snapshot.projection)?.id ?? readChildActiveRunId(get());
+            runId = selectActiveRun(snapshot.projection)?.id ?? readChildActiveRunId(get());
           } catch (error) {
             if (epoch !== ctx.runtime.epoch) return;
             if (ctx.handleHttpAuthError(error)) return;
-            childActiveRunId = readChildActiveRunId(get());
+            runId = readChildActiveRunId(get());
           }
         }
-        if (childActiveRunId === null) {
+        if (runId === null) {
+          // A paused delegated task normally has an idle child thread; parent stop is decisive.
+          if (isPausedTask) return;
           throw new ChildForceStopConfirmationRequiredError(childThreadId, resolvedSubagentId);
         }
         try {
@@ -397,20 +465,16 @@ export function createSubagentsSlice(
             type: "run.interrupt",
             commandId: newClientId("cmd"),
             threadId: childThreadId,
-            runId: childActiveRunId,
+            runId,
           });
           return;
         } catch {
           // The run may already be gone; fall through to the run-scoped force stop.
         }
         // Naming the run lets the server refuse to stop a follow-up that replaced it.
-        await get().forceStopThread(childThreadId, childActiveRunId);
+        await get().forceStopThread(childThreadId, runId);
       };
 
-      const observation = selectDelegatedTaskObservation(telemetry, summary, projSub);
-      const isPausedTask = observation
-        ? isDelegatedTaskObservationPaused(observation)
-        : [projSub, summary, telemetry].some(isDelegatedTaskObservationPaused);
       const [parentResult, childResult] = await Promise.allSettled([
         runParentStop(),
         runChildStop(),
