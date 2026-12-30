@@ -143,50 +143,11 @@ const FORBIDDEN_VI_METHODS = new Set([
   "useFakeTimers",
 ]);
 const GLOBAL_OBJECT_NAMES = new Set(["globalThis", "global", "window", "self"]);
-const GLOBAL_SPY_TARGETS = new Set([
-  ...GLOBAL_OBJECT_NAMES,
-  "process",
-  "console",
-  "performance",
-  "Date",
-  "Math",
-  "Object",
-  "Array",
-  "String",
-  "Number",
-  "Boolean",
-  "Symbol",
-  "Reflect",
-  "Proxy",
-  "JSON",
-  "Promise",
-  "RegExp",
-  "Error",
-  "Map",
-  "Set",
-  "WeakMap",
-  "WeakSet",
-  "URL",
-  "URLSearchParams",
-  "Intl",
-  "Buffer",
-  "crypto",
-  "Atomics",
-  "WebAssembly",
-]);
 const FUNCTION_BOUNDARY_TYPES = new Set([
   "FunctionDeclaration",
   "FunctionExpression",
   "ArrowFunctionExpression",
   "MethodDefinition",
-]);
-// Pre-existing parallel-listed files that use restored prototype/global spies; tracked for
-// demotion to isolated (or spy removal) when parallelServerTests.json is updated in T1-W3-S2.
-// Never add new files here.
-const LEGACY_PARALLEL_GLOBAL_SPY_FILES = new Set([
-  "src/mcp/McpSessionRegistry.test.ts",
-  "src/persistence/GoldenSchema.test.ts",
-  "src/preview/SessionControl.test.ts",
 ]);
 
 const isAstNode = (value: unknown): value is AstNode =>
@@ -309,6 +270,222 @@ function parseSource(rawSource: string, filename: string): ParsedSource {
   };
 }
 
+// What an expression refers to once its bindings are followed. Unbound identifiers and Node builtins
+// are process-wide ("global"), so `globalThis.process.env`, an imported `env` and a const alias of
+// either all become `process.env`. Computed keys become "*".
+interface Reference {
+  readonly origin: "global" | "vitest" | "local";
+  readonly path: ReadonlyArray<string>;
+}
+
+type Binding =
+  | { readonly kind: "resolved"; readonly reference: Reference }
+  | { readonly kind: "alias"; readonly init: AstNode; readonly scope: Scope };
+
+interface Scope {
+  readonly parent: Scope | undefined;
+  readonly isVarScope: boolean;
+  readonly bindings: Map<string, Binding>;
+}
+
+const LOCAL_REFERENCE: Reference = { origin: "local", path: [] };
+const LOCAL_BINDING: Binding = { kind: "resolved", reference: LOCAL_REFERENCE };
+
+const memberReference = ({ origin, path }: Reference, property: string): Reference =>
+  origin === "global" && path.length === 0 && GLOBAL_OBJECT_NAMES.has(property)
+    ? { origin, path }
+    : { origin, path: [...path, property] };
+
+const findBinding = (name: string, scope: Scope): Binding | undefined => {
+  for (let current: Scope | undefined = scope; current !== undefined; current = current.parent) {
+    const binding = current.bindings.get(name);
+    if (binding !== undefined) return binding;
+  }
+  return undefined;
+};
+
+function resolveReference(
+  value: unknown,
+  scope: Scope,
+  followed: ReadonlySet<Binding> = new Set(),
+): Reference {
+  const node = unwrapExpression(value);
+  if (node?.type === "MemberExpression") {
+    return memberReference(
+      resolveReference(node.object, scope, followed),
+      staticPropertyName(node) ?? "*",
+    );
+  }
+  if (node?.type !== "Identifier" || typeof node.name !== "string") return LOCAL_REFERENCE;
+  const binding = findBinding(node.name, scope);
+  if (binding === undefined) return memberReference({ origin: "global", path: [] }, node.name);
+  if (binding.kind === "resolved") return binding.reference;
+  // `const process = process` refers to itself.
+  if (followed.has(binding)) return LOCAL_REFERENCE;
+  return resolveReference(binding.init, binding.scope, new Set([...followed, binding]));
+}
+
+const importReference = (source: string, specifier: AstNode): Reference => {
+  const imported = specifier.type === "ImportSpecifier" ? importedNameOf(specifier) : undefined;
+  const member = imported === undefined || imported === "default" ? [] : [imported];
+  if (VITEST_MODULES.has(source)) return { origin: "vitest", path: member };
+  if (PROCESS_MODULES.has(source)) return { origin: "global", path: ["process", ...member] };
+  if (source.startsWith("node:")) return { origin: "global", path: [source, ...member] };
+  return LOCAL_REFERENCE;
+};
+
+function declarePattern(value: unknown, scope: Scope): void {
+  if (!isAstNode(value)) return;
+  switch (value.type) {
+    case "Identifier":
+      if (typeof value.name === "string") scope.bindings.set(value.name, LOCAL_BINDING);
+      return;
+    case "AssignmentPattern":
+      return declarePattern(value.left, scope);
+    case "RestElement":
+      return declarePattern(value.argument, scope);
+    case "TSParameterProperty":
+      return declarePattern(value.parameter, scope);
+    case "Property":
+      return declarePattern(value.value, scope);
+    case "ArrayPattern":
+      for (const element of value.elements as ReadonlyArray<unknown>)
+        declarePattern(element, scope);
+      return;
+    case "ObjectPattern":
+      for (const property of value.properties as ReadonlyArray<unknown>)
+        declarePattern(property, scope);
+  }
+}
+
+const varScopeOf = (scope: Scope): Scope => {
+  let current = scope;
+  while (!current.isVarScope && current.parent !== undefined) current = current.parent;
+  return current;
+};
+
+/** Records what `node` declares in its enclosing scope, such as a variable or function name. */
+function declareInScope(node: AstNode, scope: Scope): void {
+  if (node.declare === true) return;
+  if (node.type === "ImportDeclaration") {
+    const source = isAstNode(node.source) ? node.source.value : undefined;
+    if (typeof source !== "string") return;
+    for (const specifier of node.specifiers as ReadonlyArray<AstNode>) {
+      const local = localNameOf(specifier);
+      if (local === undefined) continue;
+      scope.bindings.set(local, {
+        kind: "resolved",
+        reference: importReference(source, specifier),
+      });
+    }
+    return;
+  }
+  if (node.type === "VariableDeclaration") {
+    for (const { id, init } of node.declarations as ReadonlyArray<AstNode>) {
+      if (node.kind === "const" && isAstNode(id) && id.type === "Identifier" && isAstNode(init)) {
+        scope.bindings.set(String(id.name), { kind: "alias", init, scope });
+      } else {
+        declarePattern(id, node.kind === "var" ? varScopeOf(scope) : scope);
+      }
+    }
+    return;
+  }
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "ClassDeclaration" ||
+    node.type === "TSEnumDeclaration" ||
+    node.type === "TSModuleDeclaration"
+  ) {
+    declarePattern(node.id, scope);
+  }
+}
+
+const FUNCTION_TYPES = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+]);
+const BLOCK_SCOPE_TYPES = new Set([
+  "BlockStatement",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "SwitchStatement",
+  "CatchClause",
+  "ClassExpression",
+]);
+const VAR_SCOPE_TYPES = new Set([...FUNCTION_TYPES, "StaticBlock", "TSModuleBlock"]);
+
+/** Opens the scope `node` introduces, if any, holding its parameters or its own name. */
+function openScope(node: AstNode, parent: Scope): Scope {
+  const isVarScope = VAR_SCOPE_TYPES.has(node.type);
+  if (!isVarScope && !BLOCK_SCOPE_TYPES.has(node.type)) return parent;
+  const scope: Scope = { parent, isVarScope, bindings: new Map() };
+  if (node.type === "FunctionExpression" || node.type === "ClassExpression") {
+    declarePattern(node.id, scope);
+  }
+  if (FUNCTION_TYPES.has(node.type)) {
+    for (const param of node.params as ReadonlyArray<unknown>) declarePattern(param, scope);
+  }
+  if (node.type === "CatchClause") declarePattern(node.param, scope);
+  return scope;
+}
+
+interface ScopedNode {
+  readonly node: AstNode;
+  readonly scope: Scope;
+  readonly runsOnImport: boolean;
+}
+
+const EFFECT_TYPES = new Set([
+  "CallExpression",
+  "AssignmentExpression",
+  "UpdateExpression",
+  "UnaryExpression",
+]);
+
+/** Calls and writes in source order. Read their scopes only once this returns: names hoist. */
+function collectScopedNodes(program: ParsedProgram): ReadonlyArray<ScopedNode> {
+  const collected: Array<ScopedNode> = [];
+  const walk = (value: unknown, parent: Scope, parentRunsOnImport: boolean): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, parent, parentRunsOnImport);
+      return;
+    }
+    if (!isAstNode(value)) return;
+    declareInScope(value, parent);
+    const scope = openScope(value, parent);
+    const runsOnImport = parentRunsOnImport && !FUNCTION_BOUNDARY_TYPES.has(value.type);
+    if (EFFECT_TYPES.has(value.type)) collected.push({ node: value, scope, runsOnImport });
+    for (const child of Object.values(value)) {
+      if (typeof child === "object" && child !== null) walk(child, scope, runsOnImport);
+    }
+  };
+  walk(program.body, { parent: undefined, isVarScope: true, bindings: new Map() }, true);
+  return collected;
+}
+
+const isGlobalPath = ({ origin, path }: Reference, ...expected: ReadonlyArray<string>): boolean =>
+  origin === "global" &&
+  path.length === expected.length &&
+  expected.every((name, index) => path[index] === name);
+
+const isProcessEnv = ({ origin, path }: Reference): boolean =>
+  origin === "global" && path[0] === "process" && path[1] === "env";
+
+/** The member of `vi` or the lifecycle hook a callee names, imported or as a Vitest global. */
+const vitestPath = ({ origin, path }: Reference): ReadonlyArray<string> =>
+  origin === "local" ? [] : path;
+
+const GLOBAL_WRITE_METHODS = new Set([
+  "Object.assign",
+  "Object.defineProperty",
+  "Object.defineProperties",
+  "Reflect.set",
+  "Reflect.defineProperty",
+  "Reflect.deleteProperty",
+]);
+
 function scanParallelParsed(
   parsed: ParsedSource,
   label: string,
@@ -316,265 +493,94 @@ function scanParallelParsed(
 ): Array<string> {
   const { rawSource, program } = parsed;
   const findings: Array<string> = [];
-  const pushFinding = (offset: number | undefined, reason: string) => {
-    findings.push(`${label}:${lineAtOffset(rawSource, offset)} ${reason}`);
-  };
 
-  const viNames = new Set<string>(["vi"]);
-  const vitestNamespaces = new Set<string>();
-  const hookNames = new Set<string>(LIFECYCLE_HOOKS);
-  const processNamespaces = new Set<string>(["process"]);
-  const chdirNames = new Set<string>();
-  const envNames = new Set<string>();
+  // Production modules set `process.exitCode` or briefly wrap `process.emitWarning` when called, so in
+  // an imported file a `process` write counts only if the import itself runs it.
+  const isGlobalObjectWrite = ({ origin, path }: Reference, runsOnImport: boolean): boolean =>
+    origin === "global" && (path[0] !== "process" || !options.isImportedHelper || runsOnImport);
 
-  for (const rawStatement of program.body as ReadonlyArray<unknown>) {
-    if (!isAstNode(rawStatement)) continue;
-    const statement = rawStatement;
-    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    const source = isAstNode(statement.source) ? statement.source.value : undefined;
-    if (typeof source !== "string") continue;
-    const list = Array.isArray(statement.specifiers)
-      ? (statement.specifiers as ReadonlyArray<AstNode>)
-      : [];
+  const callFinding = ({ node, scope, runsOnImport }: ScopedNode): string | undefined => {
+    const callee = unwrapExpression(node.callee);
+    if (callee === undefined) return undefined;
+    const reference = resolveReference(callee, scope);
+    const firstArgument = Array.isArray(node.arguments) ? node.arguments[0] : undefined;
 
-    if (VITEST_MODULES.has(source)) {
-      for (const specifier of list) {
-        if (specifier.type === "ImportNamespaceSpecifier") {
-          const local = localNameOf(specifier);
-          if (local !== undefined) vitestNamespaces.add(local);
-        } else if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type") {
-          const imported = importedNameOf(specifier);
-          const local = localNameOf(specifier);
-          if (imported === undefined || local === undefined) continue;
-          if (imported === "vi") viNames.add(local);
-          if (LIFECYCLE_HOOKS.has(imported)) hookNames.add(local);
-        }
+    const [vitestName, viMethod, ...rest] = vitestPath(reference);
+    if (vitestName === "vi" && viMethod !== undefined && rest.length === 0) {
+      if (FORBIDDEN_VI_METHODS.has(viMethod)) {
+        const receiver = unwrapExpression(callee.object) ?? callee;
+        const alias = rawSource.slice(receiver.start, receiver.end);
+        return alias === "vi"
+          ? "uses module mocks or stubs"
+          : `uses aliased module mocks or stubs (${alias})`;
       }
-      continue;
-    }
-
-    if (PROCESS_MODULES.has(source)) {
-      for (const specifier of list) {
-        const local = localNameOf(specifier);
-        if (local === undefined) continue;
-        if (
-          specifier.type === "ImportDefaultSpecifier" ||
-          specifier.type === "ImportNamespaceSpecifier"
-        ) {
-          processNamespaces.add(local);
-        } else if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type") {
-          const imported = importedNameOf(specifier);
-          if (imported === "chdir") chdirNames.add(local);
-          if (imported === "env") envNames.add(local);
-        }
+      if (viMethod === "spyOn") {
+        const target = resolveReference(firstArgument, scope);
+        return target.origin === "global" || target.path.at(-1) === "prototype"
+          ? "uses prototype/global vi.spyOn"
+          : undefined;
       }
     }
-  }
-
-  const isProcessExpr = (value: unknown): boolean => {
-    const node = unwrapExpression(value);
-    if (node === undefined) return false;
-    if (node.type === "Identifier" && typeof node.name === "string") {
-      return processNamespaces.has(node.name);
-    }
-    if (node.type === "MemberExpression" && staticPropertyName(node) === "process") {
-      const object = unwrapExpression(node.object);
-      return (
-        object?.type === "Identifier" &&
-        typeof object.name === "string" &&
-        GLOBAL_OBJECT_NAMES.has(object.name)
-      );
-    }
-    return false;
-  };
-
-  const isProcessEnvExpr = (value: unknown): boolean => {
-    const node = unwrapExpression(value);
-    if (node === undefined) return false;
-    if (node.type === "Identifier" && typeof node.name === "string") {
-      return envNames.has(node.name);
-    }
-    return (
-      node.type === "MemberExpression" &&
-      staticPropertyName(node) === "env" &&
-      isProcessExpr(node.object)
-    );
-  };
-
-  const isProcessEnvTarget = (value: unknown): boolean => {
-    const node = unwrapExpression(value);
-    if (node === undefined) return false;
-    return (
-      isProcessEnvExpr(node) || (node.type === "MemberExpression" && isProcessEnvExpr(node.object))
-    );
-  };
-
-  const resolveViCall = (
-    callee: AstNode,
-  ): { readonly method: string; readonly alias?: string } | undefined => {
-    if (callee.type !== "MemberExpression") return undefined;
-    const method = staticPropertyName(callee);
-    if (method === undefined) return undefined;
-    const object = unwrapExpression(callee.object);
-    if (object === undefined) return undefined;
     if (
-      object.type === "Identifier" &&
-      typeof object.name === "string" &&
-      viNames.has(object.name)
+      options.isImportedHelper &&
+      runsOnImport &&
+      vitestName !== undefined &&
+      viMethod === undefined &&
+      LIFECYCLE_HOOKS.has(vitestName)
     ) {
-      return object.name === "vi" ? { method } : { method, alias: object.name };
+      return "registers top-level Vitest lifecycle hooks on import";
     }
-    if (object.type === "MemberExpression" && staticPropertyName(object) === "vi") {
-      const ns = unwrapExpression(object.object);
-      if (
-        ns?.type === "Identifier" &&
-        typeof ns.name === "string" &&
-        vitestNamespaces.has(ns.name)
-      ) {
-        return { method, alias: `${ns.name}.vi` };
+    if (isGlobalPath(reference, "process", "chdir")) return "uses working directory change";
+    if (
+      (callee.type === "Identifier" && callee.name === "useBundledAcpAgents") ||
+      staticPropertyName(callee) === "useBundledAcpAgents"
+    ) {
+      return "uses bundled ACP agents";
+    }
+    if (reference.origin === "global" && GLOBAL_WRITE_METHODS.has(reference.path.join("."))) {
+      const target = resolveReference(firstArgument, scope);
+      if (isProcessEnv(target)) {
+        return isGlobalPath(reference, "Object", "assign")
+          ? "uses process.env Object.assign"
+          : "uses process.env write";
       }
+      if (isGlobalObjectWrite(target, runsOnImport)) return "uses global object write";
     }
     return undefined;
   };
 
-  const isPrototypeOrGlobalSpyTarget = (value: unknown): boolean => {
-    const target = unwrapExpression(value);
-    if (target === undefined) return false;
-    if (target.type === "MemberExpression") {
-      if (staticPropertyName(target) === "prototype") return true;
-      const object = unwrapExpression(target.object);
-      if (
-        object?.type === "Identifier" &&
-        typeof object.name === "string" &&
-        (GLOBAL_OBJECT_NAMES.has(object.name) || processNamespaces.has(object.name))
-      ) {
-        return true;
-      }
-      return false;
-    }
-    return (
-      target.type === "Identifier" &&
-      typeof target.name === "string" &&
-      (GLOBAL_SPY_TARGETS.has(target.name) || processNamespaces.has(target.name))
-    );
+  const writeFinding = (
+    value: unknown,
+    { scope, runsOnImport }: ScopedNode,
+    action: string,
+  ): string | undefined => {
+    const target = resolveReference(value, scope);
+    if (isProcessEnv(target)) return `uses process.env ${action}`;
+    return isGlobalObjectWrite(target, runsOnImport) ? `uses global object ${action}` : undefined;
   };
 
-  new Visitor({
-    CallExpression(node) {
-      const call = node as unknown as AstNode;
-      const callee = unwrapExpression(call.callee);
-      if (callee === undefined) return;
-      const args = Array.isArray(call.arguments) ? call.arguments : [];
+  const findingFor = (scoped: ScopedNode): string | undefined => {
+    const { node } = scoped;
+    switch (node.type) {
+      case "CallExpression":
+        return callFinding(scoped);
+      case "AssignmentExpression":
+        return writeFinding(node.left, scoped, "write");
+      case "UpdateExpression":
+        return writeFinding(node.argument, scoped, "write");
+      default:
+        return node.operator === "delete"
+          ? writeFinding(node.argument, scoped, "delete")
+          : undefined;
+    }
+  };
 
-      const viCall = resolveViCall(callee);
-      if (viCall !== undefined) {
-        if (FORBIDDEN_VI_METHODS.has(viCall.method)) {
-          pushFinding(
-            call.start,
-            viCall.alias === undefined
-              ? "uses module mocks or stubs"
-              : `uses aliased module mocks or stubs (${viCall.alias})`,
-          );
-          return;
-        }
-        if (viCall.method === "spyOn" && isPrototypeOrGlobalSpyTarget(args[0])) {
-          pushFinding(call.start, "uses prototype/global vi.spyOn");
-          return;
-        }
-      }
-
-      if (
-        (callee.type === "Identifier" &&
-          typeof callee.name === "string" &&
-          chdirNames.has(callee.name)) ||
-        (callee.type === "MemberExpression" &&
-          staticPropertyName(callee) === "chdir" &&
-          isProcessExpr(callee.object))
-      ) {
-        pushFinding(call.start, "uses working directory change");
-        return;
-      }
-
-      if (
-        (callee.type === "Identifier" && callee.name === "useBundledAcpAgents") ||
-        (callee.type === "MemberExpression" && staticPropertyName(callee) === "useBundledAcpAgents")
-      ) {
-        pushFinding(call.start, "uses bundled ACP agents");
-        return;
-      }
-
-      if (callee.type === "MemberExpression") {
-        const object = unwrapExpression(callee.object);
-        const method = staticPropertyName(callee);
-        if (
-          object?.type === "Identifier" &&
-          object.name === "Object" &&
-          method === "assign" &&
-          isProcessEnvExpr(args[0])
-        ) {
-          pushFinding(call.start, "uses process.env Object.assign");
-          return;
-        }
-        if (
-          object?.type === "Identifier" &&
-          ((object.name === "Object" &&
-            (method === "defineProperty" || method === "defineProperties")) ||
-            (object.name === "Reflect" && (method === "set" || method === "deleteProperty"))) &&
-          isProcessEnvExpr(args[0])
-        ) {
-          pushFinding(call.start, "uses process.env write");
-        }
-      }
-    },
-    AssignmentExpression(node) {
-      const assignment = node as unknown as AstNode;
-      if (isProcessEnvTarget(assignment.left)) {
-        pushFinding(assignment.start, "uses process.env write");
-      }
-    },
-    UnaryExpression(node) {
-      const unary = node as unknown as AstNode;
-      if (unary.operator === "delete" && isProcessEnvTarget(unary.argument)) {
-        pushFinding(unary.start, "uses process.env delete");
-      }
-    },
-  }).visit(program);
-
-  if (options.isImportedHelper) {
-    const walkModuleEvaluation = (value: unknown) => {
-      if (Array.isArray(value)) {
-        for (const item of value) walkModuleEvaluation(item);
-        return;
-      }
-      if (!isAstNode(value)) return;
-      if (FUNCTION_BOUNDARY_TYPES.has(value.type)) return;
-
-      if (value.type === "CallExpression") {
-        const callee = unwrapExpression(value.callee);
-        if (
-          callee !== undefined &&
-          ((callee.type === "Identifier" &&
-            typeof callee.name === "string" &&
-            hookNames.has(callee.name)) ||
-            (callee.type === "MemberExpression" &&
-              isAstNode(callee.object) &&
-              callee.object.type === "Identifier" &&
-              typeof callee.object.name === "string" &&
-              vitestNamespaces.has(callee.object.name) &&
-              LIFECYCLE_HOOKS.has(staticPropertyName(callee) ?? "")))
-        ) {
-          pushFinding(value.start, "registers top-level Vitest lifecycle hooks on import");
-        }
-      }
-
-      for (const [key, child] of Object.entries(value)) {
-        if (key === "type" || key === "start" || key === "end") continue;
-        walkModuleEvaluation(child);
-      }
-    };
-    walkModuleEvaluation(program.body);
+  for (const scoped of collectScopedNodes(program)) {
+    const reason = findingFor(scoped);
+    if (reason !== undefined) {
+      findings.push(`${label}:${lineAtOffset(rawSource, scoped.node.start)} ${reason}`);
+    }
   }
-
   return findings;
 }
 
@@ -588,14 +594,12 @@ function scanParallelSource(
 
 function resolveLocalImport(fromFile: string, specifier: string): string | undefined {
   const base = NodePath.resolve(NodePath.dirname(fromFile), specifier);
+  const segments = NodePath.relative(serverDir, base).split(NodePath.sep);
+  if (segments[0] === ".." || segments.some((segment) => SKIPPED_DIRS.has(segment))) {
+    return undefined;
+  }
   for (const candidate of [base, `${base}.ts`, `${base}.mts`, NodePath.join(base, "index.ts")]) {
-    if (
-      candidate.startsWith(NodePath.join(serverDir, "src") + NodePath.sep) &&
-      NodeFS.existsSync(candidate) &&
-      NodeFS.statSync(candidate).isFile()
-    ) {
-      return candidate;
-    }
+    if (NodeFS.existsSync(candidate) && NodeFS.statSync(candidate).isFile()) return candidate;
   }
   return undefined;
 }
@@ -794,16 +798,9 @@ export default {
     const findings: Array<string> = [];
     for (const file of PARALLEL_SERVER_TESTS) {
       const absolute = NodePath.join(serverDir, file);
-      const fileFindings = scanParallelParsed(getParsedFile(absolute), file, {
-        isImportedHelper: false,
-      }).filter(
-        (finding) =>
-          !(
-            LEGACY_PARALLEL_GLOBAL_SPY_FILES.has(file) &&
-            finding.endsWith(" uses prototype/global vi.spyOn")
-          ),
+      findings.push(
+        ...scanParallelParsed(getParsedFile(absolute), file, { isImportedHelper: false }),
       );
-      findings.push(...fileFindings);
       for (const helper of collectLocalImports(absolute)) {
         for (const finding of getHelperFindings(helper)) {
           findings.push(`${file} -> ${finding}`);
@@ -833,7 +830,7 @@ export default {
     ).toEqual(["c.test.ts:2 uses aliased module mocks or stubs (vitestApi)"]);
     expect(
       scanParallelSource(
-        'vi.spyOn(String.prototype, "indexOf");\nvi.spyOn(globalThis, "fetch");\nvi.spyOn(localInstance, "run");',
+        'vi.spyOn(String.prototype, "indexOf");\nvi.spyOn(globalThis, "fetch");\nconst localInstance = { run() {} };\nvi.spyOn(localInstance, "run");',
         "spy.test.ts",
         { isImportedHelper: false },
       ),
@@ -847,8 +844,8 @@ export default {
         "src/orchestration-v2/assistantStreaming.test.ts",
         { isImportedHelper: false },
       ),
-    ).toContain(
-      "src/orchestration-v2/assistantStreaming.test.ts:213 uses prototype/global vi.spyOn",
+    ).toContainEqual(
+      expect.stringMatching(/assistantStreaming\.test\.ts:\d+ uses prototype\/global vi\.spyOn/),
     );
     expect(
       scanParallelSource("beforeAll(() => {});", "d.test.ts -> helper.testkit.ts", {
@@ -894,6 +891,132 @@ export default {
         "imports.ts",
       ).relativeRuntimeImports,
     ).toEqual(["./side.ts", "./named.ts", "./mixed.ts", "./reexport.ts"]);
+  });
+
+  it.each<{ readonly name: string; readonly source: string; readonly expected: Array<string> }>([
+    {
+      name: "direct global writes and deletes",
+      source: [
+        "globalThis.fetch = stub;",
+        "delete globalThis.fetch;",
+        'globalThis["fetch"] = stub;',
+        "(globalThis as any).counter++;",
+        "Math.random = () => 0;",
+        'Object.defineProperty(globalThis, "fetch", { value: stub });',
+        "globalThis.process.env.FOO = '1';",
+        "const original = globalThis.fetch;",
+      ].join("\n"),
+      expected: [
+        "1 uses global object write",
+        "2 uses global object delete",
+        "3 uses global object write",
+        "4 uses global object write",
+        "5 uses global object write",
+        "6 uses global object write",
+        "7 uses process.env write",
+      ],
+    },
+    {
+      name: "const aliases of global and prototype targets",
+      source: [
+        "const proto = String.prototype;",
+        'vi.spyOn(proto, "indexOf");',
+        "const root = globalThis;",
+        "const chained = root;",
+        'it("nested", () => { vi.spyOn(chained, "fetch"); });',
+        "chained.fetch = stub;",
+        "const env = process.env;",
+        "delete env.FOO;",
+        "const api = vi;",
+        'api.mock("./foo.ts");',
+      ].join("\n"),
+      expected: [
+        "2 uses prototype/global vi.spyOn",
+        "5 uses prototype/global vi.spyOn",
+        "6 uses global object write",
+        "8 uses process.env delete",
+        "10 uses aliased module mocks or stubs (api)",
+      ],
+    },
+    {
+      name: "imported builtins and Vitest namespaces",
+      source: [
+        'import * as Vitest from "vitest";',
+        'import nodeProcess, { env } from "node:process";',
+        'Vitest.vi.stubEnv("FOO", "1");',
+        "env.FOO = '1';",
+        'nodeProcess.chdir("/tmp");',
+      ].join("\n"),
+      expected: [
+        "3 uses aliased module mocks or stubs (Vitest.vi)",
+        "4 uses process.env write",
+        "5 uses working directory change",
+      ],
+    },
+    {
+      name: "a shadow that ends with its block",
+      source: [
+        "{ const vi = { mock() {} }; vi.mock(); }",
+        'vi.mock("./foo.ts");',
+        "const run = (process) => { process.env.FOO = '1'; };",
+        "process.env.FOO = '1';",
+      ].join("\n"),
+      expected: ["2 uses module mocks or stubs", "4 uses process.env write"],
+    },
+    {
+      name: "local bindings that shadow Vitest and globals",
+      source: [
+        "const vi = { mock() {}, spyOn() {} };",
+        "vi.mock();",
+        "vi.spyOn(globalThis);",
+        "const run = () => { hoisted.value = 1; var hoisted = {}; };",
+        "function each({ process, ...window }, [self]) { process.env.A = 1; window.b = 1; self.c = 1; }",
+        "try { run(); } catch (global) { global.seen = true; }",
+        "for (const console of []) console.log = each;",
+        "let count = 0; count++;",
+      ].join("\n"),
+      expected: [],
+    },
+  ])("parallel-safety scanner resolves $name", ({ source, expected }) => {
+    expect(
+      scanParallelSource(source, "x.test.ts", { isImportedHelper: false }).map((finding) =>
+        finding.replace("x.test.ts:", ""),
+      ),
+    ).toEqual(expected);
+  });
+
+  it("reports a helper's process writes only when importing it runs them", () => {
+    const source = [
+      "process.exitCode = 1;",
+      "export const main = () => { process.exitCode = 1; };",
+      "export const install = () => { globalThis.fetch = main; };",
+    ].join("\n");
+    expect(scanParallelSource(source, "helper.ts", { isImportedHelper: true })).toEqual([
+      "helper.ts:1 uses global object write",
+      "helper.ts:3 uses global object write",
+    ]);
+    expect(scanParallelSource(source, "x.test.ts", { isImportedHelper: false })).toHaveLength(3);
+  });
+
+  it("follows local helpers outside src but not installed or built files", () => {
+    const fromFile = NodePath.join(serverDir, "src/example.test.ts");
+    const integrationHelper = NodePath.join(
+      serverDir,
+      "integration/TransferBudgetV2Fixture.integration.ts",
+    );
+    expect(
+      resolveLocalImport(fromFile, "../integration/TransferBudgetV2Fixture.integration.ts"),
+    ).toBe(integrationHelper);
+    expect(resolveLocalImport(fromFile, "../scripts/cliErrors.ts")).toBe(
+      NodePath.join(serverDir, "scripts/cliErrors.ts"),
+    );
+    expect(resolveLocalImport(fromFile, "../node_modules/effect/package.json")).toBeUndefined();
+    expect(resolveLocalImport(fromFile, "../../../package.json")).toBeUndefined();
+    expect(
+      collectLocalImports(
+        NodePath.join(serverDir, "integration/transferBudgetV2.integration.test.ts"),
+      ),
+    ).toContain(integrationHelper);
   });
 
   it("balances isolated files evenly across four shards using differentiated startup weights", async () => {

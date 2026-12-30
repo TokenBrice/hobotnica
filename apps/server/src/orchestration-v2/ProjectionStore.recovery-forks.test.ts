@@ -152,7 +152,9 @@ it.effect("inherits the recorded checkpoint fork membership when run 3 executes 
   }).pipe(Effect.provide(EventStoreTestkit.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
-it.layer(layerTest)("ProjectionStoreV2: recovery and forks", (it) => {
+const describeIsolated = it.layer(layerTest, { buildPerTest: true });
+
+describeIsolated("ProjectionStoreV2: recovery and forks", (it) => {
   it.effect("selects only threads with runtime state that needs recovery", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

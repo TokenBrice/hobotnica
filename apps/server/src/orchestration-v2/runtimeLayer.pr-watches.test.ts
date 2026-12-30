@@ -93,7 +93,9 @@ const watchedPullRequestDetail = (input: {
   viewer: "agent-user",
 });
 
-it.layer(layerTest)("OrchestrationV2LayerLive pull requests and watches", (it) => {
+const describeIsolated = it.layer(layerTest, { buildPerTest: true });
+
+describeIsolated("OrchestrationV2LayerLive pull requests and watches", (it) => {
   it.effect("keeps the branch pull request when linking another pull request", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -1201,7 +1201,8 @@ export const makeCanonicalRecords = (ctx: Deps) => {
             ? undefined
             : messages.map((message) => message.id);
         // message_ordinal_idx indexes exactly this expression, type list and json_valid term: changing
-        // any, even the IN order, silently drops the index. ProjectionStore.test.ts asserts the plan.
+        // any, even the IN order, silently drops the index. ProjectionStore.records-reads.test.ts
+        // asserts the plan.
         const rows = yield* sql<{ message_id: string; ordinal: number }>`
             SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
             FROM orchestration_v2_projection_turn_items
