@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { QuoteInReplyContext } from "./QuoteIntoDraft.tsx";
-import { UnifiedDiffView, type UnifiedDiffViewProps } from "./UnifiedDiffView.tsx";
+import {
+  computeIntraLineDiffPair,
+  injectIntraLineMarkIntoHtml,
+  UnifiedDiffView,
+  type UnifiedDiffViewProps,
+} from "./UnifiedDiffView.tsx";
 import { makeProjection, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 async function flushDiffHighlight(): Promise<void> {
@@ -386,5 +391,36 @@ describe("UnifiedDiffView quote in reply", () => {
     expect(buttons()).toHaveLength(1);
     act(() => buttons()[0]!.click());
     expect(draft()).toContain("> `src/a.txt`\n>\n> ```diff\n> -a\n> +b\n> ```");
+  });
+
+  it("never splits UTF-16 surrogate pairs in intra-line diff ranges or highlighted marks", () => {
+    const oldText = "abc😀def";
+    const newText = "abc😁def";
+    const { oldRange, newRange } = computeIntraLineDiffPair(oldText, newText);
+    expect(oldRange).not.toBeNull();
+    expect(newRange).not.toBeNull();
+    const oldSlice = oldText.slice(oldRange!.start, oldRange!.end);
+    const newSlice = newText.slice(newRange!.start, newRange!.end);
+    const hasLoneSurrogate = (text: string) => {
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = text.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+    expect(oldSlice).toBe("😀");
+    expect(newSlice).toBe("😁");
+    expect(hasLoneSurrogate(oldSlice)).toBe(false);
+    expect(hasLoneSurrogate(newSlice)).toBe(false);
+
+    const marked = injectIntraLineMarkIntoHtml("<span>abc😀def</span>", oldRange!, "diff-del");
+    expect(marked).toBe('<span>abc<mark class="diff-del">😀</mark>def</span>');
+    expect(hasLoneSurrogate(marked)).toBe(false);
   });
 });

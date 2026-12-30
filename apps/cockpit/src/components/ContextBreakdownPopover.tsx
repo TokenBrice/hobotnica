@@ -69,13 +69,14 @@ function formatCost(cost: number): string {
 function formatLocalizedRunLedger(
   ledger: WireRunLedgerRollup | undefined,
   t: Translator,
+  durationT: Translator,
 ): string | null {
   if (ledger === undefined || ledger.runs <= 0) return null;
   const parts = [
     ledger.runs === 1
       ? t("{count} run", { count: ledger.runs })
       : t("{count} runs", { count: ledger.runs }),
-    formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000),
+    formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000, "detailed", durationT),
   ];
   if (
     ledger.usageStatus !== "unknown" &&
@@ -164,7 +165,8 @@ export function ContextBreakdownPopover({
   onClose,
 }: ContextBreakdownPopoverProps) {
   const t = useT("composer");
-  const ledgerText = formatLocalizedRunLedger(runLedger, t);
+  const timelineT = useT("timeline");
+  const ledgerText = formatLocalizedRunLedger(runLedger, t, timelineT);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const shiftX = useViewportClampX(
     true,
@@ -280,7 +282,13 @@ export function ContextBreakdownPopover({
       : [{ key: "reasoning", label: t("Reasoning"), value: reasoningShare }]),
     ...(lastTurnDurationMs === null
       ? []
-      : [{ key: "duration", label: t("Turn"), value: formatDurationMs(lastTurnDurationMs) }]),
+      : [
+          {
+            key: "duration",
+            label: t("Turn"),
+            value: formatDurationMs(lastTurnDurationMs, "detailed", timelineT),
+          },
+        ]),
     ...(cost === null ? [] : [{ key: "cost", label: t("Cost"), value: formatCost(cost) }]),
   ];
 

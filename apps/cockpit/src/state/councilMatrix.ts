@@ -10,6 +10,7 @@ import {
 import {
   clipWordSafe,
   councilBucketFor,
+  fileAnchorsCompatible,
   firstSentence,
   inferCouncilSeverity,
   isPathLike,
@@ -403,14 +404,18 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
   const review = readCouncilReview(agent.structuredVerdict, structuredResult ?? undefined);
   const markdown = nonEmptyString(input.reportMarkdown);
   const structured = readStructuredContent(structuredResult);
+  const hasStructuredEvidence = structured !== null && structured.items.length > 0;
   const isPartial =
     input.hasFullReport === false &&
-    structured === null &&
-    (markdown !== null || review !== undefined);
+    !hasStructuredEvidence &&
+    (markdown !== null || review !== undefined || structured !== null);
   const stated = review?.verdict ?? parseCouncilVerdict(markdown);
   // A preview can prove a hold, but an approval read from one may hide the findings below it.
   const verdict =
-    review === undefined && isPartial && stated.kind !== "block" && stated.kind !== "changes"
+    review === undefined &&
+    input.hasFullReport === false &&
+    stated.kind !== "block" &&
+    stated.kind !== "changes"
       ? parseCouncilVerdict(null)
       : stated;
   const attentionLabel =
@@ -540,7 +545,9 @@ class TopicAligner {
     if (
       fileAnchor !== null &&
       (row.fileAnchor === null ||
-        (row.fileAnchor.line === null && row.fileAnchor.file === fileAnchor.file))
+        (fileAnchorsCompatible(row.fileAnchor, fileAnchor) &&
+          (row.fileAnchor.line === null ||
+            (!(row.fileAnchor.path ?? "").includes("/") && (fileAnchor.path ?? "").includes("/")))))
     ) {
       row.fileAnchor = fileAnchor;
       const inFile = this.rowsByFile.get(fileAnchor.file);
@@ -589,7 +596,9 @@ class TopicAligner {
       const jaccard = shared / (tokens.size + row.tokens.size - shared);
       const containment = shared / Math.min(tokens.size, row.tokens.size);
       const isElsewhere =
-        anchor !== null && row.fileAnchor !== null && anchor.file !== row.fileAnchor.file;
+        anchor !== null &&
+        row.fileAnchor !== null &&
+        !fileAnchorsCompatible(anchor, row.fileAnchor);
       const matches = isElsewhere
         ? jaccard >= 0.6
         : jaccard >= 0.5 ||
@@ -615,6 +624,7 @@ class TopicAligner {
     let bestScore = 0;
     for (const row of this.rowsByFile.get(anchor.file) ?? []) {
       if (row.itemsBySeat.has(seatKey)) continue;
+      if (row.fileAnchor !== null && !fileAnchorsCompatible(anchor, row.fileAnchor)) continue;
       const { intersection } = tokenSetOverlap(tokens, row.tokens);
       const distance =
         anchor.line === null || row.fileAnchor!.line === null

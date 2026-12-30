@@ -20,6 +20,7 @@ import {
 
 import { useT } from "../i18n/index.ts";
 import { isImeKeyEvent } from "../state/cockpitHelpers.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { formatClock } from "./threadChanges.ts";
 
 export interface TimelineFindBarProps {
@@ -79,9 +80,11 @@ function rowSearchText(row: WireOrchestrationV2ProjectedTurnItem): SearchableRow
       };
     case "command_execution": {
       const failed =
-        item.status === "failed" ||
-        item.outputIndicatesFailure ||
-        (item.exitCode !== undefined && item.exitCode !== 0);
+        item.status !== "cancelled" &&
+        item.status !== "interrupted" &&
+        (item.status === "failed" ||
+          item.outputIndicatesFailure ||
+          (item.exitCode !== undefined && item.exitCode !== 0));
       return {
         rowKey,
         text: [item.title, item.input, item.output].filter(Boolean).join(" "),
@@ -163,6 +166,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
   onClose,
 }: TimelineFindBarProps) {
   const t = useT("timeline");
+  const barRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
@@ -183,6 +187,16 @@ export const TimelineFindBar = memo(function TimelineFindBar({
   const turns = useMemo(() => indexed.filter((entry) => entry.kind === "user"), [indexed]);
   const errors = useMemo(() => indexed.filter((entry) => entry.kind === "error"), [indexed]);
   const files = useMemo(() => indexed.filter((entry) => entry.kind === "file"), [indexed]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open turns dropdown with the shared Escape layer stack so Escape does not close the find bar
+  useEffect(() => {
+    if (!turnsOpen || turns.length === 0) return;
+    return pushEscapeLayer(() => {
+      if (barRef.current?.closest("[inert]")) return false;
+      setTurnsOpen(false);
+      return true;
+    });
+  }, [turns.length, turnsOpen]);
 
   const trimmedQuery = query.trim().toLowerCase();
   const matches = useMemo(() => {
@@ -246,6 +260,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
 
   return (
     <div
+      ref={barRef}
       data-timeline-find-bar="true"
       role="search"
       aria-label={t("Find in conversation")}

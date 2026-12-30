@@ -194,11 +194,17 @@ export function ProjectSwitcher({
     if (!open) return;
     searchInputRef.current?.focus();
     const handlePointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-context-menu-root]")) return;
+      if (containerRef.current && !containerRef.current.contains(target as Node)) {
         closePopover();
       }
     };
-    const popEscapeLayer = pushEscapeLayer(() => closePopover({ restoreFocus: true }));
+    const popEscapeLayer = pushEscapeLayer(() => {
+      if (containerRef.current?.closest("[inert]")) return false;
+      closePopover({ restoreFocus: true });
+      return true;
+    });
     globalThis.document?.addEventListener("mousedown", handlePointerDown);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handlePointerDown);

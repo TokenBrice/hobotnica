@@ -573,7 +573,7 @@ export function formatRunLedger(ledger: WireRunLedgerRollup | undefined): string
     ledger.runs === 1
       ? t("{count} run", { count: ledger.runs })
       : t("{count} runs", { count: ledger.runs }),
-    formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000),
+    formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000, "detailed", getT("timeline")),
   ];
   if (
     ledger.usageStatus !== "unknown" &&

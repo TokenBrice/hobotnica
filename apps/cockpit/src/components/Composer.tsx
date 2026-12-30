@@ -419,6 +419,21 @@ const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_IDS: ReadonlyArray<string> = [];
 
+function sameModelSelection(
+  a: WireModelSelection | null | undefined,
+  b: WireModelSelection | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.instanceId !== b.instanceId || a.model !== b.model) return false;
+  const aOpts = a.options ?? [];
+  const bOpts = b.options ?? [];
+  if (aOpts.length !== bOpts.length) return false;
+  return aOpts.every(
+    (entry, index) => entry.id === bOpts[index]?.id && entry.value === bOpts[index]?.value,
+  );
+}
+
 const MESSAGELESS_SLASH_COMMANDS: ReadonlySet<string> = new Set(["stop", "fork", "settle"]);
 
 type ComposerErrorState =
@@ -957,7 +972,13 @@ function useComposerPopup(
       observer?.disconnect();
       window.removeEventListener("resize", place);
       document.removeEventListener("scroll", onScroll, true);
-      if (menu.isConnected) menu.hidePopover();
+      if (menu.isConnected) {
+        try {
+          menu.hidePopover();
+        } catch {
+          // Detach or `<Activity mode="hidden">` can close the top-layer popover before cleanup.
+        }
+      }
       menu.removeAttribute("popover");
       menu.removeAttribute("style");
     };
@@ -1297,6 +1318,11 @@ export const Composer = memo(function Composer({
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
   const lastSubmitAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const latestModelSelectionRef = useRef(modelSelection);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks latest modelSelection across async sends so post-send ultrathink cleanup never reverts a concurrent switch
+  useLayoutEffect(() => {
+    latestModelSelectionRef.current = modelSelection;
+  }, [modelSelection]);
   const composerId = useId();
   const menuId = `${composerId}-menu`;
   const recipientId = `${composerId}-recipient`;
@@ -1470,6 +1496,7 @@ export const Composer = memo(function Composer({
   const inspectedRoster = matchedRosters.find((roster) => roster.id === inspectedRosterId) ?? null;
   const rosterPopoverOpen = inspectedRoster !== null;
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the roster seat popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!rosterPopoverOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -1480,8 +1507,16 @@ export const Composer = memo(function Composer({
       }
       setInspectedRosterId(null);
     };
+    const popEscapeLayer = pushEscapeLayer(() => {
+      if (shellRef.current?.closest("[inert]")) return false;
+      setInspectedRosterId(null);
+      return true;
+    });
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      popEscapeLayer();
+    };
   }, [rosterPopoverOpen]);
 
   const rosterMention = slashQuery === null ? /(?:^|\s)@([^\s@]*)$/u.exec(storedDraft.text) : null;
@@ -1510,6 +1545,7 @@ export const Composer = memo(function Composer({
   );
   const menuOpen = showSlashMenu || showRosterMenu;
   // A manual popover has no light dismiss.
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers open slash/roster popups with the shared Escape layer stack and closes them on outside presses
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -1518,8 +1554,16 @@ export const Composer = memo(function Composer({
       if (textareaRef.current?.contains(event.target)) return;
       setDismissedSlash(true);
     };
+    const popEscapeLayer = pushEscapeLayer(() => {
+      if (shellRef.current?.closest("[inert]")) return false;
+      setDismissedSlash(true);
+      return true;
+    });
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      popEscapeLayer();
+    };
   }, [menuOpen, textareaRef]);
 
   const menuLength = showSlashMenu ? slashCommands.length : rosterOptions.length;
@@ -1718,6 +1762,18 @@ export const Composer = memo(function Composer({
     textareaRef.current?.focus();
   };
 
+  const completeSlashCommandSelection = (cmd: CockpitSlashCommandDefinition) => {
+    if (cmd.source === "builtin" && MESSAGELESS_SLASH_COMMANDS.has(cmd.name)) {
+      setDismissedSlash(true);
+      updateDraft({ text: `/${cmd.name}` });
+      textareaRef.current?.focus();
+      return;
+    }
+    setDismissedSlash(false);
+    updateDraft({ text: `/${cmd.name} ` });
+    textareaRef.current?.focus();
+  };
+
   const applyRosterSelection = (roster: WireTeamRoster) => {
     const keyword = roster.keywords[0];
     if (keyword === undefined || rosterMention === null) return;
@@ -1889,6 +1945,8 @@ export const Composer = memo(function Composer({
     triggerHudImpulse(overdriveRailRef.current, "cyan", "rail");
     triggerHudImpulse(cardRef.current, "cyan", "lock");
     try {
+      const submittedModelSelection = modelSelection;
+      const submittedDraftModelSelection = storedDraft.modelSelection;
       const effectiveSelection =
         modelSelection && ultrathinkEnabled
           ? {
@@ -1906,11 +1964,18 @@ export const Composer = memo(function Composer({
         ...(suppressedRosterIds.length > 0 ? { suppressedRosterIds } : {}),
       });
 
+      const liveDraftBeforeClear = useCockpitStore.getState().draftsByThreadId[draftKey];
+      const selectionUnchanged =
+        sameModelSelection(latestModelSelectionRef.current, submittedModelSelection) &&
+        sameModelSelection(liveDraftBeforeClear?.modelSelection, submittedDraftModelSelection);
       const cleanedOptions = effectiveSelection?.options
         ? clearNonStickyOptionsAfterSend(effectiveSelection.options, optionDescriptors)
         : undefined;
       const cleanedNextSelection: WireModelSelection | null =
-        ultrathinkEnabled && effectiveSelection && cleanedOptions !== undefined
+        selectionUnchanged &&
+        ultrathinkEnabled &&
+        effectiveSelection &&
+        cleanedOptions !== undefined
           ? {
               ...effectiveSelection,
               options: cleanedOptions,
@@ -1926,8 +1991,30 @@ export const Composer = memo(function Composer({
         useCockpitStore.getState().clearSubmittedDraft(draftKey, {
           text: submittedText,
           attachmentIds: submittedAttachmentIds,
-          nextModelSelection: cleanedNextSelection,
+          ...(selectionUnchanged ? { nextModelSelection: cleanedNextSelection } : {}),
         });
+        if (!selectionUnchanged && liveDraftBeforeClear?.modelSelection !== undefined) {
+          const restoredSelection = liveDraftBeforeClear.modelSelection;
+          const afterClear = useCockpitStore.getState().draftsByThreadId[draftKey];
+          if (afterClear === undefined) {
+            useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
+              ...current,
+              modelSelection: restoredSelection,
+              ...(liveDraftBeforeClear.ultrathink ? { ultrathink: true } : {}),
+              updatedAtMs: Date.now(),
+            }));
+          } else if (
+            liveDraftBeforeClear.ultrathink &&
+            !afterClear.ultrathink &&
+            sameModelSelection(afterClear.modelSelection, restoredSelection)
+          ) {
+            useCockpitStore.getState().updateThreadDraft(draftKey, (current) => ({
+              ...current,
+              ultrathink: true,
+              updatedAtMs: Date.now(),
+            }));
+          }
+        }
       }
     } catch (error) {
       setComposerError({
@@ -2012,18 +2099,24 @@ export const Composer = memo(function Composer({
         setDismissedSlash(true);
         return;
       }
-      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+      const isUnmodifiedTab =
+        event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const isMenuEnter = event.key === "Enter" && !event.shiftKey;
+      if (isMenuEnter || isUnmodifiedTab) {
         const pickedCommand = showSlashMenu ? slashCommands[clampedSlashIndex] : undefined;
         const pickedRoster = showSlashMenu ? undefined : rosterOptions[clampedSlashIndex];
-        if (pickedCommand) {
+        if (pickedCommand || pickedRoster) {
           event.preventDefault();
-          applySlashCommandSelection(pickedCommand);
-          return;
-        }
-        if (pickedRoster) {
-          event.preventDefault();
-          applyRosterSelection(pickedRoster);
-          return;
+          if (event.repeat) return;
+          if (pickedCommand) {
+            if (isUnmodifiedTab) completeSlashCommandSelection(pickedCommand);
+            else applySlashCommandSelection(pickedCommand);
+            return;
+          }
+          if (pickedRoster) {
+            applyRosterSelection(pickedRoster);
+            return;
+          }
         }
       }
     }

@@ -13,6 +13,7 @@ import { getT, setLanguage } from "../i18n/index.ts";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { commandOutputKey } from "../state/store/commandOutput.ts";
+import { formatRunLedger } from "../state/subagentFormat.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import {
   findButtonByText,
@@ -28,6 +29,8 @@ import {
 import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { Composer } from "./Composer.tsx";
+import { ContextBreakdownPopover } from "./ContextBreakdownPopover.tsx";
+import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
 import { ImageLightbox } from "./ImageLightbox.tsx";
 import { LocalMediaEmbed } from "./LocalMediaEmbed.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -800,6 +803,155 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
         "completed · failed",
       ]);
       expect(container.textContent).toContain("TOOL_RUN · completed");
+    } finally {
+      observer.restore();
+    }
+  });
+
+  it("localizes provider-switch effort, ContextBreakdownPopover durations, formatRunLedger, and DelegationWaveCard failed status in Serbian", async () => {
+    const observer = mockResizeObserver();
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+
+      // 1. formatRunLedger localizes duration.
+      expect(
+        formatRunLedger({
+          runs: 2,
+          turnCount: 2,
+          wallMs: 65_000,
+          usageStatus: "complete",
+          inputTokens: 1_200,
+          cachedInputTokens: 0,
+          outputTokens: 300,
+          pausedCount: 0,
+          ackRuns: 0,
+        }),
+      ).toContain("1 мин 05 с");
+
+      // 2. Timeline provider-switch header localizes effort ("high" -> "Високо").
+      const run1 = {
+        ...makeActiveRun(THREAD_ID, "run-1"),
+        status: "completed" as const,
+        modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+      };
+      const run2 = {
+        ...makeActiveRun(THREAD_ID, "run-2"),
+        status: "completed" as const,
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      };
+      const rows = [
+        projectRow({
+          ...baseItem("a-1", 0),
+          runId: "run-1",
+          type: "assistant_message",
+          messageId: "m-1",
+          text: "First answer",
+          streaming: false,
+          attachments: [],
+        }),
+        projectRow({
+          ...baseItem("a-2", 1),
+          runId: "run-2",
+          type: "assistant_message",
+          messageId: "m-2",
+          text: "Second answer",
+          streaming: false,
+          attachments: [],
+        }),
+      ];
+      const projection = {
+        ...makeTimelineProjection(rows),
+        runs: [run1, run2],
+      };
+      useCockpitStore.setState({
+        activeThreadId: THREAD_ID,
+        activeThread: { ...createInitialActiveThreadState(), threadId: THREAD_ID, projection },
+      });
+
+      const failedFoldedTool = {
+        ...baseItem("folded-1", 2),
+        type: "dynamic_tool" as const,
+        status: "failed" as const,
+        toolName: "delegate_wave",
+        title: "delegate_wave",
+        input: { roster: "qa" },
+      };
+
+      act(() => {
+        root.render(
+          <div>
+            <Timeline threadId={THREAD_ID} onOpenImage={vi.fn()} />
+            <ContextBreakdownPopover
+              usage={{
+                usedTokens: 10_000,
+                maxTokens: 100_000,
+                percent: 10,
+                lastTurnDurationMs: 65_000,
+              }}
+              runLedger={{
+                runs: 1,
+                turnCount: 1,
+                wallMs: 65_000,
+                usageStatus: "unknown",
+                inputTokens: null,
+                cachedInputTokens: null,
+                outputTokens: null,
+                pausedCount: 0,
+                ackRuns: 0,
+              }}
+              onClose={vi.fn()}
+            />
+            <DelegationWaveCard
+              threadId={THREAD_ID}
+              fleetVisible={false}
+              wave={{
+                waveId: "wave-1",
+                waveNumber: 1,
+                label: "QA",
+                startedAtMs: T0_MS,
+                agents: [],
+                activeCount: 0,
+                completedCount: 0,
+                failedCount: 1,
+                stoppedCount: 0,
+                pausedCount: 0,
+                needsYouCount: 0,
+                totalCount: 1,
+              }}
+              foldedDelegationTools={[failedFoldedTool]}
+            />
+          </div>,
+        );
+      });
+
+      expect(container.querySelector('[data-provider-switch-badge="true"]')?.textContent).toContain(
+        "Високо",
+      );
+      expect(container.querySelector('[data-run-ledger="true"]')?.textContent).toContain(
+        "1 мин 05 с",
+      );
+      expect(container.querySelector('[data-turn-readout="duration"]')?.textContent).toContain(
+        "1 мин 05 с",
+      );
+      const toolDetailsBtn = Array.from(container.querySelectorAll("button")).find(
+        (btn) => btn.getAttribute("aria-expanded") === "false" && btn.textContent?.includes("1"),
+      );
+      expect(toolDetailsBtn).toBeDefined();
+      act(() => {
+        toolDetailsBtn!.click();
+      });
+      expect(container.querySelector('[data-folded-tool-id="folded-1"]')?.textContent).toContain(
+        "неуспешно",
+      );
+      expect(
+        container.querySelector('[data-folded-tool-id="folded-1"]')?.textContent,
+      ).not.toContain("failed");
     } finally {
       observer.restore();
     }

@@ -3,22 +3,41 @@ import { useEffect, useRef, useState } from "react";
 export function useTimedFeedback<T>(durationMs: number) {
   const [feedback, setFeedback] = useState<T | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const expiresAtRef = useRef<number | null>(null);
   const mounted = useRef(true);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clear the timer and ignore async results after unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clear the timer on hide/unmount and settle or resume remaining time when Activity makes it visible again
   useEffect(() => {
     mounted.current = true;
+    const expiresAt = expiresAtRef.current;
+    if (expiresAt !== null) {
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        expiresAtRef.current = null;
+        setFeedback(null);
+      } else {
+        timer.current = setTimeout(() => {
+          expiresAtRef.current = null;
+          setFeedback(null);
+        }, remaining);
+      }
+    }
     return () => {
       mounted.current = false;
       clearTimeout(timer.current);
+      timer.current = undefined;
     };
   }, []);
 
   const showFeedback = (value: T) => {
     if (!mounted.current) return;
     clearTimeout(timer.current);
+    expiresAtRef.current = Date.now() + durationMs;
     setFeedback(() => value);
-    timer.current = setTimeout(() => setFeedback(null), durationMs);
+    timer.current = setTimeout(() => {
+      expiresAtRef.current = null;
+      setFeedback(null);
+    }, durationMs);
   };
 
   return { feedback, showFeedback };

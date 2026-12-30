@@ -25,6 +25,7 @@ import "../styles/hud-workspace.css";
 import "../styles/wave.css";
 
 import { useT } from "../i18n/index.ts";
+import { translateTurnItemStatus } from "./commandRowShared.tsx";
 import { formatCompactTokens } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
@@ -126,11 +127,21 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
   const t = useT("fleet");
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const [expanded, setExpanded] = useState(false);
+  const timelineT = useT("timeline");
   const [hydratedItem, setHydratedItem] = useState<WireOrchestrationV2DynamicToolTurnItem | null>(
     null,
   );
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const hydrationTokenRef = useRef(0);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- invalidates in-flight tool hydration requests on unmount
+  useEffect(
+    () => () => {
+      hydrationTokenRef.current += 1;
+    },
+    [],
+  );
 
   const effectiveItem = hydratedItem ?? item;
   const needsHydration =
@@ -142,23 +153,26 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
     const nextExpanded = !expanded;
     setExpanded(nextExpanded);
     if (!nextExpanded || !needsHydration || loading) return;
+    const token = ++hydrationTokenRef.current;
     setLoading(true);
     setLoadError(null);
     void getTurnItem(targetThreadId, item.id)
       .then((res) => {
+        if (hydrationTokenRef.current !== token) return;
         if (res.item?.type === "dynamic_tool") {
           setHydratedItem(res.item);
         }
         setLoading(false);
       })
       .catch((error: unknown) => {
+        if (hydrationTokenRef.current !== token) return;
         setLoadError(error instanceof Error ? error.message : String(error));
         setLoading(false);
       });
   };
 
-  const formattedInput = formatToolPayload(effectiveItem.input);
-  const formattedOutput = formatToolPayload(effectiveItem.output);
+  const formattedInput = expanded ? formatToolPayload(effectiveItem.input) : null;
+  const formattedOutput = expanded ? formatToolPayload(effectiveItem.output) : null;
   const failed = effectiveItem.status === "failed";
 
   return (
@@ -177,7 +191,7 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
         <span className="min-w-0 flex-1 truncate">{resolveFoldedToolLabel(effectiveItem)}</span>
         {failed ? (
           <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-failed-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-failed)]">
-            {effectiveItem.status}
+            {translateTurnItemStatus(effectiveItem.status, timelineT)}
           </span>
         ) : null}
         {expanded ? (

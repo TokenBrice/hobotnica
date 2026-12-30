@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { clearParsedCouncilReports, parseCouncilReport } from "./councilReport.ts";
+import {
+  clearParsedCouncilReports,
+  parseCouncilReport,
+  stripInlineMarkdown,
+} from "./councilReport.ts";
 
 const lines = (...text: ReadonlyArray<string>) => text.join("\n");
 
@@ -297,5 +301,36 @@ describe("parseCouncilReport", () => {
     const report = parseCouncilReport(markdown);
     expect(report.verdict?.kind ?? null).toBe(expectedVerdict);
     expect(countsOf(report)).toEqual([...expectedCounts]);
+  });
+
+  it.each([
+    ["Verdict: Not LGTM", "block"],
+    ["Verdict: Do not LGTM", "block"],
+    ["Verdict: Not a pass", "block"],
+    ["## Verdict\nNot a pass", "block"],
+  ] as const)("never reads negated positive verdicts as approve: %s", (markdown, expected) => {
+    expect(parseCouncilReport(markdown).verdict?.kind).toBe(expected);
+  });
+
+  it.each([
+    "This PR fixes the bug where requests failed on reconnect.",
+    "The guard will reject invalid tokens before routing.",
+    "This helper will pass the config object down to workers.",
+    "Wait until the worker is blocked on I/O before retrying.",
+    "Checked how the ready state propagates to child panes.",
+  ])("does not infer a verdict from ordinary opening prose: %s", (prose) => {
+    expect(parseCouncilReport(prose).verdict).toBeNull();
+  });
+
+  it("unwraps markdown links linearly on pathological repeated brackets without backtracking", () => {
+    expect(stripInlineMarkdown("See [alpha](https://a.test) and [beta](https://b.test)")).toBe(
+      "See alpha and beta",
+    );
+    expect(stripInlineMarkdown("[outer [inner](https://x.test) tail]")).toBe("[outer inner tail]");
+    expect(stripInlineMarkdown("[".repeat(60_000))).toBe("[".repeat(60_000));
+    expect(stripInlineMarkdown("[a](".repeat(16_000))).toBe("[a](".repeat(16_000));
+    expect(stripInlineMarkdown(`${"[".repeat(30_000)}label](https://x.test)`)).toBe(
+      `${"[".repeat(29_999)}label`,
+    );
   });
 });

@@ -45,6 +45,14 @@ interface CharRange {
   readonly end: number;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
 /** Computes a single changed span between paired del/add lines by common prefix/suffix trimming. */
 export function computeIntraLineDiffPair(
   oldText: string,
@@ -64,6 +72,17 @@ export function computeIntraLineDiffPair(
   while (prefix < minLen && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) {
     prefix += 1;
   }
+  if (
+    prefix > 0 &&
+    ((prefix < oldText.length &&
+      isHighSurrogate(oldText.charCodeAt(prefix - 1)) &&
+      isLowSurrogate(oldText.charCodeAt(prefix))) ||
+      (prefix < newText.length &&
+        isHighSurrogate(newText.charCodeAt(prefix - 1)) &&
+        isLowSurrogate(newText.charCodeAt(prefix))))
+  ) {
+    prefix -= 1;
+  }
   let suffix = 0;
   while (
     suffix < minLen - prefix &&
@@ -71,6 +90,17 @@ export function computeIntraLineDiffPair(
       newText.charCodeAt(newText.length - 1 - suffix)
   ) {
     suffix += 1;
+  }
+  if (
+    suffix > 0 &&
+    ((oldText.length - suffix > 0 &&
+      isHighSurrogate(oldText.charCodeAt(oldText.length - suffix - 1)) &&
+      isLowSurrogate(oldText.charCodeAt(oldText.length - suffix))) ||
+      (newText.length - suffix > 0 &&
+        isHighSurrogate(newText.charCodeAt(newText.length - suffix - 1)) &&
+        isLowSurrogate(newText.charCodeAt(newText.length - suffix))))
+  ) {
+    suffix -= 1;
   }
   // Skip highlighting if almost the entire line changed (noise) or nothing changed.
   const shared = prefix + suffix;

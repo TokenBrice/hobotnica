@@ -154,6 +154,53 @@ describe("html render board bridge", () => {
     expect(parsed.index).toBe(0);
   });
 
+  it("rejects query/hash/backslash asset URLs, trims valid srcs, and bounds data:image payloads", () => {
+    for (const bad of [
+      "/api/assets/tok/a.png?foo=1",
+      "/api/assets/tok/a.png#frag",
+      "/api/assets/tok/a\\b.png",
+      `/api/assets/tok/${"a".repeat(4_100)}.png`,
+      `data:image/png;base64,${"A".repeat(4 * 1024 * 1024)}`,
+    ]) {
+      expect(
+        parseHtmlRenderBridgeMessage({
+          jsonrpc: "2.0",
+          method: "hobotnica/notifications/open-image",
+          params: { src: bad },
+        }),
+      ).toBeNull();
+    }
+
+    const trimmed = parseHtmlRenderBridgeMessage({
+      jsonrpc: "2.0",
+      method: "hobotnica/notifications/open-image",
+      params: {
+        src: "  /api/assets/tok/a.png  ",
+        images: [{ src: "  /api/assets/tok/b.png  ", name: "  B  " }],
+        index: 0,
+      },
+    });
+    expect(trimmed).toEqual({
+      kind: "open-image",
+      images: [{ src: "/api/assets/tok/b.png", name: "B" }],
+      index: 0,
+    });
+
+    const threeMb = `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}`;
+    const bounded = parseHtmlRenderBridgeMessage({
+      jsonrpc: "2.0",
+      method: "hobotnica/notifications/open-image",
+      params: {
+        src: threeMb,
+        images: Array.from({ length: 10 }, () => ({ src: threeMb, name: "Big" })),
+        index: 0,
+      },
+    });
+    expect(bounded?.kind).toBe("open-image");
+    if (bounded?.kind !== "open-image") return;
+    expect(bounded.images.length).toBeLessThanOrEqual(5);
+  });
+
   it("builds set-selection messages with item states only", () => {
     expect(
       buildBoardSetSelectionMessage([

@@ -8,6 +8,7 @@ import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { dismissTopEscapeLayer } from "../state/escapeLayers.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
@@ -276,5 +277,36 @@ describe("Composer matched rosters", () => {
     const menu = container.querySelector('[role="listbox"][aria-label="Team rosters"]');
     expect(menu?.textContent).toContain("Repo Sweep");
     expect(menu?.textContent).not.toContain("Repo Council");
+
+    // Open slash/roster menu and inspected roster popover register with the Escape layer stack.
+    let dismissed = false;
+    act(() => {
+      dismissed = dismissTopEscapeLayer();
+    });
+    expect(dismissed).toBe(true);
+    expect(container.querySelector('[role="listbox"][aria-label="Team rosters"]')).toBeNull();
+
+    act(() => {
+      typeInto(container.querySelector("textarea")!, "Run the review council");
+    });
+    await act(async () => {});
+
+    const chipToggle = container.querySelector<HTMLButtonElement>(
+      '[data-matched-roster="review-council"] button[aria-expanded]',
+    )!;
+    act(() => {
+      chipToggle.click();
+    });
+    expect(
+      container.querySelector('[role="dialog"][aria-label="Review Council seats"]'),
+    ).not.toBeNull();
+    chipToggle.focus();
+    act(() => {
+      dismissed = dismissTopEscapeLayer();
+    });
+    expect(dismissed).toBe(true);
+    expect(
+      container.querySelector('[role="dialog"][aria-label="Review Council seats"]'),
+    ).toBeNull();
   });
 });

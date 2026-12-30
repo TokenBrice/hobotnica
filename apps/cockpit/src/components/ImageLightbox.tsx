@@ -34,9 +34,11 @@ export function ImageLightbox({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  useRestoreFocus(true, closeButtonRef);
+  const hasImages = images.length > 0;
+  useRestoreFocus(hasImages, closeButtonRef);
 
   useEffect(() => {
+    if (!hasImages) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") {
         handleModalFocusTrap(event, dialogRef.current);
@@ -52,7 +54,7 @@ export function ImageLightbox({
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown);
     };
-  }, [images.length]);
+  }, [hasImages, images.length]);
 
   const current = images[index];
   if (!current) return null;

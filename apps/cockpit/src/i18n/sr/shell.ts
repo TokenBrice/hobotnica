@@ -88,6 +88,7 @@ export default {
   "Expand rendered HTML": "Прошири HTML приказ",
   "Collapse rendered HTML": "Скупи HTML приказ",
   "Reload rendered HTML": "Поново учитај HTML приказ",
+  "Navigated away · Reload": "Преусмерено · Поново учитај",
   Reload: "Поново учитај",
   "Open link": "Отвори везу",
   "Render wants to open": "Приказ тражи да отвори",

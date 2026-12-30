@@ -247,7 +247,11 @@ export interface HtmlRenderFrameProps {
   readonly inspectToolCallOpen?: boolean | undefined;
 }
 
-export function HtmlRenderFrame({
+export function HtmlRenderFrame(props: HtmlRenderFrameProps) {
+  return <HtmlRenderFrameBody key={props.meta.attachmentId} {...props} />;
+}
+
+function HtmlRenderFrameBody({
   meta,
   producingThreadId,
   onOpenImage,
@@ -288,6 +292,7 @@ export function HtmlRenderFrame({
   const bindingRef = useRef<DocumentBinding>(createDocumentBinding(0));
   const sizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHeightRef = useRef<number | null>(null);
+  const sendAttemptRef = useRef(0);
   const scheduleSelectionRef = useRef<(binding: DocumentBinding) => void>(() => undefined);
   const [openImageGate] = useState(() => createRateGate(OPEN_IMAGE_MAX_PER_SECOND));
   const [selectionGate] = useState(() => createRateGate(BOARD_SELECTION_MAX_PER_SECOND));
@@ -295,6 +300,7 @@ export function HtmlRenderFrame({
   const [iframeSrc, setIframeSrc] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
   const [readyGeneration, setReadyGeneration] = useState<number | null>(null);
+  const [navigatedAway, setNavigatedAway] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState(() => clampHtmlFrameHeight(meta.height));
   const [collapsed, setCollapsed] = useState(false);
@@ -323,7 +329,11 @@ export function HtmlRenderFrame({
       mountedRef.current = false;
       mintTokenRef.current += 1;
       revokeDocumentBinding(bindingRef.current);
-      if (sizeTimerRef.current !== null) clearTimeout(sizeTimerRef.current);
+      if (sizeTimerRef.current !== null) {
+        clearTimeout(sizeTimerRef.current);
+        sizeTimerRef.current = null;
+      }
+      pendingHeightRef.current = null;
     };
   }, []);
 
@@ -343,9 +353,15 @@ export function HtmlRenderFrame({
         .then((result) => {
           if (!mountedRef.current || mintTokenRef.current !== token) return;
           revokeDocumentBinding(bindingRef.current);
+          if (sizeTimerRef.current !== null) {
+            clearTimeout(sizeTimerRef.current);
+            sizeTimerRef.current = null;
+          }
+          pendingHeightRef.current = null;
           bindingRef.current = createDocumentBinding(bindingRef.current.generation + 1);
           setGeneration(bindingRef.current.generation);
           setReadyGeneration(null);
+          setNavigatedAway(false);
           setLoadError(null);
           const bootstrapVariables = mergeHtmlRenderThemeVariables(
             COCKPIT_HTML_RENDER_THEME.variables,
@@ -359,6 +375,7 @@ export function HtmlRenderFrame({
           if (!mountedRef.current || mintTokenRef.current !== token) return;
           revokeDocumentBinding(bindingRef.current);
           setReadyGeneration(null);
+          setNavigatedAway(false);
           setIframeSrc(null);
           setLoadError(error instanceof Error ? error.message : String(error));
         });
@@ -412,6 +429,7 @@ export function HtmlRenderFrame({
   useEffect(() => {
     if (lastPostedThemeVariablesRef.current === effectiveThemeVariables) return;
     lastPostedThemeVariablesRef.current = effectiveThemeVariables;
+    if (bindingRef.current.revoked) return;
     const frameWindow = iframeRef.current?.contentWindow;
     if (!frameWindow) return;
     frameWindow.postMessage(
@@ -513,13 +531,22 @@ export function HtmlRenderFrame({
       const frameWindow = iframeRef.current?.contentWindow;
       if (!frameWindow || event.source !== frameWindow) return;
 
+      const binding = bindingRef.current;
+      if (binding.revoked) {
+        for (const transferred of event.ports ?? []) transferred.close();
+        return;
+      }
+
       const data = event.data as { readonly t3?: unknown; readonly method?: unknown } | null;
       if (typeof data !== "object" || data === null) return;
       if (data.t3 === MCP_APP_DOCUMENT_MESSAGE) {
-        const binding = bindingRef.current;
         const port = event.ports?.[0];
         // First port wins for this host load; later documents in the same frame are ignored.
-        if (!port || binding.port !== null || binding.revoked) return;
+        if (!port || binding.port !== null) {
+          for (const transferred of event.ports ?? []) transferred.close();
+          return;
+        }
+        for (let i = 1; i < (event.ports?.length ?? 0); i += 1) event.ports[i]?.close();
         binding.port = port;
         port.onmessage = (portEvent: MessageEvent) => {
           const token = (portEvent.data as { readonly alive?: unknown } | null)?.alive;
@@ -619,9 +646,14 @@ export function HtmlRenderFrame({
     if (binding.generation !== loadGeneration) return;
     binding.loads += 1;
     // A second load means the frame navigated away from the host-initiated document.
-    if (binding.loads > 1 && !binding.revoked) {
-      revokeDocumentBinding(binding);
-      setReadyGeneration(null);
+    if (binding.loads > 1 || binding.revoked) {
+      if (!binding.revoked) {
+        revokeDocumentBinding(binding);
+        setReadyGeneration(null);
+      }
+      setNavigatedAway(true);
+      setPendingExternalLink(null);
+      return;
     }
     const frameWindow = iframeRef.current?.contentWindow;
     if (!frameWindow) return;
@@ -674,6 +706,7 @@ export function HtmlRenderFrame({
     const send = routing?.send;
     if (guardActive || !send || sendingFeedback) return;
     const submittedNote = operatorNote;
+    const attempt = ++sendAttemptRef.current;
     setSendingFeedback(true);
     void send(buildFeedback(submittedNote))
       .then(() => {
@@ -685,7 +718,7 @@ export function HtmlRenderFrame({
           .setLastError(error instanceof Error ? error.message : String(error));
       })
       .finally(() => {
-        if (mountedRef.current) setSendingFeedback(false);
+        if (sendAttemptRef.current === attempt) setSendingFeedback(false);
       });
   };
 
@@ -706,6 +739,17 @@ export function HtmlRenderFrame({
       >
         <span className="min-w-0 truncate font-medium text-[var(--ink-primary)]">{meta.title}</span>
         <div className="flex shrink-0 items-center gap-1">
+          {navigatedAway ? (
+            <button
+              type="button"
+              onClick={handleReload}
+              data-navigated-away="true"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-chip)] border border-[var(--status-needs-you)]/40 bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--status-needs-you)] hover:border-[var(--status-needs-you)]"
+            >
+              <RefreshCw className="h-3 w-3" />
+              {t("Navigated away · Reload")}
+            </button>
+          ) : null}
           {showCollapseToggle ? (
             <button
               type="button"

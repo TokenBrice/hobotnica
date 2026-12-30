@@ -1297,4 +1297,55 @@ describe("structured and incomplete council reports", () => {
     expect(build([seat({ key: "a", toolCount: 9, latestSnippet: "tick" }, text)])).toBe(first);
     expect(build([seat({ key: "a" }, report("APPROVE"))])).not.toBe(first);
   });
+
+  it("keeps empty structured sections on a truncated preview partial so prior blockers are not falsely resolved", () => {
+    const prior = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        report("BLOCK", finding("P0", "Refresh token is logged", "src/auth.ts:12")),
+      ),
+    ]);
+    const next = buildCouncilMatrix([
+      preview("a", "## Verdict\nAPPROVE\n\nTruncated preview", {
+        structuredResult: { status: "accepted", sourceRunId: "run-1", value: { sections: [] } },
+      }),
+    ]);
+    expect(next.seats[0]).toMatchObject({ reportState: "partial", verdict: { kind: "neutral" } });
+    expect(next.roundSummary.outcome).not.toBe("approve");
+    expect(computeCouncilRoundDelta(prior, next)?.counts.resolved ?? 0).toBe(0);
+  });
+
+  it("separates same-basename files in different directories while still aligning suffix-matching paths", () => {
+    const separated = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        report(
+          "CHANGES REQUESTED",
+          finding("P1", "Upload validation rejects valid mime", "attachment/handlers.ts:40"),
+        ),
+      ),
+      seat(
+        { key: "b" },
+        report(
+          "CHANGES REQUESTED",
+          finding("P1", "Workspace deletion leaks lockfile", "project/handlers.ts:52"),
+        ),
+      ),
+    ]);
+    expect(separated.rows).toHaveLength(2);
+    expect(separated.rows.every((row) => row.raisedCount === 1)).toBe(true);
+
+    const aligned = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        report("CHANGES REQUESTED", finding("P1", "Stale cache entry kept", "src/a.ts:10")),
+      ),
+      seat(
+        { key: "b" },
+        report("CHANGES REQUESTED", finding("P1", "Cache entry never evicted", "a.ts:12")),
+      ),
+    ]);
+    expect(aligned.rows).toHaveLength(1);
+    expect(aligned.rows[0]?.raisedCount).toBe(2);
+  });
 });

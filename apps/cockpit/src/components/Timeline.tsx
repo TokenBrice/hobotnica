@@ -52,7 +52,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { commandOutputKey } from "../state/store/commandOutput.ts";
-import { formatDurationMs, formatElapsedDuration } from "../state/elapsedTimer.ts";
+import { formatDurationMs, formatElapsedDuration, useSharedClock } from "../state/elapsedTimer.ts";
 import {
   buildDelegationWaveLookups,
   groupFleetAgentsByWave,
@@ -243,13 +243,10 @@ function extractContextThreadRef(
   return null;
 }
 
-function RelativeAgeBadge({
-  iso,
-  relativeAge,
-}: {
-  readonly iso: string;
-  readonly relativeAge: string;
-}) {
+const RelativeAgeBadge = memo(function RelativeAgeBadge({ iso }: { readonly iso: string }) {
+  const nowMs = useSharedClock(true, 60_000);
+  const relativeAge = formatRelativeAge(iso, nowMs);
+  if (!relativeAge) return null;
   const wallTime = formatWallTime(iso);
   return (
     <span className="group/time relative inline-flex items-center">
@@ -270,7 +267,7 @@ function RelativeAgeBadge({
       ) : null}
     </span>
   );
-}
+});
 
 /** Ten-cell added/removed ratio; mirrors CommandRow's per-file bar for a whole tool group. */
 function GroupDiffRatio({
@@ -364,7 +361,6 @@ const UserMessageRow = memo(function UserMessageRow({
     item.senderThreadId !== undefined ||
     Boolean(item.workflowScript) ||
     item.modelSwitch !== undefined;
-  const relativeAge = formatRelativeAge(item.updatedAt);
 
   const lineCount = useMemo(() => item.text.split("\n").length, [item.text]);
   const heuristicLongPrompt =
@@ -532,7 +528,7 @@ const UserMessageRow = memo(function UserMessageRow({
               {copied ? t("Copied") : t("Copy")}
             </button>
           ) : null}
-          {relativeAge ? <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} /> : null}
+          <RelativeAgeBadge iso={item.updatedAt} />
         </div>
       </div>
     </div>
@@ -569,8 +565,6 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
     disabled: isNarration || Boolean(item.streaming),
   });
   const reply = useQuoteInReply();
-
-  const relativeAge = formatRelativeAge(item.updatedAt);
 
   return (
     <div
@@ -650,9 +644,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
               />
             ) : null}
             {quote.trigger}
-            {relativeAge ? (
-              <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} />
-            ) : null}
+            <RelativeAgeBadge iso={item.updatedAt} />
           </div>
         </div>
       ) : null}
@@ -1497,7 +1489,7 @@ const TurnLedgerRow = memo(function TurnLedgerRow({
   const durationMs = entry.durationMs ?? summary.durationMs;
   const visibleChips = summary.editedFileChips.slice(0, FILE_CHIP_LIMIT);
   const extraChipCount = summary.editedFileChips.length - visibleChips.length;
-  const actionCount = summary.actionCount + entry.waveCount;
+  const actionCount = summary.actionCount;
 
   const toggle = () => {
     const next = !expanded;
@@ -1732,6 +1724,8 @@ function isLedgerFoldableEntry(
   return item.status === "completed";
 }
 
+const EMPTY_GROUPING_STOPS: ReadonlySet<string> = new Set();
+
 function foldFinishedTurnsIntoLedgers(
   entries: ReadonlyArray<Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>>,
   recoveredFailureKeys: ReadonlySet<string>,
@@ -1785,11 +1779,14 @@ function foldFinishedTurnsIntoLedgers(
         conclusionRun.status === "queued" ||
         conclusionRun.status === "preparing");
 
+    const ledgerKey = workSpan.length > 0 ? `turn-ledger:${workSpan[0]!.key}` : "";
+    const ledgerStops = groupingStops.has(ledgerKey) ? EMPTY_GROUPING_STOPS : groupingStops;
+
     if (
       hasCleanConclusion &&
       !runIsActive &&
       workSpan.length > 0 &&
-      workSpan.every((e) => isLedgerFoldableEntry(e, recoveredFailureKeys, runsById, groupingStops))
+      workSpan.every((e) => isLedgerFoldableEntry(e, recoveredFailureKeys, runsById, ledgerStops))
     ) {
       const allRows: WireOrchestrationV2ProjectedTurnItem[] = [];
       let waveCount = 0;
@@ -2310,6 +2307,7 @@ export const Timeline = memo(function Timeline({
     [keepRecoveredKeys, layoutRows, runsById],
   );
   const language = useLanguage();
+  const composerT = useT("composer");
 
   const [keepSwitchLabels] = useState(() =>
     createStableSelector<ReadonlyMap<string, string>>(shallow),
@@ -2331,14 +2329,14 @@ export const Timeline = memo(function Timeline({
       if (previousProviderKey !== null && previousProviderKey !== nextKey) {
         const modelLabel = localizeModelName(selection.model, language);
         const rawEffort = formatModelEffortLabel(null, selection.model, selection.options);
-        const effortLabel = rawEffort ? localizeOptionLabel(rawEffort, t) : null;
+        const effortLabel = rawEffort ? localizeOptionLabel(rawEffort, composerT) : null;
         switchLabels.set(key, effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel);
       }
       previousProviderKey = nextKey;
     }
 
     return { latestAnswerKey: latest, providerSwitchLabelByKey: keepSwitchLabels(switchLabels) };
-  }, [keepSwitchLabels, language, layoutRows, narrationKeys, runsById, t]);
+  }, [composerT, keepSwitchLabels, language, layoutRows, narrationKeys, runsById]);
 
   const [reuseEntries] = useState(createEntryReuse);
   const displayEntries = useMemo<ReadonlyArray<TimelineDisplayEntry>>(() => {
@@ -3005,6 +3003,18 @@ export const Timeline = memo(function Timeline({
     };
   }, [activeFindMatch, contentRef, displayEntries]);
 
+  const promptJumpRafRef = useRef<number | null>(null);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels any pending Alt+Up/Down focus jump on unmount
+  useEffect(
+    () => () => {
+      if (promptJumpRafRef.current !== null) {
+        cancelAnimationFrame(promptJumpRafRef.current);
+        promptJumpRafRef.current = null;
+      }
+    },
+    [],
+  );
+
   // Alt+Up / Alt+Down steps cleanly prompt-to-prompt inside the focused timeline.
   const handleTimelineKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -3052,7 +3062,18 @@ export const Timeline = memo(function Timeline({
           if (entryIndex >= 0 && entryIndex < displayEntries.length - visibleLimit) {
             setVisibleLimit(displayEntries.length - entryIndex);
           }
-          requestAnimationFrame(() => scrollToRowKey(targetKey!, true));
+          if (promptJumpRafRef.current !== null) {
+            cancelAnimationFrame(promptJumpRafRef.current);
+          }
+          promptJumpRafRef.current = requestAnimationFrame(() => {
+            promptJumpRafRef.current = null;
+            const active = document.activeElement;
+            const shouldFocus =
+              active === null ||
+              active === document.body ||
+              Boolean(scrollerRef.current?.contains(active));
+            scrollToRowKey(targetKey!, shouldFocus);
+          });
         }
         return;
       }

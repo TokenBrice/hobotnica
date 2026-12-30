@@ -17,11 +17,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as wordsBridge from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { dismissTopEscapeLayer } from "../state/escapeLayers.ts";
 import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { DEFAULT_COCKPIT_UI_PREFS } from "../state/localPersistence.ts";
 import { applyThreadStreamItem, createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { Timeline } from "./Timeline.tsx";
+import { TimelineFindBar } from "./TimelineFindBar.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import {
   T0 as FIXTURE_T0,
@@ -5136,5 +5138,343 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     const preview = container.querySelector('[data-failed-tool-preview="true"]');
     expect(preview?.textContent).toContain("Invalid answers: map question.id to string.");
     expect(preview?.textContent).not.toContain('"isError"');
+  });
+
+  it("keeps finished-turn ledger mounted when expanding a nested tool group, does not double-count waves, updates RelativeAge, and avoids Alt+Down focus steal", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    vi.setSystemTime(new Date(T0));
+    const rafQueue: Array<FrameRequestCallback> = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    globalThis.cancelAnimationFrame = () => {};
+    try {
+      const threadId = "thread-ledger-nested";
+      const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: "u-1",
+          item: {
+            id: "u-1",
+            type: "user_message",
+            threadId,
+            runId: "run-1",
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: T0,
+            completedAt: T0,
+            updatedAt: T0,
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            messageId: "m-u-1",
+            text: "First prompt",
+            attachments: [],
+          },
+        },
+        {
+          position: 1,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: "cmd-1",
+          item: {
+            id: "cmd-1",
+            type: "command_execution",
+            threadId,
+            runId: "run-1",
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: T0,
+            completedAt: T0,
+            updatedAt: T0,
+            input: "echo one",
+            exitCode: 0,
+          },
+        },
+        {
+          position: 2,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: "cmd-2",
+          item: {
+            id: "cmd-2",
+            type: "command_execution",
+            threadId,
+            runId: "run-1",
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: null,
+            startedAt: T0,
+            completedAt: T0,
+            updatedAt: T0,
+            input: "echo two",
+            exitCode: 0,
+          },
+        },
+        {
+          position: 3,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: "sub-1",
+          item: {
+            id: "sub-1",
+            type: "subagent",
+            threadId,
+            runId: "run-1",
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 3,
+            status: "completed",
+            title: "Wave seat",
+            startedAt: T0,
+            completedAt: T0,
+            updatedAt: T0,
+            subagentId: "seat-1",
+            childThreadId: "child-1",
+            origin: "app_owned",
+          } as WireOrchestrationV2SubagentTurnItem,
+        },
+        {
+          position: 4,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: "a-1",
+          item: {
+            id: "a-1",
+            type: "assistant_message",
+            threadId,
+            runId: "run-1",
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 4,
+            status: "completed",
+            title: null,
+            startedAt: T0,
+            completedAt: T1,
+            updatedAt: T1,
+            messageId: "m-a-1",
+            text: "All done.",
+            streaming: false,
+            attachments: [],
+          },
+        },
+      ];
+
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        subagentTelemetryByKey: {
+          "seat-1": {
+            key: "seat-1",
+            owningThreadId: threadId,
+            subagentId: "seat-1",
+            childThreadId: "child-1",
+            waveId: "wave-1",
+            origin: "app_owned",
+            title: "Seat 1",
+            phase: "completed",
+            turnItemId: "sub-1",
+            startedAtMs: Date.parse(T0),
+            updatedAtMs: Date.parse(T0),
+            completedAtMs: Date.parse(T0),
+            toolCount: 1,
+            pendingActions: [],
+            operatorPendingActions: [],
+            operatorPendingActionCount: 0,
+            workingSet: [],
+          } as unknown as WireSubagentTelemetryEntry,
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          synchronized: true,
+          projection: makeTimelineProjection(threadId, rows),
+        },
+      });
+
+      act(() => {
+        root.render(
+          <div>
+            <Timeline threadId={threadId} onOpenImage={vi.fn()} />
+            <textarea aria-label="Composer stub" />
+          </div>,
+        );
+      });
+
+      // 2 commands + 1 wave = 3 actions (NOT 4).
+      const ledger = () => container.querySelector('[data-turn-ledger="true"]');
+      expect(ledger()?.textContent).toContain("3 actions");
+      expect(ledger()?.textContent).not.toContain("4 actions");
+
+      // Open the finished-turn ledger, then open the nested tool group inside it.
+      act(() => {
+        ledger()!.querySelector<HTMLButtonElement>("button")!.click();
+      });
+      const nestedGroupBtn = () =>
+        ledger()?.querySelector<HTMLButtonElement>('[data-work-log-group="true"] button');
+      expect(nestedGroupBtn()).not.toBeNull();
+      act(() => {
+        nestedGroupBtn()!.click();
+      });
+      // Ledger stays mounted and nested tool group stays expanded!
+      expect(ledger()).not.toBeNull();
+      expect(nestedGroupBtn()?.getAttribute("aria-expanded")).toBe("true");
+
+      // RelativeAge updates from "now" to "3h" as fake time advances.
+      expect(container.querySelector("time")?.textContent).toBe("now");
+      act(() => {
+        vi.advanceTimersByTime(3 * 60 * 60 * 1_000);
+      });
+      expect(container.querySelector("time")?.textContent).toBe("3h");
+
+      // Alt+Down followed by focusing the composer textarea before rAF fires does not steal focus.
+      const scroller = container.querySelector<HTMLElement>(".timeline-scroller")!;
+      const textarea = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Composer stub"]',
+      )!;
+      scroller.focus();
+      act(() => {
+        scroller.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowDown",
+            altKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      textarea.focus();
+      expect(document.activeElement).toBe(textarea);
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()!(0);
+      });
+      expect(document.activeElement).toBe(textarea);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+      vi.useRealTimers();
+    }
+  });
+
+  it("TimelineFindBar excludes cancelled exit-130 commands from Errors and dismisses Turns menu via Escape layer", () => {
+    const threadId = "thread-find-bar";
+    const onClose = vi.fn();
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: "u-1",
+        item: {
+          id: "u-1",
+          type: "user_message",
+          threadId,
+          runId: "run-1",
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: T0,
+          completedAt: T0,
+          updatedAt: T0,
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          messageId: "m-u-1",
+          text: "Run server",
+          attachments: [],
+        },
+      },
+      {
+        position: 1,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: "cmd-cancelled",
+        item: {
+          id: "cmd-cancelled",
+          type: "command_execution",
+          threadId,
+          runId: "run-1",
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "cancelled",
+          title: null,
+          startedAt: T0,
+          completedAt: T0,
+          updatedAt: T0,
+          input: "sleep 60",
+          exitCode: 130,
+        },
+      },
+    ];
+
+    act(() => {
+      root.render(
+        <TimelineFindBar
+          rows={rows}
+          focusNonce={0}
+          hasMoreHistory={false}
+          loadingOlderHistory={false}
+          onLoadOlderHistory={vi.fn()}
+          onJumpToRow={vi.fn()}
+          onActiveMatchChange={vi.fn()}
+          onClose={onClose}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-tone="fail"]')).toBeNull();
+    const turnsBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Turns"),
+    )!;
+    act(() => {
+      turnsBtn.click();
+    });
+    expect(container.querySelector('[aria-label="Conversation turns"]')).not.toBeNull();
+    turnsBtn.focus();
+    let dismissed = false;
+    act(() => {
+      dismissed = dismissTopEscapeLayer();
+    });
+    expect(dismissed).toBe(true);
+    expect(container.querySelector('[aria-label="Conversation turns"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

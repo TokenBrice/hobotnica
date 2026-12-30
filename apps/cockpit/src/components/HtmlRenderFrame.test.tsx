@@ -1,4 +1,4 @@
-import { act, type ReactNode } from "react";
+import { Activity, act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -1084,5 +1084,153 @@ describe("HtmlRenderFrame interactive boards", () => {
     expect(onForwardedShortcut).toHaveBeenCalledWith(
       expect.objectContaining({ code: "KeyU", altKey: true }),
     );
+  });
+
+  it("revokes bridge on second load without posting theme/shortcuts, closes duplicate ports, ignores postMessages, and shows navigated-away badge", async () => {
+    const onOpenImage = vi.fn();
+    const onForwardedShortcut = vi.fn();
+    const iframe = await mount({ onOpenImage });
+    const firstPort = createFakePort();
+    const dupPort = createFakePort();
+    const postRevokePort = createFakePort();
+
+    await bindDocument(firstPort);
+    await bindDocument(dupPort);
+    expect(dupPort.closed).toBe(true);
+
+    act(() => {
+      iframe.dispatchEvent(new Event("load"));
+    });
+    const postMessageSpy = vi.mocked(frameWindow.postMessage);
+    expect(postMessageSpy).toHaveBeenCalledTimes(3);
+    postMessageSpy.mockClear();
+
+    // Second load indicates navigation away from the host-initiated document.
+    act(() => {
+      iframe.dispatchEvent(new Event("load"));
+    });
+    expect(firstPort.closed).toBe(true);
+    expect(postMessageSpy).not.toHaveBeenCalled();
+
+    const badge = container.querySelector<HTMLButtonElement>("[data-navigated-away='true']");
+    expect(badge?.textContent).toContain("Navigated away · Reload");
+
+    // Theme changes must not be posted to the navigated-away frame.
+    act(() => {
+      useCockpitStore.setState({ serverTheme: { active: "obsidian" } });
+    });
+    expect(postMessageSpy).not.toHaveBeenCalled();
+
+    // All postMessages after revocation must be ignored and transferred ports closed.
+    await bindDocument(postRevokePort);
+    expect(postRevokePort.closed).toBe(true);
+    await post({
+      jsonrpc: "2.0",
+      id: "revoked-link",
+      method: "ui/open-link",
+      params: { url: "https://evil.example" },
+    });
+    await post({
+      jsonrpc: "2.0",
+      method: "hobotnica/notifications/open-image",
+      params: { src: "/api/assets/tok/a.png", name: "A" },
+    });
+    await post({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { height: 600 },
+    });
+    await post({
+      jsonrpc: "2.0",
+      method: "hobotnica/notifications/keydown",
+      params: { key: "Escape", code: "Escape" },
+    });
+    expect(postMessageSpy).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("https://evil.example");
+    expect(onOpenImage).not.toHaveBeenCalled();
+    expect(onForwardedShortcut).not.toHaveBeenCalled();
+    expect(iframe.style.height).toBe("300px");
+
+    // Clicking the badge reloads and clears the navigated-away indicator.
+    await act(async () => {
+      badge!.click();
+      await flush();
+    });
+    expect(container.querySelector("[data-navigated-away='true']")).toBeNull();
+  });
+
+  it("keeps resize and Send feedback working across Activity hide/show cycles", async () => {
+    let resolveSend!: () => void;
+    const send = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    const routing: BoardFeedbackRouting = { threadId: "thread-1", insert: vi.fn(), send };
+    const renderWithMode = async (mode: "visible" | "hidden") => {
+      await act(async () => {
+        root.render(
+          <Activity mode={mode}>
+            <BoardFeedbackRoutingContext.Provider value={routing}>
+              <HtmlRenderFrame meta={META} producingThreadId="thread-1" onOpenImage={vi.fn()} />
+            </BoardFeedbackRoutingContext.Provider>
+          </Activity>,
+        );
+        await flush();
+      });
+    };
+
+    await renderWithMode("visible");
+    const firstIframe = container.querySelector("iframe")!;
+    Object.defineProperty(firstIframe, "contentWindow", { value: frameWindow, configurable: true });
+    const firstPort = createFakePort();
+    await bindDocument(firstPort);
+    await boardReady();
+    await selectionChanged([{ id: "a", state: "pick" }]);
+    act(() => {
+      vi.advanceTimersByTime(BOARD_CLICKJACK_GUARD_MS + 10);
+    });
+
+    // Queue a coalesced size-changed timer AND start sending feedback before hiding.
+    await post({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { height: 420 },
+    });
+    const sendBtn = button("Send feedback");
+    expect(sendBtn?.disabled).toBe(false);
+    act(() => {
+      sendBtn!.click();
+    });
+    expect(button("Send feedback")?.disabled).toBe(true);
+
+    // Hide under Activity, settle send while hidden, then show again.
+    await renderWithMode("hidden");
+    await act(async () => {
+      resolveSend();
+      await flush();
+    });
+    await renderWithMode("visible");
+
+    const visibleIframe = container.querySelector("iframe")!;
+    Object.defineProperty(visibleIframe, "contentWindow", {
+      value: frameWindow,
+      configurable: true,
+    });
+    const secondPort = createFakePort();
+    await bindDocument(secondPort);
+    await boardReady();
+
+    // Send feedback must not be permanently stuck disabled.
+    expect(button("Send feedback")?.disabled).toBe(false);
+
+    // Resize must not be frozen by a stale timer ref.
+    await post({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { height: 540 },
+    });
+    expect(visibleIframe.style.height).toBe("540px");
   });
 });

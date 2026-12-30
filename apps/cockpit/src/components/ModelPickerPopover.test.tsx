@@ -370,4 +370,81 @@ describe("ModelPickerPopover", () => {
     expect(soloDest.textContent).toContain("Audit");
     expect(soloDest.textContent).toContain("main");
   });
+
+  it("wires combobox aria-activedescendant on ArrowDown and toggles favorite via keyboard without committing or closing", async () => {
+    const toggleModelFavorite = vi.fn().mockResolvedValue(undefined);
+    const onSelectModel = vi.fn();
+    const onClose = vi.fn();
+    useCockpitStore.setState({ toggleModelFavorite });
+    const provider: WireProviderStatus = {
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-13T12:00:00.000Z",
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Claude Opus 4.6",
+          isDefault: true,
+          isCustom: false,
+          capabilities: null,
+        },
+        {
+          slug: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          isDefault: false,
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+
+    act(() => {
+      root.render(
+        <ModelPickerPopover
+          providers={[provider]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          interactionMode="default"
+          align="left"
+          placement="top"
+          onSelectModel={onSelectModel}
+          onClose={onClose}
+        />,
+      );
+    });
+
+    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    expect(input).not.toBeNull();
+    const listboxId = input.getAttribute("aria-controls");
+    expect(listboxId).toBeTruthy();
+    expect(container.querySelector(`#${CSS.escape(listboxId!)}[role="listbox"]`)).not.toBeNull();
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    const activeId = input.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    const activeOption = container.querySelector<HTMLElement>(`#${CSS.escape(activeId!)}`);
+    expect(activeOption?.getAttribute("role")).toBe("option");
+    expect(activeOption?.getAttribute("data-model-row")).toBe("claudeAgent\u0000claude-sonnet-4-6");
+
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "*", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(toggleModelFavorite).toHaveBeenCalledWith("claudeAgent", "claude-sonnet-4-6", true);
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

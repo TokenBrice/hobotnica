@@ -32,6 +32,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -1373,7 +1374,29 @@ function QuestionCard({
               event.preventDefault();
               event.stopPropagation();
               setDragOverQuestionId(null);
-              addFiles(event.dataTransfer.files);
+              const dataTransfer = event.dataTransfer;
+              const fileItems = Array.from(dataTransfer?.items ?? []).filter(
+                (item) => item.kind === "file",
+              );
+              const files: File[] = [];
+              if (fileItems.length > 0) {
+                for (const item of fileItems) {
+                  const entry =
+                    typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+                  if (entry?.isDirectory) continue;
+                  const file = item.getAsFile();
+                  if (file === null || (entry === null && file.size === 0 && file.type === "")) {
+                    continue;
+                  }
+                  files.push(file);
+                }
+              } else {
+                for (const file of Array.from(dataTransfer?.files ?? [])) {
+                  if (file.size === 0 && file.type === "") continue;
+                  files.push(file);
+                }
+              }
+              if (files.length > 0) addFiles(files);
             }}
             data-drag-over={dragOverQuestionId === currentQuestion.id ? "true" : undefined}
             className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-control)] border border-dashed border-[var(--hairline-strong)] px-3 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] data-[drag-over=true]:border-[var(--accent-brand)] data-[drag-over=true]:bg-[var(--surface-hover)] disabled:opacity-50"
@@ -1567,16 +1590,32 @@ function SecretRequestCard({
           />
           <span className="truncate">{item.label}</span>
         </div>
-        {item.url ? (
-          <button
-            type="button"
-            onClick={() => void openExternal(item.url!).catch(() => undefined)}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-          >
-            {t("Open setup")}
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </button>
-        ) : null}
+        {item.url
+          ? (() => {
+              let setupHost: string | null = null;
+              try {
+                setupHost = new URL(item.url).host || null;
+              } catch {
+                setupHost = null;
+              }
+              return (
+                <button
+                  type="button"
+                  title={item.url}
+                  onClick={() => void openExternal(item.url!).catch(() => undefined)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  {t("Open setup")}
+                  {setupHost ? (
+                    <span className="max-w-[160px] truncate font-mono text-[10px] text-[var(--ink-muted)]">
+                      {setupHost}
+                    </span>
+                  ) : null}
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </button>
+              );
+            })()
+          : null}
       </div>
 
       <p className="text-xs text-[var(--ink-secondary)]">{item.reason}</p>
@@ -1724,10 +1763,14 @@ export function NeedsYouTray({
   onActiveRequestChange,
 }: NeedsYouTrayProps) {
   const t = useT("approvals");
+  const trayId = useId();
   const provesAbsence = useCockpitStore((state) => {
     const session = rootSession(state, threadId);
     return state.shell.synchronized && session.synchronized && session.projection !== null;
   });
+  const snapshotGeneration = useCockpitStore(
+    (state) => rootSession(state, threadId).snapshotGeneration,
+  );
   const selectActions = useMemo(
     () =>
       createTrayRowsSelector(
@@ -2042,6 +2085,11 @@ export function NeedsYouTray({
     threadId,
   ]);
 
+  const ownItemKey = useCallback(
+    (itemId: string) => `${threadId}:${snapshotGeneration}:${itemId}`,
+    [snapshotGeneration, threadId],
+  );
+
   const ownMissingTargets: ReadonlyArray<MissingItemTarget> = useMemo(
     () =>
       actions.flatMap((action) => {
@@ -2056,14 +2104,14 @@ export function NeedsYouTray({
         return [
           {
             cardId: action.id,
-            key: `${threadId}:${itemId}`,
+            key: ownItemKey(itemId),
             targetThreadId: threadId,
             itemId,
             isChild: false,
           },
         ];
       }),
-    [actions, requestRows, threadId],
+    [actions, ownItemKey, requestRows, threadId],
   );
 
   const childMissingTargets: ReadonlyArray<MissingItemTarget> = useMemo(
@@ -2127,7 +2175,7 @@ export function NeedsYouTray({
   );
 
   const handleRetryLoad = (targetThreadId: string, itemId: string, isChild: boolean) => {
-    const key = `${targetThreadId}:${itemId}`;
+    const key = isChild ? `${targetThreadId}:${itemId}` : ownItemKey(itemId);
     if (loadItem({ cardId: "", key, targetThreadId, itemId, isChild }, true)) {
       setFetchStatusByKey((prev) => ({ ...prev, [key]: { status: "loading" } }));
     }
@@ -2139,11 +2187,42 @@ export function NeedsYouTray({
   ): { readonly state: ItemLoadState; readonly error: string | null } => {
     if (hasItem) return { state: "ready", error: null };
     const record = fetchStatusByKey[key];
-    if (record?.status === "missing" || record?.status === "error") {
+    if (record?.status === "missing" || record?.status === "error" || record?.status === "done") {
       return { state: "unavailable", error: record.error ?? null };
     }
     return { state: "loading", error: null };
   };
+
+  const activeChildItemKeySig = childPendingActions
+    .map((child) => `${child.threadId}:${resolveChildActionItemId(child)}`)
+    .join("\n");
+  const activeOwnItemKeySig = ownMissingTargets.map((target) => target.key).join("\n");
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prunes cached child items and fetch tracking once synchronized state proves those requests are gone
+  useEffect(() => {
+    if (!provesAbsence) return;
+    const activeChildKeys = new Set(
+      activeChildItemKeySig === "" ? [] : activeChildItemKeySig.split("\n"),
+    );
+    const activeOwnKeys = new Set(
+      activeOwnItemKeySig === "" ? [] : activeOwnItemKeySig.split("\n"),
+    );
+    for (const key of attemptedKeysRef.current) {
+      if (!activeChildKeys.has(key) && !activeOwnKeys.has(key)) {
+        attemptedKeysRef.current.delete(key);
+      }
+    }
+    setChildItemsByKey((prev) => {
+      const kept = Object.entries(prev).filter(([key]) => activeChildKeys.has(key));
+      return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+    });
+    setFetchStatusByKey((prev) => {
+      const kept = Object.entries(prev).filter(
+        ([key]) => activeChildKeys.has(key) || activeOwnKeys.has(key),
+      );
+      return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+    });
+  }, [activeChildItemKeySig, activeOwnItemKeySig, provesAbsence]);
 
   const cardOrder = trayCards.map(({ cardId }) => cardId).join("\n");
   const secretKeys = trayCards
@@ -2399,7 +2478,7 @@ export function NeedsYouTray({
         );
         const itemId =
           matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
-        const key = `${threadId}:${itemId}`;
+        const key = ownItemKey(itemId);
         const loadInfo = resolveLoadInfo(key, action.item !== null);
         return (
           <ApprovalCard
@@ -2427,7 +2506,7 @@ export function NeedsYouTray({
         );
         const itemId =
           matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
-        const key = `${threadId}:${itemId}`;
+        const key = ownItemKey(itemId);
         const loadInfo = resolveLoadInfo(key, action.item !== null);
         return (
           <QuestionCard
@@ -2670,9 +2749,11 @@ export function NeedsYouTray({
                     }
                   }}
                   type="button"
+                  id={`${trayId}-tab-${index}`}
                   role="tab"
                   tabIndex={isSelected ? 0 : -1}
                   aria-selected={isSelected}
+                  aria-controls={`${trayId}-panel`}
                   onClick={() => selectCardAt(index)}
                   onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
                     let nextIndex: number | null = null;
@@ -2708,6 +2789,16 @@ export function NeedsYouTray({
         {!collapsed ? (
           <div
             data-tray-cards=""
+            id={!showAll && totalActions > 1 ? `${trayId}-panel` : undefined}
+            role={!showAll && totalActions > 1 ? "tabpanel" : undefined}
+            aria-labelledby={
+              !showAll && totalActions > 1
+                ? `${trayId}-tab-${Math.max(
+                    0,
+                    trayCards.findIndex((card) => card.cardId === activeCardId),
+                  )}`
+                : undefined
+            }
             className={
               showAll
                 ? "max-h-[clamp(224px,52vh,580px)] min-h-0 space-y-2 overflow-x-hidden overflow-y-auto pr-0.5 [@media(max-height:640px)]:min-h-[120px]"

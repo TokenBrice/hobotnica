@@ -1,9 +1,10 @@
-import { act } from "react";
+import { Activity, act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
-import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { ImageLightbox } from "./ImageLightbox.tsx";
+import { useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 
 function CopyButton({ text }: { readonly text: string }) {
   const { copied, copy } = useCopyFeedback();
@@ -77,6 +78,53 @@ describe("useCopyFeedback", () => {
       } else {
         Reflect.deleteProperty(navigator, "clipboard");
       }
+    }
+  });
+
+  it("clears expired feedback when remounted from Activity hidden to visible", () => {
+    vi.useFakeTimers();
+    function FeedbackProbe() {
+      const { feedback, showFeedback } = useTimedFeedback<string>(1_000);
+      return (
+        <button type="button" onClick={() => showFeedback("Copied")}>
+          {feedback ?? "Idle"}
+        </button>
+      );
+    }
+    const renderMode = (mode: "visible" | "hidden") => {
+      act(() => {
+        root.render(
+          <Activity mode={mode}>
+            <FeedbackProbe />
+          </Activity>,
+        );
+      });
+    };
+
+    renderMode("visible");
+    act(() => {
+      container.querySelector("button")!.click();
+    });
+    expect(container.querySelector("button")?.textContent).toBe("Copied");
+
+    // Hide under Activity while timer is running, advance past expiry, then show again.
+    renderMode("hidden");
+    act(() => {
+      vi.advanceTimersByTime(1_500);
+    });
+    renderMode("visible");
+    expect(container.querySelector("button")?.textContent).toBe("Idle");
+  });
+
+  it("ImageLightbox attaches zero window keydown listeners when images is empty", () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    try {
+      act(() => {
+        root.render(<ImageLightbox images={[]} initialIndex={0} onClose={vi.fn()} />);
+      });
+      expect(addSpy.mock.calls.filter(([type]) => type === "keydown")).toHaveLength(0);
+    } finally {
+      addSpy.mockRestore();
     }
   });
 });

@@ -44,6 +44,11 @@ const BOARD_NOTE_MAX = 240;
 const BOARD_STATES: ReadonlySet<string> = new Set(["pick", "reject", "like", "note"]);
 const BOARD_ITEM_MAX_KEYS = 8;
 const OPEN_IMAGE_MAX_GALLERY = 128;
+const MAX_ASSET_IMAGE_URL_LENGTH = 4_096;
+const MAX_DATA_IMAGE_URL_LENGTH = 4 * 1024 * 1024;
+const MAX_OPEN_IMAGE_TOTAL_CHARS = 16 * 1024 * 1024;
+const SAFE_ASSET_IMAGE_URL_PATTERN =
+  /^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s<>"]+$/u;
 // Control and format characters (bidi, zero-width, soft hyphen) render invisibly or reorder text.
 const UNSAFE_TEXT_CHARS = /[\p{Cc}\p{Cf}]/gu;
 
@@ -119,17 +124,23 @@ function isSafeExternalHttpUrl(raw: string): boolean {
   }
 }
 
-function isSafeLightboxImageUrl(raw: string): boolean {
+function normalizeSafeLightboxImageUrl(raw: string): string | null {
   const normalized = raw.trim();
   if (
-    /^\/api\/assets\/[^\s<>"]+$/i.test(normalized) &&
+    normalized.length <= MAX_ASSET_IMAGE_URL_LENGTH &&
+    SAFE_ASSET_IMAGE_URL_PATTERN.test(normalized) &&
     !normalized.includes("..") &&
     !/%2e/i.test(normalized)
   ) {
-    return true;
+    return normalized;
   }
-  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(normalized)) return true;
-  return false;
+  if (
+    normalized.length <= MAX_DATA_IMAGE_URL_LENGTH &&
+    /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(normalized)
+  ) {
+    return normalized;
+  }
+  return null;
 }
 
 function isBareEscape(ev: ForwardedShortcutEvent): boolean {
@@ -192,24 +203,30 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
       record.method === "hobotnica/notifications/open-image" ||
       record.method === "t3/notifications/open-image"
     ) {
-      const clickedSrc = typeof params.src === "string" ? params.src : "";
-      if (!isSafeLightboxImageUrl(clickedSrc)) return null;
+      const clickedSrc =
+        typeof params.src === "string" ? normalizeSafeLightboxImageUrl(params.src) : null;
+      if (clickedSrc === null) return null;
       const clickedName =
         typeof params.name === "string" && params.name.trim().length > 0
           ? params.name.trim()
           : "Image";
       const gallery: LightboxImage[] = [];
       let index = 0;
+      let totalSrcChars = 0;
       if (Array.isArray(params.images)) {
         const images: ReadonlyArray<unknown> = params.images;
         for (let pos = 0; pos < Math.min(images.length, OPEN_IMAGE_MAX_GALLERY); pos += 1) {
           const entry = images[pos];
           if (typeof entry !== "object" || entry === null) continue;
           const img = entry as Readonly<Record<string, unknown>>;
-          if (typeof img.src !== "string" || !isSafeLightboxImageUrl(img.src)) continue;
+          const normalizedSrc =
+            typeof img.src === "string" ? normalizeSafeLightboxImageUrl(img.src) : null;
+          if (normalizedSrc === null) continue;
+          if (totalSrcChars + normalizedSrc.length > MAX_OPEN_IMAGE_TOTAL_CHARS) continue;
+          totalSrcChars += normalizedSrc.length;
           if (pos === params.index) index = gallery.length;
           gallery.push({
-            src: img.src,
+            src: normalizedSrc,
             name:
               typeof img.name === "string" && img.name.trim().length > 0
                 ? img.name.trim()
@@ -266,16 +283,14 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
     ) {
       return { kind: "size-changed", height: clampHtmlFrameHeight(record.height) };
     }
-    if (
-      record.type === "open-image" &&
-      typeof record.src === "string" &&
-      isSafeLightboxImageUrl(record.src)
-    ) {
+    if (record.type === "open-image" && typeof record.src === "string") {
+      const normalizedSrc = normalizeSafeLightboxImageUrl(record.src);
+      if (normalizedSrc === null) return null;
       const name =
         typeof record.name === "string" && record.name.trim().length > 0
           ? record.name.trim()
           : "Image";
-      return { kind: "open-image", images: [{ src: record.src, name }], index: 0 };
+      return { kind: "open-image", images: [{ src: normalizedSrc, name }], index: 0 };
     }
     if (
       record.type === "keydown" &&

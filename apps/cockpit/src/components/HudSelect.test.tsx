@@ -3,7 +3,7 @@ import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { HudSelect } from "./HudSelect.tsx";
-import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
+import { hudSelectOwnsEscape } from "./hudSelectEscape.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const SQUADS = ["bravo", "beta"] as const;
@@ -320,6 +320,36 @@ describe("HudSelect", () => {
       expect(listbox()!.style.top).toBe("4px");
     } finally {
       Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    }
+  });
+
+  it("ignores InvalidStateError thrown by showPopover or hidePopover without leaking listeners", () => {
+    const showPopover = vi.fn(() => {
+      throw new DOMException("already open", "InvalidStateError");
+    });
+    const hidePopover = vi.fn(() => {
+      throw new DOMException("not open", "InvalidStateError");
+    });
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+      configurable: true,
+      value: showPopover,
+    });
+    Object.defineProperty(HTMLElement.prototype, "hidePopover", {
+      configurable: true,
+      value: hidePopover,
+    });
+    try {
+      mount();
+      expect(() => {
+        act(() => trigger().click());
+      }).not.toThrow();
+      expect(listbox()).not.toBeNull();
+      expect(() => {
+        act(() => root.unmount());
+      }).not.toThrow();
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+      Reflect.deleteProperty(HTMLElement.prototype, "hidePopover");
     }
   });
 });

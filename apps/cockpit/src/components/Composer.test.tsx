@@ -2589,4 +2589,125 @@ describe("Composer slash commands and layout", () => {
     await flushMicrotasks();
     expect(refreshProviders).toHaveBeenCalledTimes(3);
   });
+
+  it("ignores Shift+Tab, Ctrl+Tab, and repeated Enter on /stop, /fork, /settle and completes only on unmodified Tab", () => {
+    const onStopActiveRun = vi.fn();
+    const onForkThread = vi.fn();
+    const onSettleThread = vi.fn();
+    render({
+      onStopActiveRun,
+      onForkThread,
+      onSettleThread,
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+
+    for (const [prefix, full, spy] of [
+      ["/sto", "/stop", onStopActiveRun],
+      ["/for", "/fork", onForkThread],
+      ["/set", "/settle", onSettleThread],
+    ] as const) {
+      type(prefix);
+      expect(menu()).not.toBeNull();
+
+      const shiftTab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        textarea.dispatchEvent(shiftTab);
+      });
+      expect(shiftTab.defaultPrevented).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+      expect(useCockpitStore.getState().draftsByThreadId.slash?.text).toBe(prefix);
+
+      const ctrlTab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        textarea.dispatchEvent(ctrlTab);
+      });
+      expect(ctrlTab.defaultPrevented).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+
+      const repeatedEnter = new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        textarea.dispatchEvent(repeatedEnter);
+      });
+      expect(repeatedEnter.defaultPrevented).toBe(true);
+      expect(spy).not.toHaveBeenCalled();
+      expect(useCockpitStore.getState().draftsByThreadId.slash?.text).toBe(prefix);
+
+      // Unmodified Tab completes the command text without executing side-effecting builtins.
+      const plainTab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        textarea.dispatchEvent(plainTab);
+      });
+      expect(plainTab.defaultPrevented).toBe(true);
+      expect(spy).not.toHaveBeenCalled();
+      expect(useCockpitStore.getState().draftsByThreadId.slash?.text).toBe(full);
+    }
+  });
+
+  it("does not revert a concurrent model switch when an ultrathink send resolves", async () => {
+    let resolveSubmit!: () => void;
+    const onSubmitMessage = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const onChangeModelSelection = vi.fn();
+    const claudeProvider = makeClaudeProviderWithUsageLimits();
+    const modelA = { instanceId: "claudeAgent", model: "claude-opus-4-6" };
+    const modelB = { instanceId: "claudeAgent", model: "claude-sonnet-4-6" };
+
+    useCockpitStore.setState({
+      providers: [claudeProvider],
+      draftsByThreadId: {
+        slash: { text: "Deep check", attachments: [], ultrathink: true },
+      },
+    });
+    render({
+      providers: [claudeProvider],
+      modelSelection: modelA,
+      onChangeModelSelection,
+      onSubmitMessage,
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+
+    // Operator switches to modelB while the ultrathink send is still in flight.
+    render({
+      providers: [claudeProvider],
+      modelSelection: modelB,
+      onChangeModelSelection,
+      onSubmitMessage,
+    });
+
+    await act(async () => {
+      resolveSubmit();
+      await flushMicrotasks();
+    });
+    expect(onChangeModelSelection).not.toHaveBeenCalled();
+  });
 });

@@ -797,4 +797,107 @@ describe("QueueTray", () => {
     expect(container.querySelector('button[aria-label="Start queued message now"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Cancel queued message"]')).not.toBeNull();
   });
+
+  it("keeps remaining busy rows locked and shortcut-blocked when overlapping cancels resolve out of order", async () => {
+    let resolveA!: () => void;
+    let resolveB!: () => void;
+    const dispatchCommand = vi.fn(
+      (cmd: Parameters<ReturnType<typeof useCockpitStore.getState>["dispatchCommand"]>[0]) =>
+        new Promise<{
+          readonly commandId: string;
+          readonly status: "accepted";
+          readonly sequence: number;
+          readonly eventCount: number;
+        }>((resolve) => {
+          const receipt = {
+            commandId: "cmd-q",
+            status: "accepted" as const,
+            sequence: 1,
+            eventCount: 1,
+          };
+          if ("runId" in cmd && cmd.runId === "run-a") resolveA = () => resolve(receipt);
+          else resolveB = () => resolve(receipt);
+        }),
+    );
+
+    const makeRun = (id: string, ordinal: number, msgId: string): WireOrchestrationV2Run => ({
+      id,
+      threadId: "thread-q-race",
+      ordinal,
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      providerThreadId: null,
+      userMessageId: msgId,
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "queued",
+      queuePosition: ordinal - 1,
+      requestedAt: T0,
+      startedAt: null,
+      completedAt: null,
+      contextHandoffId: null,
+    });
+    const makeMsg = (id: string, runId: string, text: string) => ({
+      id,
+      threadId: "thread-q-race",
+      runId,
+      nodeId: null,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      role: "user" as const,
+      text,
+      attachments: [],
+      streaming: false,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+
+    const projection = makeProjection("thread-q-race", {
+      runs: [makeRun("run-a", 1, "m-a"), makeRun("run-b", 2, "m-b")],
+      messages: [makeMsg("m-a", "run-a", "First queued"), makeMsg("m-b", "run-b", "Second queued")],
+    });
+    useCockpitStore.setState({
+      dispatchCommand,
+      activeThreadId: "thread-q-race",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-q-race",
+        projection,
+      },
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-q-race" />);
+    });
+
+    const cancelButtons = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button[aria-label="Cancel queued message"]'),
+      );
+    const tray = () => container.querySelector<HTMLElement>("[data-queue-tray]")!;
+
+    act(() => {
+      cancelButtons()[0]!.click();
+      cancelButtons()[1]!.click();
+    });
+    expect(cancelButtons()[0]!.disabled).toBe(true);
+    expect(cancelButtons()[1]!.disabled).toBe(true);
+    expect(tray().getAttribute("data-queue-shortcut-blocked")).toBe("true");
+
+    // First cancel settles while second is still pending: second row & shortcut block stay active.
+    await act(async () => {
+      resolveA();
+      await Promise.resolve();
+    });
+    expect(cancelButtons()[0]!.disabled).toBe(false);
+    expect(cancelButtons()[1]!.disabled).toBe(true);
+    expect(tray().getAttribute("data-queue-shortcut-blocked")).toBe("true");
+
+    await act(async () => {
+      resolveB();
+      await Promise.resolve();
+    });
+    expect(cancelButtons()[1]!.disabled).toBe(false);
+    expect(tray().getAttribute("data-queue-shortcut-blocked")).toBeNull();
+  });
 });

@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -51,6 +52,7 @@ import { OverflowMenuButton } from "./OverflowMenuButton.tsx";
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
 
+import { beginDraftSubmission, endDraftSubmission } from "../state/boardFeedbackContext.ts";
 import {
   BoardFeedbackRoutingContext,
   buildChildSteerBoardRouting,
@@ -184,6 +186,15 @@ function shortFileName(rawPath: string): string {
   return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
+const RelativeAge = memo(function RelativeAge({
+  timestamp,
+}: {
+  readonly timestamp: string | number | null | undefined;
+}) {
+  const nowMs = useSharedClock(true, 60_000);
+  return <>{formatRelativeAge(timestamp, nowMs)}</>;
+});
+
 const DelegationBriefCard = memo(function DelegationBriefCard({
   text,
   updatedAt,
@@ -216,7 +227,7 @@ const DelegationBriefCard = memo(function DelegationBriefCard({
           </span>
         </span>
         <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-          {formatRelativeAge(updatedAt)}
+          <RelativeAge timestamp={updatedAt} />
         </span>
       </button>
 
@@ -335,12 +346,18 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   headingLabel,
   markdown,
   emptyLabel,
+  threadId,
+  messageId,
+  allowLocalMedia,
   projectRoot,
   onOpenImage,
 }: {
   readonly headingLabel: string;
   readonly markdown: string | null;
   readonly emptyLabel: string;
+  readonly threadId?: string | null | undefined;
+  readonly messageId?: string | undefined;
+  readonly allowLocalMedia?: boolean | undefined;
   readonly projectRoot: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
@@ -369,7 +386,14 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
           {copied ? t("Copied") : t("Copy")}
         </button>
       </div>
-      <MarkdownContent markdown={markdown} projectRoot={projectRoot} onOpenImage={onOpenImage} />
+      <MarkdownContent
+        markdown={markdown}
+        threadId={threadId ?? undefined}
+        messageId={messageId}
+        allowLocalMedia={allowLocalMedia}
+        projectRoot={projectRoot}
+        onOpenImage={onOpenImage}
+      />
     </div>
   );
 });
@@ -385,6 +409,36 @@ export function LiveChildInspector({
 }: LiveChildInspectorProps) {
   const target = useCockpitStore((state) => state.inspectedChild.target);
   const pendingSiblingFocusRef = useRef(false);
+  const inFlightSendKeysRef = useRef(new Set<string>());
+  const [sendingSteerKeys, setSendingSteerKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [steerErrorByKey, setSteerErrorByKey] = useState<Readonly<Record<string, string>>>({});
+  const beginChildSend = useCallback((sendKey: string, draftKey: string): boolean => {
+    if (inFlightSendKeysRef.current.has(sendKey)) return false;
+    if (!beginDraftSubmission(draftKey)) return false;
+    inFlightSendKeysRef.current.add(sendKey);
+    setSendingSteerKeys(new Set(inFlightSendKeysRef.current));
+    setSteerErrorByKey((prev) => {
+      if (!(sendKey in prev)) return prev;
+      const { [sendKey]: _removed, ...rest } = prev;
+      return rest;
+    });
+    return true;
+  }, []);
+  const endChildSend = useCallback((sendKey: string, draftKey: string, error: string | null) => {
+    inFlightSendKeysRef.current.delete(sendKey);
+    endDraftSubmission(draftKey);
+    setSendingSteerKeys(new Set(inFlightSendKeysRef.current));
+    if (error !== null) {
+      setSteerErrorByKey((prev) => ({ ...prev, [sendKey]: error }));
+    }
+  }, []);
+  const clearChildSendError = useCallback((sendKey: string) => {
+    setSteerErrorByKey((prev) => {
+      if (!(sendKey in prev)) return prev;
+      const { [sendKey]: _removed, ...rest } = prev;
+      return rest;
+    });
+  }, []);
   const boardRoutingKey = target?.key ?? null;
   const boardRoutingSubagentId = target?.subagentId ?? null;
   const boardRoutingChildThreadId = target?.childThreadId ?? null;
@@ -408,12 +462,19 @@ export function LiveChildInspector({
     return null;
   }
 
+  const sendKey = target.childThreadId ?? target.key;
+
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
       <LiveChildInspectorBody
         key={target.subagentId}
         inspectorRef={inspectorRef}
         pendingSiblingFocusRef={pendingSiblingFocusRef}
+        sendingSteer={sendingSteerKeys.has(sendKey)}
+        steerError={steerErrorByKey[sendKey] ?? null}
+        onBeginChildSend={beginChildSend}
+        onEndChildSend={endChildSend}
+        onClearSteerError={() => clearChildSendError(sendKey)}
         showNavToggle={showNavToggle}
         onOpenNav={onOpenNav}
         onBack={onBack}
@@ -432,6 +493,11 @@ function consumeInspectorRestore(restore: AttentionScrollRestore): void {
 function LiveChildInspectorBody({
   inspectorRef,
   pendingSiblingFocusRef,
+  sendingSteer,
+  steerError,
+  onBeginChildSend,
+  onEndChildSend,
+  onClearSteerError,
   showNavToggle,
   onOpenNav,
   onBack,
@@ -440,6 +506,11 @@ function LiveChildInspectorBody({
   onForwardedShortcut,
 }: LiveChildInspectorProps & {
   readonly pendingSiblingFocusRef: RefObject<boolean>;
+  readonly sendingSteer: boolean;
+  readonly steerError: string | null;
+  readonly onBeginChildSend: (sendKey: string, draftKey: string) => boolean;
+  readonly onEndChildSend: (sendKey: string, draftKey: string, error: string | null) => void;
+  readonly onClearSteerError: () => void;
 }) {
   const t = useT("fleet");
   const inspectedChild = useCockpitStore((state) => state.inspectedChild);
@@ -493,8 +564,6 @@ function LiveChildInspectorBody({
   const serverDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
   );
-  const [sendingSteer, setSendingSteer] = useState(false);
-  const [steerError, setSteerError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
@@ -532,8 +601,9 @@ function LiveChildInspectorBody({
   const resultThreadId = target?.owningThreadId;
   const resultReady = matchedEntry?.turnItemSettled === true;
   const [structuredDetail, setStructuredDetail] = useState<{
-    itemId: string;
-    result: WireDelegatedStructuredResult | undefined;
+    readonly itemId: string;
+    readonly result: WireDelegatedStructuredResult | undefined;
+    readonly error: string | null;
   }>();
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads the settled JSON when the result tab opens
   useEffect(() => {
@@ -548,16 +618,27 @@ function LiveChildInspectorBody({
     let current = true;
     void getTurnItem(resultThreadId, resultItemId).then(
       ({ structuredResult }) => {
-        if (current) setStructuredDetail({ itemId: resultItemId, result: structuredResult });
+        if (current) {
+          setStructuredDetail({ itemId: resultItemId, result: structuredResult, error: null });
+        }
       },
-      () => {},
+      (error: unknown) => {
+        if (current) {
+          setStructuredDetail({
+            itemId: resultItemId,
+            result: undefined,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
     );
     return () => {
       current = false;
     };
   }, [activeTab, getTurnItem, resultItemId, resultReady, resultThreadId, structuredDetail?.itemId]);
   const structuredResult =
-    structuredDetail?.itemId === resultItemId ? structuredDetail?.result : undefined;
+    structuredDetail?.itemId === resultItemId ? structuredDetail.result : undefined;
+  const structuredError = structuredDetail?.itemId === resultItemId ? structuredDetail.error : null;
 
   const childProjection = inspectedChild.activeThread.projection;
   const childActiveRun = selectActiveRun(childProjection);
@@ -731,22 +812,41 @@ function LiveChildInspectorBody({
   const handleOpenNav = onOpenNav ?? (() => setNavOverlayOpen(true));
 
   const toolRows = visibleRows.filter((row) => TOOL_ITEM_TYPES.has(row.item.type));
-  const latestAppAssistantText = (() => {
+  const latestAppAssistant: {
+    readonly text: string | null;
+    readonly threadId: string | null;
+    readonly messageId: string | undefined;
+  } = (() => {
     for (let idx = visibleRows.length - 1; idx >= 0; idx -= 1) {
-      const item = visibleRows[idx]?.item;
-      if (item?.type === "assistant_message" && item.text.trim().length > 0) {
-        return item.text;
+      const row = visibleRows[idx];
+      if (!row) continue;
+      const item = row.item;
+      if (item.type === "assistant_message" && item.text.trim().length > 0) {
+        return {
+          text: item.text,
+          threadId: target.childThreadId ?? row.sourceThreadId,
+          messageId: item.messageId,
+        };
       }
     }
     const turnItems = childProjection?.turnItems ?? [];
     for (let idx = turnItems.length - 1; idx >= 0; idx -= 1) {
       const item = turnItems[idx];
       if (item?.type === "assistant_message" && item.text.trim().length > 0) {
-        return item.text;
+        return {
+          text: item.text,
+          threadId: target.childThreadId ?? item.threadId,
+          messageId: item.messageId,
+        };
       }
     }
-    return matchedEntry?.fullResult ?? matchedEntry?.resultPreview ?? null;
+    return {
+      text: matchedEntry?.fullResult ?? matchedEntry?.resultPreview ?? null,
+      threadId: target.childThreadId ?? target.owningThreadId,
+      messageId: undefined,
+    };
   })();
+  const latestAppAssistantText = latestAppAssistant.text;
 
   const keyedNativeSteps = nativeSteps.map((step) => {
     const seen = new Map<string, number>();
@@ -979,14 +1079,16 @@ function LiveChildInspectorBody({
     if (target.origin !== "app_owned" || target.childThreadId === null || sendingSteer) return;
     const submittedKey = target.key;
     const submittedSubagentId = target.subagentId;
+    const submittedChildThreadId = target.childThreadId;
+    const submittedSendKey = submittedChildThreadId;
     const submittedRaw = steerText;
     const trimmed = submittedRaw.trim();
     if (trimmed.length === 0) return;
+    if (!onBeginChildSend(submittedSendKey, submittedChildThreadId)) return;
 
-    setSendingSteer(true);
-    setSteerError(null);
+    let errorMessage: string | null = null;
     try {
-      const command = buildMessageDispatch(target.childThreadId, childActiveRun?.id ?? null, {
+      const command = buildMessageDispatch(submittedChildThreadId, childActiveRun?.id ?? null, {
         text: trimmed,
         attachments: [],
         modelSelection: null,
@@ -995,7 +1097,7 @@ function LiveChildInspectorBody({
       });
       await dispatchCommand(command);
       if (childActiveRun)
-        setSentMessage({ threadId: target.childThreadId, messageId: command.messageId });
+        setSentMessage({ threadId: submittedChildThreadId, messageId: command.messageId });
       const latestDrafts = useCockpitStore.getState().inspectorSteerDraftsByChildKey;
       const currentDraft =
         latestDrafts[submittedKey] ??
@@ -1008,15 +1110,16 @@ function LiveChildInspectorBody({
         }
       }
     } catch (error) {
-      setSteerError(error instanceof Error ? error.message : String(error));
+      errorMessage = error instanceof Error ? error.message : String(error);
     } finally {
-      setSendingSteer(false);
+      onEndChildSend(submittedSendKey, submittedChildThreadId, errorMessage);
     }
   };
 
   const handleSteerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !isImeKeyEvent(event)) {
       event.preventDefault();
+      if (event.repeat) return;
       const intent = resolveComposerSendIntent({
         activeAction: childActiveRun ? childAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,
@@ -1689,7 +1792,7 @@ function LiveChildInspectorBody({
                                       {t("Prompt")}
                                     </span>
                                     <span className="tabular-nums font-mono">
-                                      {formatRelativeAge(row.item.updatedAt)}
+                                      <RelativeAge timestamp={row.item.updatedAt} />
                                     </span>
                                   </div>
                                   <div className="leading-relaxed whitespace-pre-wrap text-[var(--ink-primary)]">
@@ -1704,7 +1807,7 @@ function LiveChildInspectorBody({
                                     {t("Assistant")}
                                   </span>
                                   <span className="tabular-nums font-mono">
-                                    {formatRelativeAge(row.item.updatedAt)}
+                                    <RelativeAge timestamp={row.item.updatedAt} />
                                   </span>
                                 </div>
                                 <MarkdownContent
@@ -1762,6 +1865,22 @@ function LiveChildInspectorBody({
                   )
                 ) : (
                   <>
+                    {structuredError !== null ? (
+                      <div
+                        role="alert"
+                        className="mb-2 flex items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+                      >
+                        <span className="min-w-0 break-words">{structuredError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setStructuredDetail(undefined)}
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          {t("Retry")}
+                        </button>
+                      </div>
+                    ) : null}
                     {structuredResult?.status === "accepted" ? (
                       <pre
                         aria-label={t("Structured result")}
@@ -1777,6 +1896,9 @@ function LiveChildInspectorBody({
                         emptyLabel={
                           isActive ? t("No assistant output yet.") : t("No final answer yet.")
                         }
+                        threadId={latestAppAssistant.threadId}
+                        messageId={latestAppAssistant.messageId}
+                        allowLocalMedia
                         projectRoot={projectRoot}
                         onOpenImage={handleOpenImage}
                       />
@@ -1950,7 +2072,7 @@ function LiveChildInspectorBody({
               <button
                 type="button"
                 aria-label={t("Dismiss child composer error")}
-                onClick={() => setSteerError(null)}
+                onClick={onClearSteerError}
                 className="cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3 w-3" />

@@ -176,5 +176,3 @@ export function placeHudSelectPanel(
   );
   return { top, left, maxHeight, side };
 }
-
-export { hudSelectOwnsEscape } from "./hudSelectEscape.ts";

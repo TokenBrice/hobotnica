@@ -18,6 +18,7 @@ export interface MarkdownHeadingAnchor {
 export interface ParsedFileAnchor {
   readonly label: string;
   readonly file: string;
+  readonly path?: string;
   readonly line: number | null;
 }
 
@@ -84,10 +85,36 @@ const STRUCTURED_EXCERPT_MAX_CHARS = 640;
 const ITEM_MAX_CHARS = 160;
 const SNIPPET_MAX_LINES = 14;
 
+function unwrapMarkdownLinks(input: string): string {
+  if (!input.includes("[")) return input;
+  const len = input.length;
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  while (i < len) {
+    const open = input.indexOf("[", i);
+    if (open === -1) break;
+    const close = input.indexOf("]", open + 1);
+    if (close === -1) break;
+    // Pick the innermost `[` before `]` so `[outer [label](url)` unwraps `[label](url)` in O(N).
+    const innerOpen = input.lastIndexOf("[", close - 1);
+    const labelStart = innerOpen > open ? innerOpen : open;
+    if (close > labelStart + 1 && input.charCodeAt(close + 1) === 40 /* ( */) {
+      const parenClose = input.indexOf(")", close + 2);
+      if (parenClose === -1) break;
+      out += input.slice(cursor, labelStart);
+      out += input.slice(labelStart + 1, close);
+      cursor = parenClose + 1;
+      i = parenClose + 1;
+    } else {
+      i = close + 1;
+    }
+  }
+  return cursor === 0 ? input : out + input.slice(cursor);
+}
+
 export function stripInlineMarkdown(raw: string): string {
-  let text = raw.trim();
-  // Replace markdown links `[label](url)` with `label` linearly.
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1");
+  let text = unwrapMarkdownLinks(raw.trim());
   // Underscores inside identifiers and paths are content, not emphasis.
   text = text.replace(/[*`~]/gu, "").replace(/(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/gu, "");
   return text.replace(/\s+/gu, " ").trim();
@@ -120,12 +147,25 @@ const FILE_ANCHOR_PATTERN =
   /(?:^|[^A-Za-z0-9_@./-])([A-Za-z0-9_@./-]+\.(?:tsx?|jsx?|css|scss|rs|py|go|sql|json|toml|ya?ml|md|html|sh|vue|svelte|c|cpp|h|hpp|java|rb))(?:[:#]L?(\d+))?(?![A-Za-z0-9_])/u;
 
 export function toFileAnchor(path: string, line: number | null): ParsedFileAnchor {
-  const basename = path.split("/").pop() ?? path;
+  const normalizedPath = path
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/^(?:\.\/)+/u, "");
+  const basename = normalizedPath.split("/").pop() ?? normalizedPath;
   return {
     label: line === null ? basename : `${basename}:${line}`,
     file: basename.toLowerCase(),
+    path: normalizedPath.toLowerCase(),
     line,
   };
+}
+
+export function fileAnchorsCompatible(a: ParsedFileAnchor, b: ParsedFileAnchor): boolean {
+  if (a.file !== b.file) return false;
+  const pathA = a.path ?? a.file;
+  const pathB = b.path ?? b.file;
+  if (!pathA.includes("/") || !pathB.includes("/")) return true;
+  return pathA === pathB || pathA.endsWith(`/${pathB}`) || pathB.endsWith(`/${pathA}`);
 }
 
 function extractFileAnchor(text: string): ParsedFileAnchor | null {
@@ -398,15 +438,15 @@ const NEGATED_WARN_PATTERN = /\b(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?warning
 const NEGATED_ISSUE_NOUNS_PATTERN =
   /\b(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:blockers?|blocking|majors?|minors?|nits?|nitpicks?|issues?|concerns?|risks?|problems?|findings?|regressions?)\b/giu;
 const EXPLICIT_DISAPPROVAL_PATTERN = new RegExp(
-  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:merge|approve|approved|approving|ship|shipped|ready)\\b`,
+  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:merge|approve|approved|approving|ship|shipped|ready|lgtm)\\b`,
   "iu",
 );
 const NEGATED_PASS_PATTERN = new RegExp(
-  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:pass|passes|passing|passed)\\b`,
+  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:a\\s+)?(?:pass|passes|passing|passed)\\b`,
   "iu",
 );
 const NEGATED_POSITIVE_PATTERN = new RegExp(
-  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:lgtm|looks?\\s+(?:good|correct|right|fine|ok)|all\\s+good|pass|passes|passing|passed|verified)\\b`,
+  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:a\\s+)?(?:lgtm|looks?\\s+(?:good|correct|right|fine|ok)|all\\s+good|pass|passes|passing|passed|verified)\\b`,
   "giu",
 );
 
@@ -459,7 +499,10 @@ function deniesBlocking(text: string): boolean {
   );
 }
 
-function matchVerdictToken(text: string): {
+function matchVerdictToken(
+  text: string,
+  strictProse = false,
+): {
   readonly label: string;
   readonly kind: CouncilVerdictKind;
 } | null {
@@ -480,27 +523,50 @@ function matchVerdictToken(text: string): {
   if (negation.negatedPass) {
     return { label: "FAIL", kind: "block" };
   }
-  if (/\b(?:block|blocked|reject|rejected)\b/iu.test(stripped)) {
+
+  const positiveSafe = stripNegatedCouncilPositives(stripped);
+  const terminal = strictProse ? /[.!?)}\]]*\s*$/u : null;
+  const matchesTerm = (pattern: RegExp, terminalPattern: RegExp) =>
+    strictProse
+      ? sample.length <= 64 && terminalPattern.test(positiveSafe) && terminal !== null
+      : pattern.test(positiveSafe);
+
+  if (
+    matchesTerm(
+      /\b(?:block|blocked|reject|rejected)\b/iu,
+      /\b(?:block|blocked|reject|rejected)[.!?)}\]]*\s*$/iu,
+    )
+  ) {
     return { label: "BLOCK", kind: "block" };
   }
-  if (/\b(?:fail|failed)\b/iu.test(stripped)) {
+  if (matchesTerm(/\b(?:fail|failed)\b/iu, /\b(?:fail|failed)[.!?)}\]]*\s*$/iu)) {
     return { label: "FAIL", kind: "block" };
   }
   if (
-    /\b(?:approve(?:d)?\s+with\s+(?:nits|comments|minor)|conditional\s+approve)\b/iu.test(stripped)
+    /\b(?:approve(?:d)?\s+with\s+(?:nits|comments|minor)|conditional\s+approve)\b/iu.test(
+      positiveSafe,
+    )
   ) {
     return { label: "APPROVE WITH NITS", kind: "warning" };
   }
-  if (/\b(?:warn|warning|caution)\b/iu.test(stripped)) {
+  if (
+    matchesTerm(
+      /\b(?:warn|warning|caution)\b/iu,
+      /^(?:warn|warning|caution)\b|\b(?:warn|warning|caution)[.!?)}\]]*\s*$/iu,
+    )
+  ) {
     return { label: "WARNING", kind: "warning" };
   }
-  if (/\b(?:approve|approved|lgtm)\b/iu.test(stripped)) {
+  if (/\b(?:approve|approved|lgtm)\b/iu.test(positiveSafe)) {
     return { label: "APPROVE", kind: "approve" };
   }
-  if (/\b(?:ready(?:\s+to\s+merge)?|ship\s+it)\b/iu.test(stripped)) {
+  if (
+    /\b(?:ready\s+to\s+merge|ship\s+it)\b/iu.test(positiveSafe) ||
+    matchesTerm(/\bready\b/iu, /\bready[.!?)}\]]*\s*$/iu)
+  ) {
     return { label: "READY", kind: "approve" };
   }
-  if (/\b(?:pass|passed)\b/iu.test(stripped)) {
+  if (matchesTerm(/\b(?:pass|passed)\b/iu, /\b(?:pass|passed)[.!?)}\]]*\s*$/iu)) {
     return { label: "PASS", kind: "approve" };
   }
   return null;
@@ -1645,7 +1711,7 @@ function readVerdict(lines: ReadonlyArray<ScannedLine>): CouncilVerdictToken | n
         heading.normalizedKey,
       );
     } else if (!sawFinding && fallback === null && nonEmptySeen <= 8) {
-      fallback = matchVerdictToken(text);
+      fallback = matchVerdictToken(text, true);
     }
   }
   return fallback;

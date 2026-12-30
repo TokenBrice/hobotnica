@@ -182,7 +182,13 @@ export function HudSelect({
     const panel = panelRef.current;
     const trigger = triggerRef.current;
     if (!isOpen || panel === null || trigger === null) return;
-    if (panel.hasAttribute("popover")) panel.showPopover();
+    if (panel.hasAttribute("popover")) {
+      try {
+        panel.showPopover();
+      } catch {
+        panel.removeAttribute("popover");
+      }
+    }
     const place = () => {
       const anchor = trigger.getBoundingClientRect();
       const viewport = {
@@ -207,7 +213,13 @@ export function HudSelect({
     globalThis.document?.addEventListener("scroll", handleScroll, true);
     return () => {
       // Activity preserves the component when switching lenses, but the open menu belongs to this visit.
-      if (panel.isConnected) panel.hidePopover?.();
+      if (panel.isConnected) {
+        try {
+          panel.hidePopover?.();
+        } catch {
+          // Detach or `<Activity mode="hidden">` can close the top-layer popover before cleanup.
+        }
+      }
       setActiveValue(null);
       typeaheadRef.current = null;
       globalThis.window?.removeEventListener("resize", place);

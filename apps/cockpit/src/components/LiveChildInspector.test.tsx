@@ -1352,4 +1352,283 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
       container.querySelector('aside > header svg[aria-label="Seat One activity tape"]'),
     ).not.toBeNull();
   });
+
+  it("prevents duplicate child sends across inspector switches, ignores repeated Enter, renders Result local media, and retries failed structuredResult", async () => {
+    let resolveFirst!: () => void;
+    const dispatchCommand = vi.fn(
+      () =>
+        new Promise<{
+          readonly commandId: string;
+          readonly status: "accepted";
+          readonly sequence: number;
+          readonly eventCount: number;
+        }>((resolve) => {
+          const receipt = {
+            commandId: "cmd-1",
+            status: "accepted" as const,
+            sequence: 1,
+            eventCount: 1,
+          };
+          if (dispatchCommand.mock.calls.length === 1) {
+            resolveFirst = () => resolve(receipt);
+          } else {
+            resolve(receipt);
+          }
+        }),
+    );
+    const getTurnItem = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("RPC failed"))
+      .mockResolvedValueOnce({
+        item: null,
+        structuredResult: { status: "accepted", value: { verdict: "pass" } },
+      });
+    const mintMarkdownMediaUrls = vi.fn().mockResolvedValue([
+      {
+        path: "/tmp/plot.png",
+        relativeUrl: "/api/assets/tok/result-shot.png",
+        expiresAt: 1_900_000_000_000,
+      },
+    ]);
+
+    const targetA = {
+      key: "task-a",
+      owningThreadId: "parent",
+      subagentId: "task-a",
+      childThreadId: "child-a",
+      origin: "app_owned" as const,
+    };
+    const targetB = {
+      key: "task-b",
+      owningThreadId: "parent",
+      subagentId: "task-b",
+      childThreadId: "child-b",
+      origin: "app_owned" as const,
+    };
+    const msgA: WireOrchestrationV2AssistantMessageTurnItem = {
+      id: "item-a",
+      type: "assistant_message",
+      threadId: "child-a",
+      runId: "run-a",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: T0,
+      completedAt: T0,
+      messageId: "msg-a",
+      text: "Here is the plot:\n\n![Result plot](/tmp/plot.png)",
+      streaming: false,
+      attachments: [],
+      updatedAt: T0,
+    };
+    const projA = makeCodexProjection("child-a", {
+      turnItems: [msgA],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "child-a",
+          sourceItemId: msgA.id,
+          item: msgA,
+        },
+      ],
+    });
+    const projB = makeCodexProjection("child-b");
+    const parentSubagentItem = {
+      id: "turn-item-a",
+      type: "subagent" as const,
+      threadId: "parent",
+      runId: "parent-run",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: "Seat A",
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+      subagentId: "task-a",
+      childThreadId: "child-a",
+      origin: "app_owned" as const,
+      providerInstanceId: "codex",
+      driver: "codex",
+      prompt: "Check edge case",
+      result: "Done",
+    };
+    const parentProj = makeCodexProjection("parent", {
+      turnItems: [parentSubagentItem],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "parent",
+          sourceItemId: parentSubagentItem.id,
+          item: parentSubagentItem,
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      connectionState: "connected",
+      dispatchCommand,
+      getTurnItem,
+      mintMarkdownMediaUrls,
+      inspectorTab: "all",
+      activeThreadId: "parent",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "parent",
+        projection: parentProj,
+      },
+      subagentTelemetryByKey: {
+        "task-a": makeFleetTelemetry({
+          key: "task-a",
+          owningThreadId: "parent",
+          subagentId: "task-a",
+          childThreadId: "child-a",
+          title: "Seat A",
+          phase: "completed",
+        }),
+        "task-b": makeFleetTelemetry({
+          key: "task-b",
+          owningThreadId: "parent",
+          subagentId: "task-b",
+          childThreadId: "child-b",
+          title: "Seat B",
+          phase: "completed",
+        }),
+      },
+      inspectorSteerDraftsByChildKey: {
+        "task-a": "Check edge case",
+        "task-b": "Ping B",
+      },
+      inspectedChild: {
+        target: targetA,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-a",
+          projection: projA,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+
+    const textareaA = () => container.querySelector<HTMLTextAreaElement>("textarea")!;
+
+    // Key repeat on Enter must be ignored.
+    act(() => {
+      textareaA().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Send on A (stays pending).
+    act(() => {
+      textareaA().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(dispatchCommand).toHaveBeenCalledTimes(1);
+
+    // Switch to B: B remains sendable even while A's dispatch is pending.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: targetB,
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-b",
+            projection: projB,
+          },
+        },
+      }));
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLTextAreaElement>("textarea")!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledTimes(2);
+
+    // Switch back to A: body remounts, but A's in-flight send lock must still block duplicate Enter!
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: targetA,
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-a",
+            projection: projA,
+          },
+        },
+      }));
+    });
+    act(() => {
+      textareaA().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(dispatchCommand).toHaveBeenCalledTimes(2);
+
+    // Edit draft while pending, then resolve A: newer edit must survive and lock releases.
+    act(() => {
+      setNativeValue(textareaA(), "Newer draft edit");
+    });
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["task-a"]).toBe(
+      "Newer draft edit",
+    );
+
+    // Open Result tab: failed structuredResult shows Retry, retry loads JSON, and local media renders.
+    await act(async () => {
+      useCockpitStore.setState({ inspectorTab: "final" });
+      await flushMarkdownRender();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("RPC failed");
+    const retryBtn = findButtonByText(container, "Retry");
+    expect(retryBtn).toBeDefined();
+    await act(async () => {
+      retryBtn!.click();
+      await flushMarkdownRender();
+    });
+    expect(container.querySelector('[aria-label="Structured result"]')?.textContent).toContain(
+      '"verdict": "pass"',
+    );
+    expect(mintMarkdownMediaUrls).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: "child-a",
+        messageId: "msg-a",
+        paths: ["/tmp/plot.png"],
+      }),
+    );
+  });
 });

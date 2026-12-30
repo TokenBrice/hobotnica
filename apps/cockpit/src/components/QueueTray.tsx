@@ -70,9 +70,24 @@ export function QueueTray({ threadId }: QueueTrayProps) {
 
   const [edit, setEdit] = useState<{ runId: string; text: string } | null>(null);
   const editText = edit?.text ?? "";
-  const [busyRunId, setBusyRunId] = useState<string | null>(null);
+  const [busyRunIds, setBusyRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedForThreadId, setExpandedForThreadId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const hasBusyRun = busyRunIds.size > 0;
+  const markRunBusy = (runId: string) =>
+    setBusyRunIds((prev) => {
+      if (prev.has(runId)) return prev;
+      const next = new Set(prev);
+      next.add(runId);
+      return next;
+    });
+  const clearRunBusy = (runId: string) =>
+    setBusyRunIds((prev) => {
+      if (!prev.has(runId)) return prev;
+      const next = new Set(prev);
+      next.delete(runId);
+      return next;
+    });
 
   const queuedRuns = selectQueuedRuns(projection);
   const activeRun = selectActiveRun(projection);
@@ -109,7 +124,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   };
 
   const handleReorder = (runId: string, beforeRunId: string | null) => {
-    setBusyRunId(runId);
+    if (busyRunIds.has(runId)) return;
+    markRunBusy(runId);
     setActionError(null);
     void dispatchCommand({
       type: "queued-run.reorder",
@@ -121,13 +137,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       .catch((error: unknown) => {
         setActionError(formatDispatchError(error));
       })
-      .finally(() => setBusyRunId(null));
+      .finally(() => clearRunBusy(runId));
   };
 
   const saveEdit = async (runId: string) => {
     const trimmed = editText.trim();
-    if (trimmed.length === 0 || busyRunId === runId) return;
-    setBusyRunId(runId);
+    if (trimmed.length === 0 || busyRunIds.has(runId)) return;
+    markRunBusy(runId);
     setActionError(null);
     try {
       await dispatchCommand({
@@ -141,7 +157,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     } catch (error: unknown) {
       setActionError(formatDispatchError(error));
     } finally {
-      setBusyRunId(null);
+      clearRunBusy(runId);
     }
   };
 
@@ -167,7 +183,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     runId: string,
     promotion: NonNullable<ReturnType<typeof queuedMessageAction>>,
   ) => {
-    if (busyRunId !== null) return;
+    if (hasBusyRun) return;
     // The store can move on before React re-renders the button that was clicked.
     const state = useCockpitStore.getState();
     const live = rootSession(state, threadId).projection;
@@ -182,7 +198,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       !beginDraftSubmission(threadId)
     )
       return;
-    setBusyRunId(runId);
+    markRunBusy(runId);
     setActionError(null);
     void dispatchCommand({
       ...queueCommand(threadId, runId, liveActiveRun),
@@ -193,12 +209,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       })
       .finally(() => {
         endDraftSubmission(threadId);
-        setBusyRunId(null);
+        clearRunBusy(runId);
       });
   };
 
   const handleCancel = (runId: string) => {
-    setBusyRunId(runId);
+    if (busyRunIds.has(runId)) return;
+    markRunBusy(runId);
     setActionError(null);
     void dispatchCommand({
       type: "queued-run.cancel",
@@ -209,13 +226,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       .catch((error: unknown) => {
         setActionError(formatDispatchError(error));
       })
-      .finally(() => setBusyRunId(null));
+      .finally(() => clearRunBusy(runId));
   };
 
   return (
     <section
       data-queue-tray=""
-      data-queue-shortcut-blocked={activeEdit || busyRunId !== null ? "true" : undefined}
+      data-queue-shortcut-blocked={activeEdit || hasBusyRun ? "true" : undefined}
       aria-label={t("Queued messages")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-1.5"
     >
@@ -275,7 +292,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
               ? null
               : queuedMessageAction(projection, activeRun, run, queued);
             const shortcut =
-              index === 0 && !isSplitPane && draftEmpty && !activeEdit && busyRunId === null ? (
+              index === 0 && !isSplitPane && draftEmpty && !activeEdit && !hasBusyRun ? (
                 <kbd aria-hidden="true" className="hidden font-mono text-2xs md:inline">
                   {IS_MAC ? "⌘↵" : "Ctrl+↵"}
                 </kbd>
@@ -300,7 +317,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
               noticeLabel ??
               (isBlankText ? formatBlankQueuedMessageLabel(queued.attachments, t) : queued.text);
             const isEditing = activeEdit?.runId === run.id;
-            const isBusy = busyRunId === run.id;
+            const isBusy = busyRunIds.has(run.id);
             const prevRun = index > 0 ? queuedRuns[index - 1] : null;
             const nextAfterNextRun =
               index + 2 < queuedRuns.length ? (queuedRuns[index + 2] ?? null) : null;
@@ -431,7 +448,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       {promotion !== null ? (
                         <button
                           type="button"
-                          disabled={busyRunId !== null}
+                          disabled={hasBusyRun}
                           onClick={() => handleSendNow(run.id, promotion)}
                           aria-label={
                             promotion === "start"

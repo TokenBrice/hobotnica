@@ -10,6 +10,7 @@ import { Check, ChevronRight, Search, Sparkles, Star, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -356,6 +357,9 @@ export function ModelPickerPopover({
   const railButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const optionsContainerRef = useRef<HTMLElement | null>(null);
+  const pickerId = useId();
+  const listboxId = `${pickerId}-listbox`;
+  const optionId = (visibleIndex: number) => `${pickerId}-option-${visibleIndex}`;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
@@ -417,7 +421,13 @@ export function ModelPickerPopover({
     globalThis.document?.addEventListener("scroll", handleScroll, true);
     return () => {
       observer?.disconnect();
-      if (panel.isConnected && panel.hasAttribute("popover")) panel.hidePopover?.();
+      if (panel.isConnected && panel.hasAttribute("popover")) {
+        try {
+          panel.hidePopover?.();
+        } catch {
+          // Detach or `<Activity mode="hidden">` can close the top-layer popover before cleanup.
+        }
+      }
       globalThis.window?.removeEventListener("resize", place);
       globalThis.document?.removeEventListener("scroll", handleScroll, true);
     };
@@ -932,6 +942,19 @@ export function ModelPickerPopover({
       return;
     }
     if (
+      effectiveHighlightedRow &&
+      ((event.key === "*" && !event.ctrlKey && !event.metaKey && !event.altKey) ||
+        ((event.altKey || event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s"))
+    ) {
+      event.preventDefault();
+      void toggleModelFavorite(
+        effectiveHighlightedRow.providerId,
+        effectiveHighlightedRow.model.slug,
+        !effectiveHighlightedRow.isFavorite,
+      ).catch(() => undefined);
+      return;
+    }
+    if (
       event.key === "ArrowLeft" &&
       event.currentTarget.selectionStart === 0 &&
       event.currentTarget.selectionEnd === 0
@@ -1004,6 +1027,7 @@ export function ModelPickerPopover({
     return (
       <div
         key={row.key}
+        id={optionId(visibleIndex)}
         role="option"
         aria-selected={row.isSelected}
         data-model-row={row.key}
@@ -1250,6 +1274,20 @@ export function ModelPickerPopover({
               <input
                 ref={searchInputRef}
                 type="text"
+                role="combobox"
+                aria-expanded={true}
+                aria-controls={listboxId}
+                aria-autocomplete="list"
+                aria-activedescendant={
+                  effectiveHighlightedRow
+                    ? optionId(
+                        Math.max(
+                          0,
+                          visibleRows.findIndex((row) => row.key === effectiveHighlightedRow.key),
+                        ),
+                      )
+                    : undefined
+                }
                 value={searchQuery}
                 onChange={(event) => {
                   setSearchQuery(event.target.value);
@@ -1394,6 +1432,7 @@ export function ModelPickerPopover({
             </div>
             <div
               ref={listContainerRef}
+              id={listboxId}
               role="listbox"
               aria-label={t("Available models")}
               className="mp-list"

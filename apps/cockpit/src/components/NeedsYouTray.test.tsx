@@ -3173,5 +3173,127 @@ describe("NeedsYouTray operator requests", () => {
     });
     expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tabs[2]);
+    // Stepper tabs associate aria-controls with the tabpanel container.
+    const panel = container.querySelector<HTMLElement>('[role="tabpanel"][data-tray-cards]');
+    expect(panel).not.toBeNull();
+    expect(tabs[2]!.getAttribute("aria-controls")).toBe(panel!.id);
+    expect(panel!.getAttribute("aria-labelledby")).toBe(tabs[2]!.id);
+  });
+
+  it("re-fetches omitted root items after snapshotGeneration advances and exposes host + title on SecretRequestCard Open setup", async () => {
+    let resolveFirstFetch!: (res: { item: null }) => void;
+    const getTurnItem = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ item: null }>((resolve) => {
+            resolveFirstFetch = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ item: null });
+
+    const req = {
+      id: "req-missing",
+      threadId: "thread-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input" as const,
+      status: "pending" as const,
+      summary: "Answer question",
+      createdAt: T0,
+      resolvedAt: null,
+      responseCapability: { type: "live" as const, providerSessionId: "sess-1" },
+    };
+    const secretItem = {
+      id: "sec-1",
+      type: "secret_request" as const,
+      threadId: "thread-1",
+      runId: "run-1",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "waiting" as const,
+      secretStatus: "pending" as const,
+      title: "Secret",
+      startedAt: T0,
+      completedAt: null,
+      updatedAt: T0,
+      label: "GitHub Token",
+      reason: "Needed for API",
+      url: "https://github.com/settings/tokens",
+      fields: [],
+    };
+    const baseProj = makeProjection(
+      "thread-1",
+      {
+        runtimeRequests: [req],
+        turnItems: [secretItem],
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: "thread-1",
+            sourceItemId: secretItem.id,
+            item: secretItem,
+          },
+        ],
+      },
+      { title: "Secret & Missing" },
+    );
+
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        synchronized: true,
+        snapshotGeneration: 1,
+        threadId: "thread-1",
+        projection: baseProj,
+      },
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        threadsById: { "thread-1": makeThreadShell("thread-1") },
+      },
+    });
+
+    await act(async () => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+      await Promise.resolve();
+    });
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+
+    // Snapshot replaces the projection mid-fetch (generation 1 -> 2), then old fetch resolves.
+    await act(async () => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          snapshotGeneration: 2,
+          projection: { ...baseProj },
+        },
+      }));
+      resolveFirstFetch({ item: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+
+    // Switch to the SecretRequestCard tab and check inline host + title on "Open setup".
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    act(() => {
+      tabs[1]!.click();
+    });
+    const openSetup = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Open setup"),
+    );
+    expect(openSetup?.getAttribute("title")).toBe("https://github.com/settings/tokens");
+    expect(openSetup?.textContent).toContain("github.com");
   });
 });
