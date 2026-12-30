@@ -757,12 +757,22 @@ describe("AntigravityAdapterV2 workspace changes", () => {
       const workspaceB = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-b-" });
       yield* fileSystem.writeFileString(path.join(workspaceA, "a.txt"), "from a");
       yield* fileSystem.writeFileString(path.join(workspaceB, "b.txt"), "from b");
-      const policyFor = (cwd: string) =>
-        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const extraA = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-extra-a-" });
+      const extraB = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-extra-b-" });
+      yield* fileSystem.writeFileString(path.join(extraA, "a.txt"), "from extra a");
+      yield* fileSystem.writeFileString(path.join(extraB, "b.txt"), "from extra b");
+      const policyFor = (cwd: string) => {
+        const extraRoot = cwd === workspaceA ? extraA : extraB;
+        return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd,
+          workspace: {
+            folders: [{ name: "extra", path: extraRoot, isGitRepository: false }],
+            extraRoots: [extraRoot],
+          },
         });
+      };
       const threadId = ThreadId.make("thread-antigravity-workspace-change");
       const modelSelection = { instanceId, model: "gemini-test-low" } as const;
       const session = yield* adapter.openSession({
@@ -839,6 +849,16 @@ describe("AntigravityAdapterV2 workspace changes", () => {
         context,
       ).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(fromA), "the previous workspace is no longer readable");
+      const fromExtraB = yield* readTextFile(
+        { sessionId: "mock-session-1", path: path.join(extraB, "b.txt") },
+        context,
+      );
+      assert.equal(fromExtraB.content, "from extra b");
+      const fromExtraA = yield* readTextFile(
+        { sessionId: "mock-session-1", path: path.join(extraA, "a.txt") },
+        context,
+      ).pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(fromExtraA), "the previous extra folder is no longer readable");
     }).pipe(Effect.provide(layerSession)),
   );
 });

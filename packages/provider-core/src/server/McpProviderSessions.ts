@@ -6,6 +6,7 @@ import { stableStringify } from "@hobotnica/shared/relaySigning";
 import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -283,9 +284,14 @@ const make = Effect.gen(function* () {
               Effect.andThen(clearThreadToolResults(threadId)),
               Effect.andThen(Ref.update(approvalRequests, (kept) => withoutThread(kept, threadId))),
               Effect.andThen(
-                Effect.sync(() => {
-                  for (const invalidate of watchers) invalidate();
-                }),
+                // Every watcher holds the old credential, so one that throws must not spare the rest.
+                Effect.forEach(watchers, (invalidate) =>
+                  Effect.exit(
+                    Effect.sync(() => {
+                      if (watchers.has(invalidate)) invalidate();
+                    }),
+                  ),
+                ).pipe(Effect.flatMap((exits) => Exit.asVoidAll(exits))),
               ),
             ),
       ),

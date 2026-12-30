@@ -503,9 +503,7 @@ export const layer: Layer.Layer<
 
       // Read-only access belongs to the run, so a person's turn after a takeover is writable.
       const { workspaceAccess: _threadAccess, ...turnThread } = projection.thread;
-      const setupRunning = yield* (
-        setupScripts.isActive?.(projection.thread.id, "setup") ?? Effect.succeed(false)
-      );
+      const setupRunning = yield* setupScripts.isActive(projection.thread.id, "setup");
       const resolvedPolicy = yield* runtimePolicy
         .resolve({
           thread:

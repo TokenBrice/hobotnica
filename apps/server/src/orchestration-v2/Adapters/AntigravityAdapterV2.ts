@@ -7,7 +7,6 @@ import {
   type ServerProviderModel,
 } from "@hobotnica/contracts";
 import type { SelfInvocation } from "@hobotnica/shared/nodeRuntime";
-import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -74,16 +73,6 @@ import {
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 const ANTIGRAVITY_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 32;
-
-const AntigravityClientFileExtraRoots = Context.Reference<ReadonlyArray<string>>(
-  "hobotnica/orchestration-v2/Adapters/AntigravityAdapterV2/ClientFileExtraRoots",
-  { defaultValue: () => [] },
-);
-
-const AntigravitySteering = Context.Reference<boolean>(
-  "hobotnica/orchestration-v2/Adapters/AntigravityAdapterV2/Steering",
-  { defaultValue: () => false },
-);
 
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
@@ -165,17 +154,13 @@ interface AntigravityFlavorServices {
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly host: ProviderHost.ProviderHost["Service"];
-  readonly sessionExtraRoots?: Map<string, ReadonlyArray<string>>;
 }
 
 export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterV2Options & AntigravityFlavorServices,
 ): AcpAdapterV2Flavor {
   const { profileDirectory } = options;
-  const readRepairsBySessionId = new Map<string, ReturnType<typeof makeAntigravityReadRepair>>();
-  const extraRootsBySessionId =
-    options.sessionExtraRoots ?? new Map<string, ReadonlyArray<string>>();
-  const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string> = []) =>
+  const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) =>
     Array.from(
       new Set([...(cwd === null ? [] : [cwd]), ...extraRoots, options.host.paths.attachmentsDir]),
     );
@@ -217,44 +202,20 @@ export function makeAntigravityAcpAdapterFlavor(
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
-      const initialExtraRoots = input.extraRoots ?? input.runtimePolicy.workspace?.extraRoots ?? [];
-      let boundSessionId: string | undefined;
-      const bindSessionId = (sessionId: string) => {
-        if (
-          boundSessionId !== undefined &&
-          boundSessionId !== sessionId &&
-          readRepairsBySessionId.get(boundSessionId) === reads
-        ) {
-          readRepairsBySessionId.delete(boundSessionId);
-          extraRootsBySessionId.delete(boundSessionId);
-        }
-        boundSessionId = sessionId;
-        readRepairsBySessionId.set(sessionId, reads);
-      };
-      yield* Scope.addFinalizer(
-        scope,
-        Effect.sync(() => {
-          if (
-            boundSessionId !== undefined &&
-            readRepairsBySessionId.get(boundSessionId) === reads
-          ) {
-            readRepairsBySessionId.delete(boundSessionId);
-            extraRootsBySessionId.delete(boundSessionId);
-          }
-        }),
-      );
-      const currentExtraRoots = () =>
-        (boundSessionId === undefined ? undefined : extraRootsBySessionId.get(boundSessionId)) ??
-        initialExtraRoots;
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
       return {
         ...runtime,
+        // A steer continues the turn, whose served reads can still need repair.
+        prompt: (payload, promptOptions) =>
+          Effect.suspend(() => {
+            if (promptOptions?.steer !== true) reads.reset();
+            return runtime.prompt(payload, promptOptions);
+          }),
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(
-              Effect.provideService(AntigravityClientFileExtraRoots, currentExtraRoots()),
               Effect.onExit((exit) => {
                 const served = reads.attempted(request.path, Exit.isSuccess(exit));
                 if (
@@ -291,12 +252,10 @@ export function makeAntigravityAcpAdapterFlavor(
         loadSession: (sessionId, activation) =>
           checkWorkspace(sessionId, "session/load").pipe(
             Effect.andThen(() => runtime.loadSession(sessionId, activation)),
-            Effect.tap(() => Effect.sync(() => bindSessionId(sessionId))),
           ),
         resumeSession: (sessionId, activation) =>
           checkWorkspace(sessionId, "session/resume").pipe(
             Effect.andThen(() => runtime.resumeSession(sessionId, activation)),
-            Effect.tap(() => Effect.sync(() => bindSessionId(sessionId))),
           ),
         start: Effect.fn("AntigravityAdapterV2.start")(
           function* () {
@@ -305,16 +264,13 @@ export function makeAntigravityAcpAdapterFlavor(
             }
             return yield* runtime.start();
           },
-          Effect.tap((started) =>
-            Effect.sync(() => bindSessionId(started.sessionId)).pipe(
-              Effect.andThen(
-                options.onSessionStarted?.(started, input.cwd, {
-                  resumed:
-                    input.resumeSessionId !== undefined &&
-                    started.sessionId === input.resumeSessionId,
-                }) ?? Effect.void,
-              ),
-            ),
+          Effect.tap(
+            (started) =>
+              options.onSessionStarted?.(started, input.cwd, {
+                resumed:
+                  input.resumeSessionId !== undefined &&
+                  started.sessionId === input.resumeSessionId,
+              }) ?? Effect.void,
           ),
         ),
       } satisfies typeof runtime;
@@ -390,15 +346,13 @@ export function makeAntigravityAcpAdapterFlavor(
     nativeSessionMode: antigravitySessionMode,
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
-      readTextFile: (request, cwd) =>
-        Effect.flatMap(AntigravityClientFileExtraRoots, (extraRoots) =>
-          readAntigravityClientTextFile({
-            fileSystem: options.fileSystem,
-            path: options.path,
-            allowedRoots: antigravityClientFileRoots(cwd, extraRoots),
-            request,
-          }),
-        ),
+      readTextFile: (request, cwd, extraRoots) =>
+        readAntigravityClientTextFile({
+          fileSystem: options.fileSystem,
+          path: options.path,
+          allowedRoots: antigravityClientFileRoots(cwd, extraRoots),
+          request,
+        }),
     },
     permissionDisposition: antigravityPermissionDisposition,
     approvalOptions: antigravityApprovalOptions,
@@ -421,22 +375,11 @@ export function makeAntigravityAcpAdapterFlavor(
     promptInactivityTimeout: "15 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
-    watchPromptOutcome: Effect.fn("AntigravityAdapterV2.watchPromptOutcome")(
-      function* (sessionId, turnStart) {
-        const steering = yield* AntigravitySteering;
-        // Reset read-repair credit only when a new logical turn starts, never on mid-turn steers.
-        if (turnStart === undefined && !steering) {
-          readRepairsBySessionId.get(sessionId)?.reset();
-        }
-        if (profileDirectory === undefined) {
-          return () => Effect.undefined;
-        }
-        return yield* watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart);
-      },
-    ),
     ...(profileDirectory === undefined
       ? {}
       : {
+          watchPromptOutcome: (sessionId, turnStart) =>
+            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,
@@ -480,13 +423,11 @@ export function makeAntigravityAcpAdapterFlavor(
 export const makeAntigravityAdapterV2 = Effect.fn("makeAntigravityAdapterV2")(function* (
   options: AntigravityAdapterV2Options,
 ) {
-  const sessionExtraRoots = new Map<string, ReadonlyArray<string>>();
   const services: AntigravityFlavorServices = {
     random: yield* SecureRandom.SecureRandom,
     fileSystem: yield* FileSystem.FileSystem,
     path: yield* Path.Path,
     host: yield* ProviderHost.ProviderHost,
-    sessionExtraRoots,
   };
   const adapter = yield* makeAcpAdapterV2({
     instanceId: options.instanceId,
@@ -499,30 +440,6 @@ export const makeAntigravityAdapterV2 = Effect.fn("makeAntigravityAdapterV2")(fu
   });
   return ProviderAdapter.ProviderAdapterV2.of({
     ...adapter,
-    openSession: Effect.fn("AntigravityAdapterV2.openSession")(function* (openInput) {
-      const session = yield* adapter.openSession(openInput);
-      return {
-        ...session,
-        startTurn: (turnInput) => {
-          const nativeSessionId = turnInput.providerThread.nativeThreadRef?.nativeId;
-          if (nativeSessionId != null) {
-            sessionExtraRoots.set(
-              nativeSessionId,
-              turnInput.runtimePolicy.workspace?.extraRoots ?? [],
-            );
-          }
-          return session.startTurn(turnInput);
-        },
-        ...(session.steerTurn === undefined
-          ? {}
-          : {
-              steerTurn: (steerInput) =>
-                session.steerTurn!(steerInput).pipe(
-                  Effect.provideService(AntigravitySteering, true),
-                ),
-            }),
-      };
-    }),
     maxConcurrentDelegatedSessions:
       options.maxConcurrentDelegatedSessions ??
       ANTIGRAVITY_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS,

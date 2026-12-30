@@ -732,9 +732,7 @@ const make = Effect.gen(function* () {
               },
         setupActive:
           stage?.status === "running" ||
-          (yield* (
-            setupScriptRunner.isActive?.(projection.thread.id, "setup") ?? Effect.succeed(false)
-          )),
+          (yield* setupScriptRunner.isActive(projection.thread.id, "setup")),
         pullRequests: pullRequests.map((link) => ({
           url: link.url,
           number: link.number,
@@ -850,7 +848,7 @@ const make = Effect.gen(function* () {
         authorize: Effect.gen(function* () {
           yield* check.pipe(Effect.mapError(asCheckFailure), Effect.provideContext(callerServices));
           yield* requireWrite(scope);
-          if (yield* setupScriptRunner.isActive?.(id) ?? Effect.succeed(false))
+          if (yield* setupScriptRunner.isActive(id))
             return yield* failure("operation_failed", "A project script is still active.");
         }).pipe(Effect.mapError(taskError("remove"))),
         record: (state) =>

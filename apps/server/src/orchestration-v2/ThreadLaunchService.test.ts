@@ -240,6 +240,8 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.succeed(WorktreeSetupRunner.WorktreeSetupRunner, {
       runForThread: runSetup,
       cancel: closeTerminal,
+      isActive: () => Effect.succeed(false),
+      stopOnSettle: () => Effect.void,
     }),
     Layer.mock(TextGeneration.TextGeneration)({
       generateThreadTitle,

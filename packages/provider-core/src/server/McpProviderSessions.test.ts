@@ -243,6 +243,40 @@ describe("McpProviderSessions session replacement", () => {
   );
 });
 
+describe("McpProviderSessions credential watchers", () => {
+  it.effect("invalidates every watcher when one throws, and skips one that unsubscribed", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-credential-watchers");
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("env-credential-watchers"),
+        threadId,
+        providerSessionId: "session-1",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader: "Bearer token",
+        browserToolsAvailable: false,
+      });
+      const invalidated: Array<string> = [];
+      let unsubscribe: (() => void) | undefined;
+      sessions.watchCredential(threadId, "session-1", () => {
+        invalidated.push("throws");
+        unsubscribe?.();
+        throw new Error("watcher failed");
+      });
+      unsubscribe = sessions.watchCredential(threadId, "session-1", () => {
+        invalidated.push("unsubscribed");
+      });
+      sessions.watchCredential(threadId, "session-1", () => {
+        invalidated.push("last");
+      });
+
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(sessions.clear(threadId))));
+      assert.deepEqual(invalidated, ["throws", "last"]);
+    }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+});
+
 describe("McpProviderSessions approval requests", () => {
   const threadId = ThreadId.make("thread-approval-requests");
   const pushHooks = { branch: "tools", files: [".husky/pre-push"], commands: [] };

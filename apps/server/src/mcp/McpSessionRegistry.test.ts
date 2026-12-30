@@ -1,9 +1,30 @@
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
+import {
+  CheckpointScopeId,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2CheckpointScope,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@hobotnica/contracts";
+import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as TestClock from "effect/testing/TestClock";
@@ -12,6 +33,13 @@ import { vi } from "vite-plus/test";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngestor.ts";
+import * as RunExecutionService from "../orchestration-v2/RunExecutionService.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
@@ -349,4 +377,88 @@ it.effect.each(["provider-session", "thread", "all"] as const)(
       yield* registry.touch(threadId);
       expect(yield* registry.resolve(token)).toBeUndefined();
     }),
+);
+
+it.effect("a starting run revives its thread's token only in its own server's registry", () =>
+  Effect.gen(function* () {
+    let timestamp = 1_000;
+    const threadId = ThreadId.make("thread-registry-isolation");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const issueExpired = Effect.fnUntraced(function* () {
+      const registry = yield* makeRegistry(() => timestamp);
+      const issued = yield* registry.issue({ threadId, providerInstanceId });
+      const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+      return { registry, resolve: registry.resolve(token) };
+    });
+    const own = yield* issueExpired();
+    // Built last, so a registry shared through module state would be this one.
+    const other = yield* issueExpired();
+    timestamp += 101;
+    expect(yield* own.resolve).toBeUndefined();
+    expect(yield* other.resolve).toBeUndefined();
+
+    const attemptId = RunAttemptId.make("attempt-registry-isolation");
+    const start = RunExecutionService.RunExecutionServiceV2.use((runs) =>
+      runs.startRootRun({
+        commandId: CommandId.make("command-registry-isolation"),
+        appThread: {
+          id: threadId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        } as OrchestrationV2AppThread,
+        providerSessionId: ProviderSessionId.make("session-registry-isolation"),
+        session: {
+          events: Stream.never,
+          startTurn: () => Effect.void,
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        run: {
+          id: RunId.make("run-registry-isolation"),
+          threadId,
+          ordinal: 1,
+          providerInstanceId,
+        } as OrchestrationV2Run,
+        rootNode: { id: NodeId.make("node-registry-isolation") } as OrchestrationV2ExecutionNode,
+        checkpointScope: {
+          id: CheckpointScopeId.make("checkpoint-registry-isolation"),
+        } as OrchestrationV2CheckpointScope,
+        providerThread: {
+          id: ProviderThreadId.make("provider-thread-registry-isolation"),
+          driver: ProviderDriverKind.make("codex"),
+        } as OrchestrationV2ProviderThread,
+        attempt: { id: attemptId, providerTurnId: null } as OrchestrationV2RunAttempt,
+        attemptId,
+        providerTurnOrdinal: 1,
+        message: {
+          messageId: MessageId.make("message-registry-isolation"),
+          text: "Continue the work",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: "/repo" },
+      }),
+    );
+    yield* start.pipe(
+      Effect.provide(
+        RunExecutionService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+              Layer.mock(EventSink.EventSinkV2)({
+                consumeProviderEvents: (source) => Stream.runDrain(source),
+              }),
+              IdAllocator.layer,
+              ThreadCommandExecutor.layer,
+              Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({}),
+              ServerSettings.layerTest(),
+            ),
+          ),
+          Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, own.registry)),
+        ),
+      ),
+    );
+
+    expect((yield* own.resolve)?.thread.threadId).toBe(threadId);
+    expect(yield* other.resolve).toBeUndefined();
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

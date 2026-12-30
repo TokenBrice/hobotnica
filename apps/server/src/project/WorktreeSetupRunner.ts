@@ -119,8 +119,8 @@ export class WorktreeSetupRunner extends Context.Service<
       input: WorktreeSetupRunnerInput,
     ) => Effect.Effect<WorktreeSetupRunnerResult, WorktreeSetupRunnerError>;
     readonly cancel: (threadId: string) => Effect.Effect<void>;
-    readonly isActive?: (threadId: string, trigger?: "setup" | "settle") => Effect.Effect<boolean>;
-    readonly stopOnSettle?: (threadId: string) => Effect.Effect<void>;
+    readonly isActive: (threadId: string, trigger?: "setup" | "settle") => Effect.Effect<boolean>;
+    readonly stopOnSettle: (threadId: string) => Effect.Effect<void>;
   }
 >()("hobotnica/project/WorktreeSetupRunner") {}
 
@@ -490,7 +490,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const stopOnSettle: NonNullable<WorktreeSetupRunner["Service"]["stopOnSettle"]> = Effect.fn(
+  const stopOnSettle: WorktreeSetupRunner["Service"]["stopOnSettle"] = Effect.fn(
     "WorktreeSetupRunner.stopOnSettle",
   )(function* (threadId) {
     const handles = pruneDeadHandles(threadId);

@@ -78,7 +78,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
@@ -1846,11 +1846,18 @@ const make = Effect.gen(function* () {
     > = [];
     const waveStop = input.waveId !== undefined || input.waveSubtree === true;
     const limit = yield* DispatchModeLimit;
+    // A linked environment's modes are unknown here, so its tasks count as unrestricted.
+    const refuseRemoteChildren =
+      limit !== undefined &&
+      exceededDispatchModeLimit(limit, {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      }) !== undefined;
     const localChildren = new Map<ThreadId, Array<(typeof subagents)[number]>>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
       if (task.remoteChild !== undefined) {
-        if (limit !== undefined) {
+        if (refuseRemoteChildren) {
           failures.push(
             new Orchestrator.OrchestratorDispatchError({
               commandId: input.commandId,

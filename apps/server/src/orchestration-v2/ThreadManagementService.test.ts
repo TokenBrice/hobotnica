@@ -38,6 +38,7 @@ import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { DispatchModeLimit, type DispatchModes } from "./DispatchModeLimit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { OrchestratorCommandPreviouslyRejectedError } from "./orchestrator/errors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -49,7 +50,11 @@ import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
-import { commands, providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
+import {
+  commands,
+  providerThreadFixture,
+  subagentFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = commands.threadCreate({
@@ -1764,5 +1769,83 @@ it.effect.each([
     } as unknown as OrchestrationV2StoredEvent);
     yield* Fiber.join(fiber);
     expect(dispatched).toEqual(deleted ? [] : ["thread.settle"]);
+  }),
+);
+
+it.effect.each<{ readonly limit: DispatchModes | undefined; readonly stops: boolean }>([
+  { limit: undefined, stops: true },
+  { limit: { runtimeMode: "full-access", interactionMode: "default" }, stops: true },
+  { limit: { runtimeMode: "full-access", interactionMode: "plan" }, stops: false },
+  { limit: { runtimeMode: "auto", interactionMode: "default" }, stops: false },
+  { limit: { runtimeMode: "auto-accept-edits", interactionMode: "default" }, stops: false },
+  { limit: { runtimeMode: "approval-required", interactionMode: "default" }, stops: false },
+])("stopDelegatedTasks under $limit reaches a linked environment's task: $stops", (scenario) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:thread-management:remote-stop");
+    const runId = RunId.make("run:thread-management:remote-stop");
+    const taskId = NodeId.make("node:thread-management:remote-stop");
+    const instanceId = ProviderInstanceId.make("codex");
+    const dispatched: Array<string> = [];
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: () =>
+            Effect.succeed({
+              subagents: [
+                subagentFixture({
+                  id: taskId,
+                  threadId,
+                  runId,
+                  parentNodeId: NodeId.make("node:thread-management:remote-stop:root"),
+                  origin: "app_owned",
+                  createdBy: "agent",
+                  driver: ProviderDriverKind.make("codex"),
+                  providerInstanceId: instanceId,
+                  remoteChild: {
+                    environmentId: EnvironmentId.make("environment:thread-management"),
+                    threadId: ThreadId.make("thread:thread-management:remote-child"),
+                    label: "Linked environment",
+                  },
+                  prompt: "Work in a linked environment",
+                  model: "gpt-5.4",
+                  modelSelection: { instanceId, model: "gpt-5.4" },
+                  status: "running",
+                  startedAt: now,
+                  updatedAt: now,
+                }),
+              ],
+            } as unknown as OrchestrationV2ThreadProjection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command.type);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* buildService(layerTest);
+    const stop = service
+      .stopDelegatedTasks({
+        threadId,
+        commandId: CommandId.make("command:thread-management:remote-stop"),
+      })
+      .pipe(Effect.provideService(DispatchModeLimit, scenario.limit));
+
+    if (scenario.stops) {
+      yield* stop;
+      expect(dispatched).toEqual(["delegated_task.remote.complete"]);
+    } else {
+      expect(yield* stop.pipe(Effect.flip)).toMatchObject({
+        _tag: "OrchestratorDispatchError",
+        commandType: "thread.stop",
+        cause: "Cannot verify stop authority over a delegated task in a linked environment.",
+      });
+      expect(dispatched).toEqual([]);
+    }
   }),
 );

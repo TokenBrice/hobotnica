@@ -1159,7 +1159,7 @@ export const make = Effect.gen(function* () {
       LIMIT 1
     `.pipe(NodeSqliteClient.readOnly);
     if (pending.length > 0) return true;
-    if (scripts?.isActive === undefined) return false;
+    if (scripts === undefined) return false;
     for (const id of threadIds) {
       if (yield* scripts.isActive(id, "settle")) return true;
     }
@@ -1601,7 +1601,7 @@ export const make = Effect.gen(function* () {
               )
             )
               return "another thread uses this workspace";
-            if (scripts?.isActive && (yield* scripts.isActive(thread.id, "setup")))
+            if (scripts !== undefined && (yield* scripts.isActive(thread.id, "setup")))
               return "setup script is running";
           }
           const latest = bindings.filter((_binding, index) => bindingKeys[index] === worktreeKey);
