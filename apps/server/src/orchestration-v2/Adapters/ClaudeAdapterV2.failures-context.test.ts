@@ -20,7 +20,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { claudeProviderTurnTokenUsage } from "./claudeTurnResult.ts";
+import { claudeProviderTurnTokenUsage, claudeTurnOutcomeFromResult } from "./claudeTurnResult.ts";
 import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
@@ -2935,4 +2935,63 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
     }).pipe(provideAdapterTestServices),
   );
+});
+
+describe("claudeTurnOutcomeFromResult", () => {
+  const uuid = "00000000-0000-4000-8000-000000000a01";
+  const outcomeOf = (message: ReturnType<typeof makeResultFrame>) => {
+    if (message.type !== "result") throw new Error("Expected a result frame.");
+    return claudeTurnOutcomeFromResult({ message, receivedAt: DateTime.makeUnsafe(0) });
+  };
+
+  it.each([
+    { apiErrorStatus: 401, terminalReason: "api_error", code: "api_error_401" },
+    { apiErrorStatus: 500, code: "api_error_500" },
+    { terminalReason: "completed", code: "completed" },
+  ] as const)("fails a success envelope that carries an error: $code", ({ code, ...error }) => {
+    const { status, failure } = outcomeOf(
+      makeResultFrame({ uuid, result: "Something broke.", isError: true, ...error }),
+    );
+    assert.equal(status, "failed");
+    assert.equal(failure?.code, code);
+  });
+
+  it.each(["Tool 'cancel-orders' failed", "spawn /srv/interrupt-handler ENOENT"])(
+    "does not read an interruption out of an error's wording: %s",
+    (error) => {
+      const { status, failure } = outcomeOf(
+        makeResultFrame({ uuid, result: "", subtype: "error_during_execution", errors: [error] }),
+      );
+      assert.equal(status, "failed");
+      assert.equal(failure?.message, error);
+    },
+  );
+
+  it.each(["aborted_tools", "aborted_streaming"] as const)(
+    "interrupts a turn Claude ended with %s",
+    (terminalReason) => {
+      assert.deepEqual(
+        outcomeOf(
+          makeResultFrame({
+            uuid,
+            result: "",
+            subtype: "error_during_execution",
+            terminalReason,
+          }),
+        ),
+        { status: "interrupted", failure: null },
+      );
+    },
+  );
+
+  it("completes a /compact that had nothing to do", () => {
+    const message = claudeSdkFrame({
+      ...makeResultFrame({ uuid, result: "Not enough messages to compact.", isError: true }),
+      local_command: "compact",
+    });
+    assert.deepEqual(outcomeOf(message), {
+      status: "completed",
+      failure: null,
+    });
+  });
 });

@@ -7,6 +7,7 @@ import { getNativeThreadId } from "./ClaudeAdapterV2.transcript.ts";
 import {
   isClaudeProviderContinuationTurn,
   isClaudeEmptyTaskNotificationSuccess,
+  isClaudeWakeTurnResult,
 } from "./ClaudeAdapterV2.turn.ts";
 import {
   isClaudePromptUuid,
@@ -32,8 +33,8 @@ import type { ActiveClaudeTurnContext } from "./ClaudeAdapterV2.types.ts";
 import { CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL } from "./ClaudeAdapterV2.failures.ts";
 import { permissionModeForClaudeRuntimePolicy } from "./claudeRuntimePolicy.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
-import { terminalStatusFromResult } from "./claudeTurnResult.ts";
-import { isClaudeTurnStartMessage } from "./ClaudeAdapterV2.background.ts";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { isClaudeRootTurnFrame, isClaudeTurnStartMessage } from "./ClaudeAdapterV2.background.ts";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
 import * as Scheduler from "effect/Scheduler";
@@ -46,6 +47,26 @@ const CLAUDE_WAKE_TURN_START_DEADLINE = "2 minutes";
 // Claude Code's own resume prompt. An empty one leaves the request ending on the cut reply, which
 // models without prefill reject; Claude Code then turns tool search off for the session.
 const CLAUDE_RESUME_PROMPT = "Continue from where you left off.";
+
+/** An empty turn's result closes nothing Claude is working on once the next turn has started. */
+function endsOnEmptyClaudeTurnBeforeNext(messages: ReadonlyArray<SDKMessage>): boolean {
+  const lastResultIndex = messages.findLastIndex((entry) => entry.type === "result");
+  const lastResult = messages[lastResultIndex];
+  return (
+    lastResult?.type === "result" &&
+    !isClaudeWakeTurnResult(lastResult) &&
+    messages.slice(lastResultIndex + 1).some((entry) => isClaudeTurnStartMessage(entry))
+  );
+}
+
+/** Whether another wake's turn opened in the frames buffered behind a wake's result. */
+function opensLaterClaudeWake(messages: ReadonlyArray<SDKMessage>): boolean {
+  const lifecycleEnd = messages.findLastIndex(isClaudeEmptyTaskNotificationSuccess);
+  return (
+    messages.some(isClaudeWakeTurnResult) ||
+    messages.slice(lifecycleEnd + 1).some(isClaudeRootTurnFrame)
+  );
+}
 
 export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
   const {
@@ -103,11 +124,23 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
         nativeTurnId,
       });
       const providerTurnOrdinal = turnInput.providerTurnOrdinal;
+      // Opening the query can take a while; without this a second start would pass the check below.
+      const starting = Symbol(nativeTurnId);
+      const releaseStart = Effect.sync(() => {
+        if (ctx.cell.startingTurn === starting) ctx.cell.startingTurn = undefined;
+      });
+      const reserved = yield* Effect.acquireRelease(
+        Effect.sync(() => (ctx.cell.startingTurn ??= starting) === starting),
+        () => releaseStart,
+      );
       const currentTurn = yield* Ref.get(activeTurn);
-      if (currentTurn !== null) {
+      if (!reserved || currentTurn !== null) {
         return yield* new ProviderAdapter.ProviderAdapterProtocolError({
           driver: CLAUDE_PROVIDER,
-          detail: `Claude provider turn ${currentTurn.providerTurnId} is still active.`,
+          detail:
+            currentTurn === null
+              ? "Another Claude provider turn is still starting."
+              : `Claude provider turn ${currentTurn.providerTurnId} is still active.`,
           reason: "previous_turn_active",
         });
       }
@@ -302,6 +335,8 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
       const attachTurn = Effect.gen(function* () {
         // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
         yield* Ref.set(activeTurn, context);
+        // From here the active turn refuses other starts.
+        yield* releaseStart;
         const attached = yield* Ref.modify(queryContext, (current) => {
           if (current?.query !== querySession.query || querySession.stopping) {
             return [false, current];
@@ -325,10 +360,6 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
           !announcedBypassDowngrades.has(turnInput.threadId)
         ) {
           announcedBypassDowngrades.add(turnInput.threadId);
-          if (announcedBypassDowngrades.size > 1000) {
-            const oldest = announcedBypassDowngrades.values().next().value;
-            if (oldest !== undefined) announcedBypassDowngrades.delete(oldest);
-          }
           yield* emitClaudeNotice(ctx, context, {
             nativeItemId: `bypass-policy-downgrade:${context.providerTurnId}`,
             title:
@@ -407,18 +438,23 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
       // Transcript reads suspend replay; hold SDK frames until the buffer is applied to preserve order.
       yield* sdkMessageLock.withPermits(1)(
         Effect.gen(function* () {
+          ctx.cell.replaying = true;
           yield* attachTurn;
           const buffered = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [];
           const latch = (yield* Ref.get(requestedContinuations)).get(nativeThreadId);
           // This run carries the Monitor tag, which starts no delegated follow-up, so a wake
-          // buffered behind the Monitor event is left for a continuation of its own.
+          // buffered behind the Monitor event is left for a continuation of its own. Any other wake
+          // leaves one that opened its own turn, whose reply or failure would replace this one's.
+          const monitorEnd = latch?.monitorEvent === true ? latch.end : undefined;
           const ownEndIndex =
-            latch?.monitorEvent === true && latch.end !== undefined
-              ? buffered.indexOf(latch.end)
-              : -1;
+            monitorEnd === undefined
+              ? buffered.findIndex(isClaudeWakeTurnResult)
+              : buffered.indexOf(monitorEnd);
+          const later = ownEndIndex === -1 ? [] : buffered.slice(ownEndIndex + 1);
           const leavesLaterWake =
-            ownEndIndex !== -1 &&
-            (yield* ctx.ops.holdsBufferedWake(nativeThreadId, buffered.slice(ownEndIndex + 1)));
+            monitorEnd === undefined
+              ? opensLaterClaudeWake(later) && !endsOnEmptyClaudeTurnBeforeNext(buffered)
+              : yield* ctx.ops.holdsBufferedWake(nativeThreadId, later);
           const drained = leavesLaterWake ? buffered.slice(0, ownEndIndex + 1) : buffered;
           yield* Ref.update(requestedContinuations, (current) => {
             const updated = new Map(current);
@@ -439,13 +475,7 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
           }
           // Replay results last to avoid rebuffering later frames. An empty turn's result must not settle a newer running turn.
           const lastResultIndex = drained.findLastIndex((entry) => entry.type === "result");
-          const tailResult = drained[lastResultIndex];
-          const emptyTurnBeforeNextTurn =
-            tailResult?.type === "result" &&
-            tailResult.num_turns === 0 &&
-            !tailResult.is_error &&
-            terminalStatusFromResult(tailResult) === "completed" &&
-            drained.slice(lastResultIndex + 1).some((entry) => isClaudeTurnStartMessage(entry));
+          const emptyTurnBeforeNextTurn = endsOnEmptyClaudeTurnBeforeNext(drained);
           // The CLI can append empty task successes after a failure. Filter
           // those for replay without changing the raw-tail successor guard.
           const replayResultIndex = drained.findLastIndex(
@@ -540,7 +570,7 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
               Effect.forkIn(sessionScope),
             );
           }
-        }),
+        }).pipe(Effect.ensuring(Effect.sync(() => (ctx.cell.replaying = false)))),
       );
       if (userMessage !== null) {
         yield* sdkMessageLock.withPermits(1)(
@@ -626,10 +656,21 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
         // owns its terminal outcome.
         existing.stopping = true;
       }
+      currentTurn.stopAttempts = (currentTurn.stopAttempts ?? 0) + 1;
       yield* Ref.update(interruptedTurns, (current) => {
         const next = new Set(current);
         next.add(turnInput.providerTurnId);
         return next;
+      });
+      // Claude never got this Stop, so the turn's own outcome stands unless another Stop reached it.
+      const withdrawStop = Effect.suspend(() => {
+        currentTurn.stopAttempts = (currentTurn.stopAttempts ?? 1) - 1;
+        if (currentTurn.stopAttempts > 0 || existing.stopping) return Effect.void;
+        return Ref.update(interruptedTurns, (current) => {
+          const next = new Set(current);
+          next.delete(turnInput.providerTurnId);
+          return next;
+        });
       });
       if (!(yield* Deferred.isDone(existing.closed))) {
         if (!queuedOrFinalizingMaintenance) {
@@ -638,11 +679,15 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
             // Teardown can close the CLI between the check and the write.
             Effect.catch((error) =>
               Deferred.isDone(existing.closed).pipe(
-                Effect.flatMap((closed) => (closed ? Effect.void : Effect.fail(error))),
+                Effect.flatMap((closed) =>
+                  closed ? Effect.void : withdrawStop.pipe(Effect.andThen(Effect.fail(error))),
+                ),
               ),
             ),
           );
         }
+        // Claude's result can settle the turn before the process exits; the exit is still this Stop.
+        existing.stopping = true;
         yield* existing.query.close.pipe(Effect.ignore);
       }
       const closed = yield* Deferred.await(existing.closed).pipe(
@@ -873,21 +918,26 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
           return;
         }
         yield* ctx.ops.emitSteerStatus(currentTurn, messageId, "completed");
+        if (currentTurn.heldResult === undefined) return;
         // A result held for this steer has nothing left to wait for.
-        const heldResult = currentTurn.heldResult;
-        if (
-          heldResult === undefined ||
-          currentTurn.steersClosed ||
-          currentTurn.pendingSteers.size > 0
-        ) {
-          return;
-        }
-        yield* ctx.ops.finalizeActiveTurn({
-          context: currentTurn,
-          status: "completed",
-          completedAt: yield* DateTime.now,
-          result: heldResult,
-        });
+        yield* ctx.ops.settleExclusively(
+          Effect.gen(function* () {
+            const { heldResult } = currentTurn;
+            if (
+              heldResult === undefined ||
+              currentTurn.steersClosed ||
+              currentTurn.pendingSteers.size > 0
+            ) {
+              return;
+            }
+            yield* ctx.ops.finalizeActiveTurn({
+              context: currentTurn,
+              status: "completed",
+              completedAt: yield* DateTime.now,
+              result: heldResult,
+            });
+          }),
+        );
       });
       yield* Effect.uninterruptibleMask((restore) =>
         offerSteer(restore).pipe(

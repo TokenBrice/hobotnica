@@ -7,7 +7,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { parseCliArgs } from "@hobotnica/shared/cliArgs";
 import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
-import { ClaudeSettings, type ModelSelection } from "@hobotnica/contracts";
+import { ClaudeSettings, type ModelSelection, type RuntimeMode } from "@hobotnica/contracts";
 import {
   claudeLaunchArgDirectories,
   claudeLaunchArgParseOptions,
@@ -27,8 +27,10 @@ import {
   type ClaudeAgentSdkQueryOptions,
 } from "./claudeQueryRunner.ts";
 import {
+  sandboxPolicyKindForClaudeRuntimePolicy,
   type ClaudeAgentSdkQueryToolList,
   type ClaudeAgentSdkQueryTools,
+  type ClaudeBypassAvailability,
 } from "./claudeRuntimePolicy.ts";
 
 export const CLAUDE_CODE_PRESET_TOOLS = {
@@ -78,6 +80,108 @@ const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
 Text before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, code block, or what your next question refers to, send it with \`send_to_user\`. Put the rest in your final reply.
 `;
 
+const CLAUDE_PERMISSION_MODES: ReadonlySet<string> = new Set<PermissionMode>([
+  "default",
+  "acceptEdits",
+  "bypassPermissions",
+  "plan",
+  "dontAsk",
+  "auto",
+]);
+
+const CLAUDE_PERMISSION_MODE_RANK: Readonly<Record<PermissionMode, number>> = {
+  plan: 0,
+  dontAsk: 0,
+  default: 0,
+  acceptEdits: 1,
+  auto: 2,
+  bypassPermissions: 3,
+};
+
+const CLAUDE_CEILING_PERMISSION_MODE: Readonly<Record<RuntimeMode, PermissionMode>> = {
+  "approval-required": "default",
+  "auto-accept-edits": "acceptEdits",
+  auto: "auto",
+  "full-access": "bypassPermissions",
+};
+
+// Launch arguments that approve tools or answer approvals without the thread.
+const CLAUDE_PERMISSION_GRANT_FLAGS: ReadonlySet<string> = new Set([
+  "allow-dangerously-skip-permissions",
+  "allowedTools",
+  "allowed-tools",
+  "permission-prompt-tool",
+]);
+
+/** What limits the permissions a person's launch arguments may ask for. */
+export interface ClaudeLaunchArgPermissionLimits {
+  readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  /** Modes Claude's own settings turn off; undefined when nothing asks for one of them. */
+  readonly availability?: ClaudeBypassAvailability | undefined;
+}
+
+export interface ClaudeLaunchArgPermissions {
+  readonly permissionMode: PermissionMode;
+  /** Permission flags the limits rule out, which must not reach the CLI. */
+  readonly droppedFlags: ReadonlyArray<string>;
+}
+
+/** The permission mode the launch arguments ask for, before any limit applies. */
+export function claudeLaunchArgPermissionMode(launchArgs: string): string | undefined {
+  const flags = parseCliArgs(launchArgs, claudeLaunchArgParseOptions).flags;
+  const skip = flags["dangerously-skip-permissions"];
+  return (
+    flags["permission-mode"] ?? (skip === null || skip === "true" ? "bypassPermissions" : undefined)
+  );
+}
+
+/**
+ * Launch arguments may choose any mode for an unrestricted thread. A plan thread or a read-only
+ * sandbox keeps its own mode, and a managed ceiling or a mode Claude's settings disable lowers the
+ * requested one.
+ */
+export function claudeLaunchArgPermissions(input: {
+  readonly launchArgs: string;
+  readonly permissionMode: PermissionMode;
+  readonly limits?: ClaudeLaunchArgPermissionLimits | undefined;
+}): ClaudeLaunchArgPermissions {
+  const requested = claudeLaunchArgPermissionMode(input.launchArgs) as PermissionMode | undefined;
+  if (input.limits === undefined) {
+    return { permissionMode: requested ?? input.permissionMode, droppedFlags: [] };
+  }
+  const { runtimePolicy, availability } = input.limits;
+  const ceiling = runtimePolicy.maxRuntimeMode;
+  const readOnly = sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly";
+  const keepsOwnMode = runtimePolicy.interactionMode === "plan" || readOnly;
+  const restricted =
+    keepsOwnMode ||
+    (ceiling !== undefined && ceiling !== "full-access") ||
+    availability?.bypassDisabled === true;
+  const droppedFlags = restricted
+    ? Object.keys(parseCliArgs(input.launchArgs, claudeLaunchArgParseOptions).flags).filter(
+        // The read-only sandbox is the thread's own tool list.
+        (flag) => CLAUDE_PERMISSION_GRANT_FLAGS.has(flag) || (readOnly && flag === "tools"),
+      )
+    : [];
+  if (requested === undefined || keepsOwnMode) {
+    return { permissionMode: input.permissionMode, droppedFlags };
+  }
+  // A mode this version does not know could grant anything, so only an unrestricted thread sends it.
+  if (!CLAUDE_PERMISSION_MODES.has(requested)) {
+    return { permissionMode: restricted ? input.permissionMode : requested, droppedFlags };
+  }
+  const highest = CLAUDE_CEILING_PERMISSION_MODE[ceiling ?? "full-access"];
+  let permissionMode =
+    CLAUDE_PERMISSION_MODE_RANK[requested] > CLAUDE_PERMISSION_MODE_RANK[highest]
+      ? highest
+      : requested;
+  if (permissionMode === "bypassPermissions" && availability?.bypassDisabled === true) {
+    permissionMode = "auto";
+  }
+  if (permissionMode === "auto" && availability?.autoDisabled === true) permissionMode = "default";
+  return { permissionMode, droppedFlags };
+}
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -101,6 +205,7 @@ export function makeClaudeQueryOptions(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly permissionMode?: PermissionMode;
+  readonly launchArgPermissionLimits?: ClaudeLaunchArgPermissionLimits;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
@@ -117,8 +222,9 @@ export function makeClaudeQueryOptions(input: {
     "add-dir": _launchArgAddDir,
     // claudeLaunchArgPluginDirectories reads every --plugin-dir into plugins.
     "plugin-dir": launchArgPluginDir,
-    "permission-mode": launchArgPermissionMode,
-    "dangerously-skip-permissions": launchArgSkipPermissions,
+    // claudeLaunchArgPermissions reads both into permissionMode.
+    "permission-mode": _launchArgPermissionMode,
+    "dangerously-skip-permissions": _launchArgSkipPermissions,
     "append-system-prompt": launchArgAppendSystemPrompt,
     "append-system-prompt-file": _launchArgAppendSystemPromptFile,
     // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
@@ -127,6 +233,12 @@ export function makeClaudeQueryOptions(input: {
   } = input.settings === undefined
     ? {}
     : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  const launchPermissions = claudeLaunchArgPermissions({
+    launchArgs: input.settings?.launchArgs ?? "",
+    permissionMode: input.permissionMode ?? "default",
+    limits: input.launchArgPermissionLimits,
+  });
+  for (const flag of launchPermissions.droppedFlags) delete extraArgs[flag];
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
@@ -208,11 +320,7 @@ export function makeClaudeQueryOptions(input: {
     // Hobotnica names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
-    permissionMode:
-      (launchArgPermissionMode as PermissionMode | null | undefined) ??
-      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
-        ? "bypassPermissions"
-        : (input.permissionMode ?? "default")),
+    permissionMode: launchPermissions.permissionMode,
     includePartialMessages: true,
     ...(compiledSelection.effort === undefined
       ? {}

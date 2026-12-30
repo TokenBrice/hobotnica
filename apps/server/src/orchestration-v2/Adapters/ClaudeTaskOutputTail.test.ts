@@ -127,6 +127,60 @@ describe("tailClaudeTaskOutput", () => {
       assert.deepEqual(chunks, ["one\n", "two\n"]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("reads a file that appeared while it waited to look again", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { root, tasks, file } = yield* makeTaskFile;
+      const chunks: Array<string> = [];
+      const stop = yield* Deferred.make<void>();
+      const looked = yield* Deferred.make<void>();
+      const fiber = yield* tailClaudeTaskOutput({
+        root,
+        sessionId: SESSION_ID,
+        taskId: TASK_ID,
+        stop,
+        onChunk: (chunk) => Effect.sync(() => void chunks.push(chunk)),
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          // The clock stands still, so the next look happens only once stopped.
+          readDirectory: (path, options) =>
+            fileSystem
+              .readDirectory(path, options)
+              .pipe(Effect.tap(() => Deferred.succeed(looked, undefined))),
+        }),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(looked);
+      yield* fileSystem.makeDirectory(tasks, { recursive: true });
+      yield* fileSystem.writeFileString(file, "quick\n");
+      yield* Deferred.succeed(stop, undefined);
+      yield* Fiber.join(fiber);
+      assert.deepEqual(chunks, ["quick\n"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("never follows a task id out of the session's folder", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, tasks } = yield* makeTaskFile;
+      yield* fileSystem.makeDirectory(tasks, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(tasks, "..", "secret.output"), "secret\n");
+      const chunks: Array<string> = [];
+      const stop = yield* Deferred.make<void>();
+      yield* Deferred.succeed(stop, undefined);
+      yield* tailClaudeTaskOutput({
+        root,
+        sessionId: SESSION_ID,
+        taskId: "../secret",
+        stop,
+        onChunk: (chunk) => Effect.sync(() => void chunks.push(chunk)),
+      });
+      assert.deepEqual(chunks, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("claudeTaskOutputRoot", () => {

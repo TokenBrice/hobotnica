@@ -2973,3 +2973,126 @@ describe("ClaudeAdapterV2 maxConcurrentDelegatedSessions", () => {
     }).pipe(provideAdapterTestServices),
   );
 });
+
+describe("ClaudeAdapterV2 launch argument permissions", () => {
+  type PolicyInput = Parameters<typeof ProviderAdapter.ProviderAdapterV2RuntimePolicy.make>[0];
+  const optionsWith = (
+    launchArgs: string,
+    policy: Partial<PolicyInput>,
+    availability?: { readonly bypassDisabled: boolean; readonly autoDisabled: boolean },
+  ) => {
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: "/workspace",
+      ...policy,
+    });
+    const { permissionMode, tools, allowedTools } = claudeRuntimeQueryPolicyForRuntimePolicy(
+      runtimePolicy,
+      availability,
+    );
+    return makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-launch-permissions",
+      resume: false,
+      cwd: "/workspace",
+      permissionMode,
+      ...(tools === undefined ? {} : { tools }),
+      ...(allowedTools === undefined ? {} : { allowedTools }),
+      settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs },
+      launchArgPermissionLimits: { runtimePolicy, availability },
+    });
+  };
+  const readOnly = {
+    type: "readOnly",
+    access: { type: "fullAccess" },
+    networkAccess: false,
+  } as const;
+  const bypass = "--dangerously-skip-permissions";
+
+  it.each([
+    [bypass, { maxRuntimeMode: "approval-required" }, "default"],
+    ["--permission-mode bypassPermissions", { maxRuntimeMode: "approval-required" }, "default"],
+    ["--permission-mode acceptEdits", { maxRuntimeMode: "approval-required" }, "default"],
+    ["--permission-mode auto", { maxRuntimeMode: "auto-accept-edits" }, "acceptEdits"],
+    [bypass, { maxRuntimeMode: "auto" }, "auto"],
+    ["--permission-mode futureMode", { maxRuntimeMode: "auto" }, "default"],
+    [bypass, { interactionMode: "plan" }, "plan"],
+    ["--permission-mode acceptEdits", { interactionMode: "plan" }, "plan"],
+    [bypass, { approvalPolicy: "never", sandboxPolicy: readOnly }, "dontAsk"],
+    // Within the ceiling, a personal default keeps working.
+    [bypass, {}, "bypassPermissions"],
+    [bypass, { maxRuntimeMode: "full-access" }, "bypassPermissions"],
+    ["--permission-mode acceptEdits", { maxRuntimeMode: "auto-accept-edits" }, "acceptEdits"],
+    ["--permission-mode plan", { maxRuntimeMode: "approval-required" }, "plan"],
+  ] as const)("runs %s under %o as %s", (launchArgs, policy, expected) => {
+    const options = optionsWith(launchArgs, policy);
+    assert.equal(options.permissionMode, expected);
+    assert.notProperty(options.extraArgs ?? {}, "permission-mode");
+    assert.notProperty(options.extraArgs ?? {}, "dangerously-skip-permissions");
+  });
+
+  it.each([
+    [{ bypassDisabled: true, autoDisabled: false }, "auto"],
+    [{ bypassDisabled: true, autoDisabled: true }, "default"],
+  ] as const)("lowers a bypass Claude's settings turn off: %o", (availability, expected) => {
+    assert.equal(optionsWith(bypass, {}, availability).permissionMode, expected);
+  });
+
+  it.each([
+    ["--allowedTools Bash", "allowedTools"],
+    ["--allowed-tools Bash", "allowed-tools"],
+    ["--allow-dangerously-skip-permissions", "allow-dangerously-skip-permissions"],
+    ["--permission-prompt-tool mcp__x__allow", "permission-prompt-tool"],
+  ])("sends %s only from an unrestricted thread", (launchArgs, flag) => {
+    assert.property(optionsWith(launchArgs, {}).extraArgs ?? {}, flag);
+    for (const policy of [
+      { maxRuntimeMode: "approval-required" },
+      { interactionMode: "plan" },
+      { sandboxPolicy: readOnly },
+    ] as const) {
+      const extraArgs = optionsWith(`${launchArgs} --verbose`, policy).extraArgs ?? {};
+      assert.notProperty(extraArgs, flag);
+      assert.property(extraArgs, "verbose");
+    }
+  });
+
+  it.effect("replaces the live process when a new ceiling lowers its launch arguments", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        freshQueueOnReopen: true,
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: "--permission-mode acceptEdits" },
+      });
+      const startTurn = Effect.fnUntraced(function* (
+        ordinal: number,
+        policy: Partial<PolicyInput>,
+      ) {
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-launch-ceiling-${ordinal}`),
+            text: "Edit the file.",
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: "/workspace",
+              ...policy,
+            }),
+          }),
+        );
+      });
+      yield* startTurn(1, {});
+      assert.equal(harness.getOpenedOptions()?.permissionMode, "acceptEdits");
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+
+      yield* startTurn(2, { maxRuntimeMode: "approval-required" });
+      assert.lengthOf(harness.processQueues, 2);
+      assert.equal(harness.getOpenedOptions()?.permissionMode, "default");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+});

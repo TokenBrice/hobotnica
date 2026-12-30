@@ -676,6 +676,9 @@ export const layerQueryRunner: Layer.Layer<
     const descendantPoll = makeClaudeDescendantPoll(readProcessTable);
     // One poll serves every CLI. The first tracked CLI starts it; it stops once none is left.
     let polling: Fiber.Fiber<unknown> | undefined;
+    yield* Effect.addFinalizer(() =>
+      Effect.suspend(() => (polling === undefined ? Effect.void : Fiber.interrupt(polling))),
+    );
     const startPolling = () => {
       polling ??= runFork(
         descendantPoll.poll.pipe(
@@ -901,7 +904,11 @@ export const layerQueryRunner: Layer.Layer<
             signal: spawnOptions.signal,
             windowsHide: true,
           });
-          child.stderr.setEncoding("utf8").on("data", (chunk: string) => options.stderr?.(chunk));
+          stderrClosed = new Promise((resolve) => child.stderr.once("close", resolve));
+          child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+            appendStderr(chunk);
+            options.stderr?.(chunk);
+          });
           return child;
         });
       let spawnedProcess: ClaudeSpawnedProcess | undefined;

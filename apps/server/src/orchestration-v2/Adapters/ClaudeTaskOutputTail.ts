@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { isSafeClaudeFileId } from "./claudeTranscriptFiles.ts";
 
 /** The SDK withholds stdout until tool results; tail task_started files for live output.
  * The private Claude layout can change; failures omit live output and retain the final result. */
@@ -41,6 +42,9 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  if (!isSafeClaudeFileId(input.sessionId) || !isSafeClaudeFileId(input.taskId)) {
+    return Option.none<string>();
+  }
   const projects = yield* fileSystem.readDirectory(input.root).pipe(Effect.orElseSucceed(() => []));
   for (const project of projects) {
     const candidate = path.join(
@@ -77,8 +81,14 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
   for (let attempt = 0; Option.isNone(file); attempt += 1) {
     file = yield* locate(input);
     if (Option.isSome(file)) break;
-    if (attempt + 1 >= MAX_LOCATE_ATTEMPTS || (yield* pause)) return;
+    if (attempt + 1 >= MAX_LOCATE_ATTEMPTS) return;
+    if (yield* pause) {
+      // A short command can write its file and finish within one pause.
+      file = yield* locate(input);
+      break;
+    }
   }
+  if (Option.isNone(file)) return;
   const filePath = file.value;
   let decoder = new TextDecoder("utf-8", { fatal: false });
   let offset = 0;

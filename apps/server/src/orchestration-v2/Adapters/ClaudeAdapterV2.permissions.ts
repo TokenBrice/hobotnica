@@ -25,6 +25,7 @@ import {
   claudeRuntimeQueryPolicyForRuntimePolicy,
   sandboxPolicyKindForClaudeRuntimePolicy,
   readOnlyPolicyAllowsGlobalReads,
+  type ClaudeRuntimeQueryPolicy,
 } from "./claudeRuntimePolicy.ts";
 import * as Option from "effect/Option";
 import {
@@ -62,6 +63,7 @@ import {
 } from "./ClaudeAdapterV2.tools.ts";
 import { rememberClaudeSubagentLaunch } from "./ClaudeAdapterV2.subagent.ts";
 import { claudeElicitationRequester, claudeToolRequester } from "./ClaudeAdapterV2.subagents.ts";
+import { claudeLaunchArgPermissionMode } from "./claudeQueryOptions.ts";
 import { claudeProposedPlan } from "./ClaudeAdapterV2.tasks.ts";
 import * as NodeUtil from "node:util";
 import { CLAUDE_HOBOTNICA_MCP_SERVER } from "./ClaudeAdapterV2.mcp.ts";
@@ -78,10 +80,10 @@ export const awaitClaudeAnswer = Effect.fn("awaitClaudeAnswer")(function* <A>(
   signal: AbortSignal,
   onAbort: A,
 ) {
+  if (signal.aborted) return onAbort;
   const cancellation = Effect.callback<A>((resume) => {
     const abort = () => resume(Effect.succeed(onAbort));
     signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
     return Effect.sync(() => signal.removeEventListener("abort", abort));
   });
   return yield* Effect.raceFirst(Deferred.await(answer), cancellation);
@@ -97,8 +99,18 @@ const CLAUDE_MCP_ELICITATION_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
 ];
 
 export function makeClaudePermissionPolicy(ctx: ClaudeSessionContext) {
-  const { resolveBypassAvailability, announcedAutoFallbacks } = ctx.adapter;
+  const { adapterOptions, resolveBypassAvailability, announcedAutoFallbacks } = ctx.adapter;
   const { clearedNativeSessions } = ctx.state;
+
+  // Settings Hobotnica cannot read may disable bypass, so that counts as disabled.
+  const modeAvailability = Effect.fnUntraced(function* (cwd: string | null) {
+    if (ctx.cell.bypassCache === null || ctx.cell.bypassCache.cwd !== cwd) {
+      const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
+      if (Option.isNone(resolved)) return { bypassDisabled: true, autoDisabled: false };
+      ctx.cell.bypassCache = { cwd, availability: resolved.value };
+    }
+    return ctx.cell.bypassCache.availability;
+  });
 
   const queryPolicyForTurn = Effect.fnUntraced(function* (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -106,21 +118,34 @@ export function makeClaudePermissionPolicy(ctx: ClaudeSessionContext) {
     if (permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions") {
       return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy);
     }
-    const cwd = turnInput.runtimePolicy.cwd;
-    if (ctx.cell.bypassCache === null || ctx.cell.bypassCache.cwd !== cwd) {
-      const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
-      if (Option.isNone(resolved)) {
-        return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
-          bypassDisabled: true,
-          autoDisabled: false,
-        });
-      }
-      ctx.cell.bypassCache = { cwd, availability: resolved.value };
-    }
     return claudeRuntimeQueryPolicyForRuntimePolicy(
       turnInput.runtimePolicy,
-      ctx.cell.bypassCache.availability,
+      yield* modeAvailability(turnInput.runtimePolicy.cwd),
     );
+  });
+
+  const launchArgPermissionLimits = Effect.fnUntraced(function* (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    queryPolicy: ClaudeRuntimeQueryPolicy,
+  ) {
+    const { runtimePolicy } = turnInput;
+    if (
+      permissionModeForClaudeRuntimePolicy(runtimePolicy) === "bypassPermissions" &&
+      queryPolicy.permissionMode !== "bypassPermissions"
+    ) {
+      // This turn is already downgraded. A second lookup could answer differently.
+      return {
+        runtimePolicy,
+        availability: {
+          bypassDisabled: true,
+          autoDisabled: queryPolicy.permissionMode !== "auto",
+        },
+      };
+    }
+    const requested = claudeLaunchArgPermissionMode(adapterOptions.settings.launchArgs);
+    return requested === "bypassPermissions" || requested === "auto"
+      ? { runtimePolicy, availability: yield* modeAvailability(runtimePolicy.cwd) }
+      : { runtimePolicy };
   });
 
   const observeQuotaPolicy = (turn: ActiveClaudeTurnContext, live: ClaudeLiveQueryContext) => {
@@ -153,10 +178,6 @@ export function makeClaudePermissionPolicy(ctx: ClaudeSessionContext) {
       return;
     }
     announcedAutoFallbacks.add(nativeSessionId);
-    if (announcedAutoFallbacks.size > 1000) {
-      const oldest = announcedAutoFallbacks.values().next().value;
-      if (oldest !== undefined) announcedAutoFallbacks.delete(oldest);
-    }
     const availability = yield* resolveBypassAvailability(turn.input.runtimePolicy.cwd).pipe(
       Effect.option,
     );
@@ -167,9 +188,17 @@ export function makeClaudePermissionPolicy(ctx: ClaudeSessionContext) {
     });
   });
 
-  return { queryPolicyForTurn, observeQuotaPolicy, announceAutoFallback } satisfies Pick<
+  return {
+    queryPolicyForTurn,
+    launchArgPermissionLimits,
+    observeQuotaPolicy,
+    announceAutoFallback,
+  } satisfies Pick<
     ClaudeOps,
-    "queryPolicyForTurn" | "observeQuotaPolicy" | "announceAutoFallback"
+    | "queryPolicyForTurn"
+    | "launchArgPermissionLimits"
+    | "observeQuotaPolicy"
+    | "announceAutoFallback"
   >;
 }
 
@@ -326,6 +355,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     queryContext,
     runPromise,
     mcpElicitationSessionGrants,
+    sdkMessageLock,
   } = ctx.state;
 
   /** Shows the request and waits for its answer, or for Claude to withdraw it. */
@@ -358,35 +388,24 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     );
   });
 
-  const canUseToolEffect = Effect.fn("ClaudeAdapterV2.canUseTool")(function* (
-    toolName: Parameters<CanUseTool>[0],
-    toolInput: Parameters<CanUseTool>[1],
+  const prepareToolRequest = Effect.fnUntraced(function* (
+    toolName: string,
+    nativeToolInput: ReturnType<typeof claudeNativeToolInputFromRecord>,
     callbackOptions: Parameters<CanUseTool>[2],
     options?: { readonly startToolCall?: boolean },
   ) {
+    const nativeRequestId = callbackOptions.toolUseID;
     // A background subagent keeps asking after its root turn settles, and while later turns run.
     const requester = yield* claudeToolRequester(ctx, {
       agentId: callbackOptions.agentID,
-      toolUseId: callbackOptions.toolUseID,
+      toolUseId: nativeRequestId,
     });
-    if (requester === null) {
-      return {
-        behavior: "deny",
-        message:
-          callbackOptions.agentID === undefined
-            ? "Claude V2 adapter has no active turn for this tool request."
-            : "Claude V2 adapter could not match this tool request to a running subagent.",
-        toolUseID: callbackOptions.toolUseID,
-      } satisfies PermissionResult;
-    }
+    if (requester === null) return null;
     const { context, subagent } = requester;
     const parentToolUseId = subagent?.runToolUseId ?? null;
     // The subagent runs in the live process, so the turn that process now serves sets what it may
     // do, and the held output of that turn is what this answer blocks.
     const liveTurn = (yield* Ref.get(activeTurn)) ?? context;
-
-    const nativeRequestId = callbackOptions.toolUseID;
-    const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
     const heldForEcho = liveTurn.heldRootFrames.length > 0;
     const startToolCall = toolName !== "Agent" && options?.startToolCall !== false;
     if (toolName === "Agent") {
@@ -425,6 +444,40 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
         });
       }
     }
+    return { ...requester, liveTurn };
+  });
+
+  const canUseToolEffect = Effect.fn("ClaudeAdapterV2.canUseTool")(function* (
+    toolName: Parameters<CanUseTool>[0],
+    toolInput: Parameters<CanUseTool>[1],
+    callbackOptions: Parameters<CanUseTool>[2],
+    options?: { readonly startToolCall?: boolean },
+  ) {
+    const cancelled = {
+      behavior: "deny",
+      message: "User cancelled tool execution.",
+      toolUseID: callbackOptions.toolUseID,
+    } satisfies PermissionResult;
+    // Claude already withdrew this request, so a card would only flash.
+    if (callbackOptions.signal.aborted) return cancelled;
+    const nativeRequestId = callbackOptions.toolUseID;
+    const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
+    // Shares the frame lock, so the request's tool row never interleaves with the frame that starts
+    // it. Released before the user is asked: frames keep arriving while a request waits.
+    const requester = yield* sdkMessageLock.withPermits(1)(
+      prepareToolRequest(toolName, nativeToolInput, callbackOptions, options),
+    );
+    if (requester === null) {
+      return {
+        behavior: "deny",
+        message:
+          callbackOptions.agentID === undefined
+            ? "Claude V2 adapter has no active turn for this tool request."
+            : "Claude V2 adapter could not match this tool request to a running subagent.",
+        toolUseID: callbackOptions.toolUseID,
+      } satisfies PermissionResult;
+    }
+    const { context, subagent, liveTurn } = requester;
 
     if (toolName === "AskUserQuestion") {
       const policy = liveTurn.input.runtimePolicy;
@@ -457,10 +510,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       );
       if (!(yield* Deferred.isDone(answers))) yield* ctx.ops.cancelWithdrawnRequest(artifacts);
       return callbackOptions.signal.aborted
-        ? ({
-            behavior: "deny",
-            message: "User cancelled tool execution.",
-          } satisfies PermissionResult)
+        ? cancelled
         : ({
             behavior: "allow",
             updatedInput: {
@@ -476,12 +526,14 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       if (markdown !== null && ctx.ops.heldToolUseIds(liveTurn).has(nativeRequestId)) {
         heldProposedPlansByToolUseId.set(nativeRequestId, markdown);
       } else if (markdown !== null) {
-        yield* ctx.ops.emitClaudePlanProjection({
-          context,
-          nativeItemId: nativeRequestId,
-          kind: "proposed_plan",
-          markdown,
-        });
+        yield* sdkMessageLock.withPermits(1)(
+          ctx.ops.emitClaudePlanProjection({
+            context,
+            nativeItemId: nativeRequestId,
+            kind: "proposed_plan",
+            markdown,
+          }),
+        );
       }
       return {
         behavior: "deny",
@@ -616,9 +668,14 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     }
     // The CLI waits on this answer, so a turn held for its prompt echo
     // must show its output now, as canUseTool does.
-    if (active !== null && active.heldRootFrames.length > 0) {
-      yield* ctx.ops.releaseHeldRootFrames(active);
-    }
+    yield* sdkMessageLock.withPermits(1)(
+      Effect.gen(function* () {
+        const turn = yield* Ref.get(activeTurn);
+        if (turn !== null && turn.heldRootFrames.length > 0) {
+          yield* ctx.ops.releaseHeldRootFrames(turn);
+        }
+      }),
+    );
 
     // The SDK's requestId names this control request; Hobotnica allocates its own
     // runtime request id from it.

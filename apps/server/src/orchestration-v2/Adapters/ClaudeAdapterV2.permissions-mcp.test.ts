@@ -94,6 +94,7 @@ import {
   makeResultFrame,
   makeWakeHarnessWithOptions,
   makeWakeHarness,
+  yieldTicks,
 } from "./ClaudeAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
@@ -2583,5 +2584,96 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.strictEqual(pendingWatches, 0, "answered requests left silence watches running");
       }).pipe(Effect.provideService(Clock.Clock, countingClock));
     }).pipe(provideAdapterTestServices),
+  );
+});
+
+describe("ClaudeAdapterV2 tool requests and the frame lock", () => {
+  const startBashTurn = Effect.fnUntraced(function* (
+    options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
+  ) {
+    const harness = yield* makeWakeHarnessWithOptions(options);
+    const start = harness.runtime.startTurn({
+      ...makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-tool-request-lock"),
+        text: "Check the repository.",
+        attachments: [],
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: "/workspace",
+        }),
+      }),
+      resume: true,
+    });
+    const requestBash = (signal: AbortSignal) =>
+      Effect.promise(() =>
+        harness.getOpenedOptions()!.canUseTool!(
+          "Bash",
+          { command: "git status" },
+          { signal, toolUseID: "toolu-locked-bash", requestId: "request-locked-bash" },
+        ),
+      );
+    const toolItems = () =>
+      harness.events.filter(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === "toolu-locked-bash",
+      );
+    return { harness, start, requestBash, toolItems };
+  });
+
+  it.effect("waits for the frame lock, but does not hold it while the user decides", () =>
+    Effect.gen(function* () {
+      const offering = yield* Deferred.make<void>();
+      const offered = yield* Deferred.make<void>();
+      const { harness, start, requestBash, toolItems } = yield* startBashTurn({
+        // A resumed turn's prompt goes to Claude under the frame lock.
+        offer: () =>
+          Deferred.succeed(offering, undefined).pipe(Effect.andThen(Deferred.await(offered))),
+      });
+      const starting = yield* start.pipe(Effect.forkChild);
+      yield* Deferred.await(offering);
+      const decision = yield* requestBash(yield* Effect.abortSignal).pipe(Effect.forkScoped);
+      yield* yieldTicks(200);
+      assert.lengthOf(toolItems(), 0);
+
+      yield* Deferred.succeed(offered, undefined);
+      yield* Fiber.join(starting);
+      const { runtimeRequest } = yield* Queue.take(harness.runtimeRequestReceipts);
+      assert.isNotEmpty(toolItems());
+      // This frame needs the lock, so it only lands while the request leaves it free.
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000000b01",
+          text: "Waiting for you.",
+        }),
+      );
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: runtimeRequest.id,
+        decision: "accept",
+      });
+      assert.equal((yield* Fiber.join(decision))?.behavior, "allow");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("denies a tool request Claude already withdrew, without a card", () =>
+    Effect.gen(function* () {
+      const { harness, start, requestBash, toolItems } = yield* startBashTurn();
+      yield* start;
+      assert.deepEqual(yield* requestBash(AbortSignal.abort()), {
+        behavior: "deny",
+        message: "User cancelled tool execution.",
+        toolUseID: "toolu-locked-bash",
+      });
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000b02", result: "Done." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      assert.lengthOf(toolItems(), 0);
+      assert.isFalse(harness.events.some((event) => event.type === "runtime_request.updated"));
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

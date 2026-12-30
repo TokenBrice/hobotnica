@@ -16,6 +16,9 @@ export const CLAUDE_TRANSCRIPT_TAIL_BYTES = 1024 * 1024;
 
 const SAFE_FILE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+/** Whether an id from a Claude frame can name a file without leaving its folder. */
+export const isSafeClaudeFileId = (id: string): boolean => SAFE_FILE_ID.test(id);
+
 const Entry = Schema.StructWithRest(Schema.Struct({ type: Schema.String }), [
   Schema.Record(Schema.String, Schema.Unknown),
 ]);
@@ -62,36 +65,47 @@ const findProjectFile = Effect.fn("claudeTranscriptFiles.findProjectFile")(funct
   return found;
 });
 
+/** The whole lines in the last `maxBytes` of a file, and whether that is all of it. */
+export const readClaudeFileTail = Effect.fnUntraced(function* (file: string, maxBytes: number) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* fileSystem.open(file, { flag: "r" });
+      const size = Number((yield* handle.stat).size);
+      // Read one byte before a cut, so the first piece is empty when the window starts on a line
+      // boundary and the partial line otherwise.
+      const cut = size > maxBytes;
+      const start = cut ? size - maxBytes - 1 : 0;
+      yield* handle.seek(BigInt(start), "start");
+      const buffer = new Uint8Array(size - start);
+      // One read can return fewer bytes than asked, and none once a rewrite shortened the file.
+      let length = 0;
+      while (length < buffer.length) {
+        const read = Number(yield* handle.read(buffer.subarray(length)));
+        if (read === 0) break;
+        length += read;
+      }
+      const text = new TextDecoder().decode(buffer.subarray(0, length));
+      return {
+        text: cut ? text.slice(text.indexOf("\n") + 1 || text.length) : text,
+        wholeFile: !cut && length === buffer.length,
+      };
+    }),
+  );
+});
+
 /**
  * The end of a session's conversation from the last bytes of its transcript, or undefined when that
  * window alone cannot answer: no transcript, several, or no complete message in the window.
  */
 export const readClaudeSessionTail = Effect.fn("claudeTranscriptFiles.readSessionTail")(
   function* (input: { readonly configDir: string; readonly sessionId: string }) {
-    if (!SAFE_FILE_ID.test(input.sessionId)) return undefined;
-    const fileSystem = yield* FileSystem.FileSystem;
+    if (!isSafeClaudeFileId(input.sessionId)) return undefined;
     const [file, ...others] = yield* findProjectFile(input.configDir, [`${input.sessionId}.jsonl`]);
     // The SDK picks between copies by working directory; leave that to it.
     if (file === undefined || others.length > 0) return undefined;
-    const contents = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* fileSystem.open(file, { flag: "r" });
-        const size = Number((yield* handle.stat).size);
-        const start = Math.max(0, size - CLAUDE_TRANSCRIPT_TAIL_BYTES);
-        yield* handle.seek(BigInt(start), "start");
-        const buffer = new Uint8Array(size - start);
-        let length = 0;
-        while (length < buffer.length) {
-          const read = Number(yield* handle.read(buffer.subarray(length)));
-          if (read === 0) break;
-          length += read;
-        }
-        const text = new TextDecoder().decode(buffer.subarray(0, length));
-        // The window usually opens inside a line.
-        return start === 0 ? text : text.slice(text.indexOf("\n") + 1 || text.length);
-      }),
-    );
-    const entries = parseEntries(contents);
+    const { text } = yield* readClaudeFileTail(file, CLAUDE_TRANSCRIPT_TAIL_BYTES);
+    const entries = parseEntries(text);
     if (entries.length === 0) return undefined;
     const messages = yield* Effect.tryPromise({
       try: () => getSessionMessages(input.sessionId, { sessionStore: storeOf(entries) }),
@@ -109,7 +123,7 @@ export const readClaudeSubagentMessages = Effect.fn("claudeTranscriptFiles.readS
     readonly agentId: string;
     readonly limit?: number;
   }) {
-    if (!SAFE_FILE_ID.test(input.sessionId) || !SAFE_FILE_ID.test(input.agentId)) return [];
+    if (!isSafeClaudeFileId(input.sessionId) || !isSafeClaudeFileId(input.agentId)) return [];
     const fileSystem = yield* FileSystem.FileSystem;
     const [file] = yield* findProjectFile(input.configDir, [
       input.sessionId,

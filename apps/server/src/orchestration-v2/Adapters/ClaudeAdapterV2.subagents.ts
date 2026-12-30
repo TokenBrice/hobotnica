@@ -5,6 +5,7 @@ import type {
   ActiveClaudeToolCall,
   ClaudeSubagentProjectionTarget,
   ClaudeLiveQueryContext,
+  ClaudeTaskNotification,
 } from "./ClaudeAdapterV2.types.ts";
 import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,7 @@ import {
   hasClaudeWorkflowSnapshot,
 } from "./claudeWorkflowProgress.ts";
 import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import { normalizeClaudeResultText, textFromClaudeContent } from "./ClaudeAdapterV2.turn.ts";
 import { text, field } from "../unknownField.ts";
 import {
@@ -60,13 +62,15 @@ import {
 } from "./claudeToolProjection.ts";
 import {
   claudeNativeToolInputFromUnknown,
+  claudeToolResultSettlesSubagent,
+  isClaudeToolResultError,
   toolNameFromClaudeToolResult,
   EMPTY_CLAUDE_NATIVE_TOOL_INPUT,
   inputRecordValue,
   parentToolUseIdFromSdkMessage,
 } from "./ClaudeAdapterV2.tools.ts";
 import { mcpToolPresentation } from "@hobotnica/provider-core/server/mcpToolPresentation";
-import { customClaudeConfigDir } from "./claudeTranscriptFiles.ts";
+import { customClaudeConfigDir, isSafeClaudeFileId } from "./claudeTranscriptFiles.ts";
 import { isClaudeNonSubagentTask } from "./ClaudeAdapterV2.background.ts";
 import * as Clock from "effect/Clock";
 import * as Schedule from "effect/Schedule";
@@ -77,6 +81,8 @@ import * as Schedule from "effect/Schedule";
 const WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS = 500;
 
 const CLAUDE_FORKED_SKILL_TRANSCRIPT_POLL = "1 second";
+// Covers the last read and one flush; a stalled mount must not hold the session's frames.
+const CLAUDE_FORKED_SKILL_FINISH_TIMEOUT = "2 seconds";
 
 // Claude Code can take about three seconds to register a shell as a movable task.
 const STEER_TOOL_GRACE_MS = 3_000;
@@ -118,6 +124,8 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
     appliedSubagentOutcomes,
     subagentToolCalls,
     subagentStopOutcomes,
+    queryContext,
+    activeTurn,
   } = ctx.state;
   const { input } = ctx;
 
@@ -315,6 +323,8 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
     const seen = yield* Ref.get(workflowMemberStates);
     const transcriptDir = input.workflow.runHandles?.transcriptDir;
     const membersWithMetadata = input.workflow.agents.slice();
+    const flushWaitedOut =
+      (yield* Ref.get(queryContext))?.settledTranscripts.flushedWorkflows.has(taskId) === true;
 
     for (const [memberIndex, member] of input.workflow.agents.entries()) {
       if ((yield* Ref.get(sessionSubagentsByTaskId)).get(taskId) !== input.coordinator) return;
@@ -504,7 +514,7 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
       // Pre-tool text is not the reply; wait for turn end.
       const awaitingReply = () => settled && transcriptRead && !turnEnded && !resultShown;
       const flushWindowLeft = (at: DateTime.Utc) =>
-        completedAt === null
+        completedAt === null || flushWaitedOut
           ? 0
           : WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS -
             (DateTime.toEpochMillis(at) - DateTime.toEpochMillis(completedAt));
@@ -546,6 +556,7 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
         });
         if (!(yield* drain())) return;
         // The coordinator sends no more frames; wait out the transcript flush before using the excerpt.
+        // `settleTranscripts` did so before the frame took the message lock, except for replays.
         const waitLeft = flushWindowLeft(lastReadAt);
         if (
           input.coordinator.task.status !== "running" &&
@@ -673,7 +684,7 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
     taskId: string,
   ) {
     const cwd = context.input.runtimePolicy.cwd;
-    if (cwd === null) return undefined;
+    if (cwd === null || !isSafeClaudeFileId(taskId)) return undefined;
     const configDir = customClaudeConfigDir(path, adapterOptions.environment, cwd);
     const projectsDir = path.join(
       configDir ?? path.join(yield* HostProcess.HomeDirectory, ".claude"),
@@ -729,6 +740,142 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
       yield* read();
     }
     return metadata.effort;
+  });
+
+  // How much of the flush window is left for a workflow whose members have not all shown a reply.
+  const workflowFlushLeft = Effect.fnUntraced(function* (
+    coordinator: ActiveClaudeSubagent,
+    message: ClaudeTaskNotification,
+  ) {
+    const workflow = mergeClaudeWorkflowProgress({
+      previous: coordinator.task.workflow,
+      message,
+    });
+    const transcriptDir = workflow?.runHandles?.transcriptDir;
+    if (workflow === undefined || transcriptDir === undefined) return 0;
+    const configDir = customClaudeConfigDir(path, adapterOptions.environment, session.cwd);
+    const seen = yield* Ref.get(workflowMemberStates);
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    let longest = 0;
+    for (const member of workflow.agents) {
+      const { agentId } = member;
+      if (agentId === undefined || member.result === undefined) continue;
+      const previous = seen.get(`${coordinator.childThreadId}:agent:${member.index}`);
+      const known =
+        previous === undefined || (member.attempt ?? previous.attempt) > previous.attempt
+          ? undefined
+          : previous;
+      if (known?.finalTranscriptRead === true || known?.resultShown === true) continue;
+      const completedAt =
+        member.completedAt === undefined
+          ? known?.completedAt
+          : DateTime.makeUnsafe(member.completedAt);
+      const left =
+        completedAt == null
+          ? WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS
+          : WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS - (now - DateTime.toEpochMillis(completedAt));
+      if (left <= longest) continue;
+      let cursor =
+        known?.agentId === agentId ? known.transcriptCursor : initialWorkflowAgentTranscriptCursor;
+      let turnEnded = known?.agentId === agentId && known.turnEnded;
+      let transcriptRead = false;
+      for (let drained = false; !drained;) {
+        const read = yield* readWorkflowAgentTranscript({
+          transcriptDir,
+          agentId,
+          cursor,
+          ...(configDir === undefined ? {} : { configDir }),
+        }).pipe(Effect.option);
+        if (Option.isNone(read)) break;
+        transcriptRead = true;
+        const lastLine = read.value.lines.at(-1);
+        if (lastLine !== undefined) turnEnded = isClaudeTranscriptTurnEnd(lastLine);
+        drained = !read.value.truncated || read.value.cursor.offset === cursor.offset;
+        cursor = read.value.cursor;
+      }
+      if (transcriptRead && !turnEnded)
+        longest = Math.min(left, WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS);
+    }
+    return longest;
+  });
+
+  const finishForkedSkillTranscript = Effect.fnUntraced(function* (
+    live: ClaudeLiveQueryContext,
+    toolUseId: string,
+  ) {
+    const transcript = live.forkedSkills.transcripts.get(toolUseId);
+    if (transcript === undefined || transcript.finished) return;
+    // Read the rest of the transcript, including the report, before the fork can settle.
+    yield* Deferred.succeed(transcript.finish, undefined);
+    yield* Fiber.await(transcript.fiber).pipe(
+      Effect.timeoutOption(CLAUDE_FORKED_SKILL_FINISH_TIMEOUT),
+    );
+    transcript.finished = true;
+  });
+
+  // Claude writes a transcript just after the outcome reaches the stream. The stream waits for it
+  // here, before the frame takes the message lock, so approvals, steers and Stop are not held up.
+  const settleTranscripts = Effect.fnUntraced(function* (
+    live: ClaudeLiveQueryContext,
+    message: SDKMessage,
+  ) {
+    const outcomes: Array<{ readonly taskId: string; readonly completed: boolean }> = [];
+    if (message.type === "system" && message.subtype === "task_notification") {
+      outcomes.push({ taskId: message.task_id, completed: message.status === "completed" });
+    } else if (message.type === "user") {
+      const taskIds = yield* Ref.get(sessionSubagentTaskIdsByToolUseId);
+      for (const { toolResult, output } of claudeToolResultEntriesFromMessage(message)) {
+        const taskId = taskIds.get(toolResult.tool_use_id);
+        if (
+          taskId !== undefined &&
+          parentToolUseIdFromSdkMessage(message) !== toolResult.tool_use_id &&
+          claudeToolResultSettlesSubagent(toolResult, output)
+        ) {
+          outcomes.push({ taskId, completed: !isClaudeToolResultError(toolResult) });
+        }
+      }
+    }
+    if (outcomes.length === 0 || (yield* Ref.get(queryContext)) !== live) return;
+    const context = (yield* Ref.get(activeTurn)) ?? live.lastTurn;
+    if (context === null) return;
+    for (const { taskId, completed } of outcomes) {
+      const forkedSkillToolUseId = live.forkedSkills.toolUseIdsByTaskId.get(taskId);
+      if (forkedSkillToolUseId !== undefined) {
+        yield* finishForkedSkillTranscript(live, forkedSkillToolUseId);
+      }
+      const subagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId);
+      if (subagent?.task.status !== "running") continue;
+      if (
+        subagent.task.workflow !== undefined ||
+        subagent.nativeTaskType === CLAUDE_WORKFLOW_TASK_TYPE
+      ) {
+        live.settledTranscripts.flushedWorkflows.delete(taskId);
+        if (message.type !== "system" || message.subtype !== "task_notification") continue;
+        const left = yield* workflowFlushLeft(subagent, message);
+        if (left <= 0) continue;
+        yield* Effect.sleep(left);
+        live.settledTranscripts.flushedWorkflows.add(taskId);
+      } else if (subagent.effort === undefined && subagent.task.modelSelection !== undefined) {
+        live.settledTranscripts.efforts.set(
+          taskId,
+          yield* readSubagentTranscriptEffort(context, taskId, completed),
+        );
+      }
+    }
+  });
+
+  const takeSubagentEffort = Effect.fnUntraced(function* (
+    context: ActiveClaudeTurnContext,
+    taskId: string,
+    completed: boolean,
+  ) {
+    const efforts = (yield* Ref.get(queryContext))?.settledTranscripts.efforts;
+    if (efforts?.has(taskId) !== true) {
+      return yield* readSubagentTranscriptEffort(context, taskId, completed);
+    }
+    const effort = efforts.get(taskId);
+    efforts.delete(taskId);
+    return effort;
   });
 
   const updateClaudeSubagentNode = Effect.fnUntraced(function* (input: {
@@ -841,11 +988,7 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
           input.status !== "running" &&
           existingSubagent.task.modelSelection !== undefined &&
           (input.nativeTaskType ?? existingSubagent.nativeTaskType) !== CLAUDE_WORKFLOW_TASK_TYPE
-            ? yield* readSubagentTranscriptEffort(
-                input.context,
-                input.taskId,
-                input.status === "completed",
-              )
+            ? yield* takeSubagentEffort(input.context, input.taskId, input.status === "completed")
             : undefined));
     const model = input.model ?? priorTask?.model ?? null;
     const movesToCurrentRun =
@@ -1149,6 +1292,8 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
     projectClaudeWorkflowMembers,
     discardBufferedSubagentStarts,
     findSubagentTranscriptDir,
+    settleTranscripts,
+    finishForkedSkillTranscript,
     updateClaudeSubagentNode,
   } satisfies Pick<
     ClaudeOps,
@@ -1159,6 +1304,8 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
     | "projectClaudeWorkflowMembers"
     | "discardBufferedSubagentStarts"
     | "findSubagentTranscriptDir"
+    | "settleTranscripts"
+    | "finishForkedSkillTranscript"
     | "updateClaudeSubagentNode"
   >;
 }

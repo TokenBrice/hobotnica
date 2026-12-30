@@ -470,6 +470,50 @@ export function makeClaudeRosterReset(ctx: ClaudeSessionContext) {
     activeTurn,
   } = ctx.state;
 
+  /** Work the process ran whose outcome never reached the agent. Read it before the roster clears. */
+  const unreportedBackgroundTasks = Effect.fnUntraced(function* (nativeThreadId: string) {
+    const buffered = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [];
+    const notified = new Set(
+      buffered.flatMap((message) =>
+        message.type === "system" && message.subtype === "task_notification"
+          ? [message.task_id]
+          : [],
+      ),
+    );
+    // Idle outcomes reach Claude only through a wake; a requested one still delivers its buffer.
+    const wakeRequested = (yield* Ref.get(requestedContinuations)).has(nativeThreadId);
+    return [
+      ...claudePendingBackgroundTasksFromRoster(
+        ctx.ops.rosterForNativeThread(
+          yield* Ref.get(pendingBackgroundTasksByNativeThread),
+          nativeThreadId,
+        ),
+        ctx.ops.taskIdSetForNativeThread(
+          yield* Ref.get(awaitedBackgroundTasksByNativeThread),
+          nativeThreadId,
+        ),
+      ),
+      ...(yield* ctx.ops.owedWakeTasksForNativeThread(nativeThreadId)),
+    ].filter((task) => !(wakeRequested && notified.has(task.taskId)));
+  });
+
+  const emitLostBackgroundWork = Effect.fnUntraced(function* (
+    nativeThreadId: string,
+    tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  ) {
+    const providerThread = (yield* Ref.get(lastProviderThreadByNativeThread)).get(nativeThreadId);
+    if (tasks.length === 0 || providerThread === undefined || providerThread.appThreadId === null) {
+      return;
+    }
+    yield* ctx.ops.emitProviderEvent({
+      type: "background_work.lost",
+      driver: CLAUDE_PROVIDER,
+      threadId: providerThread.appThreadId,
+      providerThreadId: providerThread.id,
+      tasks: [...tasks],
+    });
+  });
+
   // The SDK emits no initial roster; reset roster and wake eligibility when opening a live query.
   const resetBackgroundTaskStateForNativeThreadProcess = Effect.fnUntraced(function* (
     nativeThreadId: string,
@@ -502,21 +546,8 @@ export function makeClaudeRosterReset(ctx: ClaudeSessionContext) {
     const preservedOpaqueTombstones = [...priorOpaqueTombstones].filter((taskId) =>
       bufferedTaskNotificationIds.has(taskId),
     );
-    // Idle outcomes reach Claude only through a wake; a requested one still delivers its buffer.
-    const wakeRequested = (yield* Ref.get(requestedContinuations)).has(nativeThreadId);
     const lostBackgroundTasks =
-      options?.exitedUnexpectedly === true
-        ? [
-            ...claudePendingBackgroundTasksFromRoster(
-              roster,
-              ctx.ops.taskIdSetForNativeThread(
-                yield* Ref.get(awaitedBackgroundTasksByNativeThread),
-                nativeThreadId,
-              ),
-            ),
-            ...(yield* ctx.ops.owedWakeTasksForNativeThread(nativeThreadId)),
-          ].filter((task) => !(wakeRequested && bufferedTaskNotificationIds.has(task.taskId)))
-        : [];
+      options?.exitedUnexpectedly === true ? yield* unreportedBackgroundTasks(nativeThreadId) : [];
     scheduledWakeupsByNativeThread.delete(nativeThreadId);
     possibleEarlyWakeNativeThreads.delete(nativeThreadId);
     yield* ctx.ops.clearPendingBackgroundTasksForNativeThread(nativeThreadId);
@@ -538,15 +569,7 @@ export function makeClaudeRosterReset(ctx: ClaudeSessionContext) {
     if (remembered === undefined) {
       return;
     }
-    if (lostBackgroundTasks.length > 0 && remembered.appThreadId !== null) {
-      yield* ctx.ops.emitProviderEvent({
-        type: "background_work.lost",
-        driver: CLAUDE_PROVIDER,
-        threadId: remembered.appThreadId,
-        providerThreadId: remembered.id,
-        tasks: lostBackgroundTasks,
-      });
-    }
+    yield* emitLostBackgroundWork(nativeThreadId, lostBackgroundTasks);
     if (!hadRoster && !hadPersistedRoster) {
       return;
     }
@@ -565,9 +588,15 @@ export function makeClaudeRosterReset(ctx: ClaudeSessionContext) {
     });
   });
 
-  return { resetBackgroundTaskStateForNativeThreadProcess } satisfies Pick<
+  return {
+    unreportedBackgroundTasks,
+    emitLostBackgroundWork,
+    resetBackgroundTaskStateForNativeThreadProcess,
+  } satisfies Pick<
     ClaudeOps,
-    "resetBackgroundTaskStateForNativeThreadProcess"
+    | "unreportedBackgroundTasks"
+    | "emitLostBackgroundWork"
+    | "resetBackgroundTaskStateForNativeThreadProcess"
   >;
 }
 

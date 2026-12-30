@@ -22,7 +22,6 @@ import * as Fiber from "effect/Fiber";
 import type {
   OrchestrationV2ProviderFailure,
   MessageId,
-  OrchestrationV2ProviderTurn,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
 } from "@hobotnica/contracts";
@@ -39,7 +38,7 @@ import {
   addClaudeLedgerUsage,
   normalizeClaudeTurnTokenUsage,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
-import type { SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import * as Cause from "effect/Cause";
 import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import { claudeProcessExitFailure } from "./ClaudeAdapterV2.failures.ts";
@@ -220,8 +219,15 @@ export function makeClaudeTurnWatches(ctx: ClaudeSessionContext) {
       Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS),
       Effect.ignore,
     );
-    yield* ctx.ops.finalizeActiveTurnAfterQueryExit(liveQuery);
-    yield* ctx.ops.endSubagentCallsOfClosedQuery(liveQuery.nativeThreadId, "interrupted");
+    yield* ctx.ops.settleExclusively(
+      ctx.ops
+        .finalizeActiveTurnAfterQueryExit(liveQuery)
+        .pipe(
+          Effect.andThen(
+            ctx.ops.endSubagentCallsOfClosedQuery(liveQuery.nativeThreadId, "interrupted"),
+          ),
+        ),
+    );
     yield* Deferred.succeed(liveQuery.closed, undefined);
   });
 
@@ -500,21 +506,21 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     }
   });
 
-  const finalizeActiveTurn = Effect.fnUntraced(function* (requested: {
-    readonly context: ActiveClaudeTurnContext;
-    readonly status: Extract<
-      OrchestrationV2ProviderTurn["status"],
-      "completed" | "interrupted" | "failed" | "cancelled"
-    >;
-    readonly completedAt: DateTime.Utc;
-    readonly failure?: OrchestrationV2ProviderFailure;
-    readonly threadDisposition?: "reusable" | "broken";
-    readonly result?: SDKResultMessage;
-  }) {
-    if (requested.context.maintenancePromptPending !== undefined) {
-      if (requested.context.finalizing) return;
-      requested.context.finalizing = true;
-    }
+  // A result, an exit, a failed steer and a stall can each settle the same turn; the first one does.
+  const finalizeActiveTurn: ClaudeOps["finalizeActiveTurn"] = (requested) =>
+    Effect.suspend(() => {
+      const { context } = requested;
+      if (context.finalizing) return Effect.void;
+      context.finalizing = true;
+      return settleActiveTurn(requested).pipe(
+        // An interrupted settlement leaves the turn open, so let the next one finish it.
+        Effect.onError(() => Effect.sync(() => (context.finalizing = false))),
+      );
+    });
+
+  const settleActiveTurn = Effect.fnUntraced(function* (
+    requested: Parameters<ClaudeOps["finalizeActiveTurn"]>[0],
+  ) {
     // A turn stopped by the retry budget settles as failed with the retry's error.
     const retryBudgetFailure = requested.context.retryBudgetFailure;
     const input =
@@ -971,6 +977,42 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     }
   });
 
+  // The stream can end after a fork's notification but before the frames that release it. The
+  // outcome is known, so settle it here instead of reporting the exit as the fork's failure.
+  const settleForkedSkillsOfClosedQuery = Effect.fnUntraced(function* (
+    closedQuery: ClaudeLiveQueryContext,
+    context: ActiveClaudeTurnContext,
+    owns: (subagent: ActiveClaudeSubagent) => boolean,
+  ) {
+    const { toolUseIdsByTaskId, heldNotifications, transcripts } = closedQuery.forkedSkills;
+    const held = [...heldNotifications.values()];
+    const followers = [...transcripts.values()].map((transcript) => transcript.fiber);
+    heldNotifications.clear();
+    transcripts.clear();
+    toolUseIdsByTaskId.clear();
+    // A read that cannot be interrupted must not hold up the exit.
+    yield* Effect.forkDetach(Fiber.interruptAll(followers)).pipe(
+      Effect.flatMap(Fiber.await),
+      Effect.timeoutOption("500 millis"),
+    );
+    for (const notification of held) {
+      const subagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(notification.task_id);
+      if (subagent === undefined || !owns(subagent)) continue;
+      yield* ctx.ops.updateClaudeSubagentNode({
+        context,
+        taskId: notification.task_id,
+        ...(notification.tool_use_id === undefined ? {} : { toolUseId: notification.tool_use_id }),
+        workflowFrame: notification,
+        nativeOutcome: notification,
+        // A forked skill's summary is only its name; its last reply is the report.
+        ...(subagent.lastAssistantText === null ? {} : { result: subagent.lastAssistantText }),
+        status: ctx.ops.claudeTaskOutcome(notification.status),
+        processExited: true,
+        onlyIfRunningInRun: subagent.task.runId,
+      });
+    }
+  });
+
   // A query opened while this one was closing inherited the subagents it ran, so
   // nothing else ends them. Leave the live query's own turn, roster and subagents alone.
   const endSubagentsOfReplacedQuery = Effect.fnUntraced(function* (
@@ -978,6 +1020,9 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
   ) {
     const context = closedQuery.lastTurn;
     if (context === null) return;
+    yield* settleForkedSkillsOfClosedQuery(closedQuery, context, (subagent) =>
+      closedQuery.handedOffSubagents.has(subagent),
+    );
     yield* endSubagentsOfClosedQuery({
       closedQuery,
       context,
@@ -1003,7 +1048,17 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     // Finalization can yield to a replacement process; capture ownership and outcomes first.
     const subagents = yield* Ref.get(sessionSubagentsByTaskId);
     const buffered = (yield* Ref.get(wakeBuffers)).get(closedQuery.nativeThreadId)?.messages;
-    if (current === context) {
+    yield* settleForkedSkillsOfClosedQuery(
+      closedQuery,
+      context,
+      (subagent) => !closedQuery.subagentsFromEarlierProcesses.has(subagent),
+    );
+    // A settlement already under way owns the terminal, but not this process's background work.
+    if (current === context && context.finalizing !== true) {
+      // Settling the turn clears the roster this reads.
+      const lostTasks = interrupted
+        ? []
+        : yield* ctx.ops.unreportedBackgroundTasks(closedQuery.nativeThreadId);
       yield* finalizeActiveTurn({
         context,
         status: interrupted ? "interrupted" : "failed",
@@ -1018,6 +1073,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
               }),
             }),
       });
+      yield* ctx.ops.emitLostBackgroundWork(closedQuery.nativeThreadId, lostTasks);
     } else {
       yield* ctx.ops.resetBackgroundTaskStateForNativeThreadProcess(closedQuery.nativeThreadId, {
         exitedUnexpectedly: !interrupted,

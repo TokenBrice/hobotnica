@@ -149,10 +149,7 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
 export function terminalStatusFromResult(
   message: SDKResultMessage,
   failureHint?: string,
-): Extract<
-  OrchestrationV2ProviderTurn["status"],
-  "completed" | "interrupted" | "failed" | "cancelled"
-> {
+): Extract<OrchestrationV2ProviderTurn["status"], "completed" | "interrupted" | "failed"> {
   if (message.subtype === "error_max_turns") return "failed";
   // Explicit abort reasons override success envelopes with is_error=false.
   if (
@@ -162,22 +159,44 @@ export function terminalStatusFromResult(
     return "interrupted";
   }
   if (message.subtype === "success") {
-    // The SDK can report API failures as subtype "success" with is_error set.
+    // The SDK can report API failures as subtype "success" with is_error set. A /compact that had
+    // nothing to do sets it too, and its compaction item already reports that.
     return isOverloadedResult(message) ||
       message.api_error_status === 429 ||
       terminalResultError(message.terminal_reason, failureHint) !== undefined ||
-      (message.is_error && failureHint !== undefined)
+      (message.is_error && (failureHint !== undefined || message.local_command !== "compact"))
       ? "failed"
       : "completed";
   }
-  const errorText = message.errors.join("\n").toLowerCase();
-  if (errorText.includes("interrupt")) {
-    return "interrupted";
-  }
-  if (errorText.includes("cancel")) {
-    return "cancelled";
-  }
   return "failed";
+}
+
+export type ClaudeTurnOutcome =
+  | { readonly status: "failed"; readonly failure: OrchestrationV2ProviderFailure }
+  | {
+      readonly status: Exclude<ReturnType<typeof terminalStatusFromResult>, "failed">;
+      readonly failure: null;
+    };
+
+/** The status and failure one result settles a turn with; only a failed turn carries a failure. */
+export function claudeTurnOutcomeFromResult(input: {
+  readonly message: SDKResultMessage;
+  readonly receivedAt: DateTime.Utc;
+  readonly failureHint?: string | undefined;
+  readonly usageLimited?: boolean;
+}): ClaudeTurnOutcome {
+  const status = terminalStatusFromResult(input.message, input.failureHint);
+  if (status !== "failed") return { status, failure: null };
+  return {
+    status,
+    failure:
+      providerFailureFromResult(
+        input.message,
+        input.receivedAt,
+        input.failureHint,
+        input.usageLimited,
+      ) ?? makeProviderFailure({ class: "provider_error" }),
+  };
 }
 
 function gatewayCooldownResetAt(
@@ -193,7 +212,7 @@ function gatewayCooldownResetAt(
     : undefined;
 }
 
-export function providerFailureFromResult(
+function providerFailureFromResult(
   message: SDKResultMessage,
   receivedAt: DateTime.Utc,
   failureHint?: string,

@@ -93,6 +93,7 @@ import {
   type ClaudeBypassAvailability,
   resolveClaudeModeAvailability,
 } from "./claudeRuntimePolicy.ts";
+import type { ClaudeLaunchArgPermissionLimits } from "./claudeQueryOptions.ts";
 import { makeClaudeLaunchSettings } from "./ClaudeAdapterV2.launch.ts";
 import { discoverClaudeSkills } from "../../provider/Drivers/ClaudeSkills.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -109,18 +110,40 @@ import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/Pend
 import { normalizeClaudeSessionTitle } from "./ClaudeAdapterV2.turn.ts";
 import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 
+// These sets live as long as the adapter, which outlives every session.
+const RECENT_SET_LIMIT = 1_000;
+
+/** A set that forgets its oldest entry once it holds `limit` of them. */
+export function makeRecentSet<A>(limit = RECENT_SET_LIMIT) {
+  const entries = new Set<A>();
+  return {
+    has: (value: A) => entries.has(value),
+    delete: (value: A) => entries.delete(value),
+    add: (value: A) => {
+      entries.add(value);
+      if (entries.size <= limit) return;
+      for (const oldest of entries) {
+        entries.delete(oldest);
+        return;
+      }
+    },
+  };
+}
+
 function providerSession(input: {
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   readonly providerInstanceId: ProviderInstanceId;
   readonly cwd: string | null;
+  readonly workingDirectory: string;
   readonly model: string;
   readonly now: DateTime.Utc;
 }): OrchestrationV2ProviderSession {
+  const { workingDirectory, ...session } = input;
   return providerSessionRecord({
-    ...input,
+    ...session,
     driver: CLAUDE_PROVIDER,
     capabilities: ClaudeProviderCapabilitiesV2,
-    cwd: input.cwd ?? process.cwd(),
+    cwd: input.cwd ?? workingDirectory,
   });
 }
 
@@ -161,6 +184,10 @@ export interface ClaudeOps {
   readonly queryPolicyForTurn: (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
   ) => Effect.Effect<ClaudeRuntimeQueryPolicy>;
+  readonly launchArgPermissionLimits: (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    queryPolicy: ClaudeRuntimeQueryPolicy,
+  ) => Effect.Effect<ClaudeLaunchArgPermissionLimits>;
   readonly observeQuotaPolicy: (
     turn: ActiveClaudeTurnContext,
     live: ClaudeLiveQueryContext,
@@ -320,6 +347,13 @@ export interface ClaudeOps {
   readonly clearWakeStateForNativeThread: (nativeThreadId: string) => Effect.Effect<void>;
   readonly releaseContinuationLatch: (nativeThreadId: string) => Effect.Effect<void>;
   readonly markAbsorbedWake: (nativeThreadId: string) => Effect.Effect<void>;
+  readonly unreportedBackgroundTasks: (
+    nativeThreadId: string,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2PendingBackgroundTask>>;
+  readonly emitLostBackgroundWork: (
+    nativeThreadId: string,
+    tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  ) => Effect.Effect<void>;
   readonly resetBackgroundTaskStateForNativeThreadProcess: (
     nativeThreadId: string,
     options?:
@@ -415,6 +449,14 @@ export interface ClaudeOps {
     context: ActiveClaudeTurnContext,
     taskId: string,
   ) => Effect.Effect<{ transcriptDir: string; configDir: string | undefined } | undefined>;
+  readonly settleTranscripts: (
+    live: ClaudeLiveQueryContext,
+    message: SDKMessage,
+  ) => Effect.Effect<void>;
+  readonly finishForkedSkillTranscript: (
+    live: ClaudeLiveQueryContext,
+    toolUseId: string,
+  ) => Effect.Effect<void>;
   readonly updateClaudeSubagentNode: (input: {
     readonly context: ActiveClaudeTurnContext;
     readonly taskId: string;
@@ -672,6 +714,7 @@ export interface ClaudeOps {
     ProviderAdapter.ProviderAdapterSteerRunError | ProviderAdapter.ProviderAdapterSteerDeclinedError
   >;
   readonly closeSession: () => Effect.Effect<void>;
+  readonly settleExclusively: <A, E>(settle: Effect.Effect<A, E>) => Effect.Effect<A, E>;
   readonly closeLiveQueryForNativeThread: (nativeThreadId: string) => Effect.Effect<void>;
   readonly claudeTranscriptState: (
     nativeThreadId: string,
@@ -712,12 +755,12 @@ export function* makeClaudeSessionAdapter(adapterOptions: ClaudeAdapterV2Options
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
-  const announcedBypassDowngrades = new Set<ThreadId>();
+  const announcedBypassDowngrades = makeRecentSet<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
-  const announcedAutoFallbacks = new Set<string>();
+  const announcedAutoFallbacks = makeRecentSet<string>();
   // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
   // Adapter-wide because an idle provider session closes before the user resends.
-  const missingNativeThreads = new Set<string>();
+  const missingNativeThreads = makeRecentSet<string>();
   const resolveBypassAvailability = (cwd: string | null) =>
     resolveClaudeModeAvailability({
       settings: adapterOptions.settings,
@@ -756,7 +799,7 @@ export function* makeClaudeSessionAdapter(adapterOptions: ClaudeAdapterV2Options
     );
   // Outlives sessions: idle release reopens one every few minutes. A connected server is forgotten,
   // so losing its sign-in later is announced again.
-  const announcedMcpSignIns = new Set<string>();
+  const announcedMcpSignIns = makeRecentSet<string>();
   const mcpSignInKey = (nativeThreadId: string, server: string) =>
     `${nativeThreadId}\u0000${server}`;
   return {
@@ -806,6 +849,7 @@ export function* makeClaudeSessionState(
     providerSessionId: input.providerSessionId,
     providerInstanceId: adapterOptions.instanceId,
     cwd: input.runtimePolicy.cwd,
+    workingDirectory: yield* HostProcess.WorkingDirectory,
     model: input.modelSelection.model,
     now,
   });
@@ -907,19 +951,6 @@ export function* makeClaudeSessionState(
   // Claude reports a stopped workflow's members as failed; this is the only evidence it was Stop.
   // Buffered idle outcomes must not settle a resumed child again.
   const appliedSubagentOutcomes = new WeakSet<SDKMessage>();
-  // A forked skill's frames arrive only after its task_notification; hold that until they are in.
-  const forkedSkillToolUseIdsByTaskId = new Map<string, string>();
-  const heldForkedSkillNotifications = new Map<string, SDKMessage>();
-  // The stream withholds a fork's frames until it ends, so its transcript is shown while it runs.
-  // Frames whose uuid the transcript already showed are skipped when they arrive.
-  const forkedSkillTranscripts = new Map<
-    string,
-    {
-      readonly fiber: Fiber.Fiber<void>;
-      readonly shownUuids: Set<string>;
-      readonly finish: Deferred.Deferred<void>;
-    }
-  >();
   // Subagent frames can precede the task_started that registers their owner.
   const pendingSubagentFramesByToolUseId = yield* Ref.make(
     new Map<string, ReadonlyArray<SDKMessage>>(),
@@ -1033,9 +1064,6 @@ export function* makeClaudeSessionState(
     settledTurnByNativeThread,
     subagentStopOutcomes,
     appliedSubagentOutcomes,
-    forkedSkillToolUseIdsByTaskId,
-    heldForkedSkillNotifications,
-    forkedSkillTranscripts,
     pendingSubagentFramesByToolUseId,
     bufferedResultArrivals,
     wakeBuffers,
@@ -1072,6 +1100,10 @@ export interface ClaudeSessionContext {
     bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null;
     reportedStartupPhase: string | undefined;
     connectingTurn: ActiveClaudeTurnContext | undefined;
+    // Held from a start's checks until its turn is attached, so two starts cannot both pass them.
+    startingTurn: symbol | undefined;
+    // A replay holds the message lock across transcript reads, which a query exit must not wait for.
+    replaying: boolean;
   };
   readonly ops: ClaudeOps;
 }

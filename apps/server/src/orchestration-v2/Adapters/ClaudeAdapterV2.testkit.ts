@@ -1493,7 +1493,7 @@ export const makeWakeHarnessWithOptions = (options?: {
   readonly offer?: (
     message: SDKUserMessage,
     beforeYield: Effect.Effect<boolean> | undefined,
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly routeModelCatalog?: ClaudeAdapterV2Options["routeModelCatalog"];
   // Only the adapter reads through it.
   readonly fileSystem?: FileSystem.FileSystem;

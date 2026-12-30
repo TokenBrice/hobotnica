@@ -41,6 +41,8 @@ const providerTurnId = ProviderTurnId.make("provider-turn-steer-race");
 const makeHarness = Effect.fnUntraced(function* (input: {
   readonly streamEnded?: boolean;
   readonly onPending?: (turn: ActiveClaudeTurnContext) => void;
+  /** Runs while a settlement waits for the frame lock. */
+  readonly beforeSettle?: (turn: ActiveClaudeTurnContext) => void;
   readonly offer: (
     turn: ActiveClaudeTurnContext,
     onQueued: () => void,
@@ -90,6 +92,8 @@ const makeHarness = Effect.fnUntraced(function* (input: {
       deliveredAppContext: new Map(),
     },
     ops: {
+      settleExclusively: (settle: Effect.Effect<void>) =>
+        Effect.sync(() => input.beforeSettle?.(turn)).pipe(Effect.andThen(settle)),
       persistAttachmentBudget: () => Effect.void,
       scheduleSteerBackgroundMoves: () => Effect.void,
       emitSteerStatus: (_turn: unknown, _messageId: unknown, status: string) =>
@@ -197,6 +201,23 @@ describe("ClaudeAdapterV2 steering races", () => {
       assert.deepEqual(harness.finalized, [held]);
     }),
   );
+
+  it.effect("leaves a held result to a frame that settles the turn first", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        offer: (turn) =>
+          Effect.suspend(() => {
+            turn.heldResult = { type: "result" } as SDKResultMessage;
+            return Effect.fail(offerFailure);
+          }),
+        beforeSettle: (turn) => {
+          turn.steersClosed = true;
+        },
+      });
+      yield* Effect.flip(harness.steer);
+      assert.deepEqual(harness.finalized, []);
+    }),
+  );
 });
 
 const makeSteerableTurn = Effect.fnUntraced(function* (
@@ -292,6 +313,73 @@ describe("ClaudeAdapterV2 steers around a turn's end", () => {
         "first:completed",
         "second:completed",
       ]);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("ends the turn once when a steer fails after Claude's result arrived", () =>
+    Effect.gen(function* () {
+      const offered = yield* Deferred.make<void>();
+      const refuse = yield* Deferred.make<void>();
+      let offers = 0;
+      const { harness, startTurn, steer } = yield* makeSteerableTurn({
+        offer: () =>
+          Effect.suspend(() =>
+            ++offers === 2
+              ? Deferred.succeed(offered, undefined).pipe(
+                  Effect.andThen(Deferred.await(refuse)),
+                  Effect.andThen(Effect.fail(offerFailure)),
+                )
+              : Effect.void,
+          ),
+      });
+      const steering = yield* steer("late").pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(offered);
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "result-held", result: "Built." }));
+      assert.lengthOf(harness.terminalEvents(), 0);
+      yield* Deferred.succeed(refuse, undefined);
+      yield* Fiber.join(steering);
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+
+      yield* startTurn("attempt-after-failed-steer");
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "result-next", result: "Next." }));
+      yield* Queue.take(harness.terminalReceipts);
+      assert.lengthOf(harness.terminalEvents(), 2);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("refuses a turn while another is still opening Claude", () =>
+    Effect.gen(function* () {
+      const renaming = yield* Deferred.make<void>();
+      const renamed = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        renameSession: () =>
+          Deferred.succeed(renaming, undefined).pipe(Effect.andThen(Deferred.await(renamed))),
+      });
+      const now = yield* DateTime.now;
+      const startTurn = (attemptId: string) =>
+        harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(attemptId),
+            text: "Go.",
+            title: "Opening",
+            nativeThreadHasTurns: true,
+            attachments: [],
+          }),
+        );
+      const first = yield* startTurn("attempt-opening-1").pipe(Effect.forkChild);
+      yield* Deferred.await(renaming);
+      const refused = yield* Effect.flip(startTurn("attempt-opening-2"));
+      assert.propertyVal(refused.cause, "reason", "previous_turn_active");
+
+      yield* Deferred.succeed(renamed, undefined);
+      yield* Fiber.join(first);
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "result-opening-1", result: "Done." }));
+      yield* Queue.take(harness.terminalReceipts);
+      yield* startTurn("attempt-opening-3");
+      assert.lengthOf(harness.offeredMessages, 2);
     }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 

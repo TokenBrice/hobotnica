@@ -41,10 +41,16 @@ import { isClaudeProviderContinuationTurn } from "./ClaudeAdapterV2.turn.ts";
 import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
 import { resolveClaudeCatalogContextWindowTokens } from "../../provider/ClaudeModelCatalog.ts";
 import { claudeProgramWasReplaced } from "../../provider/Drivers/ClaudeExecutable.ts";
-import { makeClaudeQueryOptions, CLAUDE_CODE_PRESET_TOOLS } from "./claudeQueryOptions.ts";
+import {
+  claudeLaunchArgPermissions,
+  makeClaudeQueryOptions,
+  CLAUDE_CODE_PRESET_TOOLS,
+} from "./claudeQueryOptions.ts";
 import { isDelegatedAppThread } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import { readClaudeFileTail } from "./claudeTranscriptFiles.ts";
 import { claudeTaskOutputRoot } from "./ClaudeTaskOutputTail.ts";
 import * as Stream from "effect/Stream";
 import {
@@ -156,26 +162,15 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     return newest?.path;
   });
 
-  const readTail = (transcriptPath: string, maxBytes: number) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* fileSystem.open(transcriptPath, { flag: "r" });
-        const size = Number((yield* handle.stat).size);
-        // Read one byte before a cut, so the first piece is empty when the window starts on a line
-        // boundary and the partial line otherwise.
-        const cut = size > maxBytes;
-        const start = cut ? size - maxBytes - 1 : 0;
-        yield* handle.seek(BigInt(start), "start");
-        const bytes = yield* handle.readAlloc(size - start);
-        const lines = (Option.isSome(bytes) ? new TextDecoder().decode(bytes.value) : "").split(
-          "\n",
-        );
-        // The last piece is empty or a line Claude is still writing.
-        lines.pop();
-        if (cut) lines.shift();
-        return { lines, wholeFile: !cut };
-      }),
+  const readTail = Effect.fnUntraced(function* (transcriptPath: string, maxBytes: number) {
+    const { text, wholeFile } = yield* readClaudeFileTail(transcriptPath, maxBytes).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
     );
+    const lines = text.split("\n");
+    // The last piece is empty or a line Claude is still writing.
+    lines.pop();
+    return { lines, wholeFile };
+  });
 
   const recordedSteersAtStop = Effect.fnUntraced(
     function* (nativeThreadId: string) {
@@ -246,6 +241,10 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     live.selection = selection;
   });
 
+  // For a turn settled outside the message stream, so no frame or callback changes it meanwhile.
+  const settleExclusively = <A, E>(settle: Effect.Effect<A, E>) =>
+    Effect.suspend(() => (ctx.cell.replaying ? settle : sdkMessageLock.withPermits(1)(settle)));
+
   const openQuery = Effect.fnUntraced(function* (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     nativeThreadId: string,
@@ -307,12 +306,24 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
         reportedContextWindows.get(compiledSelection.apiModelId) ??
         null,
     );
-    const queryPolicyKey = claudeEffectiveQueryPolicyKey(
+    const launchArgPermissionLimits = yield* ctx.ops.launchArgPermissionLimits(
+      turnInput,
       queryPolicy,
-      mcpOverrides,
-      turnInput.runtimePolicy.workspace,
-      { forge: mcpSession?.forge !== false, toolSearchOverride },
     );
+    const launchPermissions = claudeLaunchArgPermissions({
+      launchArgs: adapterOptions.settings.launchArgs,
+      permissionMode: queryPolicy.permissionMode,
+      limits: launchArgPermissionLimits,
+    });
+    // A new ceiling can lower what the launch arguments grant without changing the thread's policy.
+    const queryPolicyKey = [
+      claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides, turnInput.runtimePolicy.workspace, {
+        forge: mcpSession?.forge !== false,
+        toolSearchOverride,
+      }),
+      launchPermissions.permissionMode,
+      ...launchPermissions.droppedFlags,
+    ].join("\n");
     let replaceStaleProcess = false;
     if (
       !turnInput.resume &&
@@ -472,6 +483,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
         : { allowedTools: mcpOverrides.allowedTools }),
       ...(mcpOverrides.mcpServers === undefined ? {} : { mcpServers: mcpOverrides.mcpServers }),
       permissionMode: queryPolicy.permissionMode,
+      launchArgPermissionLimits,
       ...(queryPolicy.allowDangerouslySkipPermissions === undefined
         ? {}
         : {
@@ -579,6 +591,12 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       ),
       emittedMessageUuids: new Set(),
       transcriptPath: undefined,
+      forkedSkills: {
+        toolUseIdsByTaskId: new Map(),
+        heldNotifications: new Map(),
+        transcripts: new Map(),
+      },
+      settledTranscripts: { efforts: new Map(), flushedWorkflows: new Set() },
     };
     // One step, so the replaced process cannot exit between the install and the handoff.
     yield* Ref.update(queryContext, (replaced) => {
@@ -591,8 +609,34 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       }
       return context;
     });
+    const settleQueryExit = Effect.fnUntraced(function* (exit: ClaudeQueryStreamExit) {
+      const heldContext = yield* Ref.get(activeTurn);
+      if (
+        (yield* Ref.get(queryContext))?.query === querySession &&
+        heldContext !== null &&
+        heldContext.heldRootFrames.length > 0
+      ) {
+        yield* ctx.ops.releaseHeldRootFrames(heldContext);
+      }
+      const ownsLiveQuery = yield* Ref.modify(queryContext, (current) =>
+        current?.query === querySession ? [true, null] : [false, current],
+      );
+      if (ownsLiveQuery) {
+        yield* ctx.ops.finalizeActiveTurnAfterQueryExit(
+          context,
+          exit._tag === "Failure" ? exit.cause : undefined,
+        );
+        yield* ctx.ops.endSubagentCallsOfClosedQuery(
+          context.nativeThreadId,
+          context.stopping ? "interrupted" : "failed",
+        );
+      } else {
+        yield* ctx.ops.endSubagentsOfReplacedQuery(context);
+      }
+    });
     const newestTaskRuns = new Map<string, string>();
     yield* querySession.messages.pipe(
+      Stream.tap((message) => ctx.ops.settleTranscripts(context, message)),
       Stream.runForEach((message) =>
         sdkMessageLock.withPermits(1)(
           Effect.suspend(() => {
@@ -708,29 +752,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
               missingNativeThreads.add(context.nativeThreadId);
             }
           }
-          const heldContext = yield* Ref.get(activeTurn);
-          if (
-            (yield* Ref.get(queryContext))?.query === querySession &&
-            heldContext !== null &&
-            heldContext.heldRootFrames.length > 0
-          ) {
-            yield* ctx.ops.releaseHeldRootFrames(heldContext);
-          }
-          const ownsLiveQuery = yield* Ref.modify(queryContext, (current) =>
-            current?.query === querySession ? [true, null] : [false, current],
-          );
-          if (ownsLiveQuery) {
-            yield* ctx.ops.finalizeActiveTurnAfterQueryExit(
-              context,
-              exit._tag === "Failure" ? exit.cause : undefined,
-            );
-            yield* ctx.ops.endSubagentCallsOfClosedQuery(
-              context.nativeThreadId,
-              context.stopping ? "interrupted" : "failed",
-            );
-          } else {
-            yield* ctx.ops.endSubagentsOfReplacedQuery(context);
-          }
+          yield* ctx.ops.settleExclusively(settleQueryExit(exit));
         }),
       ),
       Effect.ensuring(Deferred.succeed(closed, undefined)),
@@ -745,6 +767,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     recordedSteersAtStop,
     routedCatalogFor,
     applySelectionLive,
+    settleExclusively,
     openQuery,
   } satisfies Pick<
     ClaudeOps,
@@ -753,6 +776,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     | "recordedSteersAtStop"
     | "routedCatalogFor"
     | "applySelectionLive"
+    | "settleExclusively"
     | "openQuery"
   >;
 }

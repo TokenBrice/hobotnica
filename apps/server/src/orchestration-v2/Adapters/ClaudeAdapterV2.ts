@@ -114,7 +114,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           adapter,
           input,
           state: yield* makeClaudeSessionState(adapter, input),
-          cell: { bypassCache: null, reportedStartupPhase: undefined, connectingTurn: undefined },
+          cell: {
+            bypassCache: null,
+            reportedStartupPhase: undefined,
+            connectingTurn: undefined,
+            startingTurn: undefined,
+            replaying: false,
+          },
           ops,
         };
         const { claudeContextWindow, queryRunner, idAllocator, missingNativeThreads } = ctx.adapter;

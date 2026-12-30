@@ -65,6 +65,7 @@ import {
   providerThreadRosterEvents,
   scheduleWakeupFrames,
   startScheduleWakeupTurn,
+  makeSubagentTaskStartedFrame,
 } from "./ClaudeAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
@@ -1421,6 +1422,18 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [],
       );
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      yield* harness.until(() =>
+        harness.events.some((event) => event.type === "background_work.lost"),
+      );
+      const outcome = harness.events.flatMap((event) =>
+        event.type === "background_work.lost"
+          ? [`lost:${event.tasks.map((task) => task.taskId).join()}`]
+          : event.type === "turn.terminal"
+            ? [event.status]
+            : [],
+      );
+      assert.deepEqual(outcome, ["failed", `lost:${WAKE_TASK_ID}`]);
+      assert.lengthOf(harness.continuationRequests, 0);
     }).pipe(provideAdapterTestServices),
   );
 
@@ -3659,6 +3672,307 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* changes.until(
         () => events.filter((event) => event.type === "turn.terminal").length === 2,
       );
+    }).pipe(provideAdapterTestServices),
+  );
+});
+
+describe("ClaudeAdapterV2 adjacent wakes", () => {
+  const SECOND_TASK_ID = "bsecondtask";
+  const SECOND_TOOL_USE_ID = "toolu_second_task";
+  const quotaResult = (uuid: string) =>
+    makeResultFrame({
+      uuid,
+      result: "You've hit your session limit · resets 11:10am (Australia/Sydney)",
+      isError: true,
+      apiErrorStatus: 429,
+      terminalReason: "api_error",
+      origin: { kind: "task-notification" },
+    });
+  const secondNotification = claudeSdkFrame({
+    type: "system",
+    subtype: "task_notification",
+    task_id: SECOND_TASK_ID,
+    tool_use_id: SECOND_TOOL_USE_ID,
+    status: "completed",
+    output_file: "/tmp/second.output",
+    summary: "Second task done",
+    uuid: "00000000-0000-4000-8000-000000000e02",
+    session_id: WAKE_NATIVE_SESSION,
+  });
+  const secondInit = claudeSdkFrame({
+    ...wakeTurnInit,
+    uuid: "00000000-0000-4000-8000-000000000e03",
+  });
+  const secondReply = makeAssistantTextFrame({
+    uuid: "00000000-0000-4000-8000-000000000e04",
+    text: "SECOND_DONE",
+  });
+
+  const makeTwoTaskThread = Effect.gen(function* () {
+    const harness = yield* makeWakeHarness;
+    const startTurn = Effect.fnUntraced(function* (ordinal: number) {
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-adjacent-${ordinal}`),
+          text: "Run both tasks in the background.",
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+          ...(ordinal === 1
+            ? {}
+            : { messageCreatedBy: "agent" as const, messageCreationSource: "provider" as const }),
+        }),
+      );
+    });
+    yield* startTurn(1);
+    for (const frame of [
+      wakeTaskStarted,
+      claudeSdkFrame({
+        ...wakeTaskStarted,
+        task_id: SECOND_TASK_ID,
+        tool_use_id: SECOND_TOOL_USE_ID,
+        uuid: "00000000-0000-4000-8000-000000000e01",
+      }),
+      turnOneResult,
+    ]) {
+      yield* harness.offerAndWait(frame);
+    }
+    yield* Queue.take(harness.terminalReceipts);
+    const texts = (ordinal: number) =>
+      harness.events.flatMap((event) =>
+        event.type === "message.updated" &&
+        event.message.role === "assistant" &&
+        event.message.runId === RunId.make(`run-attempt-adjacent-${ordinal}`)
+          ? [event.message.text]
+          : [],
+      );
+    return { harness, startTurn, texts };
+  });
+
+  it.effect("reports a wake's quota failure even though the next buffered wake succeeded", () =>
+    Effect.gen(function* () {
+      const { harness, startTurn, texts } = yield* makeTwoTaskThread;
+      for (const frame of [
+        wakeNotification,
+        wakeTurnInit,
+        quotaResult("00000000-0000-4000-8000-000000000e10"),
+        secondNotification,
+        secondInit,
+        secondReply,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000e11",
+          result: "SECOND_DONE",
+          origin: { kind: "task-notification" },
+        }),
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      assert.lengthOf(harness.continuationRequests, 1);
+
+      yield* startTurn(2);
+      const first = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(first.status, "failed");
+      assert.equal(first.failure?.class, "usage_limit");
+      assert.lengthOf(harness.continuationRequests, 2);
+
+      yield* startTurn(3);
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      assert.notInclude(texts(2), "SECOND_DONE");
+      assert.include(texts(3), "SECOND_DONE");
+      assert.lengthOf(harness.continuationRequests, 2);
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect("keeps a wake that is still answering out of the finished one before it", () =>
+    Effect.gen(function* () {
+      const { harness, startTurn, texts } = yield* makeTwoTaskThread;
+      for (const frame of [
+        wakeNotification,
+        wakeTurnInit,
+        wakeAssistant,
+        wakeResult,
+        secondNotification,
+        secondInit,
+        secondReply,
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+
+      yield* startTurn(2);
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      assert.include(texts(2), "WAKE_DONE");
+      assert.notInclude(texts(2), "SECOND_DONE");
+      assert.lengthOf(harness.continuationRequests, 2);
+
+      yield* harness.offerAndWait(quotaResult("00000000-0000-4000-8000-000000000e12"));
+      yield* startTurn(3);
+      const second = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(second.status, "failed");
+      assert.equal(second.failure?.class, "usage_limit");
+      assert.include(texts(3), "SECOND_DONE");
+    }).pipe(provideAdapterTestServices),
+  );
+});
+
+describe("ClaudeAdapterV2 Stop outcomes", () => {
+  const interruptError = new ClaudeAgentSdkQueryRunnerError({
+    method: "interrupt",
+    cause: new Error("write failed"),
+  });
+
+  const startStoppableTurn = Effect.fnUntraced(function* (
+    harness: Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>,
+    ordinal: number,
+  ) {
+    const attemptId = RunAttemptId.make(`attempt-stop-outcome-${ordinal}`);
+    yield* harness.runtime.startTurn(
+      makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "Work until stopped.",
+        attachments: [],
+        providerTurnOrdinal: ordinal,
+      }),
+    );
+    return harness.runtime.interruptTurn({
+      providerThread: harness.providerThread,
+      providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+        driver: CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${attemptId}`,
+      }),
+      requestRuntimeRestart: true,
+    });
+  });
+
+  it.effect("cancels background work when Claude answers Stop before its process exits", () =>
+    Effect.gen(function* () {
+      let acknowledge = Effect.void;
+      const harness = yield* makeWakeHarnessWithOptions({
+        interrupt: Effect.suspend(() => acknowledge),
+        close: Queue.shutdown,
+      });
+      yield* startStoppableTurn(harness, 1).pipe(Effect.asVoid);
+      for (const frame of [
+        wakeTaskStarted,
+        makeSubagentTaskStartedFrame({
+          taskId: "task-stop-outcome",
+          toolUseId: "toolu-stop-outcome",
+          uuid: "00000000-0000-4000-8000-000000000f01",
+        }),
+        claudeSdkFrame({
+          type: "assistant",
+          parent_tool_use_id: "toolu-stop-outcome",
+          message: {
+            model: "claude-sonnet-4-6",
+            id: "msg_stop_outcome",
+            type: "message",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu-stop-outcome-bash",
+                name: "Bash",
+                input: { command: "sleep 600" },
+              },
+            ],
+          },
+          uuid: "00000000-0000-4000-8000-000000000f02",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+        turnOneResult,
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      yield* Queue.take(harness.terminalReceipts);
+
+      const stop = yield* startStoppableTurn(harness, 2);
+      acknowledge = harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000f03",
+          result: "",
+          subtype: "error_during_execution",
+          terminalReason: "aborted_streaming",
+        }),
+      );
+      yield* stop;
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      const last = (find: (event: ProviderAdapter.ProviderAdapterV2Event) => string | undefined) =>
+        harness.events.flatMap((event) => find(event) ?? []).at(-1);
+      yield* harness.until(
+        () =>
+          last((event) =>
+            event.type === "subagent.updated" ? event.subagent.status : undefined,
+          ) !== "running",
+      );
+      assert.equal(
+        last((event) => (event.type === "subagent.updated" ? event.subagent.status : undefined)),
+        "cancelled",
+      );
+      assert.equal(
+        last((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === "toolu-stop-outcome-bash"
+            ? event.turnItem.status
+            : undefined,
+        ),
+        "interrupted",
+      );
+      assert.isFalse(harness.events.some((event) => event.type === "background_work.lost"));
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect.each([
+    { outcome: "reply", failed: false },
+    { outcome: "quota failure", failed: true },
+  ])("settles on Claude's $outcome after a Stop it never received", ({ failed }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({ interrupt: Effect.fail(interruptError) });
+      const stop = yield* startStoppableTurn(harness, 1);
+      yield* Effect.flip(stop);
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000f10",
+          result: failed ? "You've hit your session limit" : "Done.",
+          ...(failed
+            ? { isError: true, apiErrorStatus: 429, terminalReason: "api_error" as const }
+            : {}),
+        }),
+      );
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, failed ? "failed" : "completed");
+      assert.equal(terminal.failure?.class, failed ? "usage_limit" : undefined);
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect("a failed Stop leaves another Stop of the same turn in force", () =>
+    Effect.gen(function* () {
+      const firstSent = yield* Deferred.make<void>();
+      const answerFirst = yield* Deferred.make<void>();
+      let attempts = 0;
+      const harness = yield* makeWakeHarnessWithOptions({
+        interrupt: Effect.suspend(() =>
+          ++attempts === 1
+            ? Deferred.succeed(firstSent, undefined).pipe(
+                Effect.andThen(Deferred.await(answerFirst)),
+              )
+            : Effect.fail(interruptError),
+        ),
+        close: Queue.shutdown,
+      });
+      const stop = yield* startStoppableTurn(harness, 1);
+      const first = yield* stop.pipe(Effect.forkChild);
+      yield* Deferred.await(firstSent);
+      yield* Effect.flip(stop);
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000f20", result: "Done." }),
+      );
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      yield* Deferred.succeed(answerFirst, undefined);
+      yield* Fiber.join(first);
     }).pipe(provideAdapterTestServices),
   );
 });

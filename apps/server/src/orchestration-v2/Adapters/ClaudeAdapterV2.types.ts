@@ -54,7 +54,9 @@ export type ClaudeMessageUsage = Parameters<typeof claudeProviderTurnTokenUsage>
 
 export interface ActiveClaudeTurnContext {
   maintenancePromptPending?: boolean;
-  finalizing?: true;
+  finalizing?: boolean;
+  // Stops that were sent, or are being sent, to end this turn.
+  stopAttempts?: number;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
@@ -264,6 +266,36 @@ export interface ClaudeLiveQueryContext {
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
+  // Owned by the process that ran the forks, so a replacement never settles them from old frames.
+  readonly forkedSkills: ClaudeForkedSkills;
+  // Transcript outcomes read before their frame took the message lock, by task id.
+  readonly settledTranscripts: {
+    readonly efforts: Map<string, string | undefined>;
+    // Workflows whose members' flush window was already waited out.
+    readonly flushedWorkflows: Set<string>;
+  };
+}
+
+export type ClaudeTaskNotification = Extract<
+  SDKMessage,
+  { readonly type: "system"; readonly subtype: "task_notification" }
+>;
+
+export interface ClaudeForkedSkillTranscript {
+  readonly fiber: Fiber.Fiber<void>;
+  readonly shownUuids: Set<string>;
+  readonly finish: Deferred.Deferred<void>;
+  // Its last read was waited for once; later frames must not wait again.
+  finished: boolean;
+}
+
+export interface ClaudeForkedSkills {
+  readonly toolUseIdsByTaskId: Map<string, string>;
+  // A forked skill's frames arrive only after its task_notification; hold that until they are in.
+  readonly heldNotifications: Map<string, ClaudeTaskNotification>;
+  // The stream withholds a fork's frames until it ends, so its transcript is shown while it runs.
+  // Frames whose uuid the transcript already showed are skipped when they arrive.
+  readonly transcripts: Map<string, ClaudeForkedSkillTranscript>;
 }
 
 export interface ActiveClaudeToolCall {

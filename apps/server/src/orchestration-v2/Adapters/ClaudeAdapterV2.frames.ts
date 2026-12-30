@@ -8,7 +8,8 @@ import {
   optionalClaudeUsageTokenCount,
   claudeMessageInputTokens,
   terminalStatusFromResult,
-  providerFailureFromResult,
+  claudeTurnOutcomeFromResult,
+  type ClaudeTurnOutcome,
 } from "./claudeTurnResult.ts";
 import type { ClaudeSessionContext, ClaudeOps } from "./ClaudeAdapterV2.session.ts";
 import * as Effect from "effect/Effect";
@@ -158,9 +159,7 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     pendingSubagentFramesByToolUseId,
     taskOutputTails,
     backgroundedSubagentTaskIds,
-    forkedSkillToolUseIdsByTaskId,
     sessionSubagentTaskIdsByToolUseId,
-    forkedSkillTranscripts,
     appliedSessionTitles,
     appliedSubagentOutcomes,
     heldProposedPlansByToolUseId,
@@ -169,7 +168,6 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     steeredTurns,
     resultLedgerUsage,
     bufferedResultArrivals,
-    heldForkedSkillNotifications,
   } = ctx.state;
 
   const handleSdkMessageFrame = Effect.fnUntraced(function* (input: {
@@ -1023,18 +1021,24 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         });
         const forkedSkillToolUseId = claudeForkedSkillToolUseId(message);
         if (forkedSkillToolUseId !== undefined) {
-          forkedSkillToolUseIdsByTaskId.set(message.task_id, forkedSkillToolUseId);
+          const { forkedSkills } = liveQuery;
+          forkedSkills.toolUseIdsByTaskId.set(message.task_id, forkedSkillToolUseId);
           yield* Ref.update(sessionSubagentTaskIdsByToolUseId, (current) =>
             new Map(current).set(forkedSkillToolUseId, message.task_id),
           );
-          const previous = forkedSkillTranscripts.get(forkedSkillToolUseId);
+          const previous = forkedSkills.transcripts.get(forkedSkillToolUseId);
           if (previous !== undefined) yield* Fiber.interrupt(previous.fiber);
           const shownUuids = new Set<string>();
           const finish = yield* Deferred.make<void>();
           const fiber = yield* ctx.ops
             .followForkedSkillTranscript(context, message.task_id, shownUuids, finish)
             .pipe(Effect.forkIn(sessionScope));
-          forkedSkillTranscripts.set(forkedSkillToolUseId, { fiber, shownUuids, finish });
+          forkedSkills.transcripts.set(forkedSkillToolUseId, {
+            fiber,
+            shownUuids,
+            finish,
+            finished: false,
+          });
         }
         yield* Ref.update(wakeBuffers, (current) => {
           const entry = current.get(liveQuery.nativeThreadId);
@@ -1185,7 +1189,7 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         !appliedSubagentOutcomes.has(message)
       ) {
         // A forked skill's summary is only its name; its last reply is the report.
-        const result = forkedSkillToolUseIdsByTaskId.delete(message.task_id)
+        const result = liveQuery.forkedSkills.toolUseIdsByTaskId.delete(message.task_id)
           ? ((yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id)?.lastAssistantText ??
             undefined)
           : message.summary;
@@ -1609,20 +1613,24 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         usageLimited && message.subtype === "success" && message.local_command === "compact"
           ? context.compactionFailure
           : null;
-      const resultFailure = interrupted
-        ? null
+      const outcome: ClaudeTurnOutcome = interrupted
+        ? { status: "interrupted", failure: null }
         : limitedCompaction !== null
-          ? makeProviderFailure({
-              class: "usage_limit",
-              message: limitedCompaction.message ?? failureHint,
-              code: "compaction_failed",
-            })
-          : providerFailureFromResult(
+          ? {
+              status: "failed",
+              failure: makeProviderFailure({
+                class: "usage_limit",
+                message: limitedCompaction.message ?? failureHint,
+                code: "compaction_failed",
+              }),
+            }
+          : claudeTurnOutcomeFromResult({
               message,
-              bufferedResultArrivals.get(message) ?? completedAt,
+              receivedAt: bufferedResultArrivals.get(message) ?? completedAt,
               failureHint,
               usageLimited,
-            );
+            });
+      const { status, failure: resultFailure } = outcome;
       const resultResetAt = resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
       // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
       const resetTimes = Array.from(context.rateLimitResetTimes)
@@ -1641,11 +1649,6 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
           : null;
       const terminalFailure =
         resultFailure?.class === "usage_limit" ? { ...resultFailure, resetAt } : resultFailure;
-      const status = interrupted
-        ? "interrupted"
-        : limitedCompaction !== null
-          ? "failed"
-          : terminalStatusFromResult(message, failureHint);
       // Claude answers a steer it has not read yet as the next native turn, which echoes
       // the steer. A result without echoes cannot prove that turn will come.
       if (
@@ -1726,30 +1729,29 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     readonly query: ClaudeAgentSdkQuerySession;
     readonly message: SDKMessage;
   }) {
+    const liveQuery = yield* Ref.get(queryContext);
+    if (liveQuery?.query !== input.query) return;
+    const { forkedSkills } = liveQuery;
     const parentToolUseId = Reflect.get(input.message, "parent_tool_use_id");
     // The fork's frames end where the root turn resumes; a system frame (init) can come between.
     const forkFramesDone =
       input.message.type === "result" ||
       (input.message.type !== "system" && isClaudeRootTurnFrame(input.message));
-    for (const [toolUseId, notification] of heldForkedSkillNotifications) {
+    for (const [toolUseId, notification] of forkedSkills.heldNotifications) {
       if (!forkFramesDone) break;
-      heldForkedSkillNotifications.delete(toolUseId);
-      forkedSkillTranscripts.delete(toolUseId);
+      forkedSkills.heldNotifications.delete(toolUseId);
+      forkedSkills.transcripts.delete(toolUseId);
       yield* routeSdkMessage({ query: input.query, message: notification });
     }
     if (input.message.type === "system" && input.message.subtype === "task_notification") {
-      const forkedSkillToolUseId = forkedSkillToolUseIdsByTaskId.get(input.message.task_id);
+      const forkedSkillToolUseId = forkedSkills.toolUseIdsByTaskId.get(input.message.task_id);
       if (
         forkedSkillToolUseId !== undefined &&
-        !heldForkedSkillNotifications.has(forkedSkillToolUseId)
+        !forkedSkills.heldNotifications.has(forkedSkillToolUseId)
       ) {
-        // Read the rest of the transcript, including the report, before the fork can settle.
-        const transcript = forkedSkillTranscripts.get(forkedSkillToolUseId);
-        if (transcript !== undefined) {
-          yield* Deferred.succeed(transcript.finish, undefined);
-          yield* Fiber.join(transcript.fiber);
-        }
-        heldForkedSkillNotifications.set(forkedSkillToolUseId, input.message);
+        // A start held back with its notification could not be waited for before the lock.
+        yield* ctx.ops.finishForkedSkillTranscript(liveQuery, forkedSkillToolUseId);
+        forkedSkills.heldNotifications.set(forkedSkillToolUseId, input.message);
         return;
       }
     }
@@ -1757,7 +1759,7 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     if (
       typeof parentToolUseId === "string" &&
       uuid !== undefined &&
-      forkedSkillTranscripts.get(parentToolUseId)?.shownUuids.has(uuid) === true
+      forkedSkills.transcripts.get(parentToolUseId)?.shownUuids.has(uuid) === true
     ) {
       return;
     }

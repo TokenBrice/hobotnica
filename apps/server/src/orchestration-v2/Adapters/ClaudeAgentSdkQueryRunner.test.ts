@@ -1072,8 +1072,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const leftoverStopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
       alive.resume();
 
-      yield* openFakeCli(cli).pipe(Effect.provide(realQueryRunner));
-      yield* Effect.promise(() => leftoverStopped);
+      // The runner stops polling with its layer, so keep it for as long as the CLI runs.
+      yield* openFakeCli(cli).pipe(
+        Effect.andThen(Effect.promise(() => leftoverStopped)),
+        Effect.provide(realQueryRunner),
+      );
     }),
   );
 
@@ -1276,6 +1279,63 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     },
   );
 
+  const runnerCountingListings = (onListing: Effect.Effect<unknown>) =>
+    layerQueryRunner.pipe(
+      Layer.provide(
+        Layer.effect(
+          ChildProcessSpawner.ChildProcessSpawner,
+          Effect.gen(function* () {
+            const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            return ChildProcessSpawner.make((command) =>
+              command._tag === "StandardCommand" && command.command === "ps"
+                ? Effect.andThen(onListing, spawner.spawn(command))
+                : spawner.spawn(command),
+            );
+          }),
+        ).pipe(Layer.provide(NodeServices.layer)),
+      ),
+      Layer.provide(
+        Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+      ),
+      Layer.provide(layerNodePlatform),
+    );
+
+  it.effect("stops reading the process table when the runner goes away", () =>
+    Effect.gen(function* () {
+      const cli = fakeClaudeCli("cat > /dev/null");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true })),
+      );
+      const listed = yield* Deferred.make<void>();
+      let listings = 0;
+      const session = yield* Effect.gen(function* () {
+        const opened = yield* openFakeCli(cli);
+        yield* opened.offer({
+          type: "user",
+          message: { role: "user", content: "Work." },
+          parent_tool_use_id: null,
+          session_id: "native-session-fake-cli",
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.await(listed);
+        return opened;
+      }).pipe(
+        Effect.provide(
+          runnerCountingListings(
+            Effect.suspend(() => {
+              listings += 1;
+              return Deferred.succeed(listed, undefined);
+            }),
+          ),
+        ),
+      );
+      const listingsAtEnd = listings;
+      yield* TestClock.adjust("1 minute");
+      assert.equal(listings, listingsAtEnd);
+      yield* session.close;
+    }),
+  );
+
   it.effect("reads the CLI's process tree once when its turn ends and not while it is idle", () =>
     Effect.gen(function* () {
       const cli = fakeClaudeCli(
@@ -1303,27 +1363,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const leftoverStopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
       alive.resume();
       let listings = 0;
-      const countingSpawner = Layer.effect(
-        ChildProcessSpawner.ChildProcessSpawner,
-        Effect.gen(function* () {
-          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-          return ChildProcessSpawner.make((command) => {
-            if (command._tag === "StandardCommand" && command.command === "ps") listings += 1;
-            return spawner.spawn(command);
-          });
-        }),
-      ).pipe(Layer.provide(NodeServices.layer));
-
       const session = yield* openFakeCli(cli).pipe(
-        Effect.provide(
-          layerQueryRunner.pipe(
-            Layer.provide(countingSpawner),
-            Layer.provide(
-              Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
-            ),
-            Layer.provide(layerNodePlatform),
-          ),
-        ),
+        Effect.provide(runnerCountingListings(Effect.sync(() => (listings += 1)))),
       );
       const turnEnded = yield* Deferred.make<void>();
       yield* session.messages.pipe(
@@ -1409,6 +1450,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       assert.include(missingConversation, "could not find this conversation");
       assert.notInclude(missingConversation, "sk-private-123");
     }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  it.effect("names the root refusal on Windows, where the SDK spawns the CLI itself", () =>
+    Effect.gen(function* () {
+      assert.include(yield* startupFailureMessage(rootRefusal), rootRefusal);
+    }).pipe(Effect.provide(realQueryRunner), Effect.provideService(HostProcess.Platform, "win32")),
   );
 
   // What Claude Code writes when the session store behind --resume is gone.

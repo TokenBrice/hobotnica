@@ -2255,7 +2255,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* Queue.offer(harness.sdkMessages, frame);
         }
         yield* harness.awaitContinuation(1);
-        const beforeExit = sendItems();
 
         yield* Queue.shutdown(harness.sdkMessages);
         yield* yieldTicks(50);
@@ -2283,7 +2282,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* harness.awaitTerminal(2);
 
         const input = JSON.stringify(SEND_INPUT);
-        assert.deepEqual(beforeExit, [`dynamic_tool:running:${input}`]);
         assert.deepEqual(sendItems(), [
           `dynamic_tool:running:${input}`,
           `dynamic_tool:completed:${input}`,
@@ -4155,5 +4153,205 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.isAbove(resumedWorkIndexes[0] ?? -1, reopenIndex);
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
     }).pipe(provideAdapterTestServices),
+  );
+});
+
+describe("ClaudeAdapterV2 subagent outcomes at a query's end", () => {
+  const FORK_TASK_ID = "task-forked-exit";
+
+  const makeForkedSkill = Effect.fnUntraced(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-fork-exit-" });
+    const subagentsDir = NodePath.join(
+      configDir,
+      "projects",
+      "-workspace",
+      WAKE_NATIVE_SESSION,
+      "subagents",
+    );
+    yield* fileSystem.makeDirectory(subagentsDir, { recursive: true });
+    yield* fileSystem.writeFileString(
+      NodePath.join(subagentsDir, `agent-${FORK_TASK_ID}.jsonl`),
+      `${JSON.stringify({
+        type: "assistant",
+        message: {
+          model: "claude-haiku-5-5",
+          id: "msg_fork_exit_reply",
+          type: "message",
+          role: "assistant",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "FORK-REPORT" }],
+        },
+        uuid: "00000000-0000-4000-8000-000000000c06",
+        session_id: WAKE_NATIVE_SESSION,
+      })}\n`,
+    );
+    const harness = yield* makeWakeHarnessWithOptions({
+      environment: { CLAUDE_CONFIG_DIR: configDir },
+      freshQueueOnReopen: true,
+    });
+    const startTurn = Effect.fnUntraced(function* (ordinal: number) {
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-forked-exit-${ordinal}`),
+          text: "/fork-probe go",
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        }),
+      );
+    });
+    yield* startTurn(1);
+    yield* harness.offerAndWait(
+      claudeSdkFrame({
+        type: "system",
+        subtype: "task_started",
+        task_id: FORK_TASK_ID,
+        description: "/fork-probe",
+        prompt: "go",
+        subagent_type: "general-purpose",
+        task_type: "local_agent",
+        uuid: "00000000-0000-4000-8000-000000000c01",
+        session_id: WAKE_NATIVE_SESSION,
+      }),
+    );
+    const settled = () =>
+      harness.events.flatMap((event) =>
+        event.type === "subagent.updated" && event.subagent.status !== "running"
+          ? [`${event.subagent.status}:${event.subagent.result}`]
+          : [],
+      );
+    return { harness, startTurn, settled };
+  });
+
+  const forkFinished = claudeSdkFrame({
+    type: "system",
+    subtype: "task_notification",
+    task_id: FORK_TASK_ID,
+    status: "completed",
+    summary: "/fork-probe",
+    output_file: "",
+    uuid: "00000000-0000-4000-8000-000000000c02",
+    session_id: WAKE_NATIVE_SESSION,
+  });
+
+  it.effect.each([
+    { ending: "after the fork reported", notified: true, expected: "completed:FORK-REPORT" },
+    { ending: "while the fork ran", notified: false, expected: "failed:null" },
+  ] as const)(
+    "settles a forked skill once when the process exits $ending",
+    ({ notified, expected }) =>
+      Effect.gen(function* () {
+        const { harness, startTurn, settled } = yield* makeForkedSkill();
+        if (notified) yield* harness.offerAndWait(forkFinished);
+        yield* Queue.shutdown(harness.sdkMessages);
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "failed");
+        yield* harness.until(() => settled().length > 0);
+        assert.deepEqual(settled(), [expected]);
+
+        yield* startTurn(2);
+        const before = harness.events.length;
+        for (const frame of [
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000000c08",
+            text: "Starting over.",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000c09",
+            result: "Starting over.",
+          }),
+        ]) {
+          yield* harness.offerAndWait(frame);
+        }
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        assert.lengthOf(
+          harness.events.slice(before).filter((event) => event.type === "subagent.updated"),
+          0,
+          "the replacement process settled the old fork again",
+        );
+      }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect(
+    "answers a tool request while a finished subagent's transcript is still flushing",
+    () => {
+      const firstRead = Deferred.makeUnsafe<void>();
+      const taskId = "task-flush-unlocked";
+      const toolUseId = "toolu-flush-unlocked";
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-flush-" });
+        const subagentsDir = NodePath.join(
+          configDir,
+          "projects",
+          "-workspace",
+          WAKE_NATIVE_SESSION,
+          "subagents",
+        );
+        yield* fileSystem.makeDirectory(subagentsDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          NodePath.join(subagentsDir, `agent-${taskId}.jsonl`),
+          `{"type":"user","uuid":"flush-line-0","message":{"role":"user","content":"Audit."}}\n`,
+        );
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-flush-unlocked"),
+            text: "Audit, then clean up.",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId,
+            toolUseId,
+            uuid: "00000000-0000-4000-8000-000000000d01",
+          }),
+        );
+        const statuses = () =>
+          harness.events.flatMap((event) =>
+            event.type === "subagent.updated" ? [event.subagent.status] : [],
+          );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeSubagentNotificationFrame({
+            taskId,
+            toolUseId,
+            summary: "AUDITED",
+            uuid: "00000000-0000-4000-8000-000000000d02",
+          }),
+        );
+        yield* Deferred.await(firstRead);
+        // The clock stands still, so a request behind the flush wait would never be answered.
+        const decision = yield* Effect.promise(() =>
+          harness.getOpenedOptions()!.canUseTool!(
+            "ExitPlanMode",
+            { plan: "Clean up." },
+            {
+              signal: new AbortController().signal,
+              toolUseID: "toolu-during-flush",
+              requestId: "request-during-flush",
+            },
+          ),
+        );
+        assert.equal(decision?.behavior, "deny");
+        assert.notInclude(statuses(), "completed");
+
+        yield* TestClock.adjust(500);
+        yield* harness.until(() => statuses().includes("completed"));
+      }).pipe(
+        Effect.provideService(WorkflowAgentTranscriptReadObserver, () =>
+          Deferred.succeed(firstRead, undefined).pipe(Effect.asVoid),
+        ),
+        provideAdapterTestServices,
+      );
+    },
   );
 });

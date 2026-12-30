@@ -261,6 +261,18 @@ export function isClaudeEmptyTaskNotificationSuccess(message: SDKMessage): boole
   );
 }
 
+/** A result that ended a turn with work or an error in it, not one closing an empty turn. */
+export function isClaudeWakeTurnResult(message: SDKMessage): boolean {
+  return (
+    message.type === "result" &&
+    !(
+      message.num_turns === 0 &&
+      !message.is_error &&
+      terminalStatusFromResult(message) === "completed"
+    )
+  );
+}
+
 /** Where a Claude turn's provider items sit in the projection. */
 export function claudeItemPlacement(context: ActiveClaudeTurnContext) {
   return {
