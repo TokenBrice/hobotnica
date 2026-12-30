@@ -39,10 +39,13 @@ import {
   formatCompactTokens,
   type ForwardedShortcutEvent,
   type LightboxImage,
+  hasBlockingModal,
   isEditableElement,
-  isImeKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
+import { cancelActiveVoiceCapture } from "../state/voiceBridge.ts";
+import { getCachedWordsMarkdown } from "../markdown/wordsBridge.ts";
 import {
   buildCouncilCompareDigest,
   extractMarkdownHeadings,
@@ -637,6 +640,7 @@ function describeCompareScope(
 }
 
 interface ColumnLimitNotice {
+  readonly scopeKey: string | null;
   readonly maxColumns: number;
   readonly totalSeats: number;
   readonly displacedTitle: string | null;
@@ -776,7 +780,7 @@ function CouncilSession({
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
-  const [columnNotice, setColumnNotice] = useState<ColumnLimitNotice | null>(null);
+  const [storedColumnNotice, setColumnNotice] = useState<ColumnLimitNotice | null>(null);
   const [hydratedReports, setHydratedReports] = useState<Readonly<Record<string, HydratedReport>>>(
     {},
   );
@@ -1001,31 +1005,31 @@ function CouncilSession({
   const liveReportKeysRef = useRef<ReadonlySet<string>>(new Set());
   const hydrationQueueRef = useRef<ReadonlyArray<ResolvedCouncilSeat>>([]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        isImeKeyEvent(event) ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        isEditableElement(event.target) ||
-        useCockpitStore.getState().navOverlayOpen
-      ) {
-        return;
-      }
-      event.preventDefault();
-      setCompareOpen(false);
-    };
-    globalThis.window?.addEventListener("keydown", handleKeyDown);
-    return () => {
-      globalThis.window?.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [setCompareOpen]);
+  // A layout effect registers before the passive effects of panels nested in Compare, which stay above it.
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- holds Compare's place in the App Escape layer stack while it is mounted
+  useLayoutEffect(
+    () =>
+      pushEscapeLayer(() => {
+        const state = useCockpitStore.getState();
+        if (
+          hasBlockingModal(state) ||
+          state.navOverlayOpen ||
+          isEditableElement(globalThis.document?.activeElement ?? null)
+        ) {
+          return false;
+        }
+        if (!cancelActiveVoiceCapture()) setCompareOpen(false);
+        return true;
+      }),
+    [setCompareOpen],
+  );
 
   const maxColumns = resolveMaxColumnsForWidth(containerWidth);
+  // A displacement only describes the seat set and column capacity it happened in.
+  const columnNotice =
+    storedColumnNotice?.scopeKey === scopeKey && storedColumnNotice.maxColumns === maxColumns
+      ? storedColumnNotice
+      : null;
 
   const { effectiveOpenKeys, hasRetainedOpenColumns } = useMemo<{
     readonly effectiveOpenKeys: ReadonlyArray<string>;
@@ -1267,12 +1271,24 @@ function CouncilSession({
         continue;
       }
 
+      // An explicit jump or the reader's own scroll wins over a restore still waiting for content.
+      const isSuperseded = () =>
+        queuedJumpRef.current?.seatId === seatId ||
+        restoredScrollScopeByNodeRef.current.get(containerEl) === restoreKey;
+
+      // Read from state because a failed fetch settles without changing the seats.
+      const fetchFailed = seat.fetchKey !== null && hydrationOutcomes[seat.fetchKey] === "failed";
       const savedTop = scrollBySeatId?.[seatId];
       if (savedTop !== undefined) {
         const tryRestoreScroll = (): boolean => {
-          if (queuedJumpRef.current?.seatId === seatId) return true;
+          if (isSuperseded()) return true;
           containerEl.scrollTop = savedTop;
-          if (savedTop === 0 || containerEl.scrollTop > 0) {
+          // Settled content that fits its column has nowhere to scroll, so later growth is the reader's own.
+          const fitsColumn =
+            (fetchFailed || !isSeatHydrationPending(seat)) &&
+            (seat.markdown.trim().length === 0 || getCachedWordsMarkdown() !== null) &&
+            containerEl.scrollHeight <= containerEl.clientHeight;
+          if (savedTop === 0 || containerEl.scrollTop > 0 || fitsColumn) {
             restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
             return true;
           }
@@ -1296,7 +1312,7 @@ function CouncilSession({
       }
 
       const tryRestoreHeading = (): boolean => {
-        if (queuedJumpRef.current?.seatId === seatId) return true;
+        if (isSuperseded()) return true;
         const headingEl = findHeadingElementInContainer(
           containerEl,
           savedHeading.normalizedKey,
@@ -1328,7 +1344,14 @@ function CouncilSession({
     return () => {
       for (const observer of observers) observer.disconnect();
     };
-  }, [flushColumnScrolls, isSeatHydrationPending, openSeats, scopeKey, viewMode]);
+  }, [
+    flushColumnScrolls,
+    hydrationOutcomes,
+    isSeatHydrationPending,
+    openSeats,
+    scopeKey,
+    viewMode,
+  ]);
 
   // Observatory and Matrix read every seat's report and structured result; raw columns hydrate only open columns.
   // Open columns and projected blockers queue first, followed by prior-round seats for R1->R2 deltas without starving current seats.
@@ -1616,12 +1639,13 @@ function CouncilSession({
       }
       const displaced = seats.find((seat) => seat.entry.key === effectiveOpenKeys[0]);
       commitOpenColumns([...effectiveOpenKeys.slice(1), seatKey], {
+        scopeKey,
         maxColumns,
         totalSeats: seats.length,
         displacedTitle: displaced?.entry.title ?? null,
       });
     },
-    [commitOpenColumns, effectiveOpenKeys, maxColumns, seats],
+    [commitOpenColumns, effectiveOpenKeys, maxColumns, scopeKey, seats],
   );
 
   const freezeOpenColumnsPatch = useCallback(

@@ -215,23 +215,6 @@ interface LightboxState {
 
 const PANEL_FOCUS_MAX_FRAMES = 30;
 
-// Lazy rails may still be fetching their chunk when search, Fleet or Inspect opens them, so retry for a few frames.
-function focusPanelWhenMounted(
-  ref: RefObject<HTMLElement | null>,
-  select = false,
-  framesLeft = PANEL_FOCUS_MAX_FRAMES,
-): void {
-  const panel = ref.current;
-  if (panel?.isConnected) {
-    panel.focus();
-    if (select && panel instanceof HTMLInputElement) panel.select();
-    return;
-  }
-  if (framesLeft > 0) {
-    globalThis.requestAnimationFrame?.(() => focusPanelWhenMounted(ref, select, framesLeft - 1));
-  }
-}
-
 function composerForPane(textarea: HTMLTextAreaElement | null, threadId: string | null) {
   return textarea?.closest("[data-chat-pane]")?.getAttribute("data-chat-pane") ===
     (threadId ?? "draft")
@@ -424,6 +407,7 @@ function CockpitWorkspace() {
     setPaneFindThreadId(nextId);
   }, []);
   const [splitRatios, setSplitRatios] = useState<SplitRatiosMap>(readPersistedSplitRatios);
+  const splitRatiosRef = useRef(splitRatios);
   const [draggingSplitterIndex, setDraggingSplitterIndex] = useState<number | null>(null);
   const splitGridRef = useRef<HTMLDivElement | null>(null);
   const [expandedErrorText, setExpandedErrorText] = useState<string | null>(null);
@@ -440,22 +424,65 @@ function CockpitWorkspace() {
   const fleetOverlayDialogRef = useRef<HTMLDivElement | null>(null);
   const inspectorOverlayDialogRef = useRef<HTMLDivElement | null>(null);
 
-  const focusComposerAfterRender = useCallback((threadId: string | null) => {
-    pendingComposerFocusRef.current = threadId;
-    setTimeout(() => {
-      if (
-        pendingComposerFocusRef.current !== threadId ||
-        useCockpitStore.getState().activeThreadId !== threadId
-      ) {
-        return;
-      }
-      const textarea = composerForPane(composerTextareaRef.current, threadId);
-      if (textarea) {
-        pendingComposerFocusRef.current = null;
-        textarea.focus();
-      }
-    }, 0);
+  // Every deferred focus shares one slot, so a newer request always retires the older one.
+  const cancelScheduledFocusRef = useRef<(() => void) | null>(null);
+  const cancelPendingFocus = useCallback(() => {
+    pendingComposerFocusRef.current = null;
+    cancelScheduledFocusRef.current?.();
+    cancelScheduledFocusRef.current = null;
   }, []);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases the scheduled focus frame or timer when the workspace unmounts
+  useEffect(() => cancelPendingFocus, [cancelPendingFocus]);
+
+  const focusOnNextFrame = useCallback((focus: () => void) => {
+    const frame = globalThis.requestAnimationFrame?.(() => {
+      cancelScheduledFocusRef.current = null;
+      focus();
+    });
+    if (frame === undefined) return;
+    cancelScheduledFocusRef.current = () => globalThis.cancelAnimationFrame?.(frame);
+  }, []);
+
+  // Lazy rails may still be fetching their chunk when search, Fleet or Inspect opens them, so retry for a few frames.
+  const focusPanelWhenMounted = useCallback(
+    (ref: RefObject<HTMLElement | null>, select = false) => {
+      cancelPendingFocus();
+      const attempt = (framesLeft: number) => {
+        const panel = ref.current;
+        if (panel?.isConnected) {
+          panel.focus();
+          if (select && panel instanceof HTMLInputElement) panel.select();
+        } else if (framesLeft > 0) {
+          focusOnNextFrame(() => attempt(framesLeft - 1));
+        }
+      };
+      attempt(PANEL_FOCUS_MAX_FRAMES);
+    },
+    [cancelPendingFocus, focusOnNextFrame],
+  );
+
+  const focusComposerAfterRender = useCallback(
+    (threadId: string | null) => {
+      cancelPendingFocus();
+      pendingComposerFocusRef.current = threadId;
+      const timer = setTimeout(() => {
+        cancelScheduledFocusRef.current = null;
+        if (
+          pendingComposerFocusRef.current !== threadId ||
+          useCockpitStore.getState().activeThreadId !== threadId
+        ) {
+          return;
+        }
+        const textarea = composerForPane(composerTextareaRef.current, threadId);
+        if (textarea) {
+          pendingComposerFocusRef.current = null;
+          textarea.focus();
+        }
+      }, 0);
+      cancelScheduledFocusRef.current = () => clearTimeout(timer);
+    },
+    [cancelPendingFocus],
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- synchronizes document presence with the connected Cockpit
   useEffect(() => {
@@ -663,10 +690,16 @@ function CockpitWorkspace() {
     }
     state.toggleFocus();
   }, []);
+  const lightboxOpenRef = useRef(false);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors lightbox visibility for the mount-once window key listeners
+  useLayoutEffect(() => {
+    lightboxOpenRef.current = lightbox !== null;
+  }, [lightbox]);
+
   const triggerShortcut = useCallback(
     (shortcut: ForwardedShortcutEvent) => {
       const currentState = useCockpitStore.getState();
-      if (lightbox !== null) {
+      if (lightboxOpenRef.current) {
         return false;
       }
       if (currentState.workspace.replacement || currentState.saveRosterTarget !== null)
@@ -735,7 +768,7 @@ function CockpitWorkspace() {
       }
 
       const openLibrarySearch = () => {
-        pendingComposerFocusRef.current = null;
+        cancelPendingFocus();
         if (!canPinLibrary(viewportWidthNow, currentState.workspace)) {
           const nextOpen = !currentState.navOverlayOpen;
           currentState.setNavOverlayOpen(nextOpen);
@@ -785,8 +818,8 @@ function CockpitWorkspace() {
           activeEl instanceof Element && activeEl.closest("[data-thread-timeline]") !== null;
         currentState.selectThread(nextId);
         if (inTimeline && nextId !== null) {
-          pendingComposerFocusRef.current = null;
-          requestAnimationFrame(() => {
+          cancelPendingFocus();
+          focusOnNextFrame(() => {
             const pane = Array.from(
               document.querySelectorAll<HTMLElement>("[data-chat-pane]"),
             ).find((el) => el.getAttribute("data-chat-pane") === nextId);
@@ -830,13 +863,13 @@ function CockpitWorkspace() {
       }
 
       if (command === "fleet") {
-        pendingComposerFocusRef.current = null;
+        cancelPendingFocus();
         if (toggleFleetPanel(currentState)) focusPanelWhenMounted(fleetRailRef);
         return true;
       }
 
       if (command === "inspector") {
-        pendingComposerFocusRef.current = null;
+        cancelPendingFocus();
         if (currentState.inspectedChild.target !== null) {
           const revealFocusStage =
             currentState.workspace.focus && !currentState.workspace.focusStageOpen;
@@ -935,14 +968,16 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [changePaneFindThreadId, focusComposerAfterRender, lightbox, openModelPicker, toggleFocus],
+    [
+      cancelPendingFocus,
+      changePaneFindThreadId,
+      focusComposerAfterRender,
+      focusOnNextFrame,
+      focusPanelWhenMounted,
+      openModelPicker,
+      toggleFocus,
+    ],
   );
-
-  const lightboxOpenRef = useRef(false);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors lightbox visibility for the mount-once capture-phase Escape arbiter
-  useLayoutEffect(() => {
-    lightboxOpenRef.current = lightbox !== null;
-  }, [lightbox]);
 
   // Single topmost-layer Escape order shared by window keydown and Escape forwarded from a focused render frame.
   const arbitrateEscape = useCallback(
@@ -959,7 +994,8 @@ function CockpitWorkspace() {
           return true;
         }
         if (currentState.saveRosterTarget !== null) {
-          currentState.openSaveRosterDialog(null);
+          // The mounted dialog is the newest layer and refuses mid-save; the store closes one still loading.
+          if (!dismissTopEscapeLayer()) currentState.openSaveRosterDialog(null);
           return true;
         }
         if (currentState.settingsModalOpen) {
@@ -1227,18 +1263,21 @@ function CockpitWorkspace() {
       if (order.length >= count) handleCloseNav();
       else focusPanelWhenMounted(navSearchRef, true);
     },
-    [handleCloseNav],
+    [focusPanelWhenMounted, handleCloseNav],
   );
-  const showPanes = useCallback((count: 2 | 3) => {
-    const state = useCockpitStore.getState();
-    state.setActiveLens("synapse");
-    state.setPaneCount(count);
-    if (state.workspace.order.length < count) {
-      setAdding(true);
-      state.setNavOverlayOpen(true);
-      focusPanelWhenMounted(navSearchRef, true);
-    }
-  }, []);
+  const showPanes = useCallback(
+    (count: 2 | 3) => {
+      const state = useCockpitStore.getState();
+      state.setActiveLens("synapse");
+      state.setPaneCount(count);
+      if (state.workspace.order.length < count) {
+        setAdding(true);
+        state.setNavOverlayOpen(true);
+        focusPanelWhenMounted(navSearchRef, true);
+      }
+    },
+    [focusPanelWhenMounted],
+  );
   const cyclePane = useCallback(
     (direction: 1 | -1) => {
       const state = useCockpitStore.getState();
@@ -1281,7 +1320,7 @@ function CockpitWorkspace() {
     changePaneFindThreadId(null);
     const state = useCockpitStore.getState();
     const width = readViewportWidth();
-    pendingComposerFocusRef.current = null;
+    cancelPendingFocus();
     if (!canPinLibrary(width, state.workspace)) {
       state.setNavOverlayOpen(true);
       focusPanelWhenMounted(navSearchRef, true);
@@ -1293,53 +1332,92 @@ function CockpitWorkspace() {
       }
       focusPanelWhenMounted(navSearchRef, true);
     }
-  }, [changePaneFindThreadId]);
+  }, [cancelPendingFocus, changePaneFindThreadId, focusPanelWhenMounted]);
 
-  const updateSplitTuple = useCallback((count: 2 | 3, leftIndex: number, deltaPx: number) => {
-    const gridWidth = splitGridRef.current?.clientWidth || readViewportWidth();
-    setSplitRatios((previous) => {
+  const changeSplitRatios = useCallback((next: SplitRatiosMap) => {
+    splitRatiosRef.current = next;
+    setSplitRatios(next);
+  }, []);
+
+  const updateSplitTuple = useCallback(
+    (count: 2 | 3, leftIndex: number, deltaPx: number) => {
+      const gridWidth = splitGridRef.current?.clientWidth || readViewportWidth();
+      const previous = splitRatiosRef.current;
       const nextTuple = adjustSplitRatios(previous[count], leftIndex, deltaPx, gridWidth);
-      const updated: SplitRatiosMap =
+      changeSplitRatios(
         count === 2
           ? { ...previous, 2: [nextTuple[0]!, nextTuple[1]!] as const }
-          : { ...previous, 3: [nextTuple[0]!, nextTuple[1]!, nextTuple[2]!] as const };
-      writePersistedSplitRatios(updated);
-      return updated;
-    });
-  }, []);
+          : { ...previous, 3: [nextTuple[0]!, nextTuple[1]!, nextTuple[2]!] as const },
+      );
+    },
+    [changeSplitRatios],
+  );
 
-  const resetSplitTuple = useCallback((count: 2 | 3) => {
-    setSplitRatios((previous) => {
-      const updated: SplitRatiosMap =
+  const nudgeSplitTuple = useCallback(
+    (count: 2 | 3, leftIndex: number, deltaPx: number) => {
+      updateSplitTuple(count, leftIndex, deltaPx);
+      writePersistedSplitRatios(splitRatiosRef.current);
+    },
+    [updateSplitTuple],
+  );
+
+  const resetSplitTuple = useCallback(
+    (count: 2 | 3) => {
+      const previous = splitRatiosRef.current;
+      changeSplitRatios(
         count === 2
           ? { ...previous, 2: DEFAULT_SPLIT_RATIOS[2] }
-          : { ...previous, 3: DEFAULT_SPLIT_RATIOS[3] };
-      writePersistedSplitRatios(updated);
-      return updated;
-    });
-  }, []);
+          : { ...previous, 3: DEFAULT_SPLIT_RATIOS[3] },
+      );
+      writePersistedSplitRatios(splitRatiosRef.current);
+    },
+    [changeSplitRatios],
+  );
+
+  const endSplitDragRef = useRef<(() => void) | null>(null);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- ends a pane drag whose workspace unmounts before the pointer is released
+  useEffect(() => () => endSplitDragRef.current?.(), []);
 
   const handleSplitterPointerDown = useCallback(
     (count: 2 | 3, leftIndex: number, event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || endSplitDragRef.current !== null) return;
       event.preventDefault();
+      const splitter = event.currentTarget;
+      const { pointerId } = event;
+      const ratiosAtStart = splitRatiosRef.current;
       let lastX = event.clientX;
-      setDraggingSplitterIndex(leftIndex);
       const handleMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
         const delta = moveEvent.clientX - lastX;
         if (delta === 0) return;
         lastX = moveEvent.clientX;
         updateSplitTuple(count, leftIndex, delta);
       };
-      const handleUp = () => {
-        setDraggingSplitterIndex(null);
+      const endDrag = () => {
+        endSplitDragRef.current = null;
         window.removeEventListener("pointermove", handleMove);
-        window.removeEventListener("pointerup", handleUp);
-        window.removeEventListener("pointercancel", handleUp);
+        window.removeEventListener("pointerup", handleRelease);
+        window.removeEventListener("pointercancel", handleRelease);
+        window.removeEventListener("lostpointercapture", handleRelease);
+        window.removeEventListener("blur", endDrag);
+        if (splitter.hasPointerCapture?.(pointerId)) splitter.releasePointerCapture(pointerId);
+        setDraggingSplitterIndex(null);
+        if (splitRatiosRef.current !== ratiosAtStart) {
+          writePersistedSplitRatios(splitRatiosRef.current);
+        }
       };
+      const handleRelease = (releaseEvent: PointerEvent) => {
+        if (releaseEvent.pointerId === pointerId) endDrag();
+      };
+      endSplitDragRef.current = endDrag;
+      setDraggingSplitterIndex(leftIndex);
       window.addEventListener("pointermove", handleMove);
-      window.addEventListener("pointerup", handleUp);
-      window.addEventListener("pointercancel", handleUp);
+      window.addEventListener("pointerup", handleRelease);
+      window.addEventListener("pointercancel", handleRelease);
+      window.addEventListener("lostpointercapture", handleRelease);
+      window.addEventListener("blur", endDrag);
+      // Capture keeps the drag alive while the pointer crosses a render iframe.
+      splitter.setPointerCapture?.(pointerId);
     },
     [updateSplitTuple],
   );
@@ -1349,7 +1427,7 @@ function CockpitWorkspace() {
     if (state.activeThreadId === null) return;
     state.setFleetRailOpen(state.activeThreadId, true);
     focusPanelWhenMounted(fleetRailRef);
-  }, []);
+  }, [focusPanelWhenMounted]);
 
   const handleWorkspaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (
@@ -1805,10 +1883,10 @@ function CockpitWorkspace() {
                               onKeyDown={(event) => {
                                 if (event.key === "ArrowLeft") {
                                   event.preventDefault();
-                                  updateSplitTuple(visible.length as 2 | 3, visibleIndex, -24);
+                                  nudgeSplitTuple(visible.length as 2 | 3, visibleIndex, -24);
                                 } else if (event.key === "ArrowRight") {
                                   event.preventDefault();
-                                  updateSplitTuple(visible.length as 2 | 3, visibleIndex, 24);
+                                  nudgeSplitTuple(visible.length as 2 | 3, visibleIndex, 24);
                                 } else if (event.key === "Home" || event.key === "Enter") {
                                   event.preventDefault();
                                   resetSplitTuple(visible.length as 2 | 3);

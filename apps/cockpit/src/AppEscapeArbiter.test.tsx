@@ -1016,6 +1016,79 @@ describe("App topmost-layer Escape arbiter", () => {
     pressEscape();
     expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
   });
+
+  it("keeps the Save as roster dialog and its error when Escape arrives mid-save", async () => {
+    const save = Promise.withResolvers<never>();
+    useCockpitStore.setState({
+      providers: [],
+      settings: { teamRosters: [] } as unknown as NonNullable<
+        ReturnType<typeof useCockpitStore.getState>["settings"]
+      >,
+      updateSettings: vi.fn(() => save.promise),
+    });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      useCockpitStore.getState().openSaveRosterDialog({
+        threadId: "thread-1",
+        waveId: "wave-1",
+        agents: [{ providerInstanceId: null, model: null, effort: null }],
+        defaultName: "Review",
+      });
+      await vi.dynamicImportSettled();
+    });
+    const dialog = () => document.querySelector('[role="dialog"][aria-label="Save as roster"]');
+    act(() =>
+      setNativeValue(
+        dialog()!.querySelector<HTMLInputElement>('[aria-label="Roster keywords"]')!,
+        "design review",
+      ),
+    );
+    act(() =>
+      Array.from(dialog()!.querySelectorAll("button"))
+        .find((button) => button.textContent === "Save roster")!
+        .click(),
+    );
+    expect(useCockpitStore.getState().updateSettings).toHaveBeenCalledOnce();
+
+    pressEscape();
+    expect(dialog()).not.toBeNull();
+    await act(async () => save.reject(new Error("Disk full")));
+    expect(dialog()?.textContent).toContain("Disk full");
+
+    pressEscape(true);
+    expect(dialog()).not.toBeNull();
+    pressEscape();
+    expect(dialog()).toBeNull();
+  });
+
+  it("cancels voice before closing Council Compare, and ignores a held Escape", async () => {
+    await import("./components/CouncilCompare.tsx");
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      useCockpitStore.getState().setCompareOpen(true);
+      await vi.dynamicImportSettled();
+    });
+    const cancelActive = vi.fn(() => true);
+    const unregister = registerVoiceBridge({ cancelActive, onRuntimeReset: vi.fn() });
+    try {
+      pressEscape();
+      expect(cancelActive).toHaveBeenCalledOnce();
+      expect(useCockpitStore.getState().compareOpen).toBe(true);
+    } finally {
+      unregister();
+    }
+    pressEscape(true);
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    pressEscape();
+    expect(useCockpitStore.getState().compareOpen).toBe(false);
+  });
+
   async function mountHtmlBoard() {
     await Promise.all([
       import("./components/ChatPane.tsx"),

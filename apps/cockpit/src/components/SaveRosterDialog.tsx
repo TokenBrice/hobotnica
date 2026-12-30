@@ -1,8 +1,9 @@
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import {
   availableRosterId,
@@ -61,6 +62,12 @@ function RosterForm({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   useRestoreFocus(true, nameInputRef);
+
+  const dismiss = useEffectEvent(() => {
+    if (!saving) onClose();
+  });
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- holds the dialog's place in the App Escape layer stack while it is mounted
+  useEffect(() => pushEscapeLayer(() => dismiss()), []);
 
   const validationError = validateRosterEditor(draft, rosters);
 

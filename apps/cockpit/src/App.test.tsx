@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
 import { PanelErrorBoundary } from "./components/PanelErrorBoundary.tsx";
 import { useCockpitStore } from "./state/cockpitStore.ts";
+import { readPersistedSplitRatios } from "./state/workspaceLayout.ts";
 import { soloWorkspace } from "./state/chatWorkspace.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
@@ -1439,12 +1440,16 @@ describe("App spatial presets and keyboard shortcuts", () => {
       .querySelector<HTMLImageElement>('img[alt="preview.png"]')
       ?.closest("button");
     expect(imgBtn).not.toBeNull();
+    const removeListener = vi.spyOn(window, "removeEventListener");
+    const removedVoiceListeners = () =>
+      removeListener.mock.calls.map(([type]) => type).filter((type) => type === "keyup");
     await act(async () =>
       container
         .querySelector<HTMLImageElement>('img[alt="second.png"]')!
         .closest("button")!
         .click(),
     );
+    expect(removedVoiceListeners()).toEqual([]);
     const gallery = container.querySelector('[role="dialog"][aria-label="second.png"]')!;
     expect(gallery.textContent).toContain("2 / 2");
     act(() =>
@@ -1781,5 +1786,181 @@ describe("App overlays, composer focus, and lazy panel errors", () => {
       await Promise.resolve();
     });
     expect(useCockpitStore.getState().activeThreadId).toBe("thread-1");
+  });
+});
+
+describe("App pane splitter and scheduled focus", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  async function renderPanes(order = ["thread-1", "thread-2"]) {
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      connectionState: "connected",
+      initialize: vi.fn().mockResolvedValue({ authenticated: true }),
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject() },
+        threadsById: Object.fromEntries(order.map((id) => [id, makeThreadShell(id)])),
+      },
+      activeThreadId: "thread-1",
+      workspace: { order, recent: order, count: 2, focus: false, replacement: null },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeProjection("thread-1"),
+      },
+    });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+  }
+
+  const splitter = () => container.querySelector<HTMLElement>("[data-pane-splitter]")!;
+  const firePointer = (type: string, pointerId: number, clientX: number, target?: EventTarget) =>
+    act(() => {
+      (target ?? window).dispatchEvent(
+        new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId, clientX }),
+      );
+    });
+  const columns = () =>
+    container.querySelector<HTMLElement>("[data-thread-panes]")!.style.gridTemplateColumns;
+  function countRatioWrites() {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    return () => setItem.mock.calls.filter(([key]) => key.includes("split")).length;
+  }
+
+  it("drags with one captured pointer and persists the ratios once on release", async () => {
+    await renderPanes();
+    const capture = vi.fn();
+    splitter().setPointerCapture = capture;
+    const writes = countRatioWrites();
+    const before = columns();
+
+    firePointer("pointerdown", 7, 700, splitter());
+    expect(capture).toHaveBeenCalledWith(7);
+    expect(splitter().dataset.dragging).toBe("true");
+    firePointer("pointermove", 8, 200);
+    expect(columns()).toBe(before);
+    firePointer("pointermove", 7, 740);
+    firePointer("pointermove", 7, 780);
+    const dragged = columns();
+    expect(dragged).not.toBe(before);
+    expect(writes()).toBe(0);
+
+    firePointer("pointerup", 8, 780);
+    expect(splitter().dataset.dragging).toBe("true");
+    firePointer("pointerup", 7, 780);
+    expect(splitter().dataset.dragging).toBeUndefined();
+    expect(writes()).toBe(1);
+    expect(readPersistedSplitRatios()[2][0]).toBeGreaterThan(1);
+
+    firePointer("pointermove", 7, 900);
+    expect(columns()).toBe(dragged);
+
+    act(() => {
+      splitter().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(columns()).not.toBe(dragged);
+    expect(writes()).toBe(2);
+  });
+
+  it.each(["blur", "lostpointercapture"])("ends a drag on %s", async (ending) => {
+    await renderPanes();
+    const writes = countRatioWrites();
+    firePointer("pointerdown", 7, 700, splitter());
+    firePointer("pointermove", 7, 740);
+    const dragged = columns();
+    if (ending === "blur") act(() => void window.dispatchEvent(new Event("blur")));
+    else firePointer("lostpointercapture", 7, 740, splitter());
+    expect(splitter().dataset.dragging).toBeUndefined();
+    firePointer("pointermove", 7, 800);
+    expect(columns()).toBe(dragged);
+    expect(writes()).toBe(1);
+  });
+
+  it("releases the drag listeners when the workspace unmounts mid-drag", async () => {
+    await renderPanes();
+    const writes = countRatioWrites();
+    firePointer("pointerdown", 7, 700, splitter());
+    firePointer("pointermove", 7, 740);
+    act(() => root.render(<div />));
+    expect(writes()).toBe(1);
+    const saved = readPersistedSplitRatios();
+    firePointer("pointermove", 7, 900);
+    firePointer("pointerup", 7, 900);
+    expect(readPersistedSplitRatios()).toEqual(saved);
+    expect(writes()).toBe(1);
+  });
+
+  function captureFrames() {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 1_000;
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+      nextFrame += 1;
+      frames.set(nextFrame, callback);
+      return nextFrame;
+    });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      frames.delete(id);
+    });
+    const runFrame = () =>
+      act(() => {
+        const due = [...frames.values()];
+        frames.clear();
+        for (const callback of due) callback(16);
+      });
+    return { frames, runFrame };
+  }
+  const pressAlt = (digit: 1 | 2) =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: `Digit${digit}`,
+        key: `${digit}`,
+        altKey: true,
+        cancelable: true,
+      }),
+    );
+
+  it("lets a newer composer request retire a panel focus still waiting for its rail", async () => {
+    await import("./components/StreamColumn.tsx");
+    await renderPanes(["thread-1"]);
+    act(() => useCockpitStore.getState().setSidebarCollapsed(true));
+    const { runFrame } = captureFrames();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => {
+      pressAlt(1);
+      pressAlt(2);
+    });
+    act(() => vi.runOnlyPendingTimers());
+    runFrame();
+    const composer = container.querySelector("[data-composer-card] textarea");
+    expect(composer).not.toBeNull();
+    expect(container.querySelector('[aria-label="Workspace navigation"] input')).not.toBeNull();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("cancels scheduled panel and composer focus when the workspace unmounts", async () => {
+    await renderPanes(["thread-1"]);
+    act(() => useCockpitStore.getState().setSidebarCollapsed(true));
+    const { frames } = captureFrames();
+    act(() => {
+      pressAlt(1);
+      expect(frames.size).toBeGreaterThan(0);
+      root.render(<div />);
+    });
+    expect(frames.size).toBe(0);
+
+    await renderPanes(["thread-1"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => {
+      pressAlt(2);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      root.render(<div />);
+    });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

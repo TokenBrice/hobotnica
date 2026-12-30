@@ -32,6 +32,7 @@ import {
   makeNavThread,
   makeSubagentRecord,
   makeSubagentSummary,
+  setWindowWidth,
   useCockpitTestRoot,
   PARENT_THREAD_ID,
   makeParentProjection,
@@ -864,6 +865,160 @@ describe("CouncilCompare matrix hydration and scope", () => {
     );
     await flushMarkdownRender();
     expect(column().scrollTop).toBe(75);
+  });
+
+  function openCompare(subagents: ReadonlyArray<WireOrchestrationV2Subagent>) {
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: subagents.map(({ id }) => id) },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection([...subagents]),
+      },
+    });
+  }
+
+  it.each(["whole", "failed"] as const)(
+    "settles a saved offset on a %s report that fits its column, so later growth never scrolls it",
+    async (report) => {
+      const subagents = ["seat-a", "seat-b"].map((id) =>
+        makeSubagent(id, report === "whole" ? "## Notes\nShort." : null),
+      );
+      openCompare(subagents);
+      if (report === "failed") {
+        const turnItems = subagents.map((agent) => ({
+          ...makeTurnItem(agent),
+          id: `item-${agent.id}`,
+          status: "completed" as const,
+          completedAt: T0,
+          result: null,
+          resultOmitted: true as const,
+        }));
+        useCockpitStore.setState((state) => ({
+          connectionState: "connected",
+          getTurnItem: vi.fn().mockRejectedValue(new Error("offline")),
+          activeThread: {
+            ...state.activeThread,
+            projection: { ...makeRoundProjection(subagents), turnItems },
+          },
+        }));
+      }
+      const isColumn = (el: Element) => el.hasAttribute("data-compare-scroll-key");
+      let contentHeight = 900;
+      const offsets = new WeakMap<Element, number>();
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (
+        this: Element,
+      ) {
+        return isColumn(this) ? contentHeight : 0;
+      });
+      // Two accessor spies on one property do not restore cleanly, so this one is swapped by hand.
+      const nativeScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+      Object.defineProperty(Element.prototype, "scrollTop", {
+        configurable: true,
+        get(this: Element) {
+          return offsets.get(this) ?? 0;
+        },
+        set(this: Element, top: number) {
+          offsets.set(this, isColumn(this) ? Math.min(top, Math.max(0, contentHeight - 400)) : top);
+        },
+      });
+      const column = () =>
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-a"]')!;
+      const mount = async () => {
+        await act(async () =>
+          root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+        );
+        await flushMarkdownRender();
+      };
+
+      try {
+        await mount();
+        act(() => {
+          column().scrollTop = 240;
+          column().dispatchEvent(new Event("scroll", { bubbles: true }));
+        });
+        act(() => root.render(<div />));
+        contentHeight = 300;
+        await mount();
+        if (report === "failed") expect(useCockpitStore.getState().getTurnItem).toHaveBeenCalled();
+        expect(column().scrollTop).toBe(0);
+
+        contentHeight = 900;
+        await act(async () => {
+          column().append(document.createElement("pre"));
+          await Promise.resolve();
+        });
+        expect(column().scrollTop).toBe(0);
+      } finally {
+        Object.defineProperty(Element.prototype, "scrollTop", nativeScrollTop);
+      }
+    },
+  );
+
+  it("drops the displaced-column notice once the seat set or the column capacity changes", async () => {
+    setWindowWidth(1000);
+    const subagents = ["seat-a", "seat-b", "seat-c", "seat-d"].map((id) =>
+      makeSubagent(id, "## Notes\nDone."),
+    );
+    openCompare(subagents);
+    const compareSeats = (...ids: string[]) =>
+      act(async () =>
+        useCockpitStore.setState({ compareSeatKeysByThreadId: { [THREAD_ID]: ids } }),
+      );
+    const notice = () =>
+      Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+        el.textContent?.includes("replaced oldest column"),
+      );
+    const displace = () =>
+      act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-c"]')!.click(),
+      );
+    await compareSeats("seat-a", "seat-b", "seat-c");
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
+    await displace();
+    expect(notice()?.textContent).toContain("Showing 2 of 3");
+    await compareSeats("seat-a", "seat-b", "seat-d");
+    expect(notice()).toBeUndefined();
+
+    await compareSeats("seat-a", "seat-b", "seat-c");
+    expect(notice()).toBeDefined();
+    await act(async () => setWindowWidth(1600));
+    expect(notice()).toBeUndefined();
+  });
+
+  it("closes on one fresh Escape without the App arbiter, leaving editable fields and held keys alone", async () => {
+    openCompare(["seat-a", "seat-b"].map((id) => makeSubagent(id, "Done")));
+    await act(async () =>
+      root.render(
+        <>
+          <input aria-label="Outside field" />
+          <CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />
+        </>,
+      ),
+    );
+    const press = (target: EventTarget, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => void target.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    const field = container.querySelector<HTMLInputElement>('[aria-label="Outside field"]')!;
+    act(() => field.focus());
+    expect(press(field)).toBe(false);
+    act(() => field.blur());
+    expect(press(window, { repeat: true })).toBe(false);
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(press(window)).toBe(true);
+    expect(useCockpitStore.getState().compareOpen).toBe(false);
   });
 
   it("labels a pinned scope and discloses missing seats", async () => {
