@@ -152,13 +152,16 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
         ...(errorMessage !== undefined && { errorMessage: sanitizeDictation(errorMessage, 1024) }),
       };
     }
-    const { mode, receivedAt, rawText, cleaned, captureId } = record;
+    const { mode, receivedAt, rawText, cleaned, cleanupPending, cleanupReplacement, captureId } =
+      record;
     if (
       (source !== "external_dictation" && source !== "voice_control") ||
       (mode !== "append" && mode !== "replace") ||
       typeof record.text !== "string" ||
       (rawText !== undefined && typeof rawText !== "string") ||
       (cleaned !== undefined && typeof cleaned !== "boolean") ||
+      (cleanupPending !== undefined && typeof cleanupPending !== "boolean") ||
+      (cleanupReplacement !== undefined && typeof cleanupReplacement !== "boolean") ||
       (captureId !== undefined && !isCaptureId(captureId))
     )
       return null;
@@ -173,6 +176,8 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
       text,
       ...(rawText !== undefined && { rawText: sanitizeDictation(rawText, limit) }),
       ...(cleaned !== undefined && { cleaned }),
+      ...(cleanupPending !== undefined && { cleanupPending }),
+      ...(cleanupReplacement !== undefined && { cleanupReplacement }),
       ...(captureId !== undefined && { captureId }),
       targetThreadId,
       receivedAt:

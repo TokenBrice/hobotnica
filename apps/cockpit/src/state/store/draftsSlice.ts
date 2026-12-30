@@ -26,6 +26,7 @@ type DraftActionKeys =
   | "applyExternalDictation"
   | "writeLiveDictationDraft"
   | "useRawDictationTranscript"
+  | "useCleanedDictationTranscript"
   | "undoLastDictation"
   | "updateThreadDraft"
   | "setFreshContext"
@@ -128,6 +129,19 @@ export function createDraftsSlice(ctx: StoreContext) {
     schedulePersistedDraftsWrite(threadId);
   };
 
+  const showTranscript = (draftKey: string, cleaned: boolean) => {
+    const { lastDictationUndo: undo, draftsByThreadId } = get();
+    if (undo?.draftKey !== draftKey || (undo.cleaned ?? false) === cleaned) return false;
+    const text = cleaned ? undo.cleanedDraftText : undo.rawDraftText;
+    if (text === undefined) return false;
+    writeDraft(
+      draftKey,
+      { ...(draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT), text },
+      { ...undo, cleaned },
+    );
+    return true;
+  };
+
   const runDraftUpload = (draftKey: string, threadId: string, entry: PendingDraftUpload) => {
     const epoch = ctx.runtime.epoch;
     // Project removal may arrive after its thread rows have left the shell.
@@ -210,6 +224,7 @@ export function createDraftsSlice(ctx: StoreContext) {
       rawText,
       cleaned,
       rawDraftText,
+      cleanedDraftText,
     }) => {
       const current = get().draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
       const previousText = inputPreviousText ?? current.text;
@@ -218,9 +233,10 @@ export function createDraftsSlice(ctx: StoreContext) {
         const separator = prefix && !/\s$/u.test(prefix) && !/^\s/u.test(value) ? " " : "";
         return prefix + separator + value;
       };
+      const nextText = merge(text);
       writeDraft(
         draftKey,
-        { ...current, text: merge(text) },
+        { ...current, text: nextText },
         {
           draftKey,
           previousText,
@@ -230,6 +246,13 @@ export function createDraftsSlice(ctx: StoreContext) {
             rawText !== insertedText && {
               cleaned: true,
               rawDraftText: rawDraftText ?? merge(rawText),
+              cleanedDraftText: nextText,
+            }),
+          ...(!cleaned &&
+            cleanedDraftText !== undefined && {
+              cleaned: false,
+              rawDraftText: nextText,
+              cleanedDraftText,
             }),
         },
       );
@@ -250,16 +273,9 @@ export function createDraftsSlice(ctx: StoreContext) {
       livePersistTimer ??= setTimeout(flushPersistedDrafts, LIVE_DICTATION_PERSIST_MAX_WAIT_MS);
     },
 
-    useRawDictationTranscript: (draftKey) => {
-      const { lastDictationUndo: undo, draftsByThreadId } = get();
-      if (undo?.draftKey !== draftKey || undo.rawDraftText === undefined) return false;
-      writeDraft(
-        draftKey,
-        { ...(draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT), text: undo.rawDraftText },
-        { ...undo, cleaned: false, rawDraftText: undefined },
-      );
-      return true;
-    },
+    useRawDictationTranscript: (draftKey) => showTranscript(draftKey, false),
+
+    useCleanedDictationTranscript: (draftKey) => showTranscript(draftKey, true),
 
     undoLastDictation: (draftKey) => {
       const undo = get().lastDictationUndo;

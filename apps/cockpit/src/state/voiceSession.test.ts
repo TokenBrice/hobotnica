@@ -1,6 +1,7 @@
 import type { WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { CockpitRpcClient, CockpitRpcError } from "../wire/rpcClient.ts";
+import { beginDraftSubmission, endDraftSubmission } from "./boardFeedbackContext.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import {
   cancelActiveVoiceCapture,
@@ -886,6 +887,259 @@ describe("voice session", () => {
     await Promise.resolve();
     expect(submit).not.toHaveBeenCalled();
     expect(getVoiceSnapshot().queuedSubmitIntent).toBeNull();
+  });
+
+  describe("cleanup after raw text", () => {
+    const raw = {
+      ...completed,
+      text: "um hello world",
+      rawText: "um hello world",
+      cleanupPending: true,
+    } as const;
+    const applied = {
+      type: "cleanupApplied",
+      captureId: "a",
+      text: "Hello, world",
+      rawText: raw.rawText,
+    } as const;
+    const failed = { type: "cleanupFailed", captureId: "a", reason: "timeout" } as const;
+    const undo = () => useCockpitStore.getState().lastDictationUndo;
+    const type = (text: string) =>
+      original.updateThreadDraft("thread-a", (current) => ({ ...current, text }));
+
+    /** An in-app capture whose raw text is in the draft while its cleanup runs. */
+    function deliverRaw(submit?: () => void) {
+      const session = setup();
+      const skipVoiceCleanup = vi.fn().mockResolvedValue({ skipped: true });
+      useCockpitStore.setState({ skipVoiceCleanup });
+      session.handlers.onValue(ready);
+      if (submit) queueSubmitAfterVoice("thread-a", "send", submit);
+      session.handlers.onValue(raw);
+      session.handlers.onValue({ type: "cleaning", captureId: "a", rawText: raw.rawText });
+      return { ...session, skipVoiceCleanup };
+    }
+
+    it("shows raw text at once, swaps in the cleaned text and toggles between both", () => {
+      const { handlers, unsubscribe } = deliverRaw();
+      expect(draft()).toBe("Ћ um hello world!");
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "cleaning", ownerDraftKey: "thread-a" });
+      expect(useCockpitStore.getState().voiceBusyDraftKey).toBeNull();
+      expect(undo()?.cleaned).toBeUndefined();
+
+      handlers.onValue(applied);
+      expect(draft()).toBe("Ћ Hello, world!");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(undo()).toEqual({
+        draftKey: "thread-a",
+        previousText: "Ћ old!",
+        insertedText: "Hello, world",
+        cleaned: true,
+        rawDraftText: "Ћ um hello world!",
+        cleanedDraftText: "Ћ Hello, world!",
+      });
+      expect(original.useCleanedDictationTranscript("thread-a")).toBe(false);
+      for (let i = 0; i < 2; i++) {
+        expect(original.useRawDictationTranscript("thread-a")).toBe(true);
+        expect(draft()).toBe("Ћ um hello world!");
+        expect(original.useRawDictationTranscript("thread-a")).toBe(false);
+        expect(original.useCleanedDictationTranscript("thread-a")).toBe(true);
+        expect(draft()).toBe("Ћ Hello, world!");
+      }
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ old!");
+    });
+
+    it("offers the cleaned text without touching a draft edited around the raw words", () => {
+      const { handlers } = deliverRaw();
+      type("Ћ um hello world! And more");
+      expect(undo()).toBeNull();
+      handlers.onValue(applied);
+      expect(draft()).toBe("Ћ um hello world! And more");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+      expect(undo()).toMatchObject({
+        cleaned: false,
+        cleanedDraftText: "Ћ Hello, world! And more",
+      });
+      expect(original.useCleanedDictationTranscript("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ Hello, world! And more");
+      expect(original.useRawDictationTranscript("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ um hello world! And more");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ old! And more");
+    });
+
+    it("lets Undo restore edits made inside the raw words after using the offer", () => {
+      const { handlers } = deliverRaw();
+      type("Ћ um hello brave world!");
+      handlers.onValue(applied);
+      expect(draft()).toBe("Ћ um hello brave world!");
+      expect(original.useCleanedDictationTranscript("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ Hello, world!");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ um hello brave world!");
+    });
+
+    it.each(["sent", "cleared", "undone"])("stops the cleanup once raw text is %s", (action) => {
+      const { handlers, unsubscribe, skipVoiceCleanup } = deliverRaw();
+      if (action === "sent")
+        original.clearSubmittedDraft("thread-a", { text: draft()!, attachmentIds: [] });
+      if (action === "cleared") type("");
+      if (action === "undone") original.undoLastDictation("thread-a");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(skipVoiceCleanup).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+      type("next message");
+      handlers.onValue(applied);
+      expect(draft()).toBe("next message");
+      expect(undo()).toBeNull();
+    });
+
+    it("leaves the draft alone while a send of the raw text is in flight", () => {
+      const { handlers } = deliverRaw();
+      expect(beginDraftSubmission("thread-a")).toBe(true);
+      onTestFinished(() => endDraftSubmission("thread-a"));
+      handlers.onValue(applied);
+      expect(draft()).toBe("Ћ um hello world!");
+      expect(undo()).toMatchObject({ cleaned: false, cleanedDraftText: "Ћ Hello, world!" });
+      original.clearSubmittedDraft("thread-a", { text: draft()!, attachmentIds: [] });
+      expect(draft()).toBeUndefined();
+    });
+
+    it.each([
+      ["applied", applied, "Ћ Hello, world!"],
+      ["failed", failed, "Ћ um hello world!"],
+    ] as const)("sends a queued message only after cleanup %s", async (_, event, text) => {
+      const submit = vi.fn();
+      const { handlers } = deliverRaw(submit);
+      await Promise.resolve();
+      expect(submit).not.toHaveBeenCalled();
+      expect(getVoiceSnapshot().queuedSubmitIntent).toBe("send");
+      handlers.onValue(event);
+      await Promise.resolve();
+      expect(submit).toHaveBeenCalledExactlyOnceWith("send");
+      expect(draft()).toBe(text);
+    });
+
+    it.each(["edit", "cancelled", "stream end"])(
+      "never sends a queued message after %s",
+      async (reason) => {
+        const submit = vi.fn();
+        const { handlers } = deliverRaw(submit);
+        if (reason === "edit") {
+          type("Ћ um hello world! wait");
+          expect(getVoiceSnapshot()).toMatchObject({ phase: "cleaning", queuedSubmitIntent: null });
+          type("Ћ um hello world!");
+          handlers.onValue(applied);
+        }
+        if (reason === "cancelled") handlers.onValue({ type: "cancelled", captureId: "a" });
+        if (reason === "stream end") handlers.onEnd?.();
+        await Promise.resolve();
+        expect(submit).not.toHaveBeenCalled();
+        expect(getVoiceSnapshot()).toMatchObject({ phase: "idle", errorMessage: null });
+        expect(draft()).toBe(reason === "edit" ? "Ћ Hello, world!" : "Ћ um hello world!");
+      },
+    );
+
+    it("keeps the raw text and its Undo when the user cancels the cleanup", () => {
+      const { handlers, cancelVoiceCapture } = deliverRaw();
+      expect(cancelActiveVoiceCapture()).toBe(true);
+      expect(cancelVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+      handlers.onValue(applied);
+      expect(draft()).toBe("Ћ um hello world!");
+      expect(original.undoLastDictation("thread-a")).toBe(true);
+      expect(draft()).toBe("Ћ old!");
+    });
+
+    const remoteRaw = (captureId: string, text: string) =>
+      deliverRemoteDictation("thread-a", {
+        text,
+        rawText: text,
+        mode: "append",
+        captureId,
+        cleanupPending: true,
+      });
+    const remoteCleaned = (captureId: string, text: string, rawText: string) =>
+      deliverRemoteDictation("thread-a", {
+        text,
+        rawText,
+        cleaned: true,
+        mode: "append",
+        captureId,
+        cleanupReplacement: true,
+      });
+    const cleaning = { ...remote, phase: "cleaning" } as const;
+    const ended = { ...remote, phase: "idle" } as const;
+
+    it("swaps CLI text once and ignores repeated or unknown replacements", () => {
+      type("Base.");
+      notifyRemoteVoiceState({ ...remote, partialText: "um on" }, "thread-a");
+      remoteRaw("r1", "um one");
+      notifyRemoteVoiceState(cleaning, "thread-a");
+      expect(draft()).toBe("Base. um one");
+      expect(getVoiceSnapshot()).toMatchObject({ remote: true, phase: "cleaning" });
+      remoteCleaned("r1", "One.", "um one");
+      remoteCleaned("r1", "Twice.", "um one");
+      remoteCleaned("unknown", "Stray.", "stray");
+      notifyRemoteVoiceState(ended, "thread-a");
+      expect(draft()).toBe("Base. One.");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+      expect(undo()).toMatchObject({ cleaned: true, rawDraftText: "Base. um one" });
+    });
+
+    it.each([
+      ["finishes", {}, 1],
+      ["is cancelled", { errorMessage: "cancelled" }, 0],
+    ])("releases a queued CLI send only when cleanup %s", async (_, extra, sends) => {
+      const submit = vi.fn();
+      useCockpitStore.setState({ stopVoiceCapture: vi.fn().mockResolvedValue({ stopping: true }) });
+      notifyRemoteVoiceState(remote, "thread-a");
+      queueSubmitAfterVoice("thread-a", "send", submit);
+      remoteRaw("r1", "um one");
+      notifyRemoteVoiceState(cleaning, "thread-a");
+      notifyRemoteVoiceState({ ...ended, ...extra }, "thread-a");
+      await Promise.resolve();
+      expect(submit).toHaveBeenCalledTimes(sends);
+      expect(draft()).toBe("um one");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+    });
+
+    it("cleans overlapping CLI captures in any order without treating them as edits", () => {
+      notifyRemoteVoiceState(remote, "thread-a");
+      remoteRaw("r1", "um one.");
+      notifyRemoteVoiceState(cleaning, "thread-a");
+      notifyRemoteVoiceState({ ...remote, captureId: "r2", partialText: "um" }, "thread-a");
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "recording", captureId: "r2" });
+      remoteRaw("r2", "um two.");
+      expect(draft()).toBe("um one. um two.");
+      remoteCleaned("r2", "Two.", "um two.");
+      expect(draft()).toBe("um one. Two.");
+      remoteCleaned("r1", "One.", "um one.");
+      expect(draft()).toBe("One. Two.");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+    });
+
+    it("lets a CLI recording take over while an in-app capture is cleaned", () => {
+      const { handlers } = deliverRaw();
+      notifyRemoteVoiceState({ ...remote, partialText: "live" }, "thread-a");
+      handlers.onValue(applied);
+      expect(draft()).toBe("Ћ Hello, world live!");
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "recording", captureId: "r1" });
+    });
+
+    it("resumes a CLI cleanup after a disconnect", () => {
+      notifyRemoteVoiceState(remote, "thread-a");
+      remoteRaw("r1", "um one");
+      const delivered = undo();
+      notifyVoiceDisconnect();
+      expect(getVoiceSnapshot().phase).toBe("idle");
+      expect(undo()).toBe(delivered);
+      notifyRemoteVoiceState(cleaning, "thread-b");
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "cleaning", ownerDraftKey: "thread-a" });
+      remoteCleaned("r1", "One", "um one");
+      expect(draft()).toBe("One");
+      expect(getVoiceSnapshot().phase).toBe("idle");
+    });
   });
 
   it("reports a disconnected socket without starting a capture", () => {

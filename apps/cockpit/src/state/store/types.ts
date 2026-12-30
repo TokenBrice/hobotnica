@@ -197,7 +197,9 @@ export interface LastDictationUndo {
   readonly draftKey: string;
   readonly previousText: string;
   readonly insertedText: string;
+  /** The whole draft with the raw and with the cleaned transcript; `cleaned` tells which one it shows. */
   readonly rawDraftText?: string | undefined;
+  readonly cleanedDraftText?: string | undefined;
   readonly cleaned?: boolean;
 }
 
@@ -629,11 +631,14 @@ export interface CockpitStoreState {
     readonly insertedText?: string;
     readonly rawText?: string | undefined;
     readonly rawDraftText?: string | undefined;
+    /** Offers the cleaned draft instead of `text`, for a draft the user has already edited. */
+    readonly cleanedDraftText?: string | undefined;
     readonly cleaned?: boolean | undefined;
   }) => void;
   /** Streams live dictation into a draft without dropping the Undo of an earlier dictation. */
   readonly writeLiveDictationDraft: (draftKey: string, text: string) => void;
   readonly useRawDictationTranscript: (draftKey: string) => boolean;
+  readonly useCleanedDictationTranscript: (draftKey: string) => boolean;
   readonly undoLastDictation: (draftKey: string) => boolean;
   readonly updateThreadDraft: (
     threadId: string,

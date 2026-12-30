@@ -1347,7 +1347,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (remote) {
           deliverRemoteDictation(
             draftKey,
-            { ...dictation, captureId: command.captureId },
+            {
+              ...dictation,
+              captureId: command.captureId,
+              cleanupPending: command.cleanupPending,
+              cleanupReplacement: command.cleanupReplacement,
+            },
             get().applyExternalDictation,
           );
         } else {

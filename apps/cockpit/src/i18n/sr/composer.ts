@@ -4,6 +4,7 @@ export default {
   "Sending after transcription...": "Слање после транскрипције...",
   "Skip cleanup": "Прескочи сређивање",
   "Use raw transcript": "Користи изворни транскрипт",
+  "Use cleaned transcript": "Користи сређени транскрипт",
   "Voice recording": "Снимање гласа",
   "Start recording": "Покрени снимање",
   "Stop recording": "Заустави снимање",

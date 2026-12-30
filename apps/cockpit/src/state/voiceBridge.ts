@@ -12,6 +12,10 @@ export interface RemoteDictationInput {
   readonly rawText?: string | undefined;
   readonly cleaned?: boolean | undefined;
   readonly captureId?: string | null | undefined;
+  /** Raw text whose cleaned version may still follow. */
+  readonly cleanupPending?: boolean | undefined;
+  /** The cleaned version of raw text delivered earlier for the same capture. */
+  readonly cleanupReplacement?: boolean | undefined;
 }
 
 type VoiceActions = Pick<
@@ -153,7 +157,8 @@ export function notifyRemoteVoiceState(
   activeThreadId: string | null,
 ) {
   const { phase, captureId } = command;
-  if (wasDelivered(captureId)) return;
+  // Once loaded, the voice session itself knows which delivered captures are still being cleaned.
+  if (!hooks?.actions && wasDelivered(captureId)) return;
   if (phase === "idle" && !loading && !hooks?.actions) return;
   const key = command.targetThreadId ?? activeThreadId ?? NEW_THREAD_DRAFT_KEY;
   if (!hooks?.actions) {
@@ -182,9 +187,10 @@ export function deliverRemoteDictation(
   input: RemoteDictationInput,
   applyDictation?: CockpitStoreState["applyExternalDictation"],
 ) {
-  pendingRemoteOwners.delete(input.captureId ?? pendingActiveId);
+  if (!input.cleanupPending) pendingRemoteOwners.delete(input.captureId ?? pendingActiveId);
   const applyDirectly = () => {
-    if (wasDelivered(input.captureId)) return;
+    // The raw text is already in a draft, and only the voice session can find it there.
+    if (input.cleanupReplacement || wasDelivered(input.captureId)) return;
     markDelivered(input.captureId);
     applyDictation?.({
       draftKey,
@@ -194,7 +200,7 @@ export function deliverRemoteDictation(
       cleaned: input.cleaned,
     });
   };
-  if (!loading && !hooks?.actions) return applyDirectly();
+  if (!loading && !hooks?.actions && !input.cleanupPending) return applyDirectly();
   withVoice(
     (actions) => actions.deliverRemoteDictation(draftKey, input, applyDictation),
     applyDirectly,

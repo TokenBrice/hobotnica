@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import { shallow } from "zustand/shallow";
 import { getT } from "../i18n/index.ts";
 import type { RpcSubscriptionHandle } from "../wire/rpcClient.ts";
+import { beginDraftSubmission, endDraftSubmission } from "./boardFeedbackContext.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import { errorMessageOf } from "./valueHelpers.ts";
 import type { ComposerSendIntent } from "./cockpitHelpers.ts";
@@ -65,6 +66,8 @@ interface ActiveSession {
   stream?: RpcSubscriptionHandle;
   stopping: boolean;
   stopOnReady?: boolean;
+  /** Set while the delivered raw text waits for its cleaned version. `liveAnchor` then spans that text. */
+  cleanup?: { readonly rawText: string; rawDraftText: string } | undefined;
   submit?: ((intent: ComposerSendIntent) => void) | undefined;
   hotkey?: { mode: "auto" | "hold"; pressedAtMs: number } | undefined;
 }
@@ -157,7 +160,8 @@ function publish(next: VoiceSnapshot) {
   if (active) active.state = next;
   const changed = !shallow(snapshot, next);
   if (changed) snapshot = next;
-  const voiceBusyDraftKey = active ? next.ownerDraftKey : null;
+  // Delivered raw text can be edited and sent like any other draft.
+  const voiceBusyDraftKey = active && !active.cleanup ? next.ownerDraftKey : null;
   if (useCockpitStore.getState().voiceBusyDraftKey !== voiceBusyDraftKey) {
     useCockpitStore.setState({ voiceBusyDraftKey });
   }
@@ -223,9 +227,11 @@ function writeAndRestoreCaret(
 
 // Even an empty span has an order: a later capture at the same caret belongs after it.
 function rebasePeers(session: ActiveSession, text: string) {
+  const currentText = draftText(session.draftKey);
   for (const peer of draftPeers(session)) {
     const before = session.order < peer.order;
-    const anchor = reconcileAnchor(peer.liveAnchor, draftText(peer.draftKey));
+    if (peer.cleanup?.rawDraftText === currentText) peer.cleanup.rawDraftText = text;
+    const anchor = reconcileAnchor(peer.liveAnchor, currentText);
     peer.liveAnchor = reconcileAnchor(anchor, text, before ? "before" : "after");
     if (before && peer.lastCaretOffset !== undefined)
       peer.lastCaretOffset += peer.liveAnchor.liveEnd - anchor.liveEnd;
@@ -291,12 +297,12 @@ function keepLiveDraft(session: ActiveSession) {
 
 function finalizeDictation(
   session: ActiveSession,
-  input: Pick<RemoteDictationInput, "text" | "rawText" | "cleaned">,
+  input: Pick<RemoteDictationInput, "text" | "rawText" | "cleaned" | "cleanupPending">,
   apply: CockpitStoreState["applyExternalDictation"],
 ) {
   dropPendingPartial(session);
   const { draftKey, liveAnchor } = session;
-  const { text, rawText, cleaned } = input;
+  const { text, rawText, cleaned, cleanupPending } = input;
   const currentText = draftText(draftKey);
   const followed = draftPeers(session).some((other) => other.order > session.order);
   const merged = applyLiveVoiceTranscript(liveAnchor, currentText, text, rawText, followed);
@@ -304,6 +310,10 @@ function finalizeDictation(
     cleaned && rawText && rawText !== text
       ? applyLiveVoiceTranscript(liveAnchor, currentText, rawText, undefined, followed).text
       : undefined;
+  if (cleanupPending) {
+    session.liveAnchor = merged.nextAnchor;
+    session.cleanup = { rawText: rawText ?? text, rawDraftText: merged.text };
+  }
   writeAndRestoreCaret(session, merged, () =>
     apply({
       draftKey,
@@ -318,8 +328,82 @@ function finalizeDictation(
   );
 }
 
+function showCleaning(session: ActiveSession) {
+  if (session === active) publish({ ...snapshot, phase: "cleaning" });
+  else session.state = { ...session.state, phase: "cleaning" };
+}
+
+/** Clearing a sent draft would miss text swapped in while the send is still in flight. */
+function isSubmitting(draftKey: string) {
+  if (!beginDraftSubmission(draftKey)) return true;
+  endDraftSubmission(draftKey);
+  return false;
+}
+
+/** Replaces delivered raw text with `text`, or only offers it when the user has changed the draft. */
+function applyCleanedTranscript(
+  session: ActiveSession,
+  text: string,
+  apply: CockpitStoreState["applyExternalDictation"],
+) {
+  const { cleanup, draftKey, liveAnchor } = session;
+  if (!cleanup) return;
+  const { rawText, rawDraftText } = cleanup;
+  // From here on the draft writes are ours, not edits that would disarm a queued send.
+  session.cleanup = undefined;
+  const currentText = draftText(draftKey);
+  const followed = draftPeers(session).some((other) => other.order > session.order);
+  const swapIn = (draft: string) =>
+    applyLiveVoiceTranscript(liveAnchor, draft, text, rawText, followed);
+  const unedited = currentText === rawDraftText;
+  if (unedited && !isSubmitting(draftKey) && !isComposing(paneTextarea(draftKey))) {
+    const merged = swapIn(currentText);
+    if (merged.text === currentText) return;
+    writeAndRestoreCaret(session, merged, () =>
+      apply({
+        draftKey,
+        text: merged.text,
+        mode: "replace",
+        previousText: merged.previousText,
+        insertedText: text,
+        rawText,
+        cleaned: true,
+        rawDraftText: currentText,
+      }),
+    );
+    return;
+  }
+  if (session === active) clearQueuedSubmit();
+  const { liveStart, liveEnd } = reconcileAnchor(liveAnchor, currentText);
+  // Edits inside the raw words cannot be merged, so the offer replaces them and Undo restores them.
+  const intact = liveEnd - liveStart === liveAnchor.liveEnd - liveAnchor.liveStart;
+  const offer = swapIn(intact ? currentText : rawDraftText);
+  if (offer.text === currentText) return;
+  apply({
+    draftKey,
+    text: currentText,
+    mode: "replace",
+    previousText: intact ? offer.previousText : currentText,
+    insertedText: rawText,
+    cleanedDraftText: offer.text,
+  });
+}
+
+/** The user sent, cleared or undid the raw text, so nothing is left to clean. */
+function abandonCleanup(session: ActiveSession) {
+  const { captureId } = session.state;
+  finish(session);
+  if (!captureId) return;
+  void useCockpitStore
+    .getState()
+    .skipVoiceCleanup({ captureId })
+    .catch(() => undefined);
+}
+
 function finish(session: ActiveSession, next = idle, liveDraft?: "keep" | "revert") {
-  if (liveDraft === "revert") revertLiveDraft(session);
+  // Delivered text is no longer live: it stays, with the Undo it was delivered with.
+  if (session.cleanup) dropPendingPartial(session);
+  else if (liveDraft === "revert") revertLiveDraft(session);
   else if (liveDraft === "keep") keepLiveDraft(session);
   else dropPendingPartial(session);
   const { remote, captureId } = session.state;
@@ -341,6 +425,8 @@ function resetSessions(keep: boolean) {
 }
 
 function fail(session: ActiveSession, errorCode: string, errorMessage: string) {
+  // Only the optional cleanup was lost.
+  if (session.cleanup) return finish(session);
   finish(
     session,
     {
@@ -404,6 +490,8 @@ export function startRecording(input: Recording) {
     if (
       session !== active &&
       event.type !== "completed" &&
+      event.type !== "cleanupApplied" &&
+      event.type !== "cleanupFailed" &&
       event.type !== "cancelled" &&
       event.type !== "error"
     )
@@ -436,6 +524,18 @@ export function startRecording(input: Recording) {
         break;
       case "completed":
         finalizeDictation(session, event, useCockpitStore.getState().applyExternalDictation);
+        if (event.cleanupPending) showCleaning(session);
+        else complete(session);
+        break;
+      case "cleanupApplied":
+        applyCleanedTranscript(
+          session,
+          event.text,
+          useCockpitStore.getState().applyExternalDictation,
+        );
+        complete(session);
+        break;
+      case "cleanupFailed":
         complete(session);
         break;
       case "cancelled":
@@ -576,14 +676,28 @@ export function deliverRemoteDictation(
   input: RemoteDictationInput,
   applyDictation?: CockpitStoreState["applyExternalDictation"],
 ) {
-  const { captureId, mode, text, rawText, cleaned } = input;
-  if (wasDelivered(captureId) || (captureId && cancelledCaptureIds.has(captureId))) return;
+  const { captureId, mode, text, rawText, cleaned, cleanupReplacement } = input;
   const apply = applyDictation ?? useCockpitStore.getState().applyExternalDictation;
   const owner = remoteSession(captureId);
-  const session = captureId || owner?.draftKey === draftKey ? owner : null;
+  if (cleanupReplacement) {
+    // The session ends with its first replacement, so a repeated or unknown one finds nothing.
+    if (!captureId || !owner?.cleanup) return;
+    applyCleanedTranscript(owner, text, apply);
+    complete(owner);
+    return;
+  }
+  if (wasDelivered(captureId) || (captureId && cancelledCaptureIds.has(captureId))) return;
+  const cleanupPending = input.cleanupPending && !!captureId && mode === "append";
+  let session = captureId || owner?.draftKey === draftKey ? owner : null;
+  if (cleanupPending && !session) {
+    session = startRemoteSession(draftKey);
+    session.state = { ...idle, remote: true, captureId, ownerDraftKey: draftKey };
+    remoteCapturesById.set(captureId, session);
+  }
   markDelivered(captureId ?? session?.state.captureId);
   draftKey = session?.draftKey ?? draftKey;
-  if (session && mode === "append") finalizeDictation(session, input, apply);
+  if (session && mode === "append")
+    finalizeDictation(session, { text, rawText, cleaned, cleanupPending }, apply);
   else {
     // Undo of a full replacement must not bring back unfinished live words.
     const previousText = session
@@ -591,7 +705,9 @@ export function deliverRemoteDictation(
       : undefined;
     apply({ draftKey, text, mode, previousText, rawText, cleaned });
   }
-  if (session) complete(session);
+  if (!session) return;
+  if (cleanupPending) showCleaning(session);
+  else complete(session);
 }
 
 export async function skipCleanup() {
@@ -632,10 +748,16 @@ function startRemoteSession(draftKey: string): ActiveSession {
 
 export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: string) {
   const { phase, captureId, startedAtMs, errorMessage, truncatedByCap, partialText } = command;
-  if (wasDelivered(captureId) || (captureId && cancelledCaptureIds.has(captureId))) return;
   let session = remoteSession(captureId);
+  if (
+    (wasDelivered(captureId) && !session?.cleanup) ||
+    (captureId && cancelledCaptureIds.has(captureId))
+  )
+    return;
   if (phase === "idle") {
-    if (session) finish(session, idle, "revert");
+    // Cleanup that ran its course releases a queued send. A message marks one that was cancelled.
+    if (session?.cleanup && !errorMessage) complete(session);
+    else if (session) finish(session, idle, "revert");
     return;
   }
   if (phase === "error") {
@@ -689,7 +811,7 @@ export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: s
 export function suspendRemoteCapture() {
   for (const session of remoteCapturesById.values()) {
     if (session.suspended) continue;
-    keepLiveDraft(session);
+    if (!session.cleanup) keepLiveDraft(session);
     session.suspended = true;
     session.submit = undefined;
     session.stopping = false;
@@ -746,4 +868,12 @@ registerVoiceBridge({
 });
 useCockpitStore.subscribe((state, previous) => {
   if (previous.settings?.voice?.enabled && !state.settings?.voice?.enabled) discardCapture();
+  if (state.draftsByThreadId === previous.draftsByThreadId) return;
+  for (const session of sessions()) {
+    if (!session.cleanup) continue;
+    const text = draftText(session.draftKey);
+    if (text === session.cleanup.rawDraftText) continue;
+    if (!text.trim() || text === session.liveAnchor.baselineText) abandonCleanup(session);
+    else if (session === active) clearQueuedSubmit();
+  }
 });

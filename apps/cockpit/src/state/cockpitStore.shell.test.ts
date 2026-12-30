@@ -1326,6 +1326,9 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
     send({ ...final, captureId: "b", text: "Second." });
     expect(store.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe("First.");
     expect(store.getState().draftsByThreadId["thread-2"]?.text).toBe("Second.");
+    // The flags reach the voice session, which knows no raw text for this capture.
+    send({ ...final, captureId: "c", text: "Cleaned.", cleanupReplacement: true });
+    expect(store.getState().draftsByThreadId["thread-2"]?.text).toBe("Second.");
     store.getState().reset();
   });
 
@@ -1397,6 +1400,37 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
       });
     }
     expect(validateCockpitUiCommand(command)).toEqual(command);
+    for (const flag of ["cleanupPending", "cleanupReplacement"]) {
+      const flagged = { ...command, captureId: "abc", [flag]: true };
+      expect(validateCockpitUiCommand(flagged)).toEqual(flagged);
+      expect(validateCockpitUiCommand({ ...flagged, [flag]: "true" })).toBeNull();
+    }
+  });
+
+  it("offers the cleaned version of a dictation without changing the draft", async () => {
+    const { store } = await connectedStore();
+    const { applyExternalDictation, updateThreadDraft } = store.getState();
+    const text = () => store.getState().draftsByThreadId.one?.text;
+    updateThreadDraft("one", (draft) => ({ ...draft, text: "um hi there" }));
+    applyExternalDictation({
+      draftKey: "one",
+      text: "um hi there",
+      mode: "replace",
+      previousText: "there",
+      insertedText: "um hi",
+      cleanedDraftText: "Hi there",
+    });
+    expect(text()).toBe("um hi there");
+    expect(store.getState().useRawDictationTranscript("one")).toBe(false);
+    expect(store.getState().useCleanedDictationTranscript("two")).toBe(false);
+    expect(store.getState().useCleanedDictationTranscript("one")).toBe(true);
+    expect(text()).toBe("Hi there");
+    expect(store.getState().useRawDictationTranscript("one")).toBe(true);
+    expect(text()).toBe("um hi there");
+    expect(store.getState().undoLastDictation("one")).toBe(true);
+    expect(text()).toBe("there");
+    expect(store.getState().useCleanedDictationTranscript("one")).toBe(false);
+    store.getState().reset();
   });
 
   it("reports the active thread and project once per change while connected", async () => {

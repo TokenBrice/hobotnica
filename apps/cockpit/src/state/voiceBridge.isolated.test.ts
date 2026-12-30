@@ -65,6 +65,31 @@ it("completes a dictation that arrives before the voice session has loaded", asy
   });
 });
 
+it("loads the voice session to clean raw text of a capture it never saw", async () => {
+  const applyDictation = vi.fn();
+  const dictation = { rawText: "um hi", mode: "append", captureId: "late" } as const;
+  deliverRemoteDictation(
+    "thread-a",
+    { ...dictation, text: "um hi", cleanupPending: true },
+    applyDictation,
+  );
+  expect(remoteVoiceDraftKey("late")).toBeNull();
+  await loadVoiceSession();
+  expect(applyDictation).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ draftKey: "thread-a", text: "um hi" }),
+  );
+});
+
+it("drops a replacement when the voice session never saw the raw text", () => {
+  const applyDictation = vi.fn();
+  deliverRemoteDictation(
+    "thread-a",
+    { text: "Hi", rawText: "um hi", mode: "append", captureId: "gone", cleanupReplacement: true },
+    applyDictation,
+  );
+  expect(applyDictation).not.toHaveBeenCalled();
+});
+
 it("discards queued dictation when the runtime resets before the session loads", async () => {
   const applyDictation = vi.fn();
   notifyRemoteVoiceState(recording, "thread-a");

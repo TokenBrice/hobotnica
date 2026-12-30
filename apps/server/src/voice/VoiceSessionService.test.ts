@@ -364,6 +364,19 @@ it.effect("probes saved and unsaved endpoints while capture is disabled", () =>
   }),
 );
 
+/** Collects every log call as its argument list. */
+const captureLogs = () => {
+  const messages: unknown[] = [];
+  const layer = Logger.layer([
+    Logger.make(({ message }) => {
+      messages.push(message);
+    }),
+  ]);
+  const named = (name: string) =>
+    messages.filter((message) => Array.isArray(message) && message[0] === name);
+  return { messages, layer, named };
+};
+
 const cleanup = {
   enabled: true,
   consentedAt: "2026-09-01T00:00:00Z",
@@ -371,59 +384,122 @@ const cleanup = {
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "pinned" },
 };
 
-it.effect("disabling voice interrupts pending cleanup without delivering text", () =>
-  Effect.gen(function* () {
-    const { stream, owner, session, next, entered, disable } = yield* setup(true, 200, {
-      voice: { cleanup },
-      clean: () => Effect.never,
-    });
-    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
-    const { captureId } = yield* next;
-    yield* session.stopCapture(owner);
-    yield* entered;
-    yield* disable;
-    const events = yield* Fiber.join(worker);
-    expect(events.at(-1)).toEqual({ type: "cancelled", captureId });
-    expect(events.some((event) => event.type === "completed")).toBe(false);
-    expect(yield* session.skipCleanup(owner)).toEqual({ skipped: false });
-  }),
-);
-
-it.effect.each(["skip", "timeout", "failure", "empty"] as const)(
-  "returns raw text after cleanup %s",
-  (scenario) =>
-    Effect.gen(function* () {
-      const { stream, owner, session, next, entered } = yield* setup(true, 200, {
-        voice: { cleanup, customWords: [{ term: "Ћао", aliases: ["hello"] }] },
+it.effect.each(["disable", "cancel"] as const)(
+  "stops pending cleanup on %s after the raw text was delivered",
+  (action) => {
+    const logs = captureLogs();
+    return Effect.gen(function* () {
+      const interrupted = yield* Deferred.make<void>();
+      const { stream, owner, session, next, entered, disable } = yield* setup(true, 200, {
+        voice: { cleanup },
         clean: () =>
-          scenario === "failure"
-            ? Effect.fail(
-                new TextGenerationError({ operation: "cleanTranscript", detail: "failed" }),
-              )
-            : scenario === "empty"
-              ? Effect.succeed({ text: " " })
-              : Effect.never,
+          Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
       });
       const worker = yield* Effect.forkChild(Stream.runCollect(stream));
       const { captureId } = yield* next;
       yield* session.stopCapture(owner);
-      expect((yield* next).type).toBe("transcribing");
-      expect(yield* next).toMatchObject({ type: "cleaning", rawText: "Ћао" });
       yield* entered;
-      if (scenario === "skip") {
-        expect(yield* session.skipCleanup(Symbol(), captureId!)).toEqual({ skipped: false });
-        expect(yield* session.skipCleanup(owner, "wrong")).toEqual({ skipped: false });
-        expect(yield* session.skipCleanup(owner, captureId!)).toEqual({ skipped: true });
-      }
-      if (scenario === "timeout") yield* TestClock.adjust("20 seconds");
-      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
-        text: "Ћао",
-        rawText: "Ћао",
-        cleaned: false,
-      });
+      yield* action === "disable" ? disable : session.cancelCapture(owner, captureId!);
+      expect((yield* Fiber.join(worker)).slice(-3)).toMatchObject([
+        { type: "completed", text: "Hello", cleanupPending: true },
+        { type: "cleaning" },
+        { type: "cancelled", captureId },
+      ]);
+      expect(yield* Deferred.isDone(interrupted)).toBe(true);
       expect(yield* session.skipCleanup(owner)).toEqual({ skipped: false });
-    }),
+      expect(logs.named("voice.capture.settled")).toMatchObject([
+        [expect.anything(), { outcome: "completed", cleanupOutcome: "skipped", finalChars: 5 }],
+      ]);
+    }).pipe(Effect.provide(logs.layer));
+  },
 );
+
+it.effect("delivers raw text before cleanup ends and respells the cleaned text", () =>
+  Effect.gen(function* () {
+    const result = yield* Deferred.make<{ text: string }>();
+    const { stream, owner, session, next, entered, calls } = yield* setup(true, 200, {
+      voice: { cleanup, customWords: [{ term: "Ћао", aliases: ["hello"] }] },
+      clean: () => Deferred.await(result),
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    const { captureId } = yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* next).type).toBe("transcribing");
+    expect(yield* next).toMatchObject({
+      type: "completed",
+      captureId,
+      text: "Ћао",
+      rawText: "Ћао",
+      cleaned: false,
+      cleanupPending: true,
+    });
+    expect(yield* next).toEqual({ type: "cleaning", captureId, rawText: "Ћао" });
+    yield* entered;
+    expect(calls).toMatchObject([{ responseTimeout: "18 seconds", contextHints: [] }]);
+    yield* Deferred.succeed(result, { text: " Hello,\u202e world. " });
+    expect((yield* Fiber.join(worker)).at(-1)).toEqual({
+      type: "cleanupApplied",
+      captureId,
+      text: "Ћао, world.",
+      rawText: "Ћао",
+    });
+  }),
+);
+
+it.effect.each([
+  ["skip", "skipped"],
+  ["timeout", "timeout"],
+  ["failure", "failed"],
+  ["empty", "empty"],
+  ["respelled", "unchanged"],
+] as const)("keeps the raw text after cleanup %s", ([scenario, reason]) => {
+  const logs = captureLogs();
+  return Effect.gen(function* () {
+    const { stream, owner, session, next, entered } = yield* setup(true, 200, {
+      voice: { cleanup, customWords: [{ term: "Ћао", aliases: ["hello"] }] },
+      clean: () => {
+        if (scenario === "empty") return Effect.succeed({ text: " " });
+        if (scenario === "respelled") return Effect.succeed({ text: "hello" });
+        return scenario === "failure"
+          ? Effect.fail(
+              new TextGenerationError({ operation: "cleanTranscript", detail: "Ћао failed" }),
+            )
+          : Effect.never;
+      },
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    const { captureId } = yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* next).type).toBe("transcribing");
+    expect(yield* next).toMatchObject({ type: "completed", text: "Ћао", cleanupPending: true });
+    expect(yield* next).toMatchObject({ type: "cleaning", rawText: "Ћао" });
+    yield* entered;
+    if (scenario === "skip") {
+      expect(yield* session.skipCleanup(Symbol(), captureId!)).toEqual({ skipped: false });
+      expect(yield* session.skipCleanup(owner, "wrong")).toEqual({ skipped: false });
+      expect(yield* session.skipCleanup(owner, captureId!)).toEqual({ skipped: true });
+    }
+    if (scenario === "timeout") yield* TestClock.adjust("20 seconds");
+    expect((yield* Fiber.join(worker)).at(-1)).toEqual({
+      type: "cleanupFailed",
+      captureId,
+      reason,
+    });
+    expect(yield* session.skipCleanup(owner)).toEqual({ skipped: false });
+    expect(logs.named("voice.cleanup.failed")).toEqual(
+      reason === "failed" || reason === "timeout"
+        ? [["voice.cleanup.failed", { captureId, outcome: reason }]]
+        : [],
+    );
+    expect(logs.named("voice.capture.settled")).toMatchObject([
+      [
+        expect.anything(),
+        { cleanupOutcome: reason, finalChars: 3, cleanupMs: reason === "timeout" ? 20_000 : 0 },
+      ],
+    ]);
+    expect(JSON.stringify(logs.messages)).not.toMatch(/Ћао|context/);
+  }).pipe(Effect.provide(logs.layer));
+});
 
 it.effect.each([{ enabled: false }, { consentedAt: null }, { modelSelection: null }])(
   "requires all cleanup gates %o",
@@ -468,16 +544,31 @@ it.effect(
       expect(yield* session.control({ action: "start" })).toMatchObject({ status: 409 });
       expect(yield* session.control({ action: "stop" })).toMatchObject({ status: "stopping" });
       expect(yield* Queue.take(queue)).toMatchObject({ phase: "transcribing" });
+      const raw = yield* Queue.take(queue);
+      expect(raw).toMatchObject({
+        type: "insertDictation",
+        source: "voice_control",
+        targetThreadId: ThreadId.make("target"),
+        text: "Хоботница",
+        rawText: "Хоботница",
+        cleaned: false,
+        cleanupPending: true,
+        mode: "append",
+      });
+      expect(raw).not.toHaveProperty("cleanupReplacement");
       expect(yield* Queue.take(queue)).toMatchObject({ phase: "cleaning" });
-      expect(yield* Queue.take(queue)).toMatchObject({
+      const replacement = yield* Queue.take(queue);
+      expect(replacement).toMatchObject({
         type: "insertDictation",
         source: "voice_control",
         targetThreadId: ThreadId.make("target"),
         text: "Хоботница!",
         rawText: "Хоботница",
         cleaned: true,
+        cleanupReplacement: true,
         mode: "append",
       });
+      expect(replacement).not.toHaveProperty("cleanupPending");
       expect(yield* Queue.take(queue)).toMatchObject({ phase: "idle" });
       expect(calls).toMatchObject([
         {
@@ -485,6 +576,7 @@ it.effect(
           language: "sr",
           projectId: "project",
           dictionaryTerms: ["Хоботница", "personal"],
+          contextHints: ["test", "repo"],
           modelSelection: cleanup.modelSelection,
           correctionCue: "исправка",
         },
@@ -586,7 +678,10 @@ it.effect("honors a skip at the cleaning event before submitting any provider re
     );
     yield* next;
     yield* session.stopCapture(owner);
-    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ text: "Hello", cleaned: false });
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+      type: "cleanupFailed",
+      reason: "skipped",
+    });
     expect(calls).toEqual([]);
   }),
 );
@@ -609,9 +704,11 @@ it.effect("a second toggle stops recording and cancel interrupts pending global 
     expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "stopping" });
     yield* expectPhase("transcribing");
     yield* entered;
+    expect(yield* Queue.take(queue)).toMatchObject({ text: "Hello", cleanupPending: true });
     yield* expectPhase("cleaning");
     yield* session.control({ action: "cancel" });
     yield* expectPhase("idle");
+    expect(yield* Queue.size(queue)).toBe(0);
   }),
 );
 
@@ -636,20 +733,24 @@ it.effect.each(["skip", "cancel"] as const)(
       expect(yield* session.stopCapture(owner, captureId)).toEqual({ stopping: true });
       expect(yield* Queue.take(queue)).toMatchObject({ phase: "transcribing", captureId });
       yield* entered;
+      expect(yield* Queue.take(queue)).toMatchObject({
+        type: "insertDictation",
+        captureId,
+        text: "Hello",
+        cleanupPending: true,
+      });
       expect(yield* Queue.take(queue)).toMatchObject({ phase: "cleaning", captureId });
       expect(yield* session.skipCleanup(owner)).toEqual({ skipped: false });
       expect(yield* session.cancelCapture(owner)).toEqual({ cancelled: false });
       if (action === "skip") {
         expect(yield* session.skipCleanup(owner, captureId)).toEqual({ skipped: true });
-        expect(yield* Queue.take(queue)).toMatchObject({
-          type: "insertDictation",
-          text: "Hello",
-          cleaned: false,
-        });
       } else {
         expect(yield* session.cancelCapture(owner, captureId)).toEqual({ cancelled: true });
       }
-      expect(yield* Queue.take(queue)).toMatchObject({ phase: "idle" });
+      const ended = yield* Queue.take(queue);
+      expect(ended).toMatchObject({ phase: "idle", captureId });
+      // Only a cancel carries a message, which keeps the window from sending the raw text.
+      expect("errorMessage" in ended).toBe(action === "cancel");
     }),
 );
 
@@ -832,7 +933,7 @@ it.effect("sends the draft to consented cleanup but never to the speech service"
     const worker = yield* Effect.forkChild(Stream.runCollect(stream));
     yield* next;
     yield* session.stopCapture(owner);
-    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "completed", cleaned: true });
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "cleanupApplied" });
     expect(realtimePrompts).toEqual([undefined]);
     const body = requests[0]!.body;
     if (body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
@@ -1125,7 +1226,7 @@ it.effect("releases realtime before cleanup starts and when a recording is cance
       yield* next;
       yield* action === "stop" ? session.stopCapture(owner) : session.cancelCapture(owner);
       expect((yield* Fiber.join(worker)).at(-1)).toMatchObject(
-        action === "stop" ? { type: "completed", text: "released" } : { type: "cancelled" },
+        action === "stop" ? { type: "cleanupApplied", text: "released" } : { type: "cancelled" },
       );
       expect(yield* Deferred.isDone(released)).toBe(true);
       expect(requests).toEqual([]);
@@ -1171,7 +1272,7 @@ const ownerQueue = (hub: CockpitUiCommandHub["Service"]) =>
     .subscribe({ ownerConnection: Symbol(), windowId: "window", focused: true })
     .pipe(Stream.toQueue({ capacity: 32 }));
 
-it.effect("records again while earlier captures finalize and inserts them in start order", () =>
+it.effect("inserts raw text in start order without waiting for earlier cleanups", () =>
   Effect.gen(function* () {
     const microphone = yield* makeMicrophone();
     const cleanups = yield* Queue.unbounded<Deferred.Deferred<{ text: string }>>();
@@ -1198,17 +1299,21 @@ it.effect("records again while earlier captures finalize and inserts them in sta
       status: 409,
       error: "busy",
     });
+    yield* TestClock.adjust(0);
+    const raw = (yield* Queue.clear(queue)).filter(({ type }) => type === "insertDictation");
+    expect(raw).toMatchObject([
+      { captureId: "1", text: "Hello", cleanupPending: true },
+      { captureId: "2", text: "Hello", cleanupPending: true },
+    ]);
     yield* Deferred.succeed(second, { text: "second" });
     yield* TestClock.adjust(0);
-    const early = yield* Queue.clear(queue);
-    expect(early.some(({ type }) => type === "insertDictation")).toBe(false);
     yield* Deferred.succeed(first, { text: "first" });
     yield* TestClock.adjust(0);
     expect(yield* Queue.clear(queue)).toMatchObject([
-      { type: "insertDictation", captureId: "1", text: "first" },
-      { phase: "idle", captureId: "1" },
-      { type: "insertDictation", captureId: "2", text: "second" },
+      { type: "insertDictation", captureId: "2", text: "second", cleanupReplacement: true },
       { phase: "idle", captureId: "2" },
+      { type: "insertDictation", captureId: "1", text: "first", cleanupReplacement: true },
+      { phase: "idle", captureId: "1" },
     ]);
     expect(yield* session.control({ action: "start" })).toMatchObject({ captureId: "3" });
   }),
@@ -1437,7 +1542,7 @@ it.effect("sanitizes and bounds live partials after expanding the dictionary", (
 );
 
 it.effect.each([{ consentedAt: null }, { enabled: false }])(
-  "delivers raw text at once when cleanup is withdrawn midway %o",
+  "keeps the raw text when cleanup is withdrawn midway %o",
   (withdrawn) =>
     Effect.gen(function* () {
       const { session, owner, stream, next, entered, update } = yield* setup(true, 200, {
@@ -1449,12 +1554,46 @@ it.effect.each([{ consentedAt: null }, { enabled: false }])(
       yield* session.stopCapture(owner);
       yield* entered;
       yield* update({ cleanup: withdrawn });
-      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
-        type: "completed",
-        text: "Hello",
-        cleaned: false,
-      });
+      expect((yield* Fiber.join(worker)).slice(-3)).toMatchObject([
+        { type: "completed", text: "Hello", cleaned: false },
+        { type: "cleaning" },
+        { type: "cleanupFailed", reason: "skipped" },
+      ]);
     }),
+);
+
+it.effect("holds back raw text of a later CLI capture that is cancelled before its turn", () =>
+  Effect.gen(function* () {
+    const microphone = yield* makeMicrophone();
+    const transcripts = yield* Queue.unbounded<Deferred.Deferred<{ text: string }>>();
+    const { session, hub, calls } = yield* setup(true, 200, {
+      capture: microphone.layer,
+      voice: { cleanup },
+      clean: () => Effect.never,
+      transcribe: () =>
+        Effect.gen(function* () {
+          const result = yield* Deferred.make<{ text: string }>();
+          yield* Queue.offer(transcripts, result);
+          return yield* Deferred.await(result);
+        }),
+    });
+    const queue = yield* ownerQueue(hub);
+    const record = Effect.gen(function* () {
+      yield* session.control({ action: "start" });
+      yield* session.control({ action: "stop" });
+      return yield* Queue.take(transcripts);
+    });
+    const first = yield* record;
+    const second = yield* record;
+    yield* Deferred.succeed(second, { text: "second" });
+    yield* TestClock.adjust(0);
+    expect(yield* session.control({ action: "cancel" })).toMatchObject({ captureId: "2" });
+    yield* Deferred.succeed(first, { text: "first" });
+    yield* TestClock.adjust(0);
+    const inserted = (yield* Queue.clear(queue)).filter(({ type }) => type === "insertDictation");
+    expect(inserted).toMatchObject([{ captureId: "1", text: "first" }]);
+    expect(calls).toHaveLength(1);
+  }),
 );
 
 it.effect.each(["cancel", "disable"] as const)(
@@ -1483,7 +1622,7 @@ it.effect.each(["cancel", "disable"] as const)(
 );
 
 it.effect("logs one settlement without transcript, draft, prompt or device text", () => {
-  const messages: unknown[] = [];
+  const logs = captureLogs();
   return Effect.gen(function* () {
     const { session, owner, stream, next } = yield* setup(true, 200, {
       voice: { cleanup },
@@ -1501,10 +1640,7 @@ it.effect("logs one settlement without transcript, draft, prompt or device text"
     expect((yield* next).type).toBe("partial");
     yield* session.stopCapture(owner);
     yield* Fiber.join(worker);
-    const settled = messages.filter(
-      (message) => Array.isArray(message) && message[0] === "voice.capture.settled",
-    );
-    expect(settled).toEqual([
+    expect(logs.named("voice.capture.settled")).toEqual([
       [
         "voice.capture.settled",
         {
@@ -1522,16 +1658,8 @@ it.effect("logs one settlement without transcript, draft, prompt or device text"
         },
       ],
     ]);
-    expect(JSON.stringify(messages)).not.toMatch(/Hello|context|mic|repo/);
-  }).pipe(
-    Effect.provide(
-      Logger.layer([
-        Logger.make(({ message }) => {
-          messages.push(message);
-        }),
-      ]),
-    ),
-  );
+    expect(JSON.stringify(logs.messages)).not.toMatch(/Hello|context|mic|repo/);
+  }).pipe(Effect.provide(logs.layer));
 });
 
 it.effect("replaces only retired voice values when loading saved settings", () =>

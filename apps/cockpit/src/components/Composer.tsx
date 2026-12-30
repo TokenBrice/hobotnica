@@ -518,6 +518,7 @@ export const Composer = memo(function Composer({
   );
   const canUndoDictation = dictation !== null;
   const restoreRawTranscript = useCockpitStore((state) => state.useRawDictationTranscript);
+  const restoreCleanedTranscript = useCockpitStore((state) => state.useCleanedDictationTranscript);
   const submitAfterVoice = useRef<((key: string, intent: ComposerSendIntent) => void) | null>(null);
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
 
@@ -1566,16 +1567,18 @@ export const Composer = memo(function Composer({
               {canUndoDictation ? (
                 <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
                   <span role="status">{t("Dictated text inserted")}</span>
-                  {dictation.cleaned && dictation.rawDraftText !== undefined ? (
+                  {(dictation.cleaned ? dictation.rawDraftText : dictation.cleanedDraftText) !==
+                  undefined ? (
                     <button
                       type="button"
                       className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"
                       onClick={() => {
-                        restoreRawTranscript(draftKey);
+                        if (dictation.cleaned) restoreRawTranscript(draftKey);
+                        else restoreCleanedTranscript(draftKey);
                         textareaRef.current?.focus();
                       }}
                     >
-                      {t("Use raw transcript")}
+                      {dictation.cleaned ? t("Use raw transcript") : t("Use cleaned transcript")}
                     </button>
                   ) : null}
                   <button

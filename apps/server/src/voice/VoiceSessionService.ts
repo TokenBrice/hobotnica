@@ -1,4 +1,5 @@
 import {
+  type CockpitUiCommand,
   type CockpitUiVoiceStateCommand,
   type DictationControlInput,
   type ProjectId,
@@ -16,6 +17,7 @@ import {
 import {
   applyVoiceDictionary,
   buildVoiceSttPrompt,
+  compileVoiceDictionary,
   mergeVoiceDictionaries,
 } from "@hobotnica/shared/voiceDictionary";
 import * as Cause from "effect/Cause";
@@ -99,6 +101,9 @@ type RealtimeFinal =
   | { readonly ok: true; readonly text: string }
   | { readonly ok: false; readonly reason: FallbackReason };
 type CleanupOutcome = Exclude<VoiceCaptureSettledTelemetry["cleanupOutcome"], null>;
+type CleanupResult =
+  | { readonly outcome: "cleaned"; readonly text: string }
+  | { readonly outcome: Exclude<CleanupOutcome, "cleaned"> };
 
 /** Timings and outcomes only: never add transcripts, audio, prompts, device names or paths. */
 interface CaptureSettlement {
@@ -429,6 +434,7 @@ const make = Effect.gen(function* () {
       ? yield* projections.findThread(input.threadId).pipe(Effect.orElseSucceed(() => null))
       : null;
     const entries = mergeVoiceDictionaries(voice.customWords, projectShell?.voiceDictionary);
+    const dictionary = compileVoiceDictionary(entries);
     const contextHints = buildProjectContextHints(projectShell, thread?.branch);
     // The draft goes only to the consented cleanup model, never to the speech service.
     const prompt = buildVoiceSttPrompt(entries, undefined, contextHints);
@@ -469,7 +475,7 @@ const make = Effect.gen(function* () {
       Extract<VoiceCaptureSessionEvent, { type: "partial" }>,
       Cause.Done
     >(1);
-    const normalize = (text: string) => sanitizeTranscript(applyVoiceDictionary(text, entries));
+    const normalize = (text: string) => sanitizeTranscript(applyVoiceDictionary(text, dictionary));
     const realtimeFinal = yield* Deferred.make<RealtimeFinal>();
     let lastPartialText = "";
     const realtime = yield* Stream.suspend(() =>
@@ -522,6 +528,8 @@ const make = Effect.gen(function* () {
     );
     const disabled = yield* Deferred.make<void>();
     let cleanupRevoked: Deferred.Deferred<void> | undefined;
+    /** Whether the transcript has left the server, after which an abort can only stop its cleanup. */
+    let delivery: "pending" | "aborted" | "delivered" = "pending";
     // One reader, because the change subscription hands each change out only once.
     yield* changes.pipe(
       Stream.runForEach(({ voice }) => {
@@ -647,17 +655,16 @@ const make = Effect.gen(function* () {
             const { text: rawText, path } = yield* finalize(wavBytes);
             settlement.path = path;
             settlement.finalAtMs = yield* Clock.currentTimeMillis;
-            const complete = (text: string): VoiceCaptureSessionEvent => {
-              settlement.finalChars = text.length;
-              return {
-                type: "completed",
-                captureId,
-                text,
-                rawText,
-                cleaned: text !== rawText,
-                ...timing,
-              };
-            };
+            settlement.finalChars = rawText.length;
+            const complete = (cleanupPending: boolean): VoiceCaptureSessionEvent => ({
+              type: "completed",
+              captureId,
+              text: rawText,
+              rawText,
+              cleaned: false,
+              ...(cleanupPending ? { cleanupPending } : {}),
+              ...timing,
+            });
             const skip = yield* Deferred.make<void>();
             // Watch for revocation before reading the settings, so no change falls in between.
             cleanupRevoked = skip;
@@ -665,7 +672,7 @@ const make = Effect.gen(function* () {
               Effect.map(({ voice }) => permittedCleanup(voice)),
               Effect.orElseSucceed(() => null),
             );
-            if (!cleanup) return Stream.succeed(complete(rawText));
+            if (!cleanup) return Stream.succeed(complete(false));
             const { modelSelection } = cleanup;
             yield* Effect.acquireRelease(
               Ref.update(pending, (current) =>
@@ -678,24 +685,28 @@ const make = Effect.gen(function* () {
                   return next;
                 }),
             );
-            const keepRaw = (outcome: CleanupOutcome) => ({ text: rawText, outcome });
-            const cleanupStartedAt = yield* Clock.currentTimeMillis;
-            const cleaned = Effect.gen(function* () {
+            const keepRaw = (outcome: Exclude<CleanupOutcome, "cleaned">): CleanupResult => ({
+              outcome,
+            });
+            const clean = Effect.gen(function* () {
               if (yield* Deferred.isDone(skip)) return keepRaw("skipped");
-              const { text } = yield* generation.cleanTranscript({
+              const result = yield* generation.cleanTranscript({
                 cwd: "",
                 transcript: rawText,
                 draftContext: input.draftContext,
                 language,
                 dictionaryTerms: entries.map(({ term }) => term),
+                contextHints,
                 correctionCue: cleanup.correctionCue,
+                responseTimeout: "18 seconds",
                 modelSelection,
                 projectId: input.projectId,
               });
-              const trimmed = sanitizeTranscript(text).trim();
-              if (!trimmed) return keepRaw("empty");
-              if (trimmed === rawText) return keepRaw("unchanged");
-              return { text: trimmed, outcome: "cleaned" as const };
+              // The model can undo the spelling corrections it was given, so apply them again.
+              const text = normalize(result.text.trim()).trim();
+              if (!text) return keepRaw("empty");
+              if (text === rawText) return keepRaw("unchanged");
+              return { outcome: "cleaned", text } satisfies CleanupResult;
             }).pipe(
               Effect.raceFirst(Deferred.await(skip).pipe(Effect.as(keepRaw("skipped")))),
               Effect.timeoutOrElse({
@@ -703,17 +714,31 @@ const make = Effect.gen(function* () {
                 orElse: () => Effect.succeed(keepRaw("timeout")),
               }),
               Effect.orElseSucceed(() => keepRaw("failed")),
-              Effect.flatMap(({ text, outcome }) =>
-                Effect.map(Clock.currentTimeMillis, (now) => {
-                  settlement.cleanupOutcome = outcome;
-                  settlement.cleanupMs = Math.max(0, now - cleanupStartedAt);
-                  return complete(text);
-                }),
-              ),
             );
-            return Stream.concat(
-              Stream.succeed<VoiceCaptureSessionEvent>({ type: "cleaning", captureId, rawText }),
-              Stream.fromEffect(cleaned),
+            const cleaned = Effect.gen(function* () {
+              const startedAt = yield* Clock.currentTimeMillis;
+              const result = yield* clean;
+              const { outcome } = result;
+              settlement.cleanupOutcome = outcome;
+              settlement.cleanupMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
+              if (result.outcome === "cleaned") {
+                settlement.finalChars = result.text.length;
+                return { type: "cleanupApplied", captureId, text: result.text, rawText } as const;
+              }
+              if (outcome === "failed" || outcome === "timeout") {
+                yield* Effect.logWarning("voice.cleanup.failed", { captureId, outcome });
+              }
+              // Unlike a skip, a cancel must not let a client send the raw text on its own.
+              if ((yield* Deferred.isDone(session.cancel)) || (yield* Deferred.isDone(disabled))) {
+                return { type: "cancelled", captureId } as const;
+              }
+              return { type: "cleanupFailed", captureId, reason: result.outcome } as const;
+            });
+            return Stream.succeed(complete(true)).pipe(
+              Stream.concat(
+                Stream.succeed<VoiceCaptureSessionEvent>({ type: "cleaning", captureId, rawText }),
+              ),
+              Stream.concat(Stream.fromEffect(cleaned)),
             );
           }),
         );
@@ -738,16 +763,36 @@ const make = Effect.gen(function* () {
         event.type === "completed"
           ? Effect.forEach(session.predecessors, ({ settled }) => Deferred.await(settled), {
               discard: true,
-            })
+            }).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (delivery === "aborted") return Effect.never;
+                  delivery = "delivered";
+                  return Effect.void;
+                }),
+              ),
+            )
           : Effect.void,
       ),
     );
     const aborted = Deferred.await(session.cancel).pipe(
       Effect.raceFirst(Deferred.await(disabled)),
-      // Signal realtime first: the recorder closing its audio would otherwise commit it as final.
-      Effect.andThen(Effect.forkChild(Fiber.interrupt(realtime), { startImmediately: true })),
-      Effect.andThen(capture.cancelCapture(ownerConnection, captureId)),
-      Effect.andThen(Effect.fail("aborted" as const)),
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (delivery === "delivered") {
+            const skipped = cleanupRevoked
+              ? Deferred.succeed(cleanupRevoked, undefined)
+              : Effect.void;
+            return Effect.andThen(skipped, Effect.never);
+          }
+          delivery = "aborted";
+          // Signal realtime first: the recorder closing its audio would otherwise commit it as final.
+          return Effect.forkChild(Fiber.interrupt(realtime), { startImmediately: true }).pipe(
+            Effect.andThen(capture.cancelCapture(ownerConnection, captureId)),
+            Effect.andThen(Effect.fail("aborted" as const)),
+          );
+        }),
+      ),
     );
     return ready.pipe(
       Stream.concat(live),
@@ -761,8 +806,11 @@ const make = Effect.gen(function* () {
       ),
       Stream.tap((event) =>
         Effect.sync(() => {
-          if (event.type === "completed" || event.type === "cancelled") {
+          if (event.type === "completed") {
             settlement.outcome = event.type;
+          } else if (event.type === "cancelled") {
+            // Cancelling the cleanup of delivered text leaves the capture completed.
+            if (settlement.outcome !== "completed") settlement.outcome = event.type;
           } else if (event.type === "error") {
             settlement.outcome = "error";
           }
@@ -869,7 +917,27 @@ const make = Effect.gen(function* () {
       });
     });
     let startedAtMs: number | undefined;
+    let rawDelivered = false;
+    const insert = Effect.fnUntraced(function* (
+      captureId: string,
+      text: Pick<
+        Extract<CockpitUiCommand, { type: "insertDictation" }>,
+        "text" | "rawText" | "cleaned" | "cleanupPending" | "cleanupReplacement"
+      >,
+    ) {
+      return yield* commands.dispatchDictation({
+        type: "insertDictation",
+        source: "voice_control",
+        captureId,
+        targetThreadId,
+        mode: "append",
+        ...text,
+        receivedAt: DateTime.formatIso(yield* DateTime.now),
+      });
+    });
     const handle = Effect.fnUntraced(function* (event: VoiceCaptureSessionEvent) {
+      // Text that no window could take already ended in an error.
+      if (finished) return;
       const { captureId } = event;
       switch (event.type) {
         case "ready":
@@ -893,28 +961,49 @@ const make = Effect.gen(function* () {
           yield* state("cleaning", captureId);
           break;
         case "completed": {
-          const delivered = yield* commands.dispatchDictation({
-            type: "insertDictation",
-            source: "voice_control",
-            captureId,
-            targetThreadId,
-            mode: "append",
-            text: event.text,
-            rawText: event.rawText,
-            cleaned: event.cleaned,
-            receivedAt: DateTime.formatIso(yield* DateTime.now),
+          const { text, rawText, cleaned, cleanupPending, truncatedByCap } = event;
+          const delivered = yield* insert(event.captureId, {
+            text,
+            rawText,
+            cleaned,
+            ...(cleanupPending ? { cleanupPending } : {}),
           });
-          if (delivered) yield* state("idle", captureId, { truncatedByCap: event.truncatedByCap });
-          else
+          if (!delivered) {
             yield* state("error", captureId, {
               errorMessage: "Could not deliver dictation to a cockpit window.",
             });
+            yield* Deferred.succeed(session.cancel, undefined);
+          } else if (cleanupPending) {
+            rawDelivered = true;
+            // The words are in place, so later captures need not wait for the cleanup.
+            yield* Deferred.succeed(session.settled, undefined);
+          } else {
+            yield* state("idle", captureId, { truncatedByCap });
+          }
           break;
         }
+        case "cleanupApplied":
+          yield* insert(event.captureId, {
+            text: event.text,
+            rawText: event.rawText,
+            cleaned: true,
+            cleanupReplacement: true,
+          });
+          yield* state("idle", captureId);
+          break;
+        case "cleanupFailed":
+          yield* state("idle", captureId);
+          break;
         case "cancelled":
           // Without a start time no window was told about this capture.
           if (startedAtMs === undefined) yield* Deferred.succeed(started, CANCELLED_BEFORE_START);
-          else yield* state("idle", captureId);
+          // The message tells the window not to send the raw text it already holds.
+          else
+            yield* state(
+              "idle",
+              captureId,
+              rawDelivered ? { errorMessage: "Transcript cleanup was cancelled." } : {},
+            );
           break;
         case "error":
           yield* failed(captureId, event.code, event.message);
