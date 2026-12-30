@@ -222,6 +222,45 @@ export const siblingSeats = Effect.fn("mcp.siblingSeats")(function* (
   } satisfies SiblingSeats;
 });
 
+/**
+ * Loads a thread as the caller may see it: `shell` is `null` when it is missing, deleted or a
+ * sibling seat's. `siblings` runs after the shell read, and callers word the refusal themselves.
+ */
+export const loadFencedShell = Effect.fnUntraced(function* <
+  ShellError,
+  E,
+  Siblings extends Pick<SiblingSeats, "isSibling">,
+  E2,
+  R2,
+>(
+  threads: {
+    readonly getThreadShell: (
+      threadId: ThreadId,
+    ) => Effect.Effect<OrchestrationV2ThreadShell | null, ShellError>;
+  },
+  siblings: Effect.Effect<Siblings, E2, R2>,
+  threadId: ThreadId,
+  mapError: (error: ShellError) => E,
+  options?: {
+    /** Tried in order when `threadId` names no thread. */
+    readonly fallbackIds?: ReadonlyArray<ThreadId>;
+    /** Returns a deleted thread that is no sibling's, for callers that refuse it in other words. */
+    readonly includeDeleted?: true;
+  },
+) {
+  let shell: OrchestrationV2ThreadShell | null = null;
+  for (const id of [threadId, ...(options?.fallbackIds ?? [])]) {
+    shell = yield* threads.getThreadShell(id).pipe(Effect.mapError(mapError));
+    if (shell !== null) break;
+  }
+  const seats = yield* siblings;
+  const hidden =
+    shell === null ||
+    (shell.deletedAt !== null && options?.includeDeleted !== true) ||
+    (yield* seats.isSibling(shell));
+  return { shell: hidden ? null : shell, siblings: seats };
+});
+
 /** A refused sibling reads as a thread that does not exist, near-miss suggestions included. */
 export const targetNotFound = (
   threads: Pick<LineageReads, "getThreadShell">,
@@ -490,13 +529,14 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 >(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
   const context = yield* readCaller();
   const targetId = yield* resolveThreadId(context, threadId);
-  const shell = yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
-  // A caller is never its own sibling.
-  const siblings = yield* siblingSeats(
+  const { shell, siblings } = yield* loadFencedShell(
     context.threads,
-    targetId === context.caller?.id ? undefined : context.caller,
+    // A caller is never its own sibling.
+    siblingSeats(context.threads, targetId === context.caller?.id ? undefined : context.caller),
+    targetId,
+    unavailable,
   );
-  if (shell === null || shell.deletedAt !== null || (yield* siblings.isSibling(shell))) {
+  if (shell === null) {
     return yield* targetNotFound(context.threads, context.scope, siblings, targetId);
   }
   const projection = yield* context.threads

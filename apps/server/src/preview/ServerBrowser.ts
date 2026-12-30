@@ -278,7 +278,7 @@ const fixedViewportSize = (setting: PreviewViewportSetting) =>
   setting._tag === "fill" ? null : { width: setting.width, height: setting.height };
 
 const TITLE_LIMIT = 512;
-const TITLE_WORLD = "t3-preview-title";
+const TITLE_WORLD = "hobotnica-preview-title";
 // Observe root replacement without subscribing to body subtree mutations.
 const titleChange = (reported: string) => `new Promise((resolve) => {
   const changed = () => document.title.slice(0, ${TITLE_LIMIT}) !== ${JSON.stringify(reported)};
@@ -2055,7 +2055,7 @@ const make = Effect.gen(function* () {
           timeoutMs: remainingMs(deadlineMs),
         };
         await recordAction(tab, "click", () =>
-          ServerBrowserPage.click(tab.page, clickInput, undefined, tab.control),
+          ServerBrowserPage.click(tab.page, clickInput, tab.control),
         );
         return undefined;
       }

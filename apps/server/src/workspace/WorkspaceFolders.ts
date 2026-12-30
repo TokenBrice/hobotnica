@@ -1,19 +1,15 @@
 import {
-  PROJECT_FILE_NAMES,
   PROJECT_TRACKED_FOLDERS_MAX,
   type ProjectId,
   type ProjectTrackedFolder,
   type TaskFolder,
   type WorkspaceFolder,
   WorkspaceFoldersError,
-  type WorkspaceScanFoldersInput,
-  type WorkspaceScanFoldersResult,
 } from "@hobotnica/contracts";
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { fromLenientJson } from "@hobotnica/shared/schemaJson";
-import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 
@@ -196,7 +193,7 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
   const document = yield* fileSystem
     .readFileString(path.join(root, fileName))
     .pipe(Effect.flatMap(decodeCodeWorkspace), Effect.option);
-  if (Option.isNone(document)) return null;
+  if (Option.isNone(document)) return [];
   return (document.value.folders ?? []).flatMap((folder) => {
     const folderPath = folder.path?.trim();
     if (folderPath === undefined || folderPath === "") return [];
@@ -211,31 +208,19 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
 });
 
 /**
- * Finds the repositories under `workspaceRoot` and the folders its `.code-workspace` file lists.
+ * Finds the repositories under `root` and the ones its `.code-workspace` file lists. `null` when
+ * `root` cannot be read.
  */
-const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
-  input: WorkspaceScanFoldersInput,
-): Effect.fn.Return<
-  WorkspaceScanFoldersResult,
-  WorkspaceFoldersError,
-  FileSystem.FileSystem | Path.Path
-> {
+const scanRepositories = Effect.fn("WorkspaceFolders.scan")(function* (root: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { exists, realPath, classify, ownsHistory, childFolders } = yield* folderProbes;
-  const root = path.resolve(
-    expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
-  );
-  const names = (yield* fileSystem
-    .readDirectory(root)
-    .pipe(
-      Effect.mapError(
-        () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
-      ),
-    )).toSorted();
-  const codeWorkspaceFile = names.find((name) => name.endsWith(CODE_WORKSPACE_EXTENSION)) ?? null;
+  const entries = yield* fileSystem.readDirectory(root).pipe(Effect.option);
+  if (Option.isNone(entries)) return null;
+  const names = entries.value.toSorted();
+  const codeWorkspaceFile = names.find((name) => name.endsWith(CODE_WORKSPACE_EXTENSION));
   const listed =
-    codeWorkspaceFile === null ? null : yield* readCodeWorkspaceFolders(root, codeWorkspaceFile);
+    codeWorkspaceFile === undefined ? [] : yield* readCodeWorkspaceFolders(root, codeWorkspaceFile);
   // A worktree of another repository is that repository's, so only folders with their own
   // history are offered. A plain child is looked into once: wrappers keep repositories under
   // folders such as `src` or `packages`.
@@ -266,10 +251,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   );
   const realRoot = yield* realPath(root);
   const resolved = yield* Effect.forEach(
-    [
-      ...(listed ?? []).map((folder) => ({ ...folder, source: "code-workspace" as const })),
-      ...children.flat().map((folder) => ({ ...folder, source: "child" as const })),
-    ],
+    [...listed, ...children.flat()],
     (folder) => realPath(folder.path).pipe(Effect.map((real) => ({ folder, real }))),
     { concurrency: DETECTION_CONCURRENCY },
   );
@@ -283,26 +265,11 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       ? []
       : [folder];
   });
-  // Capped after the missing ones are dropped: dead entries must not hide the folders that exist.
-  const folders = yield* Effect.forEach(
+  return yield* Effect.filter(
     candidates,
-    (folder) =>
-      classify(folder).pipe(
-        Effect.map((classified) =>
-          classified.state === "missing"
-            ? []
-            : [{ ...folder, isGitRepository: classified.state === "git" }],
-        ),
-      ),
+    (folder) => classify(folder).pipe(Effect.map(({ state }) => state === "git")),
     { concurrency: DETECTION_CONCURRENCY },
   );
-  return {
-    workspaceRoot: root,
-    isGitRepository: yield* exists(path.join(root, ".git")),
-    codeWorkspaceFile:
-      listed === null || codeWorkspaceFile === null ? null : path.join(root, codeWorkspaceFile),
-    folders: folders.flat(),
-  };
 });
 
 /**
@@ -312,33 +279,28 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
  */
 export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* (
   workspaceRoot: string,
-): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
-  const fileSystem = yield* FileSystem.FileSystem;
+): Effect.fn.Return<
+  ReadonlyArray<ProjectTrackedFolder>,
+  never,
+  FileSystem.FileSystem | Path.Path | ProjectFileLoader.ProjectFileLoader
+> {
   const path = yield* Path.Path;
+  const projectFiles = yield* ProjectFileLoader.ProjectFileLoader;
   const { realPath, ownsHistory } = yield* folderProbes;
   const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
-  let projectFileContents: string | null = null;
-  for (const fileName of PROJECT_FILE_NAMES) {
-    const raw = yield* fileSystem.readFileString(path.join(root, fileName)).pipe(Effect.option);
-    if (Option.isSome(raw)) {
-      projectFileContents = raw.value;
-      break;
-    }
-  }
-  const ignored = (
-    (projectFileContents === null ? null : parseProjectFile(projectFileContents))
-      ?.ignoreRepositories ?? []
-  ).map((entry) => path.resolve(root, entry));
+  const projectFile = yield* projectFiles.load(root);
+  const ignored = (Option.getOrUndefined(projectFile)?.ignoreRepositories ?? []).map((entry) =>
+    path.resolve(root, entry),
+  );
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.
-  const scan = yield* scanFolders({ workspaceRoot }).pipe(Effect.option);
-  if (Option.isNone(scan)) return [];
+  const repositories = yield* scanRepositories(root);
+  if (repositories === null) return [];
   const realRoot = yield* realPath(root);
   const inside = yield* Effect.filter(
-    scan.value.folders.filter(
+    repositories.filter(
       (folder) =>
-        folder.isGitRepository &&
         !ignored.some((entry) => folder.path === entry || isWithinRoot(path, folder.path, entry)),
     ),
     // A link to a repository elsewhere is not inside the project, whatever its name says, and a
@@ -379,7 +341,7 @@ export const projectFolders = Effect.fn("WorkspaceFolders.projectFolders")(funct
 }): Effect.fn.Return<
   ReadonlyArray<ProjectTrackedFolder>,
   never,
-  FileSystem.FileSystem | Path.Path
+  FileSystem.FileSystem | Path.Path | ProjectFileLoader.ProjectFileLoader
 > {
   return mergeProjectFolders(yield* discoverFolders(project.workspaceRoot), project.trackedFolders);
 });
@@ -389,6 +351,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
+  const projectFiles = yield* ProjectFileLoader.ProjectFileLoader;
 
   const { exists, realPath, classify } = yield* folderProbes;
 
@@ -417,6 +380,7 @@ const make = Effect.gen(function* () {
   }) =>
     projectFolders(project).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(ProjectFileLoader.ProjectFileLoader, projectFiles),
       Effect.provideService(Path.Path, path),
     );
 
@@ -590,4 +554,6 @@ const make = Effect.gen(function* () {
   return WorkspaceFolders.of({ forThread, submodules });
 });
 
-export const layer = Layer.effect(WorkspaceFolders, make);
+export const layer = Layer.effect(WorkspaceFolders, make).pipe(
+  Layer.provide(ProjectFileLoader.layer),
+);

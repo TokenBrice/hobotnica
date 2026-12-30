@@ -220,16 +220,6 @@ const required = <A>(value: A | undefined, name: string) =>
         }),
       )
     : Effect.succeed(value);
-const writesThread = <
-  P extends { readonly threadId?: ThreadId | undefined },
-  A,
-  E,
-  R,
-  const O extends McpToolAccess.AccessOptions | undefined = undefined,
->(
-  handle: (params: P) => Effect.Effect<A, E, R>,
-  options?: O,
-) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, options);
 
 const cursorJson = Schema.fromJsonString(OrchestrationThreadSearchCursor);
 const decodeCursor = Schema.decodeUnknownEffect(cursorJson);
@@ -350,7 +340,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }),
       { allowSubagents: false },
     ),
-    writesThread(
+    McpToolAccess.writesThread(
       (input) =>
         Effect.gen(function* () {
           const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
@@ -391,7 +381,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }),
       { allowSubagents: false },
     ),
-    writesThread(
+    McpToolAccess.writesThread(
       (input) =>
         Effect.gen(function* () {
           const modelSelection = yield* required(input.modelSelection, "modelSelection");
@@ -459,7 +449,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return { requestId, questions: item.questions };
       }),
     ),
-    writesThread((input) =>
+    McpToolAccess.writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const rawAnswers = yield* required(input.answers, "answers");
@@ -600,7 +590,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }),
       { allowSubagents: false },
     ),
-    writesThread(
+    McpToolAccess.writesThread(
       (input) =>
         Effect.gen(function* () {
           const runId = yield* required(input.queuedRunId, "queuedRunId");
@@ -667,7 +657,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       { allowSubagents: false },
     ),
   ),
-  hobotnica_thread_organize: writesThread(
+  hobotnica_thread_organize: McpToolAccess.writesThread(
     (input) =>
       Effect.gen(function* () {
         const { threads, projection, caller } = yield* readThread(input.threadId);

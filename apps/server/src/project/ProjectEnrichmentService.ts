@@ -100,12 +100,12 @@ interface EnrichmentWorkLane {
   readonly queue: Queue.Queue<string>;
 }
 
-export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
+const makeService = Effect.fn("ProjectEnrichmentService.make")(function* (
   options: ProjectEnrichmentServiceOptions = {},
 ) {
   const repositoryIdentityResolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
-  const projectFiles = yield* ProjectFileLoader.make;
+  const projectFiles = yield* ProjectFileLoader.ProjectFileLoader;
   const cacheCapacity = Math.max(1, options.cacheCapacity ?? DEFAULT_CACHE_CAPACITY);
   const maxPending = Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING);
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
@@ -454,5 +454,8 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     subscribeChanges: PubSub.subscribe(changes),
   });
 });
+
+export const make = (options?: ProjectEnrichmentServiceOptions) =>
+  makeService(options).pipe(Effect.provide(ProjectFileLoader.layer));
 
 export const layer = Layer.effect(ProjectEnrichmentService, make());

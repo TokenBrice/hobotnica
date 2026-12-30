@@ -91,8 +91,8 @@ function makeSession() {
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") {
         const worldContexts: Record<string, number> = {
-          "t3-preview-title": 11,
-          "t3-preview": 1,
+          "hobotnica-preview-title": 11,
+          "hobotnica-preview": 1,
         };
         return {
           executionContextId: worldContexts[(input as { worldName: string }).worldName] ?? 7,

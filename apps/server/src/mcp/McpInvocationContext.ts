@@ -2,6 +2,7 @@ import type * as McpSchema from "effect/ai/McpSchema";
 import {
   type AuthMcpClientAccess,
   type EnvironmentId,
+  INTERACTION_MODE_RANK,
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
@@ -10,6 +11,7 @@ import {
   type OrchestrationV2LinkedSender,
   type OrchestrationV2WorkspaceAccess,
   type OrchestrationV2ThreadShell,
+  RUNTIME_MODE_RANK,
   type RuntimeMode,
   type ThreadId,
 } from "@hobotnica/contracts";
@@ -59,14 +61,6 @@ export interface ClientModes {
   readonly interactionMode: ProviderInteractionMode;
 }
 
-const runtimeModeRank: Record<RuntimeMode, number> = {
-  "approval-required": 0,
-  "auto-accept-edits": 1,
-  auto: 2,
-  "full-access": 3,
-};
-const interactionModeRank: Record<ProviderInteractionMode, number> = { plan: 0, default: 1 };
-
 /**
  * The modes a client caller's writes are capped at: what it was approved
  * with, narrowed by what it asked for on this request. A read-only client
@@ -83,11 +77,11 @@ export const clientModeCeiling = (client: McpClientCaller | undefined): ClientMo
   if (asked === undefined) return approved;
   return {
     runtimeMode:
-      runtimeModeRank[asked.runtimeMode] < runtimeModeRank[approved.runtimeMode]
+      RUNTIME_MODE_RANK[asked.runtimeMode] < RUNTIME_MODE_RANK[approved.runtimeMode]
         ? asked.runtimeMode
         : approved.runtimeMode,
     interactionMode:
-      interactionModeRank[asked.interactionMode] < interactionModeRank[approved.interactionMode]
+      INTERACTION_MODE_RANK[asked.interactionMode] < INTERACTION_MODE_RANK[approved.interactionMode]
         ? asked.interactionMode
         : approved.interactionMode,
   };

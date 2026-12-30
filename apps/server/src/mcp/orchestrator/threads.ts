@@ -31,6 +31,7 @@ import {
   hasFullAccess,
   isSiblingWaveNotice,
   isUnsendableThreadError,
+  loadFencedShell,
   type SiblingSeats,
   unsendableThreadFailure,
 } from "../threadAccess.ts";
@@ -316,22 +317,21 @@ export const makeThreads = (
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* callerTargetRequired("threadId");
 
-    const shell = yield* threadManagement
-      .getThreadShell(threadId)
-      .pipe(
-        Effect.mapError((error) =>
-          failure(
-            "orchestration_error",
-            `Unable to locate thread ${threadId}: ${errorMessage(error)}`,
-          ),
-        ),
-      );
-    const caller =
+    const callerSiblings =
       scope.thread === undefined || scope.thread.threadId === threadId
-        ? undefined
-        : (yield* loadCaller(scope, [])).parent?.thread;
-    const siblings = yield* siblingSeats(caller);
-    if (shell === null || shell.deletedAt !== null || (yield* siblings.isSibling(shell))) {
+        ? siblingSeats(undefined)
+        : loadCaller(scope, []).pipe(Effect.flatMap(({ parent }) => siblingSeats(parent?.thread)));
+    const { shell, siblings } = yield* loadFencedShell(
+      threadManagement,
+      callerSiblings,
+      threadId,
+      (error) =>
+        failure(
+          "orchestration_error",
+          `Unable to locate thread ${threadId}: ${errorMessage(error)}`,
+        ),
+    );
+    if (shell === null) {
       return yield* targetNotFound(scope, siblings, threadId, `Thread ${threadId} was not found.`);
     }
 

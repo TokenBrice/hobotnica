@@ -53,7 +53,7 @@ import {
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import { siblingSeats, targetNotFound, unavailable } from "./threadAccess.ts";
+import { loadFencedShell, siblingSeats, targetNotFound, unavailable } from "./threadAccess.ts";
 import {
   type ListThreadPullRequestsResult,
   PullRequestCursorInvalidError,
@@ -519,16 +519,13 @@ const make = Effect.gen(function* () {
     if (threadId === undefined) {
       return yield* new PullRequestThreadRequiredError();
     }
-    const thread = yield* engine.getThreadShell(threadId).pipe(
-      Effect.map(Option.fromNullishOr),
-      Effect.mapError((cause) => new Failure({ cause })),
+    const { shell, siblings } = yield* loadFencedShell(
+      engine,
+      callerSiblings(scope, threadId),
+      threadId,
+      (cause) => new Failure({ cause }),
     );
-    const siblings = yield* callerSiblings(scope, threadId);
-    if (
-      Option.isNone(thread) ||
-      thread.value.deletedAt !== null ||
-      (yield* siblings.isSibling(thread.value))
-    ) {
+    if (shell === null) {
       return yield* targetNotFound(
         engine,
         scope,
@@ -537,7 +534,7 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} was not found.`,
       );
     }
-    return thread.value;
+    return shell;
   });
 
   const projectOf = (

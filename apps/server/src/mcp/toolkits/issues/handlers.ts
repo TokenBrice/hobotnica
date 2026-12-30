@@ -9,14 +9,18 @@ import {
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { assertSameLink } from "../../linkOrigin.ts";
-import { assertTargetWithinLimits, loadCaller, siblingSeats } from "../../threadAccess.ts";
+import {
+  assertTargetWithinLimits,
+  loadCaller,
+  loadFencedShell,
+  siblingSeats,
+} from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   IssueLinkFailedError,
@@ -78,20 +82,18 @@ const make = Effect.gen(function* () {
     const scope = yield* McpInvocationContext.requireMcpCapability("issues");
     const threadId = requested ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new IssueThreadRequiredError();
-    const thread = yield* engine.getThreadShell(threadId).pipe(
-      Effect.map(Option.fromNullishOr),
-      Effect.mapError((cause) => new IssueLinkFailedError({ cause })),
+    const callerSiblings =
+      threadId === scope.thread?.threadId
+        ? siblingSeats(engine, undefined)
+        : callerThread().pipe(Effect.flatMap((caller) => siblingSeats(engine, caller)));
+    const { shell } = yield* loadFencedShell(
+      engine,
+      callerSiblings,
+      threadId,
+      (cause) => new IssueLinkFailedError({ cause }),
     );
-    const caller = threadId === scope.thread?.threadId ? undefined : yield* callerThread();
-    const siblings = yield* siblingSeats(engine, caller);
-    if (
-      Option.isNone(thread) ||
-      thread.value.deletedAt !== null ||
-      (yield* siblings.isSibling(thread.value))
-    ) {
-      return yield* new IssueThreadNotFoundError({ threadId });
-    }
-    return thread.value;
+    if (shell === null) return yield* new IssueThreadNotFoundError({ threadId });
+    return shell;
   });
 
   /** Where a key-only reference is read: the named project's tracker, or the caller's thread's. */
@@ -162,11 +164,6 @@ const make = Effect.gen(function* () {
     Cause.hasInterruptsOnly(cause)
       ? Effect.failCause(cause as Cause.Cause<never>)
       : Effect.fail(new IssueLinkFailedError({ cause }));
-
-  /** A tool that changes `threadId`, or the caller's own thread when it is omitted. */
-  const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
-    handle: (params: P) => Effect.Effect<A, E, R>,
-  ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
   return {
     list_issues: McpToolAccess.reads((input) =>
@@ -371,7 +368,7 @@ const make = Effect.gen(function* () {
         return identityOf(target);
       }),
     ),
-    link_issue: writesThread((input) =>
+    link_issue: McpToolAccess.writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(input.threadId);
         const target: ResolvedTarget = yield* resolveTarget({
@@ -394,7 +391,7 @@ const make = Effect.gen(function* () {
         return { ...identityOf(target), url, alreadyLinked };
       }),
     ),
-    unlink_issue: writesThread((input) =>
+    unlink_issue: McpToolAccess.writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(input.threadId);
         const target = yield* resolveTarget({

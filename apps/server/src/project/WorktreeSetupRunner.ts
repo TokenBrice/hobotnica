@@ -28,6 +28,9 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorktreeSetupTracker from "./WorktreeSetupTracker.ts";
+import type { WorktreeSetupCompletion } from "./WorktreeSetupTracker.ts";
+
+export type { WorktreeSetupCompletion };
 
 export interface WorktreeSetupRunnerResultNoScript {
   readonly status: "no-script";
@@ -42,11 +45,6 @@ export interface WorktreeSetupRunnerResultStarted {
   readonly cwd: string;
   readonly async: boolean;
   readonly completion?: Effect.Effect<WorktreeSetupCompletion>;
-}
-
-export interface WorktreeSetupCompletion {
-  readonly exitCode: number | null;
-  readonly durationMs: number;
 }
 
 export interface WorktreeSetupRunnerResultSkippedForLink {
@@ -419,6 +417,7 @@ const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const clock = yield* Clock.Clock;
   const platform = yield* HostProcess.Platform;
+  const hostEnvironment = yield* HostProcess.Environment;
   const activeByThread = new Map<string, Set<ActiveScriptHandle>>();
   const stoppingHandles = new Set<ActiveScriptHandle>();
 
@@ -579,7 +578,7 @@ const make = Effect.gen(function* () {
         ? `settle-${script.id}-${(yield* random.uuidV4()).slice(0, 8)}`
         : `setup-${script.id}`;
     const env: NodeJS.ProcessEnv = {
-      ...sanitizeWorktreeScriptEnv(process.env),
+      ...sanitizeWorktreeScriptEnv(hostEnvironment),
       ...projectScriptRuntimeEnv({
         project: { cwd: project.workspaceRoot },
         worktreePath: input.worktreePath,

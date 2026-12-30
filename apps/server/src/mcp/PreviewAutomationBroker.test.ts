@@ -189,16 +189,12 @@ it.effect.each([true, false])(
       yield* Effect.yieldNow;
 
       yield* broker.invoke({ scope, operation: "status", input: {}, tabId: olderTabId });
-      let capturedTabId: PreviewTabId | undefined;
       const older = yield* broker
         .invoke({
           scope,
           operation: "snapshot",
           input: {},
           ...(implicit ? {} : { tabId: olderTabId }),
-          onTargetTab: (tabId) => {
-            capturedTabId = tabId;
-          },
         })
         .pipe(Effect.forkScoped);
       yield* Effect.yieldNow;
@@ -207,17 +203,10 @@ it.effect.each([true, false])(
         .pipe(Effect.forkScoped);
       yield* Fiber.join(newer);
       yield* Fiber.join(older);
-      yield* broker.invoke({
-        scope,
-        operation: "status",
-        input: {},
-        tabId: olderTabId,
-        updateCurrentTab: false,
-      });
       yield* broker.invoke({ scope, operation: "snapshot", input: {} });
 
+      expect(routedRequests[1]?.tabId).toBe(olderTabId);
       expect(routedRequests.at(-1)?.tabId).toBe(newerTabId);
-      expect(capturedTabId).toBe(olderTabId);
     }),
 );
 

@@ -37,6 +37,7 @@ import {
   hasFullAccess,
   hasOrchestrationCapability,
   loadCaller,
+  loadFencedShell,
   readCaller,
   siblingSeats,
   targetNotFound,
@@ -360,15 +361,14 @@ export const writesThreads = <P, A, E, R>(
           others.length === 0 ? undefined : caller.caller,
         );
         for (const threadId of others) {
-          const target = yield* caller.threads
-            .getThreadShell(threadId)
-            .pipe(Effect.mapError(unavailable));
-          if (
-            target === null ||
-            target.deletedAt !== null ||
-            // Before the mode check, whose refusal names the target and its modes.
-            (yield* siblings.isSibling(target))
-          ) {
+          // Fenced before the mode check, whose refusal names the target and its modes.
+          const { shell: target } = yield* loadFencedShell(
+            caller.threads,
+            Effect.succeed(siblings),
+            threadId,
+            unavailable,
+          );
+          if (target === null) {
             // Handlers word a missing thread differently, so a seat gets one answer for both.
             if (siblings.exist)
               return yield* targetNotFound(caller.threads, caller.scope, siblings, threadId);
@@ -393,6 +393,12 @@ export const writesThreads = <P, A, E, R>(
     false,
     (scope) => canWrite(scope) && matchesAccessOptions(scope, options),
   );
+
+/** A tool that changes `threadId`, or the caller's own thread when it is omitted. */
+export const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowSubagents?: false },
+) => writesThreads((params: P) => [params.threadId], handle, options);
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
   new OrchestratorMcpFailure({

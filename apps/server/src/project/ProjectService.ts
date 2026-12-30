@@ -42,6 +42,7 @@ import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverride
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
+import { scratchFolderRoot } from "./scratchFolderRoot.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
@@ -685,12 +686,12 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-  // Mirrors ManagedProjectFolders' scratch root, which depends on this service. Every client and
-  // agent deletes through here, so the No project stays even before a client knows its root.
+  // Every client and agent deletes through here, so the No project stays even before a client
+  // knows its root.
   const isScratchWorkspace = Effect.fn("ProjectService.isScratchWorkspace")(function* (
     workspaceRoot: string,
   ) {
-    const root = path.resolve(serverConfig.baseDir, "scratch");
+    const root = scratchFolderRoot(serverConfig.baseDir, path);
     const target = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
     const candidate = path.resolve(workspaceRoot);
     return candidate === root || candidate === target;

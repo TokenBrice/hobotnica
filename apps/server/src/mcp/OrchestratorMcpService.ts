@@ -138,9 +138,7 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const projectFiles = yield* ProjectFileLoader.make.pipe(
-    Effect.provide([NodeFileSystem.layer, NodePath.layer]),
-  );
+  const projectFiles = yield* ProjectFileLoader.ProjectFileLoader;
   const access = makeAccess({ random, threadManagement, projects });
   const requestSecret = yield* makeRequestSecret({ random, threadManagement }, access);
   const targets = makeTargets(
@@ -196,4 +194,7 @@ export const layer: Layer.Layer<
   | ProjectService.ProjectService
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
-> = Layer.effect(OrchestratorMcpService, make);
+> = Layer.effect(OrchestratorMcpService, make).pipe(
+  Layer.provide(ProjectFileLoader.layer),
+  Layer.provide([NodeFileSystem.layer, NodePath.layer]),
+);

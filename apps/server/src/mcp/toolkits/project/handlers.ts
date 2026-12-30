@@ -10,7 +10,6 @@ import {
   type TaskFolderError,
   type Project as ProjectRecord,
   type ServerProvider,
-  PROJECT_FILE_NAMES,
 } from "@hobotnica/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -25,6 +24,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as ProjectFileLoader from "../../../project/ProjectFileLoader.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -34,7 +34,6 @@ import {
   resolveProjectSettings,
 } from "@hobotnica/shared/projectSettings";
 import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
-import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import {
   providerOptionDescriptors,
   refuseAgentModePick,
@@ -108,20 +107,6 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
     message:
       "worktreePath must be one of the project's git worktrees. hobotnica_worktree_list shows them.",
   });
-});
-
-/** The composer falls back to the project's hobotnica.json (or t3.json) when no setting picks the mode. */
-const loadProjectFile = Effect.fn("mcp.loadProjectFile")(function* (workspaceRoot: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  for (const fileName of PROJECT_FILE_NAMES) {
-    const raw = yield* fileSystem
-      .readFileString(`${workspaceRoot}/${fileName}`)
-      .pipe(Effect.option);
-    if (Option.isSome(raw)) {
-      return parseProjectFile(raw.value);
-    }
-  }
-  return null;
 });
 
 // Anchored to the fatal line: other diagnostics, such as a dubious-ownership refusal, quote the path.
@@ -247,7 +232,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         }
         const context = yield* readCaller();
-        const { caller } = context;
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
@@ -367,10 +351,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               callerRuntimeMode: context.limits.runtimeMode,
               picked: requestedSelection.options,
               descriptors: providerOptionDescriptors(provider),
-              held:
-                caller?.modelSelection.instanceId === instanceId
-                  ? caller.modelSelection.options
-                  : undefined,
+              held: undefined,
             });
             if (provider === undefined) return requestedSelection;
             yield* requireAdvertisedModel(provider, model);
@@ -412,13 +393,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               );
         // An outside caller that names no workspace follows the new-threads-in-a-worktree
         // default, as the composer does.
+        // The composer falls back to the project's hobotnica.json (or t3.json) when no setting
+        // picks the mode.
         const projectFile =
           projectSettings === undefined || project === undefined
             ? null
-            : yield* loadProjectFile(project.workspaceRoot);
+            : yield* ProjectFileLoader.ProjectFileLoader.pipe(
+                Effect.flatMap((files) => files.load(project.workspaceRoot)),
+                Effect.map(Option.getOrNull),
+              );
         const requestedStrategy =
           workspaceStrategy === undefined &&
-          caller === undefined &&
           project !== undefined &&
           projectSettings !== undefined &&
           (projectSettings.defaultThreadEnvMode ??
@@ -454,12 +439,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         // A caller outside a thread has nothing to inherit, so it starts with the
         // project's effective defaults, as the composer does. Its mode stays
         // within the ceiling it was approved with.
-        const projectDefaults = caller === undefined ? projectSettings : undefined;
         const modelSelection =
           validatedModelSelection ??
           launchedModel ??
-          caller?.modelSelection ??
-          projectDefaults?.defaultModelSelection ??
+          projectSettings?.defaultModelSelection ??
           undefined;
         if (modelSelection === undefined)
           return yield* new OrchestratorMcpFailure({
@@ -468,8 +451,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
           });
         let startedRuntimeMode =
-          projectDefaults !== undefined && input.runtimeMode === undefined
-            ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
+          projectSettings !== undefined && input.runtimeMode === undefined
+            ? yield* resolveRuntimeMode(runtimeMode, projectSettings.defaultRuntimeMode).pipe(
                 Effect.orElseSucceed(() => runtimeMode),
               )
             : runtimeMode;
@@ -483,11 +466,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         }
         const preferredInteractionMode =
-          projectDefaults === undefined
+          projectSettings === undefined
             ? undefined
-            : (projectDefaults.projectSettingsOverrides[projectId]?.defaultInteractionMode ??
+            : (projectSettings.projectSettingsOverrides[projectId]?.defaultInteractionMode ??
               projectFile?.defaultInteractionMode ??
-              projectDefaults.defaultInteractionMode);
+              projectSettings.defaultInteractionMode);
         const startedInteractionMode =
           input.interactionMode === undefined && preferredInteractionMode === "plan"
             ? "plan"
@@ -500,8 +483,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
-          selectionSource:
-            input.modelSelection === undefined && caller === undefined ? "default" : "explicit",
+          selectionSource: input.modelSelection === undefined ? "default" : "explicit",
           runtimeMode: startedRuntimeMode,
           interactionMode: startedInteractionMode,
           workspaceStrategy: strategy ?? { type: "root" },
@@ -510,7 +492,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             : {
                 initialMessage: {
                   messageId,
-                  ...(caller === undefined ? {} : { senderThreadId: caller.id }),
                   text: input.message ?? "",
                   attachments,
                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),

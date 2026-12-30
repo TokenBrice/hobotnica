@@ -1,4 +1,5 @@
 import {
+  INTERACTION_MODE_RANK,
   type ModelSelection,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
@@ -7,29 +8,11 @@ import {
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  RUNTIME_MODE_RANK,
   type RuntimeMode,
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import { isAgentModePick } from "../provider/modelSupport.ts";
-
-/** How much a runtime mode allows, narrowest first. */
-function runtimeModeRank(mode: RuntimeMode): number {
-  switch (mode) {
-    case "approval-required":
-      return 0;
-    case "auto-accept-edits":
-      return 1;
-    case "auto":
-      return 2;
-    case "full-access":
-      return 3;
-  }
-}
-
-/** How much an interaction mode allows: plan, then default. */
-function interactionModeRank(mode: ProviderInteractionMode): number {
-  return mode === "plan" ? 0 : 1;
-}
 
 /**
  * The mode a child runs at: the one asked for, never broader than its parent's.
@@ -46,7 +29,7 @@ export function resolveRuntimeMode(
 ): Effect.Effect<RuntimeMode, OrchestratorMcpFailure> {
   const inherited = requested === undefined || requested === "inherit";
   const resolved = inherited ? parentMode : requested;
-  if (runtimeModeRank(resolved) > runtimeModeRank(parentMode)) {
+  if (RUNTIME_MODE_RANK[resolved] > RUNTIME_MODE_RANK[parentMode]) {
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "runtime_mode_escalation_denied",
@@ -68,8 +51,8 @@ export function resolveRuntimeMode(
   }
   return Effect.succeed(
     supported
-      .filter((mode) => runtimeModeRank(mode) <= runtimeModeRank(resolved))
-      .toSorted((left, right) => runtimeModeRank(right) - runtimeModeRank(left))[0] ??
+      .filter((mode) => RUNTIME_MODE_RANK[mode] <= RUNTIME_MODE_RANK[resolved])
+      .toSorted((left, right) => RUNTIME_MODE_RANK[right] - RUNTIME_MODE_RANK[left])[0] ??
       "approval-required",
   );
 }
@@ -80,7 +63,7 @@ export function resolveInteractionMode(
   requested: OrchestratorMcpInteractionMode | undefined,
 ): Effect.Effect<ProviderInteractionMode, OrchestratorMcpFailure> {
   const resolved = requested === undefined || requested === "inherit" ? parentMode : requested;
-  return interactionModeRank(resolved) > interactionModeRank(parentMode)
+  return INTERACTION_MODE_RANK[resolved] > INTERACTION_MODE_RANK[parentMode]
     ? Effect.fail(
         new OrchestratorMcpFailure({
           code: "interaction_mode_escalation_denied",
@@ -91,9 +74,9 @@ export function resolveInteractionMode(
 }
 
 /**
- * An agent's own session mode can skip the approvals a runtime mode asks for, and T3 cannot rank
- * it against one. So only a full-access caller may pick one. `held` is the selection the caller
- * already runs with or the thread already has; repeating it grants nothing new.
+ * An agent's own session mode can skip the approvals a runtime mode asks for, and Hobotnica cannot
+ * rank it against one. So only a full-access caller may pick one. `held` is the selection the
+ * caller already runs with or the thread already has; repeating it grants nothing new.
  */
 export function refuseAgentModePick(input: {
   readonly callerRuntimeMode: RuntimeMode;

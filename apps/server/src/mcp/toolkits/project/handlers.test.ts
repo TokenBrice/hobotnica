@@ -36,6 +36,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as ProjectFileLoader from "../../../project/ProjectFileLoader.ts";
 import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
@@ -164,7 +165,9 @@ const clientLaunchHarness = (input: {
       namedProjectsRoot: "/projects",
       isScratchProject: () => Effect.succeed(false),
     }),
-    DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+    Layer.merge(DocumentText.layer, ProjectFileLoader.layer).pipe(
+      Layer.provideMerge(NodeServices.layer),
+    ),
   ).pipe(
     Layer.provideMerge(GitVcsDriver.layer),
     Layer.provideMerge(VcsProcess.layer),

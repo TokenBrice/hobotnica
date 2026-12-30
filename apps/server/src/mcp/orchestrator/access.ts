@@ -29,6 +29,7 @@ import {
   delegatedThreadReadCandidates,
   hasOrchestrationCapability,
   isLiveCallerShell,
+  loadFencedShell,
   siblingSeats as loadSiblingSeats,
   type SiblingSeats,
   targetNotFound as refuseTarget,
@@ -268,10 +269,13 @@ export const makeAccess = ({
     threadId: ThreadId,
   ) {
     const siblings = yield* siblingSeats(caller);
-    const shell = yield* threadManagement
-      .getThreadShell(threadId)
-      .pipe(Effect.mapError(threadManagementFailure));
-    if (shell === null || shell.deletedAt !== null || (yield* siblings.isSibling(shell))) {
+    const { shell } = yield* loadFencedShell(
+      threadManagement,
+      Effect.succeed(siblings),
+      threadId,
+      threadManagementFailure,
+    );
+    if (shell === null) {
       return yield* targetNotFound(scope, siblings, threadId, `Thread ${threadId} was not found.`);
     }
     // Keeps legacy import and project validation; callers read only the thread row.
@@ -352,19 +356,16 @@ export const makeAccess = ({
     runLimit: number,
   ) {
     const { parent } = yield* loadCaller(scope, []);
-    let shell = yield* threadManagement
-      .getThreadShell(threadId)
-      .pipe(Effect.mapError(threadManagementFailure));
-    if (shell === null) {
-      for (const candidate of delegatedThreadReadCandidates(threadId, scope.environmentId)) {
-        shell = yield* threadManagement
-          .getThreadShell(candidate)
-          .pipe(Effect.mapError(threadManagementFailure));
-        if (shell !== null) break;
-      }
-    }
-    const siblings = yield* siblingSeats(parent?.thread);
-    if (shell !== null && (yield* siblings.isSibling(shell))) shell = null;
+    const { shell, siblings } = yield* loadFencedShell(
+      threadManagement,
+      siblingSeats(parent?.thread),
+      threadId,
+      threadManagementFailure,
+      {
+        fallbackIds: delegatedThreadReadCandidates(threadId, scope.environmentId),
+        includeDeleted: true,
+      },
+    );
     if (shell?.deletedAt != null) {
       return yield* failure("thread_not_found", `Thread ${threadId} is no longer available.`);
     }

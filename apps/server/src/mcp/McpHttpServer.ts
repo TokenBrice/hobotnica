@@ -68,6 +68,7 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import { MCP_TOOL_EXPOSURE_HEADER, parseMcpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
@@ -760,46 +761,86 @@ const logDefects = (toolName: string, cause: Cause.Cause<unknown>) =>
     ? Effect.logError(`${toolName} hit an unexpected defect`, cause)
     : Effect.void;
 
-const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
+/** `McpServer.registerToolkit` builds this for every other tool; image tools register by hand. */
+const imageToolDescriptor = (tool: Tool.Any) => ({
+  tool: new McpSchema.Tool({
+    name: tool.name,
+    description: Tool.getDescription(tool),
+    inputSchema: advertisedJsonSchema(tool),
+    annotations: {
+      ...Context.getOption(tool.annotations, Tool.Title).pipe(
+        Option.map((title) => ({ title })),
+        Option.getOrUndefined,
+      ),
+      readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
+      destructiveHint: Context.get(tool.annotations, Tool.Destructive),
+      idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
+      openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
+    },
+  }),
+  annotations: tool.annotations,
+});
+
+/** The error result, and the log line, of an image tool that failed. */
+const imageToolFailureResult = Effect.fnUntraced(function* <E>(
   cause: Cause.Cause<E>,
+  tool: {
+    readonly label: string;
+    readonly operation: string;
+    readonly fallbackTag: string;
+    /** Set only for failures whose message is safe to show: others may quote page output. */
+    readonly describe: (error: E) => string | undefined;
+    readonly text: (message: string | undefined, errorTag: string) => string;
+  },
 ) {
   if (Cause.hasInterrupts(cause)) {
-    return Effect.failCause(cause).pipe(Effect.orDie);
+    return yield* Effect.failCause(cause).pipe(Effect.orDie);
   }
-  const failures = cause.reasons.filter(Cause.isFailReason);
-  const firstFailure = failures[0]?.error;
+  const firstFailure = cause.reasons.find(Cause.isFailReason);
+  const error: unknown = firstFailure?.error;
   const errorTag =
-    typeof firstFailure === "object" &&
-    firstFailure !== null &&
-    "_tag" in firstFailure &&
-    typeof firstFailure._tag === "string"
-      ? firstFailure._tag
-      : "PreviewSnapshotError";
-  // Preview errors contain server-authored recovery guidance, never page output.
-  const message =
-    isPreviewAutomationError(firstFailure) ||
-    isPreviewScreenshotSaveError(firstFailure) ||
-    isOrchestratorMcpFailure(firstFailure)
-      ? firstFailure.message
-      : parameterValidationMessage(firstFailure);
-  const result = new McpSchema.CallToolResult({
+    typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
+      ? error._tag
+      : tool.fallbackTag;
+  const message = firstFailure === undefined ? undefined : tool.describe(firstFailure.error);
+  const failureCount = cause.reasons.length;
+  yield* Effect.logWarning(`${tool.label} failed`, {
+    operation: tool.operation,
+    errorTag,
+    failureCount,
+  });
+  yield* logDefects(tool.label, cause);
+  return new McpSchema.CallToolResult({
     isError: true,
     structuredContent: {
       error: {
         _tag: errorTag,
-        operation: "snapshot",
-        failureCount: cause.reasons.length,
+        operation: tool.operation,
+        failureCount,
         ...(message === undefined ? {} : { message }),
       },
     },
     // Some clients show only the text content and others only structuredContent, so both carry it.
-    content: [{ type: "text", text: `Preview snapshot failed: ${message ?? `${errorTag}.`}` }],
+    content: [{ type: "text", text: tool.text(message, errorTag) }],
   });
-  return Effect.logWarning("preview snapshot failed", {
+});
+
+const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
+  cause: Cause.Cause<E>,
+) {
+  return imageToolFailureResult(cause, {
+    label: "preview snapshot",
     operation: "snapshot",
-    errorTag,
-    failureCount: cause.reasons.length,
-  }).pipe(Effect.andThen(logDefects("preview snapshot", cause)), Effect.as(result));
+    fallbackTag: "PreviewSnapshotError",
+    // Preview errors contain server-authored recovery guidance, never page output.
+    describe: (error) =>
+      isPreviewAutomationError(error) ||
+      isPreviewScreenshotSaveError(error) ||
+      isOrchestratorMcpFailure(error)
+        ? error.message
+        : parameterValidationMessage(error),
+    text: (message, errorTag) => `Preview snapshot failed: ${message ?? `${errorTag}.`}`,
+  });
 });
 
 const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot")(function* () {
@@ -812,22 +853,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit);
   const tool = PreviewSnapshotTool;
   yield* server.addTool({
-    tool: new McpSchema.Tool({
-      name: tool.name,
-      description: Tool.getDescription(tool),
-      inputSchema: advertisedJsonSchema(tool),
-      annotations: {
-        ...Context.getOption(tool.annotations, Tool.Title).pipe(
-          Option.map((title) => ({ title })),
-          Option.getOrUndefined,
-        ),
-        readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
-        destructiveHint: Context.get(tool.annotations, Tool.Destructive),
-        idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
-        openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
-      },
-    }),
-    annotations: tool.annotations,
+    ...imageToolDescriptor(tool),
     handle: (payload) =>
       Effect.withFiber((fiber) => {
         const invocation = Context.getUnsafe(
@@ -937,51 +963,6 @@ interface ImageToolResult {
   readonly [key: string]: unknown;
 }
 
-/** Expose only undescribed failures' tags; remote messages may contain renderer or device output. */
-const imageToolFailure =
-  <E>(toolName: string, operation: string, failureText: string | ((error: E) => string)) =>
-  (cause: Cause.Cause<E>) => {
-    if (Cause.hasInterrupts(cause)) {
-      return Effect.failCause(cause).pipe(Effect.orDie);
-    }
-    const failures = cause.reasons.filter(Cause.isFailReason);
-    const firstFailure = failures[0]?.error;
-    const errorTag =
-      typeof firstFailure === "object" &&
-      firstFailure !== null &&
-      "_tag" in firstFailure &&
-      typeof firstFailure._tag === "string"
-        ? firstFailure._tag
-        : `${toolName}Error`;
-    const message =
-      typeof failureText === "string" || failures[0] === undefined
-        ? undefined
-        : failureText(failures[0].error);
-    const result = new McpSchema.CallToolResult({
-      isError: true,
-      structuredContent: {
-        error: {
-          _tag: errorTag,
-          operation,
-          failureCount: cause.reasons.length,
-          ...(message === undefined ? {} : { message }),
-        },
-      },
-      // Some clients show only the text content and others only structuredContent, so both carry it.
-      content: [
-        {
-          type: "text",
-          text: typeof failureText === "string" ? failureText : (message ?? `${toolName} failed.`),
-        },
-      ],
-    });
-    return Effect.logWarning(`${toolName} failed`, {
-      operation,
-      errorTag,
-      failureCount: cause.reasons.length,
-    }).pipe(Effect.andThen(logDefects(toolName, cause)), Effect.as(result));
-  };
-
 /**
  * `McpServer.toolkit` serializes every result as JSON text, which is the wrong
  * shape for a screenshot: the model needs image content.
@@ -1001,26 +982,11 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
     McpInvocationContext.McpInvocationContext
   >,
   operation: string,
-  failureText: string | ((error: E) => string),
+  failureText: (error: E) => string,
 ) {
   const server = yield* McpServer.McpServer;
   yield* server.addTool({
-    tool: new McpSchema.Tool({
-      name: tool.name,
-      description: Tool.getDescription(tool),
-      inputSchema: advertisedJsonSchema(tool),
-      annotations: {
-        ...Context.getOption(tool.annotations, Tool.Title).pipe(
-          Option.map((title) => ({ title })),
-          Option.getOrUndefined,
-        ),
-        readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
-        destructiveHint: Context.get(tool.annotations, Tool.Destructive),
-        idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
-        openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
-      },
-    }),
-    annotations: tool.annotations,
+    ...imageToolDescriptor(tool),
     handle: (payload) =>
       Effect.withFiber((fiber) => {
         const invocation = Context.getUnsafe(
@@ -1030,7 +996,14 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
         return provide(handle(payload)).pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.matchCauseEffect({
-            onFailure: imageToolFailure(tool.name, operation, failureText),
+            onFailure: (cause) =>
+              imageToolFailureResult(cause, {
+                label: tool.name,
+                operation,
+                fallbackTag: `${tool.name}Error`,
+                describe: failureText,
+                text: (message) => message ?? `${tool.name} failed.`,
+              }),
             onSuccess: ({ encodedResult }) => {
               const { screenshot, ...rest } = encodedResult as ImageToolResult;
               const metadata = {
@@ -1360,7 +1333,10 @@ const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeHandlers.layer,
 ).pipe(Layer.provide(WorktreeMcpService.layer));
 
-export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
+export const layerProjectRegistration = toolkitRegistration(
+  ProjectToolkit,
+  ProjectHandlers.layer,
+).pipe(Layer.provide(ProjectFileLoader.layer));
 
 export const layerAttachmentToolkit = toolkitRegistration(
   AttachmentToolkit,

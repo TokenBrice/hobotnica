@@ -20,8 +20,12 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
-import type { WorktreeSetupCompletion } from "./WorktreeSetupRunner.ts";
 import { clampText, nowIso } from "./trackerFormatting.ts";
+
+export interface WorktreeSetupCompletion {
+  readonly exitCode: number | null;
+  readonly durationMs: number;
+}
 
 export class WorktreeSetupTracker extends Context.Service<
   WorktreeSetupTracker,

@@ -206,11 +206,14 @@ export const make = (
       const exact = new Set(words.flatMap((word) => byName.get(word.toLowerCase()) ?? []));
       const rest = words.filter((word) => !byName.has(word.toLowerCase())).join(" ");
       const terms = [...new Set(termsOf(rest))].filter((term) => !STOPWORDS.has(term));
-      const ranked = candidates
-        .filter((tool) => !exact.has(tool))
-        .map((tool) => ({ tool, score: score(tool, terms) }))
-        .filter((match) => match.score > 0)
-        .sort((a, b) => b.score - a.score);
+      const ranked =
+        terms.length === 0
+          ? []
+          : candidates
+              .filter((tool) => !exact.has(tool))
+              .map((tool) => ({ tool, score: score(tool, terms) }))
+              .filter((match) => match.score > 0)
+              .sort((a, b) => b.score - a.score);
       const floor = (ranked[0]?.score ?? 0) * RELATIVE_SCORE_FLOOR;
       const matches = [
         ...exact,

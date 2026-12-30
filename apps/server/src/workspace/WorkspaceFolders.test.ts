@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
@@ -53,7 +54,9 @@ const makeTempDir = Effect.gen(function* () {
   );
 });
 
-it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
+const layerPlatform = ProjectFileLoader.layer.pipe(Layer.provideMerge(NodeServices.layer));
+
+it.layer(layerPlatform)("WorkspaceFolders", (it) => {
   it.effect("finds the child repositories and the code-workspace folders inside a project", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

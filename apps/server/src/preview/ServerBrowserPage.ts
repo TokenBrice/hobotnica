@@ -176,12 +176,6 @@ const targetLocator = (
   return page.locator(selector);
 };
 
-export type PointerReporter = (
-  point: { readonly x: number; readonly y: number },
-  phase: "move" | "click",
-) => Promise<void>;
-const noPointer: PointerReporter = async () => {};
-
 // Locator.scrollIntoViewIfNeeded resolves its node once and fails when the page replaces it; the
 // input actions after it re-resolve, so the scroll does too, within the same timeout.
 const DETACHED = /^locator\.scrollIntoViewIfNeeded: Element is not attached to the DOM(?:\n|$)/;
@@ -376,10 +370,10 @@ export const catchUp = (page: Page, cdp: CDPSession) =>
     CATCH_UP_LIMIT_MS,
   );
 
-/** Isolated worlds prevent spoofing; desktop out-of-process frames use page worlds. Missing own-frame reads or changed frames fail; other missing reads return undefined. */
+/** Isolated worlds prevent spoofing. Missing own-frame reads or changed frames fail; other missing reads return undefined. */
 const openReaders = async (page: Page, cdp: CDPSession) => {
   const frames = page.frames();
-  const owners = new Map<Frame, CDPSession | null | undefined>(
+  const owners = new Map<Frame, CDPSession | undefined>(
     await Promise.all(
       frames.map(async (frame) => {
         if (frame === page.mainFrame()) return [frame, cdp] as const;
@@ -387,20 +381,19 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
         frameSessions.set(frame, session);
         try {
           return [frame, await session] as const;
-        } catch (cause) {
+        } catch {
           frameSessions.delete(frame);
-          // CdpRelay supports only the page; other refusals fall back to the parent session, failing if the frame is absent.
-          const desktop = String(cause).includes("Only this preview tab's page can be attached");
-          return [frame, desktop ? null : undefined] as const;
+          // Falls back to the parent session, failing if the frame is absent from it.
+          return [frame, undefined] as const;
         }
       }),
     ),
   );
-  const ownerOf = (frame: Frame): CDPSession | null => {
+  const ownerOf = (frame: Frame): CDPSession => {
     const owner = owners.get(frame);
     if (owner !== undefined) return owner;
     const parent = frame.parentFrame();
-    return parent ? ownerOf(parent) : null;
+    return parent ? ownerOf(parent) : cdp;
   };
   const sessionReader = (frame: Frame, session: CDPSession) => {
     const owned = frames.filter((each) => ownerOf(each) === session);
@@ -416,7 +409,7 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
         ids(frameTree).map(async (frameId) => {
           const world = await session.send("Page.createIsolatedWorld", {
             frameId,
-            worldName: "t3-preview",
+            worldName: "hobotnica-preview",
           });
           return world.executionContextId;
         }),
@@ -454,9 +447,7 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
     sessionReader(page.mainFrame(), cdp),
     ...frames.flatMap((frame) => {
       const owner = owners.get(frame);
-      if (owner) return owner === cdp ? [] : [sessionReader(frame, owner)];
-      const own = () => frame.evaluate(DOTTED_SCRIPT) as Promise<Array<string>>;
-      return ownerOf(frame) === null ? [{ frames: [frame], read: own }] : [];
+      return owner === undefined || owner === cdp ? [] : [sessionReader(frame, owner)];
     }),
   ];
   return {
@@ -757,7 +748,7 @@ const shrinkPng = async (cdp: CDPSession, png: string, scale: number) => {
   const { frameTree } = await cdp.send("Page.getFrameTree");
   const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
     frameId: frameTree.frame.id,
-    worldName: "t3-preview-screenshot",
+    worldName: "hobotnica-preview-screenshot",
   });
   const { result, exceptionDetails } = await cdp.send("Runtime.callFunctionOn", {
     functionDeclaration: SHRINK_PNG,
@@ -1061,7 +1052,6 @@ export const orDialog = async <A, B>(
 export const click = async (
   page: Page,
   input: PreviewAutomationClickInput,
-  pointer: PointerReporter = noPointer,
   control?: SessionControl,
 ): Promise<{ readonly x: number; readonly y: number }> => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
@@ -1069,7 +1059,7 @@ export const click = async (
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   try {
-    return await clickTarget(page, locator, input, remaining, pointer, control);
+    return await clickTarget(page, locator, input, remaining, control);
   } catch (cause) {
     throw locator === null ? cause : await namedTargetTimeout("click", locator, cause);
   }
@@ -1108,11 +1098,9 @@ const clickTarget = async (
   locator: Locator | null,
   input: PreviewAutomationClickInput,
   timeout: () => number,
-  pointer: PointerReporter,
   control?: SessionControl,
 ) => {
   const point = await targetPoint(page, locator, input, timeout);
-  await pointer(point, "click");
   const options = { button: input.button ?? "left", clickCount: input.clickCount ?? 1 } as const;
   await orDialog(
     page,
@@ -1466,16 +1454,12 @@ const typeIntoField = async (
   if (await pageAnswer(stop, remaining())) throw lostFocus();
 };
 
-export const hover = async (
-  page: Page,
-  input: PreviewAutomationHoverInput,
-  pointer: PointerReporter = noPointer,
-) => {
+export const hover = async (page: Page, input: PreviewAutomationHoverInput) => {
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   try {
-    await pointer(await targetPoint(page, locator, input, remaining), "move");
+    await targetPoint(page, locator, input, remaining);
     if (locator === null) {
       await page.mouse.move(input.x ?? 0, input.y ?? 0);
       return;
@@ -1562,24 +1546,20 @@ export const select = async (
   return selected && { selected };
 };
 
-export const drag = async (
-  page: Page,
-  input: PreviewAutomationDragInput,
-  pointer: PointerReporter = noPointer,
-) => {
+export const drag = async (page: Page, input: PreviewAutomationDragInput) => {
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   const source = targetLocator(page, { locator: input.source })!;
   const target = targetLocator(page, { locator: input.target })!;
-  await pointer(await targetPoint(page, source, {}, remaining), "move");
+  await targetPoint(page, source, {}, remaining);
   // Observe drag rejection immediately; an unhandled rejection during cursor movement exits the server.
   // Chromium delivers a single move before dragstart; steps give the page mousemoves during the drag.
   const dragFailure = source.dragTo(target, { timeout: remaining(), steps: 5 }).then(
     () => null,
     (error: unknown) => ({ error }),
   );
-  const end = await target.boundingBox({ timeout: remaining() }).catch(() => null);
-  if (end) await pointer({ x: end.x + end.width / 2, y: end.y + end.height / 2 }, "move");
+  // The reply also waits for the drop target to have a box.
+  await target.boundingBox({ timeout: remaining() }).catch(() => null);
   const failure = await dragFailure;
   if (failure) throw failure.error;
 };

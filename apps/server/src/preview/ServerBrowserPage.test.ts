@@ -334,14 +334,13 @@ describe("snapshot deadline diagnostics", () => {
     "identifies stalled iframe %s lookup",
     async (stage) => {
       const main = {};
-      const child = { evaluate: never, parentFrame: () => main };
+      const child = { parentFrame: () => main };
       const captured = await stalledSnapshot({
         page: {
           mainFrame: () => main,
           frames: () => [main, child],
           context: () => ({
-            newCDPSession: () =>
-              Promise.reject(new Error("Only this preview tab's page can be attached")),
+            newCDPSession: async () => ({ send: never }),
           }),
           ariaSnapshot: async () => "- iframe [ref=f1]:\n  - text: inside",
           locator: () => ({
@@ -359,15 +358,14 @@ describe("snapshot deadline diagnostics", () => {
 
   it("reports a frame that didn't answer as the frame's own timeout", async () => {
     const main = {};
-    // A desktop tab refuses frame sessions, so the frame is read in its own world.
-    const child = { evaluate: never, parentFrame: () => main };
+    // An out-of-process frame is read through its own session.
+    const child = { parentFrame: () => main };
     const captured = await stalledSnapshot({
       page: {
         mainFrame: () => main,
         frames: () => [main, child],
         context: () => ({
-          newCDPSession: () =>
-            Promise.reject(new Error("Only this preview tab's page can be attached")),
+          newCDPSession: async () => ({ send: never }),
         }),
         ariaSnapshot: async () => "- iframe [ref=f1]:\n  - text: inside",
         locator: () => ({
@@ -1029,20 +1027,18 @@ describe("snapshot innerText evaluation", () => {
   it("disposes an acquired iframe ElementHandle when contentFrame() rejects", async () => {
     const dispose = vi.fn(async () => {});
     const mainFrame = { parentFrame: () => null };
-    const unreadFrame = {
-      parentFrame: () => mainFrame,
-      evaluate: vi.fn(async () => {
-        throw new Error("frame blocked");
-      }),
-    };
+    const unreadFrame = { parentFrame: () => mainFrame };
     const page = {
       viewportSize: () => ({ width: 1280, height: 800 }),
       mainFrame: () => mainFrame,
       frames: () => [mainFrame, unreadFrame],
       context: () => ({
-        newCDPSession: vi.fn(async () => {
-          throw new Error("Only this preview tab's page can be attached");
-        }),
+        newCDPSession: vi.fn(async () => ({
+          send: async () => {
+            throw new Error("frame blocked");
+          },
+          detach: async () => {},
+        })),
       }),
       on: () => {},
       locator: () => ({

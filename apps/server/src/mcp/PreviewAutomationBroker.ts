@@ -51,9 +51,6 @@ export interface PreviewAutomationInvokeInput {
   readonly input: unknown;
   readonly tabId?: PreviewTabId;
   readonly timeoutMs?: number;
-  /** Background metadata reads must not change the agent's current tab. */
-  readonly updateCurrentTab?: boolean;
-  readonly onTargetTab?: (tabId: PreviewTabId | undefined) => void;
 }
 
 export interface PreviewAutomationConnectOptions {
@@ -715,7 +712,6 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     }
     const { connection, requestId, requestContext, requestSequence } = route;
     const { timeoutMs } = requestContext;
-    input.onTargetTab?.(requestContext.tabId);
     const removePending = SynchronizedRef.update(state, (next) => {
       if (!next.pending.has(requestId)) return next;
       const pending = new Map(next.pending);
@@ -754,18 +750,15 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         return yield* new PreviewAutomationRequestQueueClosedError(requestContext);
       }
       // The browser timer starts on delivery; allow its timeout response before evicting the host.
-      const responseTimeoutMs =
-        input.updateCurrentTab === false ? timeoutMs : timeoutMs + HOST_RESPONSE_GRACE_MS;
-      const result = yield* Deferred.await(deferred).pipe(Effect.timeoutOption(responseTimeoutMs));
+      const result = yield* Deferred.await(deferred).pipe(
+        Effect.timeoutOption(timeoutMs + HOST_RESPONSE_GRACE_MS),
+      );
       return yield* Option.match(result, {
         // The enclosing operation owns the span for this inline handler.
         onNone: Effect.fnUntraced(function* () {
-          // Never replay possibly applied actions; slow metadata reads must not evict the host.
-          // The in-process server browser is shared by every thread and cannot hang its stream.
-          if (
-            input.updateCurrentTab !== false &&
-            connection.clientId !== SERVER_BROWSER_AUTOMATION_CLIENT_ID
-          ) {
+          // Never replay possibly applied actions. The in-process server browser is shared by
+          // every thread and cannot hang its stream, so it is never evicted.
+          if (connection.clientId !== SERVER_BROWSER_AUTOMATION_CLIENT_ID) {
             yield* disconnect(connection.clientId, connection.queue, true);
           }
           return yield* new PreviewAutomationTimeoutError(requestContext);
@@ -819,15 +812,12 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             ...fields,
             cause: error.cause,
           });
-          return input.updateCurrentTab === false
-            ? Effect.fail(implicitError)
-            : rememberCurrentTab(null, error.tabId).pipe(
-                Effect.andThen(Effect.fail(implicitError)),
-              );
+          return rememberCurrentTab(null, error.tabId).pipe(
+            Effect.andThen(Effect.fail(implicitError)),
+          );
         },
       }),
     );
-    if (input.updateCurrentTab === false) return result;
     if (input.operation === "close") {
       // A closed tab never becomes current; closing the current one leaves none.
       if (requestContext.tabId !== undefined) yield* rememberCurrentTab(null, requestContext.tabId);

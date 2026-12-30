@@ -81,7 +81,7 @@ interface PreviewInput {
   readonly save?: boolean | undefined;
 }
 
-// Local-file access limits this host browser to T3-launched agents.
+// Local-file access limits this host browser to Hobotnica-launched agents.
 const previewHtml = Effect.fn("HtmlToolkit.preview")(function* (input: PreviewInput) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_preview");

@@ -167,13 +167,23 @@ const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST
     : Schema.make<Schema.Top>(result).annotate({ description }).ast;
 };
 
+type AdvertisedJsonSchema = ReturnType<typeof Tool.getJsonSchema>;
+
+// Registration reads each tool's schema twice: to guard its arguments and to list it.
+const advertisedSchemas = new WeakMap<Tool.Any, AdvertisedJsonSchema>();
+
 /**
  * The advertised input schema omits redundant details from every tool listing, including
  * `additionalProperties: true`, safe-integer bounds, nested `anyOf`, JSON-string fallbacks, and
  * implicit undefined on optional properties. A tagged union of objects becomes one object.
  * Decoding still uses the full schema, so each tag's own required fields still apply.
  */
-export const advertisedJsonSchema = (tool: Tool.Any) =>
-  compact(
+export const advertisedJsonSchema = (tool: Tool.Any): AdvertisedJsonSchema => {
+  const cached = advertisedSchemas.get(tool);
+  if (cached !== undefined) return cached;
+  const schema = compact(
     Tool.getJsonSchemaFromSchema(Schema.make(preserveDescriptions(tool.parametersSchema.ast))),
-  ) as ReturnType<typeof Tool.getJsonSchema>;
+  ) as AdvertisedJsonSchema;
+  advertisedSchemas.set(tool, schema);
+  return schema;
+};

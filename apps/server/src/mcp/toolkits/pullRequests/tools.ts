@@ -131,15 +131,6 @@ export class PullRequestProjectNotFoundError extends Schema.TaggedError<PullRequ
   }
 }
 
-export class PullRequestGuideFailedError extends Schema.TaggedError<PullRequestGuideFailedError>()(
-  "PullRequestGuideFailedError",
-  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
-) {
-  override get message(): string {
-    return this.detail;
-  }
-}
-
 export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeError>()(
   "PullRequestForgeError",
   { detail: Schema.optional(Schema.String), cause: Schema.optional(Schema.Defect()) },
@@ -184,7 +175,6 @@ export const PullRequestToolError = Schema.Union([
   PullRequestUnavailableError,
   PullRequestWatchService.PullRequestWatchFromSubagentError,
   PullRequestProjectNotFoundError,
-  PullRequestGuideFailedError,
   PullRequestForgeError,
   PullRequestBranchHasNoneError,
   PullRequestNothingToDoError,

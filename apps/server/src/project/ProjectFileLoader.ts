@@ -8,14 +8,13 @@ import * as Schema from "effect/Schema";
 
 import {
   HOBOTNICA_PROJECT_FILE_NAME,
-  PersistedProjectFile,
   PROJECT_FILE_NAMES,
   type ProjectFile,
 } from "@hobotnica/contracts";
-import { fromLenientJson } from "@hobotnica/shared/schemaJson";
+import { ProjectFileFromJson } from "@hobotnica/shared/projectFile";
 
 // Unknown keys such as the removed `verifyGates` are dropped so older files keep their scripts.
-const decodeProjectFileJson = Schema.decodeEffect(fromLenientJson(PersistedProjectFile));
+const decodeProjectFileJson = Schema.decodeEffect(ProjectFileFromJson);
 
 export class ProjectFileLoadError extends Schema.TaggedError<ProjectFileLoadError>()(
   "ProjectFileLoadError",

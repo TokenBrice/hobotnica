@@ -430,7 +430,7 @@ export const makeTargets = (
     readonly projects: ProjectService.ProjectService["Service"];
     readonly gitDriver: GitVcsDriver.GitVcsDriver["Service"];
     readonly serverSettings: ServerSettings.ServerSettingsService["Service"];
-    readonly projectFiles: Effect.Success<typeof ProjectFileLoader.make>;
+    readonly projectFiles: ProjectFileLoader.ProjectFileLoader["Service"];
   },
   access: ReturnType<typeof makeAccess>,
 ) => {
