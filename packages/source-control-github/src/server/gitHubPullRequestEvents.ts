@@ -1,4 +1,5 @@
 import { normalizeHost } from "@hobotnica/source-control-core/server/pullRequestUtils";
+import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import * as Sse from "effect/encoding/Sse";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import * as GitHubRest from "./GitHubRest.ts";
+import { parseValidatedGitHubRepository } from "./gitHubJsonHelpers.ts";
 
 /** Readers fetch the pull request on every event, so check suites' conclusions go unused. */
 const EVENT_TYPES = [
@@ -21,6 +23,8 @@ const EVENT_TYPES = [
   "com.github.pull_request.check_suite.status.changed.v1",
 ];
 const API_ORIGIN = "https://api.github.com";
+/** Headers must arrive promptly so a stalled connection releases its subscription. */
+const CONNECT_TIMEOUT = Duration.seconds(30);
 /** GitHub sends a keep-alive at least every 15 seconds while a stream is idle. */
 const SILENCE_LIMIT = Duration.seconds(45);
 /** A connection open this long was healthy, however it ended. */
@@ -31,6 +35,7 @@ const REFUSED_PAUSE = Duration.hours(1);
 const LIMIT_PAUSE = Duration.minutes(10);
 const MAX_FAILURES = 6;
 const MAX_BACKOFF_MS = 60_000;
+const PAUSED_UNTIL_CAPACITY = 512;
 
 const Subscription = Schema.Struct({
   id: Schema.Union([Schema.String, Schema.Number]),
@@ -46,12 +51,17 @@ const decodeStreamEnd = Schema.decodeUnknownOption(
  * How a connection ended. `renew` means the subscription expired or lost access, and `personal`
  * that the app's token was refused where the user's own may still read.
  */
-type Ending = "reconnect" | "renew" | "personal" | "stop";
+type Ending =
+  | { readonly _tag: "reconnect"; readonly retryAt?: number | undefined }
+  | { readonly _tag: "renew" }
+  | { readonly _tag: "personal" }
+  | { readonly _tag: "stop" };
 
 const endingOf = (data: string): Ending =>
   Option.match(decodeStreamEnd(data), {
-    onNone: () => "reconnect",
-    onSome: ({ outcome }) => (outcome === "subscription_ended" ? "renew" : "reconnect"),
+    onNone: () => ({ _tag: "reconnect" }),
+    onSome: ({ outcome }) =>
+      outcome === "subscription_ended" ? { _tag: "renew" } : { _tag: "reconnect" },
   });
 
 export interface PullRequestEventsInput {
@@ -66,20 +76,35 @@ export interface PullRequestEventsInput {
  */
 export const make = Effect.gen(function* () {
   const rest = yield* GitHubRest.GitHubRest;
-  const httpClient = yield* HttpClient.HttpClient;
+  const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
   /** Keyed by host for account-wide refusals, and by pull request for one it cannot read. */
   const pausedUntil = new Map<string, number>();
+
+  const recordPause = (key: string, until: number, now: number) =>
+    Effect.sync(() => {
+      for (const [existingKey, existingUntil] of pausedUntil) {
+        if (existingUntil <= now) pausedUntil.delete(existingKey);
+      }
+      pausedUntil.delete(key);
+      if (pausedUntil.size >= PAUSED_UNTIL_CAPACITY) {
+        const oldest = pausedUntil.keys().next().value;
+        if (oldest !== undefined) pausedUntil.delete(oldest);
+      }
+      pausedUntil.set(key, until);
+    });
 
   const subscribe = Effect.fn("GitHubPullRequestEvents.subscribe")(function* (
     input: PullRequestEventsInput,
   ) {
-    const resourceUrl = `https://${input.host}/${input.repository}/pull/${input.number}`;
+    const parsedRepo = parseValidatedGitHubRepository(input.repository);
+    if (parsedRepo === null) return Option.none();
+    const resourceUrl = `https://${input.host}/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.name)}/pull/${input.number}`;
     const now = yield* Clock.currentTimeMillis;
     if (Math.max(pausedUntil.get(input.host) ?? 0, pausedUntil.get(resourceUrl) ?? 0) > now) {
       return Option.none();
     }
     const pause = (key: string, duration: Duration.Duration) =>
-      Effect.sync(() => pausedUntil.set(key, now + Duration.toMillis(duration)));
+      recordPause(key, now + Duration.toMillis(duration), now);
     const response = yield* rest
       .rest({
         host: input.host,
@@ -137,25 +162,45 @@ export const make = Effect.gen(function* () {
     Stream.unwrap(
       Effect.gen(function* () {
         const held = yield* rest.credential(host, { personal });
-        const response = yield* (
-          httpClient
-            .execute(
-              HttpClientRequest.get(eventsUrl).pipe(
-                HttpClientRequest.setHeaders({
-                  accept: "text/event-stream",
-                  "x-github-api-version": "2022-11-28",
-                  "user-agent": "hobotnica",
-                  authorization: `Bearer ${Redacted.value(held.token)}`,
-                }),
-              ),
-            )
+        const response = yield* httpClient
+          .execute(
+            HttpClientRequest.get(eventsUrl).pipe(
+              HttpClientRequest.setHeaders({
+                accept: "text/event-stream",
+                "x-github-api-version": "2022-11-28",
+                "user-agent": "hobotnica",
+                authorization: `Bearer ${Redacted.value(held.token)}`,
+              }),
+            ),
+          )
+          .pipe(
             // Client spans would carry the subscription URL.
-            .pipe(Effect.provideService(HttpClient.TracerDisabledWhen, () => true))
-        );
-        if (response.status === 403 || response.status === 404) {
-          return Stream.succeed<Ending>(held.source === "app" ? "personal" : "stop");
+            Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+            Effect.timeout(CONNECT_TIMEOUT),
+          );
+        if (response.status !== 200) {
+          yield* Stream.toPull(response.stream).pipe(Effect.scoped, Effect.ignore);
+          if (response.status === 403 || response.status === 404) {
+            return Stream.succeed<Ending>({
+              _tag: held.source === "app" ? "personal" : "stop",
+            });
+          }
+          if (response.status === 401) {
+            yield* (
+              rest.invalidateCredential?.(host, Redacted.value(held.token)) ?? Effect.void
+            ).pipe(Effect.ignore);
+            return Stream.succeed<Ending>({ _tag: "reconnect" });
+          }
+          if (response.status === 429 || response.status === 503) {
+            const now = yield* Clock.currentTimeMillis;
+            const retryAt = SourceControlRateLimit.retryAtFromHeader(
+              response.headers["retry-after"],
+              now,
+            );
+            return Stream.succeed<Ending>({ _tag: "reconnect", retryAt });
+          }
+          return Stream.succeed<Ending>({ _tag: "reconnect" });
         }
-        if (response.status !== 200) return Stream.succeed<Ending>("reconnect");
         return response.stream.pipe(
           Stream.timeoutOrElse({ duration: SILENCE_LIMIT, orElse: () => Stream.fail("silent") }),
           Stream.decodeText,
@@ -165,7 +210,7 @@ export const make = Effect.gen(function* () {
           ),
           Stream.prepend(["changed" as const]),
           // A close without GitHub's end frame is reconnected like one with it.
-          Stream.concat(Stream.succeed<Ending>("reconnect")),
+          Stream.concat(Stream.succeed<Ending>({ _tag: "reconnect" })),
           Stream.takeUntil((element) => element !== "changed"),
         );
       }),
@@ -173,36 +218,51 @@ export const make = Effect.gen(function* () {
       Stream.catchCause((cause) =>
         Stream.fromEffect(
           Effect.logDebug("pull request event stream failed", { cause }).pipe(
-            Effect.as<Ending>("reconnect"),
+            Effect.as<Ending>({ _tag: "reconnect" }),
           ),
         ),
       ),
     );
 
-  const backoff = Effect.fn("GitHubPullRequestEvents.backoff")(function* (failures: number) {
+  const backoffDelayMs = Effect.fn("GitHubPullRequestEvents.backoffDelay")(function* (
+    failures: number,
+  ) {
     const jitter = yield* Random.next;
-    yield* Effect.sleep(
-      Duration.millis(Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** failures) * (0.5 + jitter / 2)),
-    );
+    return Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** failures) * (0.5 + jitter / 2);
   });
 
   return (input: PullRequestEventsInput): Stream.Stream<void> => {
     const target = { ...input, host: normalizeHost(input.host) };
     if (target.host !== "github.com") return Stream.empty;
 
-    /** Follows one subscription; sets `session.renew` when it needs replacing. */
+    /** Follows one subscription iteratively without recursive Stream.concat chains. */
     const follow = (
-      session: { renew: boolean },
+      session: { renew: boolean; failures: number; nextDelayMs: number | undefined },
       eventsUrl: string,
-      personal: boolean,
-      failuresSoFar: number,
     ): Stream.Stream<void> =>
-      Stream.unwrap(
-        Clock.currentTimeMillis.pipe(
-          Effect.map((openedAt) => {
-            let ending: Ending = "reconnect";
+      Stream.suspend(() => {
+        const state = {
+          done: false,
+          personal: false,
+          failures: session.failures,
+          nextDelayMs: undefined as number | undefined,
+        };
+        return Stream.unfold(undefined, () =>
+          Effect.gen(function* () {
+            if (state.done) return undefined;
+            if (state.nextDelayMs !== undefined) {
+              const delayMs = state.nextDelayMs;
+              state.nextDelayMs = undefined;
+              if (delayMs > 0) yield* Effect.sleep(Duration.millis(delayMs));
+            }
+            const openedAt = yield* Clock.currentTimeMillis;
+            let ending: Ending = { _tag: "reconnect" };
             let changes = 0;
-            return connection(target.host, eventsUrl, personal).pipe(
+            const step: Stream.Stream<void> = connection(
+              target.host,
+              eventsUrl,
+              state.personal,
+            ).pipe(
               Stream.flatMap((element) => {
                 if (element === "changed") {
                   changes += 1;
@@ -211,42 +271,58 @@ export const make = Effect.gen(function* () {
                 ending = element;
                 return Stream.empty;
               }),
-              Stream.concat(
-                Stream.unwrap(
-                  Clock.currentTimeMillis.pipe(
-                    Effect.map((closedAt) => {
-                      // The first change is the opening; an event or a long life proves it worked.
-                      const healthy =
-                        changes > 1 || closedAt - openedAt >= Duration.toMillis(HEALTHY_AFTER);
-                      const failures = healthy ? 0 : failuresSoFar + 1;
-                      switch (ending) {
-                        case "stop":
-                          return Stream.empty;
-                        case "renew":
-                          session.renew = true;
-                          return Stream.empty;
-                        case "personal":
-                          return personal
-                            ? Stream.empty
-                            : follow(session, eventsUrl, true, failuresSoFar);
-                        case "reconnect":
-                          return failures > MAX_FAILURES
-                            ? Stream.empty
-                            : Stream.fromEffectDrain(backoff(failures)).pipe(
-                                Stream.concat(follow(session, eventsUrl, personal, failures)),
-                              );
+              Stream.ensuring(
+                Effect.gen(function* () {
+                  const closedAt = yield* Clock.currentTimeMillis;
+                  // The first change is the opening; an event or a long life proves it worked.
+                  const healthy =
+                    changes > 1 || closedAt - openedAt >= Duration.toMillis(HEALTHY_AFTER);
+                  const failures = healthy ? 0 : state.failures + 1;
+                  switch (ending._tag) {
+                    case "stop":
+                      state.done = true;
+                      return;
+                    case "renew":
+                      state.done = true;
+                      session.failures = failures;
+                      if (failures <= MAX_FAILURES) {
+                        session.renew = true;
+                        session.nextDelayMs = yield* backoffDelayMs(failures);
                       }
-                    }),
-                  ),
-                ),
+                      return;
+                    case "personal":
+                      if (state.personal) {
+                        state.done = true;
+                      } else {
+                        state.personal = true;
+                      }
+                      return;
+                    case "reconnect":
+                      state.failures = failures;
+                      if (failures > MAX_FAILURES) {
+                        state.done = true;
+                        return;
+                      }
+                      state.nextDelayMs =
+                        ending.retryAt !== undefined
+                          ? Math.max(0, ending.retryAt - closedAt)
+                          : yield* backoffDelayMs(failures);
+                      return;
+                  }
+                }),
               ),
             );
+            return [step, undefined] as const;
           }),
-        ),
-      );
+        ).pipe(Stream.flatMap((step) => step));
+      });
 
     /** One subscription, deleted once its stream has closed. */
-    const subscription = (session: { renew: boolean }): Stream.Stream<void> =>
+    const subscription = (session: {
+      renew: boolean;
+      failures: number;
+      nextDelayMs: number | undefined;
+    }): Stream.Stream<void> =>
       Stream.unwrap(
         Effect.acquireRelease(subscribe(target), (held) =>
           Option.isSome(held) ? unsubscribe(target.host, held.value.id) : Effect.void,
@@ -254,7 +330,7 @@ export const make = Effect.gen(function* () {
           Effect.map(
             Option.match({
               onNone: () => Stream.empty,
-              onSome: ({ events_url }) => follow(session, events_url, false, 0),
+              onSome: ({ events_url }) => follow(session, events_url),
             }),
           ),
         ),
@@ -262,16 +338,23 @@ export const make = Effect.gen(function* () {
 
     const subscribed = (): Stream.Stream<void> =>
       Stream.suspend(() => {
-        const session = { renew: false };
-        return subscription(session).pipe(
-          Stream.concat(
-            Stream.suspend(() =>
-              session.renew
-                ? Stream.fromEffectDrain(backoff(0)).pipe(Stream.concat(subscribed()))
-                : Stream.empty,
-            ),
-          ),
-        );
+        const session = {
+          renew: true,
+          failures: 0,
+          nextDelayMs: undefined as number | undefined,
+        };
+        return Stream.unfold(undefined, () =>
+          Effect.gen(function* () {
+            if (!session.renew) return undefined;
+            session.renew = false;
+            if (session.nextDelayMs !== undefined) {
+              const delayMs = session.nextDelayMs;
+              session.nextDelayMs = undefined;
+              if (delayMs > 0) yield* Effect.sleep(Duration.millis(delayMs));
+            }
+            return [subscription(session), undefined] as const;
+          }),
+        ).pipe(Stream.flatMap((step) => step));
       });
 
     // Event streams are a GitHub preview, so only the app sign-in, itself opt-in, uses them.

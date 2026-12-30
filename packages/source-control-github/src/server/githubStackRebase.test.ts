@@ -204,4 +204,123 @@ it.layer(layer)("cascadeRebaseStack", (it) => {
       expect(yield* repo.head("feat/answer-42")).toBe(repo.layers[0]!.headSha);
     }),
   );
+
+  it.effect(
+    "isolates local commands from GitHub tokens, global hooks, and global GPG signing config",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* setup;
+        const fs = yield* FileSystem.FileSystem;
+        const realHost = yield* SourceControlHost.SourceControlHost;
+        const realProcess = realHost.process;
+        const sentinelDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cascade-hooks-" });
+        const hookFiredPath = `${sentinelDir}/hook-fired`;
+        const hooksDir = `${sentinelDir}/hooks`;
+        yield* fs.makeDirectory(hooksDir, { recursive: true });
+        for (const hookName of ["post-checkout", "pre-rebase", "post-rewrite", "pre-commit"]) {
+          yield* fs.writeFileString(
+            `${hooksDir}/${hookName}`,
+            `#!/bin/sh\necho "$GIT_CONFIG_VALUE_0:$GIT_CONFIG_VALUE_2" >> "${hookFiredPath}"\nexit 1\n`,
+          );
+          yield* fs.chmod(`${hooksDir}/${hookName}`, 0o755);
+        }
+        const globalConfig = `${sentinelDir}/gitconfig`;
+        yield* fs.writeFileString(
+          globalConfig,
+          `[core]\n  hooksPath = ${hooksDir}\n[commit]\n  gpgsign = true\n[gpg]\n  program = /nonexistent-gpg-binary\n`,
+        );
+
+        const observed: Array<{
+          readonly subcommand: string;
+          readonly env: Readonly<Record<string, string | undefined>> | undefined;
+        }> = [];
+        const wrappedHost = Layer.succeed(SourceControlHost.SourceControlHost, {
+          ...realHost,
+          process: {
+            run: (input) => {
+              let index = 0;
+              while (index + 1 < input.args.length && input.args[index] === "-c") index += 2;
+              observed.push({ subcommand: input.args[index] ?? "", env: input.env });
+              return realProcess.run({
+                ...input,
+                // Simulate a user's global gitconfig being present in the parent environment.
+                env: { GIT_CONFIG_GLOBAL: globalConfig, ...input.env },
+              });
+            },
+          },
+        });
+
+        const completed = yield* cascadeRebaseStack({
+          host: "github.com",
+          repository: "acme/web",
+          base: "main",
+          layers: repo.layers,
+          remote: repo.remote,
+        }).pipe(Effect.provide(wrappedHost));
+
+        assert.strictEqual(completed, 2);
+        expect(yield* fs.exists(hookFiredPath)).toBe(false);
+        const localCommands = observed.filter(
+          (entry) => entry.subcommand !== "fetch" && entry.subcommand !== "push",
+        );
+        expect(localCommands.length).toBeGreaterThan(0);
+        for (const call of localCommands) {
+          expect(call.env?.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+          expect(call.env?.GIT_CONFIG_NOSYSTEM).toBe("1");
+          expect(JSON.stringify(call.env)).not.toContain("AUTHORIZATION");
+          expect(JSON.stringify(call.env)).not.toContain("extraheader");
+        }
+        const networkCommands = observed.filter(
+          (entry) => entry.subcommand === "fetch" || entry.subcommand === "push",
+        );
+        expect(networkCommands.length).toBeGreaterThan(0);
+        for (const call of networkCommands) {
+          expect(JSON.stringify(call.env)).toContain("AUTHORIZATION: basic");
+        }
+      }),
+  );
+
+  it.effect(
+    "reports GitHubStackRebaseGitError when git rebase fails without unmerged conflict paths",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* setup;
+        const realHost = yield* SourceControlHost.SourceControlHost;
+        const realProcess = realHost.process;
+        const wrappedHost = Layer.succeed(SourceControlHost.SourceControlHost, {
+          ...realHost,
+          process: {
+            run: (input) => {
+              let index = 0;
+              while (index + 1 < input.args.length && input.args[index] === "-c") index += 2;
+              if (input.args[index] === "rebase" && !input.args.includes("--abort")) {
+                return Effect.succeed({
+                  exitCode: 1 as never,
+                  stdout: "",
+                  stderr: "error: gpg failed to sign the data\n",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                });
+              }
+              return realProcess.run(input);
+            },
+          },
+        });
+        const error = yield* Effect.flip(
+          cascadeRebaseStack({
+            host: "github.com",
+            repository: "acme/web",
+            base: "main",
+            layers: repo.layers,
+            remote: repo.remote,
+          }).pipe(Effect.provide(wrappedHost)),
+        );
+        expect(error).toMatchObject({
+          _tag: "GitHubStackRebaseGitError",
+          step: "rebasing",
+          number: 1,
+          completed: 0,
+        });
+      }),
+  );
 });

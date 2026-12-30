@@ -531,6 +531,7 @@ const checkRun = (fields: Record<string, unknown>) => ({
   startedAt: null,
   completedAt: null,
   detailsUrl: null,
+  isRequired: false,
   checkSuite: { status: "COMPLETED", workflowRun: null },
   ...fields,
 });
@@ -1138,6 +1139,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
         mergedAt: null,
         closedAt: null,
         commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+        stack: null,
+        stackEntry: null,
       });
       mockedExecute.mockReturnValueOnce(
         Effect.succeed(
@@ -1201,7 +1204,6 @@ layer("GitHubPullRequestApi.layer", (it) => {
         _0_owner: "acme",
         _0_name: "web",
         _0_number: 7,
-        _0_stacks: true,
         _0_baseOid: true,
         _1_number: 8,
         _1_baseOid: true,
@@ -4028,7 +4030,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         workflowRuns: { awaitingApproval: false, unfinished: [{ id: 51, name: "CI" }] },
       });
       expect(mockedExecute).toHaveBeenCalledOnce();
-      expect(varsAt(0)).toMatchObject({ after: null, required: true, workflowRuns: true });
+      expect(varsAt(0)).toMatchObject({ after: null, workflowRuns: true });
     }),
   );
 
@@ -4042,10 +4044,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(read.checks.map((check) => check.name).sort()).toEqual(["first", "last"]);
       expect(read.workflowRuns).toBeUndefined();
       expect(mockedExecute.mock.calls.map(([call]) => call.kind)).toEqual(["graphql", "graphql"]);
-      expect([varsAt(0), varsAt(1)]).toMatchObject([
-        { after: null, required: false, workflowRuns: false },
-        { after: "c1", required: false, workflowRuns: false },
-      ]);
+      expect([varsAt(0), varsAt(1)]).toMatchObject([{ after: null }, { after: "c1" }]);
+      for (const [call] of mockedExecute.mock.calls) {
+        if (call.kind === "graphql") {
+          expect(call.query).not.toContain("isRequired");
+          expect(call.query).not.toContain("checkSuites");
+        }
+      }
     }),
   );
 
@@ -4742,5 +4747,234 @@ layer("GitHubPullRequestApi.layer", (it) => {
         path: "repos/acme/web/issues/7/labels/area%2Fweb",
       });
     }),
+  );
+
+  it.effect(
+    "rejects path-traversal repository selectors with zero HTTP requests across REST and stack APIs",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const badRepos = [
+          "../user#",
+          "foo/bar/../../user#",
+          "../user/emails#",
+          "owner/repo?x=1#",
+          "owner/..",
+          "../repo",
+        ] as const;
+        for (const repository of badRepos) {
+          const base = { cwd: "/w", host: "github.com", repository, number: 7 } as const;
+          expect((yield* Effect.flip(cli.getPullRequestDiff(base)))._tag).toBe(
+            "GitHubRepositorySelectorError",
+          );
+          expect((yield* Effect.flip(cli.getPullRequestStack(base)))._tag).toBe(
+            "GitHubRepositorySelectorError",
+          );
+          expect((yield* Effect.flip(cli.updatePullRequest({ ...base, title: "x" })))._tag).toBe(
+            "GitHubRepositorySelectorError",
+          );
+          expect(
+            (yield* Effect.flip(
+              cli.submitReview({ ...base, verdict: "comment", body: "ok", comments: [] }),
+            ))._tag,
+          ).toBe("GitHubRepositorySelectorError");
+          expect(
+            (yield* Effect.flip(cli.setLabels({ ...base, labels: ["bug"], applied: true })))._tag,
+          ).toBe("GitHubRepositorySelectorError");
+          expect(
+            (yield* Effect.flip(
+              cli.runPullRequestAction({ ...base, action: "merge", stackNumber: 1 }),
+            ))._tag,
+          ).toBe("GitHubRepositorySelectorError");
+          expect(
+            (yield* Effect.flip(
+              cli.revalidateChecks(base, Effect.die("must not fall back on invalid repo")),
+            ))._tag,
+          ).toBe("GitHubRepositorySelectorError");
+        }
+        expect(mockedExecute).not.toHaveBeenCalled();
+      }),
+  );
+
+  it.effect(
+    "stops polling actions/runs after HTTP 403 permission denial while keeping 304 check caching",
+    () =>
+      Effect.gen(function* () {
+        const sha = "a".repeat(40);
+        const headJson = JSON.stringify({
+          head: { sha, repo: { id: 1 } },
+          base: { repo: { id: 1 } },
+        });
+        let restCalls: Array<string> = [];
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind !== "rest") return Effect.die("unexpected graphql");
+          restCalls.push(call.path);
+          if (call.path.includes("/actions/runs")) {
+            return Effect.fail(
+              new GitHubRequestPolicy.GitHubApiResponseError({
+                host: call.host,
+                operation: call.operation,
+                status: 403,
+                githubErrors: ["Resource not accessible by personal access token"],
+              }),
+            );
+          }
+          if (call.ifNoneMatch === '"etag-1"') {
+            return Effect.succeed({
+              status: 304,
+              headers: { etag: '"etag-1"' },
+              body: "",
+              truncated: false,
+              invalidUtf8: false,
+            });
+          }
+          return Effect.succeed({
+            status: 200,
+            headers: { etag: '"etag-1"' },
+            body: call.path.includes("/pulls/") ? headJson : "{}",
+            truncated: false,
+            invalidUtf8: false,
+          });
+        });
+
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        let readCalls = 0;
+        const read = Effect.sync(() => {
+          readCalls += 1;
+          return {
+            state: "open" as const,
+            headSha: sha,
+            checks: [
+              {
+                name: "ci",
+                status: "success" as const,
+                description: null,
+                url: null,
+              },
+            ],
+            workflowApprovalsRequired: 0,
+          };
+        });
+        const pinned = {
+          host: "github.com",
+          token: Redacted.make("tok"),
+          credentialFingerprint: "fp-403",
+          source: "settings" as const,
+        };
+        const input = { cwd: "/w", host: "github.com", repository: "acme/web", number: 77 };
+
+        const first = yield* cli
+          .revalidateChecks(input, read)
+          .pipe(Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, pinned));
+        expect(first.state).toBe("open");
+        expect(readCalls).toBe(1);
+        expect(restCalls.filter((path) => path.includes("/actions/runs"))).toHaveLength(1);
+
+        restCalls = [];
+        const second = yield* cli
+          .revalidateChecks(input, read)
+          .pipe(Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, pinned));
+        expect(second).toEqual(first);
+        expect(readCalls).toBe(1);
+        expect(restCalls.filter((path) => path.includes("/actions/runs"))).toHaveLength(0);
+        expect(restCalls).toHaveLength(3);
+      }),
+  );
+
+  it.effect(
+    "omits stack, stackEntry, and isRequired fields completely from Enterprise GraphQL queries",
+    () =>
+      Effect.gen(function* () {
+        const enterprise = { cwd: "/w", host: "ghe.corp", repository: "acme/web", number: 7 };
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind !== "graphql") return Effect.die("unexpected rest");
+          if (call.query.includes("PullRequestSummary")) {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    _0_repository: {
+                      pullRequest: {
+                        number: 7,
+                        title: "GHE PR",
+                        url: "https://ghe.corp/acme/web/pull/7",
+                        state: "OPEN",
+                        isDraft: false,
+                        mergeable: "MERGEABLE",
+                        reviewDecision: "APPROVED",
+                        additions: 1,
+                        deletions: 0,
+                        changedFiles: 1,
+                        updatedAt: "2026-07-01T00:00:00Z",
+                        mergedAt: null,
+                        closedAt: null,
+                        headRefName: "feat",
+                        baseRefName: "main",
+                        baseRefOid: "base-1",
+                        author: { __typename: "User", login: "octo", avatarUrl: "", name: null },
+                        latestReviews: { nodes: [] },
+                        commits: {
+                          nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }],
+                        },
+                      },
+                    },
+                  },
+                }),
+              ),
+            );
+          }
+          if (call.query.includes("PullRequestSearch")) {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                  },
+                }),
+              ),
+            );
+          }
+          if (call.query.includes("PullRequestList")) {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    repository: {
+                      pullRequests: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [],
+                      },
+                    },
+                  },
+                }),
+              ),
+            );
+          }
+          return Effect.succeed(output(encodeJson(coreResponse())));
+        });
+
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const summaryFiber = yield* cli.getPullRequestSummary(enterprise).pipe(Effect.forkChild);
+        yield* TestClock.adjust("15 millis");
+        yield* Fiber.join(summaryFiber);
+        yield* cli.listPullRequests({
+          ...enterprise,
+          state: "open",
+          involvement: "all",
+          viewer: "octo",
+          limit: 10,
+        });
+        yield* cli.getPullRequestDetail(enterprise);
+
+        const queries = mockedExecute.mock.calls.flatMap(([call]) =>
+          call.kind === "graphql" ? [call.query] : [],
+        );
+        expect(queries.length).toBeGreaterThanOrEqual(3);
+        for (const query of queries) {
+          expect(query).not.toContain("stackEntry");
+          expect(query).not.toContain("isRequired");
+          expect(query).not.toMatch(/\bstack\b/);
+        }
+      }),
   );
 });

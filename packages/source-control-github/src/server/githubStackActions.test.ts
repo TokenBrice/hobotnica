@@ -25,6 +25,12 @@ const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
 type Call = ReadonlyArray<string>;
 type Send = (call: Call, kind: "graphql" | "rest") => Effect.Effect<unknown>;
 
+const gitSubcommand = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
+  let index = 0;
+  while (index + 1 < args.length && args[index] === "-c") index += 2;
+  return args.slice(index);
+};
+
 let gitCalls: Array<ReadonlyArray<string>> = [];
 const fakeGit = Layer.mergeAll(
   TestSourceControlHost.layer({
@@ -32,8 +38,8 @@ const fakeGit = Layer.mergeAll(
       run: (input) =>
         Effect.sync(() => {
           gitCalls.push(input.args);
-          const stdout =
-            input.args[0] === "rev-parse" || input.args[0] === "merge-base" ? "new-sha\n" : "";
+          const sub = gitSubcommand(input.args);
+          const stdout = sub[0] === "rev-parse" || sub[0] === "merge-base" ? "new-sha\n" : "";
           return {
             exitCode: ChildProcessSpawner.ExitCode(0),
             stdout,
@@ -311,7 +317,7 @@ it.effect("allows a fork that explicitly permits maintainer updates", () =>
       ...rebaseResponses,
     ]);
     yield* runGitHubStackAction(api.execute, { ...input, action: "update-branch" });
-    expect(gitCalls.filter((args) => args[0] === "push")).toHaveLength(2);
+    expect(gitCalls.map(gitSubcommand).filter((args) => args[0] === "push")).toHaveLength(2);
   }),
 );
 
@@ -327,7 +333,7 @@ it.effect("rebases for a GitHub App, which GitHub gives no permission to read", 
       ...rebaseResponses,
     ]);
     yield* runGitHubStackAction(api.execute, { ...input, action: "update-branch" });
-    expect(gitCalls.filter((args) => args[0] === "push")).toHaveLength(2);
+    expect(gitCalls.map(gitSubcommand).filter((args) => args[0] === "push")).toHaveLength(2);
   }),
 );
 
@@ -340,16 +346,18 @@ it.effect("rebases the open layers bottom to top in a scratch clone, each onto t
       expect.arrayContaining(["_0_number=2", "_1_number=3", "_0_owner=acme", "_0_name=web"]),
     );
     expect(api.calls.some(isMutation)).toBe(false);
-    const rebases = gitCalls.filter((args) => args[0] === "rebase");
+    const commands = gitCalls.map(gitSubcommand);
+    const rebases = commands.filter((args) => args[0] === "rebase");
     expect(rebases).toEqual([
-      ["rebase", "--quiet", "--onto", "origin/main", "aaa"],
-      ["rebase", "--quiet", "--onto", "new-sha", "bbb"],
+      ["rebase", "--quiet", "--onto", "refs/remotes/origin/main", "--", "aaa"],
+      ["rebase", "--quiet", "--onto", "new-sha", "--", "bbb"],
     ]);
-    expect(gitCalls.filter((args) => args[0] === "push")).toEqual([
+    expect(commands.filter((args) => args[0] === "push")).toEqual([
       [
         "push",
         "--quiet",
         "--force-with-lease=refs/heads/middle:bbb",
+        "--",
         "origin",
         "new-sha:refs/heads/middle",
       ],
@@ -357,6 +365,7 @@ it.effect("rebases the open layers bottom to top in a scratch clone, each onto t
         "push",
         "--quiet",
         "--force-with-lease=refs/heads/top:ccc",
+        "--",
         "origin",
         "new-sha:refs/heads/top",
       ],

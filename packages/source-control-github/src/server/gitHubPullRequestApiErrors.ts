@@ -1,7 +1,10 @@
 import { type GitHubStackActionError } from "./githubStackActions.ts";
+import { GitHubRepositorySelectorError } from "./gitHubJsonHelpers.ts";
 import * as Schema from "effect/Schema";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
+
+export { GitHubRepositorySelectorError };
 
 export class GitHubPullRequestReadError extends Schema.TaggedError<GitHubPullRequestReadError>()(
   "GitHubPullRequestReadError",
@@ -65,18 +68,6 @@ export class GitHubDiffFileContentsUnavailableError extends Schema.TaggedError<G
     return this.reason === "oversized"
       ? `The diff file '${this.path}' exceeds the 1 MB expansion limit.`
       : `The diff file '${this.path}' is binary.`;
-  }
-}
-
-export class GitHubRepositorySelectorError extends Schema.TaggedError<GitHubRepositorySelectorError>()(
-  "GitHubRepositorySelectorError",
-  {
-    cwd: Schema.String,
-    operation: Schema.String,
-  },
-) {
-  override get message(): string {
-    return "A repository was named that GitHub cannot address.";
   }
 }
 

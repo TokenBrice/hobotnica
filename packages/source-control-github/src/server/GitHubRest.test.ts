@@ -208,6 +208,16 @@ describe("GitHubRest", () => {
           response.end();
           return;
         }
+        if (request.url === "/http-downgrade") {
+          response.writeHead(302, { location: "http://evil.example.com/user" });
+          response.end();
+          return;
+        }
+        if (request.url === "/malformed-location") {
+          response.writeHead(302, { location: "http://[invalid" });
+          response.end();
+          return;
+        }
         if (request.url === "/cross-post-307" || request.url === "/cross-post-308") {
           response.writeHead(Number(request.url.slice(-3)), {
             location: "https://redirect.acme.test:8443/user",
@@ -388,6 +398,15 @@ describe("GitHubRest", () => {
           expect(requests.slice(before)).toHaveLength(1);
           expect(requests.at(-1)?.headers.host).toBe("api.github.com");
         }
+        for (const path of ["/http-downgrade", "/malformed-location"] as const) {
+          const before = requests.length;
+          const response = yield* http.execute(
+            HttpClientRequest.get(`https://api.github.com${path}`),
+          );
+          yield* response.text;
+          expect(response.status).toBe(302);
+          expect(requests.slice(before)).toHaveLength(1);
+        }
         const instance = yield* driver.make.pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -464,7 +483,11 @@ describe("GitHubRest", () => {
           headers: { authorization: "Bearer first" },
         });
       }).pipe(
-        Effect.provide(GitHubHttpClient.layer.pipe(Layer.provide(Layer.merge(host, fallback)))),
+        Effect.provide(
+          GitHubHttpClient.layer.pipe(
+            Layer.provide(Layer.mergeAll(host, fallback, FileSystem.layerNoop({}))),
+          ),
+        ),
       );
     },
   );

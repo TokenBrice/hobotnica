@@ -36,7 +36,7 @@ import {
   type GitHubPullRequestApiError,
 } from "./gitHubPullRequestApiErrors.ts";
 import type { GitHubPullRequestApi } from "./GitHubPullRequestApi.ts";
-import { parseRepositorySelector } from "./gitHubJsonHelpers.ts";
+import { requireValidatedGitHubRepository } from "./gitHubJsonHelpers.ts";
 
 export const isGraphQlClientError = (
   error: unknown,
@@ -358,30 +358,32 @@ export const makeApiContext = Effect.gen(function* () {
     readonly host: string;
     readonly number: number;
     readonly operation: string;
-  }): Effect.Effect<string, GitHubPullRequestApiError> => {
-    const { owner, name } = parseRepositorySelector(input.repository);
-    const key = `${input.host} ${owner}/${name} ${input.number}`;
-    const held = nodeIds.get(key);
-    if (held !== undefined) {
-      nodeIds.delete(key);
-      nodeIds.set(key, held);
-      return Effect.succeed(held);
-    }
-    return client.PullRequestNodeId({ owner, name, number: input.number }).pipe(
-      graphql({ ...input, allowReserve: true }),
-      Effect.map(toPullRequestNodeId),
-      Effect.flatMap(found(input)),
-      Effect.tap((nodeId) =>
-        Effect.sync(() => {
-          if (nodeIds.size >= NODE_ID_CACHE_CAPACITY) {
-            const oldest = nodeIds.keys().next().value;
-            if (oldest !== undefined) nodeIds.delete(oldest);
-          }
-          nodeIds.set(key, nodeId);
-        }),
-      ),
+  }): Effect.Effect<string, GitHubPullRequestApiError> =>
+    requireValidatedGitHubRepository(input, input.operation).pipe(
+      Effect.flatMap(({ owner, name }) => {
+        const key = `${input.host} ${owner}/${name} ${input.number}`;
+        const held = nodeIds.get(key);
+        if (held !== undefined) {
+          nodeIds.delete(key);
+          nodeIds.set(key, held);
+          return Effect.succeed(held);
+        }
+        return client.PullRequestNodeId({ owner, name, number: input.number }).pipe(
+          graphql({ ...input, allowReserve: true }),
+          Effect.map(toPullRequestNodeId),
+          Effect.flatMap(found(input)),
+          Effect.tap((nodeId) =>
+            Effect.sync(() => {
+              if (nodeIds.size >= NODE_ID_CACHE_CAPACITY) {
+                const oldest = nodeIds.keys().next().value;
+                if (oldest !== undefined) nodeIds.delete(oldest);
+              }
+              nodeIds.set(key, nodeId);
+            }),
+          ),
+        );
+      }),
     );
-  };
 
   /** Mutations follow node IDs; reject IDs from other PRs. */
   const subjectBelongsToPullRequest = (input: {
@@ -391,12 +393,14 @@ export const makeApiContext = Effect.gen(function* () {
     readonly number: number;
     readonly subjectId: string;
     readonly operation: string;
-  }) => {
-    const { owner, name } = parseRepositorySelector(input.repository);
-    return client
-      .PullRequestSubject({ owner, name, number: input.number, subjectId: input.subjectId })
-      .pipe(graphql({ ...input, allowReserve: true }), Effect.map(isSubjectOfPullRequest));
-  };
+  }) =>
+    requireValidatedGitHubRepository(input, input.operation).pipe(
+      Effect.flatMap(({ owner, name }) =>
+        client
+          .PullRequestSubject({ owner, name, number: input.number, subjectId: input.subjectId })
+          .pipe(graphql({ ...input, allowReserve: true }), Effect.map(isSubjectOfPullRequest)),
+      ),
+    );
 
   const requireThreadOfPullRequest = (input: {
     readonly cwd: string;

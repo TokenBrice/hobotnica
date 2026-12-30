@@ -35,13 +35,18 @@ export function selectGitHubBaseRepository(input: {
       normalizedHost && isSshRemoteUrl(remote.url)
         ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
         : normalizedHost;
-    if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
+    if (remoteHost !== host || !owner || !name || rest.length > 0) continue;
     repositories.set(remote.name, { owner, name });
   }
-  const marks = input.resolved
+  if (repositories.size === 0) return null;
+  const allMarks = input.resolved
     .split("\n")
     .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
-    .filter((match): match is RegExpExecArray => match !== null && repositories.has(match[1]!));
+    .filter((match): match is RegExpExecArray => match !== null);
+  const marks = allMarks.filter((match) => repositories.has(match[1]!));
+  // Preserve foreign-mark semantics: a gh-resolved mark solely on an off-host/unrecognized remote
+  // must not be silently replaced by a different remote here.
+  if (marks.length === 0 && allMarks.length > 0) return null;
   if (marks.length > 1) return null;
   const [mark] = marks;
   if (mark) {

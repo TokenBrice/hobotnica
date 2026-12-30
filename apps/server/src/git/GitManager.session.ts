@@ -1,11 +1,8 @@
-import * as Config from "effect/Config";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import {
   type GitCommandError,
-  GitManagerError,
   type SourceControlProviderError,
   type VcsStatusResult,
 } from "@hobotnica/contracts";
@@ -84,7 +81,6 @@ export interface GitManagerOps extends ManagerService {
 export const makeGitManagerSession = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
-  const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -104,33 +100,26 @@ export const makeGitManagerSession = Effect.gen(function* () {
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
 
-  const randomUUIDv4 = (cwd: string) =>
-    random.uuidV4().pipe(
-      Effect.mapError(
-        (cause) =>
-          new GitManagerError({
-            operation: "randomUUIDv4",
-            cwd,
-            detail: "Failed to generate Git operation identifier.",
-            cause,
-          }),
-      ),
-    );
-
-  const tempDir = yield* Config.String("TMPDIR").pipe(
-    Config.orElse(() => Config.String("TEMP")),
-    Config.orElse(() => Config.String("TMP")),
-    Config.withDefault("/tmp"),
-  );
   const canonicalizeExistingPath = (value: string) =>
     fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
   const normalizeStatusCacheKey = canonicalizeExistingPath;
+  // Monotonic counter + floor keep evicted cwds from ever reusing earlier lookup epochs.
+  let prLookupEpochCounter = 0;
+  let prLookupEpochFloor = 0;
   const prLookupEpochByCwd = new Map<string, number>();
-  const prLookupEpoch = (cwd: string) => prLookupEpochByCwd.get(cwd) ?? 0;
+  const prLookupEpoch = (cwd: string) => prLookupEpochByCwd.get(cwd) ?? prLookupEpochFloor;
   const bumpPrLookupEpoch = (cwd: string) =>
     normalizeStatusCacheKey(cwd).pipe(
       Effect.map((cacheKey) => {
-        prLookupEpochByCwd.set(cacheKey, prLookupEpoch(cacheKey) + 1);
+        prLookupEpochByCwd.delete(cacheKey);
+        if (prLookupEpochByCwd.size >= STATUS_RESULT_CACHE_CAPACITY) {
+          const oldest = prLookupEpochByCwd.keys().next().value;
+          if (oldest !== undefined) {
+            prLookupEpochFloor = Math.max(prLookupEpochFloor, prLookupEpochByCwd.get(oldest)!);
+            prLookupEpochByCwd.delete(oldest);
+          }
+        }
+        prLookupEpochByCwd.set(cacheKey, ++prLookupEpochCounter);
       }),
     );
   const isActivePrLookupGitReads = (
@@ -156,8 +145,6 @@ export const makeGitManagerSession = Effect.gen(function* () {
       pullRequests,
       threads,
       projects,
-      randomUUIDv4,
-      tempDir,
       normalizeStatusCacheKey,
     },
     state: { prLookupEpoch, bumpPrLookupEpoch, isActivePrLookupGitReads, localStatusGitReads },

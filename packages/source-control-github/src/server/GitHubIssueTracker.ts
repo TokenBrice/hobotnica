@@ -19,6 +19,7 @@ import {
 
 import * as GitHubRest from "./GitHubRest.ts";
 import { gitHubFailure } from "./gitHubFailures.ts";
+import { gitHubRepositoryApiPath } from "./gitHubJsonHelpers.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import { IssuesGraphQLGroup } from "./issues.graphql.ts";
@@ -161,7 +162,11 @@ export const make = Effect.gen(function* () {
     if (!/^[1-9]\d*$/.test(key) || !Number.isSafeInteger(number) || number > 2_147_483_647) {
       return yield* notFound(operation);
     }
-    return { ...repo, number, path: `repos/${repo.owner}/${repo.name}/issues/${number}` };
+    return {
+      ...repo,
+      number,
+      path: `${gitHubRepositoryApiPath(repo.owner, repo.name)}/issues/${number}`,
+    };
   });
 
   const graphql =

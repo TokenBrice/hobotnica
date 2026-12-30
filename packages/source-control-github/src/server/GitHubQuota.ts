@@ -59,6 +59,24 @@ const make = Effect.gen(function* () {
   const keyOf = (host: string, resource: string, scope: string) =>
     `${host.trim().toLowerCase()}\0${resource}\0${scope}`;
 
+  const pruneExpiredWindows = (
+    map: Map<string, ReadonlyArray<QuotaSnapshot>>,
+    now: number,
+    skipKey?: string,
+  ): void => {
+    for (const [existingKey, existingWindows] of map) {
+      if (existingKey === skipKey) continue;
+      if (existingWindows.every((entry) => entry.resetAtMs <= now)) {
+        map.delete(existingKey);
+      } else if (existingWindows.some((entry) => entry.resetAtMs <= now)) {
+        map.set(
+          existingKey,
+          existingWindows.filter((entry) => entry.resetAtMs > now),
+        );
+      }
+    }
+  };
+
   const admit: GitHubQuota["Service"]["admit"] = Effect.fn("GitHubQuota.admit")(
     function* (host, resource, options) {
       const now = yield* Clock.currentTimeMillis;
@@ -66,9 +84,21 @@ const make = Effect.gen(function* () {
       const windows = (yield* Ref.get(lowBalances)).get(key);
       if (windows === undefined) return;
       let retryAt = now;
+      let hasExpired = false;
       for (const snapshot of windows) {
+        if (snapshot.resetAtMs <= now) {
+          hasExpired = true;
+          continue;
+        }
         if (options?.allowReserve && snapshot.remaining > 0) continue;
         retryAt = Math.max(retryAt, snapshot.resetAtMs);
+      }
+      if (hasExpired) {
+        yield* Ref.update(lowBalances, (current) => {
+          const next = new Map(current);
+          pruneExpiredWindows(next, now);
+          return next;
+        });
       }
       if (retryAt === now) return;
       return yield* new SourceControlRateLimit.SourceControlRateLimitPausedError({
@@ -89,7 +119,19 @@ const make = Effect.gen(function* () {
       const key = keyOf(host, quota.resource, yield* SourceControlRateLimit.CredentialScope);
       const low = quota.remaining < quota.limit * RESERVE_RATIO;
       yield* Ref.update(lowBalances, (current) => {
-        if (!low && !current.has(key)) return current;
+        if (!low && !current.has(key)) {
+          let anyExpired = false;
+          for (const windows of current.values()) {
+            if (windows.some((entry) => entry.resetAtMs <= now)) {
+              anyExpired = true;
+              break;
+            }
+          }
+          if (!anyExpired) return current;
+          const next = new Map(current);
+          pruneExpiredWindows(next, now);
+          return next;
+        }
         // GitHub can alternate between live reset windows for the same credential.
         // A healthy balance in one window must not hide an exhausted one in another.
         const previous = current.get(key) ?? [];
@@ -101,6 +143,7 @@ const make = Effect.gen(function* () {
         );
         if (low) windows.push(quota);
         const next = new Map(current);
+        pruneExpiredWindows(next, now, key);
         if (windows.length === 0) next.delete(key);
         else next.set(key, windows);
         return next;

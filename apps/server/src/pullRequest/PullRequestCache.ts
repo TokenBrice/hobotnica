@@ -13,6 +13,7 @@ import {
   PullRequestOperationError,
   type ProjectId,
   type PullRequestChecks,
+  type PullRequestChecksState,
   type PullRequestDetail,
   type PullRequestDiffInput,
   type PullRequestDiffResult,
@@ -23,6 +24,10 @@ import {
   type ThreadPullRequestKey,
 } from "@hobotnica/contracts";
 
+import {
+  compareIsoTimestamps,
+  rollupCheckStatuses,
+} from "@hobotnica/source-control-core/server/pullRequestChecks";
 import { PullRequestProviderError } from "@hobotnica/source-control-core/server/PullRequestProvider";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
@@ -37,7 +42,8 @@ type PullRequestReading = Pick<
 function supersedesReading(current: PullRequestReading | undefined, next: PullRequestReading) {
   if (current === undefined) return true;
   if (current.state === "merged" && next.state !== "merged") return false;
-  if (next.updatedAt !== current.updatedAt) return next.updatedAt > current.updatedAt;
+  const cmp = compareIsoTimestamps(next.updatedAt, current.updatedAt);
+  if (cmp !== 0) return cmp > 0;
   return (next.observedAt ?? -Infinity) >= (current.observedAt ?? -Infinity);
 }
 
@@ -165,6 +171,7 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
   let epochCounter = 0;
   let listingsEpoch = 0;
   const refEpochs = new Map<string, number>();
+  let refEpochFloor = 0;
   const projectEpochs = new Map<ProjectId, number>();
   let projectEpochFloor = 0;
   const REF_EPOCH_CAPACITY = 2_048;
@@ -180,7 +187,7 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     const scope = refScope(ref);
     return Math.max(
       mergedEpochs.get(scope) ?? projectEpochs.get(ref.projectId) ?? projectEpochFloor,
-      refEpochs.get(scope) ?? 0,
+      refEpochs.get(scope) ?? refEpochFloor,
     );
   };
   const noteMerged = (ref: PullRequestRef) => {
@@ -215,15 +222,23 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
       number,
     } as CredentialRef;
   };
-  const bumpEpoch = (epochs: Map<string, number>, ref: PullRequestRef) => {
+  const bumpRefEpoch = (ref: PullRequestRef) => {
     const scope = refScope(ref);
-    if (!epochs.has(scope) && epochs.size >= REF_EPOCH_CAPACITY) {
-      const oldest = epochs.keys().next().value;
-      if (oldest !== undefined) epochs.delete(oldest);
+    refEpochs.delete(scope);
+    if (refEpochs.size >= REF_EPOCH_CAPACITY) {
+      const oldest = refEpochs.keys().next().value;
+      if (oldest !== undefined) {
+        refEpochFloor = Math.max(refEpochFloor, refEpochs.get(oldest)!);
+        refEpochs.delete(oldest);
+      }
     }
-    epochs.set(scope, ++epochCounter);
+    const epoch = ++epochCounter;
+    refEpochs.set(scope, epoch);
+    if (mergedEpochs.has(scope)) {
+      mergedEpochs.delete(scope);
+      mergedEpochs.set(scope, epoch);
+    }
   };
-  const bumpRefEpoch = (ref: PullRequestRef) => bumpEpoch(refEpochs, ref);
 
   const persistedRead = Effect.fn("PullRequestService.persistedRead")(function* <A>(
     input: CredentialRef,
@@ -342,7 +357,8 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     },
     {
       capacity: LIST_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_CACHE_TTL : Duration.zero),
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.errors.length === 0 ? LIST_CACHE_TTL : Duration.zero,
     },
   );
   const list: PullRequestService["Service"]["list"] = (input) => {
@@ -509,34 +525,97 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
         Exit.isSuccess(exit) ? detailTimeToLive(exit.value.state) : Duration.zero,
     },
   );
+  const checksStateFromDetail = (detail: PullRequestDetail): PullRequestChecksState | null => {
+    const visible = rollupCheckStatuses(detail.checks.map((check) => check.status));
+    if (visible === "failing") return "failing";
+    if (
+      (detail.checksInProgress === true || detail.checksTruncated === true) &&
+      (visible === "passing" || visible === null)
+    ) {
+      return "pending";
+    }
+    return visible;
+  };
   const summaryFromDetail = (
     detail: PullRequestDetail,
     previous: PullRequestSummary | undefined,
-  ): PullRequestSummary => ({
-    // Detail does not carry review/check summaries. Keep the last summary observation.
-    ...previous,
-    provider: detail.provider,
-    projectId: detail.projectId,
-    repository: detail.repository,
-    number: detail.number,
-    title: detail.title,
-    url: detail.url,
-    state: detail.state,
-    isDraft: detail.isDraft,
-    author: detail.author,
-    additions: detail.additions,
-    deletions: detail.deletions,
-    changedFiles: detail.changedFiles,
-    mergeability: detail.mergeability,
-    ...(detail.rebaseRequired === undefined ? {} : { rebaseRequired: detail.rebaseRequired }),
-    headBranch: detail.headBranch,
-    baseBranch: detail.baseBranch,
-    ...(detail.baseSha === undefined ? {} : { baseSha: detail.baseSha }),
-    closedAt: detail.closedAt,
-    mergedAt: detail.mergedAt,
-    updatedAt: detail.updatedAt,
-    observedAt: detail.observedAt,
-  });
+  ): PullRequestSummary => {
+    const headChanged =
+      previous?.headSha !== undefined &&
+      detail.headSha !== undefined &&
+      previous.headSha !== detail.headSha;
+    const newerUpdate =
+      previous !== undefined && compareIsoTimestamps(detail.updatedAt, previous.updatedAt) > 0;
+    const invalidatesSummaryOnly = headChanged || newerUpdate;
+    const detailChecksState = checksStateFromDetail(detail);
+    const reviewDecision =
+      detail.reviewDecision !== undefined
+        ? detail.reviewDecision
+        : !invalidatesSummaryOnly && previous?.reviewDecision !== undefined
+          ? previous.reviewDecision
+          : null;
+    const checksState =
+      detailChecksState !== null
+        ? detailChecksState
+        : !invalidatesSummaryOnly && previous?.checksState !== undefined
+          ? previous.checksState
+          : null;
+    const headSha =
+      detail.headSha !== undefined
+        ? detail.headSha
+        : !invalidatesSummaryOnly
+          ? previous?.headSha
+          : undefined;
+    const baseSha =
+      detail.baseSha !== undefined
+        ? detail.baseSha
+        : !invalidatesSummaryOnly
+          ? previous?.baseSha
+          : undefined;
+    const autoMergeEnabled =
+      detail.autoMergeEnabled !== undefined
+        ? detail.autoMergeEnabled
+        : !invalidatesSummaryOnly
+          ? previous?.autoMergeEnabled
+          : undefined;
+    const autoMergeMethod =
+      autoMergeEnabled === false
+        ? undefined
+        : detail.autoMergeMethod !== undefined
+          ? detail.autoMergeMethod
+          : !invalidatesSummaryOnly && detail.autoMergeEnabled === undefined
+            ? previous?.autoMergeMethod
+            : undefined;
+    return {
+      provider: detail.provider,
+      projectId: detail.projectId,
+      repository: detail.repository,
+      number: detail.number,
+      title: detail.title,
+      url: detail.url,
+      state: detail.state,
+      isDraft: detail.isDraft,
+      author: detail.author,
+      additions: detail.additions,
+      deletions: detail.deletions,
+      changedFiles: detail.changedFiles,
+      mergeability: detail.mergeability,
+      reviewDecision,
+      checksState,
+      ...(detail.rebaseRequired === undefined ? {} : { rebaseRequired: detail.rebaseRequired }),
+      headBranch: detail.headBranch,
+      ...(headSha === undefined ? {} : { headSha }),
+      baseBranch: detail.baseBranch,
+      ...(baseSha === undefined ? {} : { baseSha }),
+      ...(autoMergeEnabled === undefined ? {} : { autoMergeEnabled }),
+      ...(autoMergeMethod === undefined ? {} : { autoMergeMethod }),
+      ...(previous?.stack === undefined ? {} : { stack: previous.stack }),
+      closedAt: detail.closedAt,
+      mergedAt: detail.mergedAt,
+      updatedAt: detail.updatedAt,
+      observedAt: detail.observedAt,
+    };
+  };
   const shouldReplaceHeldSummary = (key: string, next: PullRequestSummary) =>
     supersedesReading(lastGoodSummary.peek(key), next);
   // Keep newest detail states across epochs/credentials; summary reads would mask subsequent detail changes.
@@ -611,19 +690,35 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     cursor: string | null,
     path: string | null,
   ];
+  type DiffCacheEntry = {
+    readonly value: PullRequestDiffResult;
+    readonly verified: boolean;
+  };
   const diffCache = yield* Cache.makeWith(
     (key: string) => {
-      const [reference, , , cursor, path] = JSON.parse(key) as DiffKey;
-      return diffUncached({
-        ...refOfCacheKey(reference),
-        ...(path === null ? {} : { path }),
-        ...(cursor === null ? {} : { cursor }),
+      const [reference, headSha, baseSha, cursor, path] = JSON.parse(key) as DiffKey;
+      const ref = refOfCacheKey(reference);
+      return Effect.gen(function* () {
+        const value = yield* diffUncached({
+          ...ref,
+          ...(path === null ? {} : { path }),
+          ...(cursor === null ? {} : { cursor }),
+        });
+        // Verify the live PR still matches (headSha, baseSha) before caching under that key.
+        const current = yield* detailUncached(ref).pipe(Effect.option);
+        const verified =
+          Option.isSome(current) &&
+          current.value.headSha === headSha &&
+          current.value.baseSha === baseSha;
+        return { value, verified } satisfies DiffCacheEntry;
       });
     },
     {
       capacity: DIFF_CACHE_CAPACITY,
       timeToLive: (exit) =>
-        Exit.isSuccess(exit) && canCacheDiff(exit.value) ? DIFF_CACHE_TTL : Duration.zero,
+        Exit.isSuccess(exit) && exit.value.verified && canCacheDiff(exit.value.value)
+          ? DIFF_CACHE_TTL
+          : Duration.zero,
     },
   );
   // The epoch slot is zeroed so a refresh keeps the revision's diff; `invalidate` drops it instead.
@@ -652,13 +747,16 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     const evictDiffs = Cache.entries(diffCache).pipe(
       Effect.flatMap((entries) =>
         Effect.forEach(
-          diffCacheEvictions(Array.from(entries, ([key, read]) => [key, read] as const)),
+          diffCacheEvictions(Array.from(entries, ([key, read]) => [key, read.value] as const)),
           (evicted) => Cache.invalidate(diffCache, evicted),
         ),
       ),
       Effect.uninterruptible,
     );
-    return Cache.get(diffCache, key).pipe(Effect.ensuring(evictDiffs));
+    return Cache.get(diffCache, key).pipe(
+      Effect.map((entry) => entry.value),
+      Effect.ensuring(evictDiffs),
+    );
   };
 
   const forgetProviderReads = (scope?: { readonly repository: string; readonly number?: number }) =>
@@ -716,27 +814,6 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     yield* SubscriptionRef.set(pullRequestRefreshes, epoch);
   });
 
-  const invalidatedByMutation =
-    <I extends PullRequestRef, A>(
-      method: (input: I) => Effect.Effect<A, PullRequestError>,
-    ): ((input: I) => Effect.Effect<A, PullRequestError>) =>
-    (input) =>
-      Effect.gen(function* () {
-        const ref = yield* canonicalRef(input);
-        const result = yield* readCache.invalidate(refScope(ref)).pipe(
-          Effect.andThen(method(input)),
-          Effect.ensuring(readCache.invalidate(refScope(ref))),
-          Effect.tap(() =>
-            Effect.sync(() => {
-              bumpRefEpoch(ref);
-              listingsEpoch = ++epochCounter;
-            }),
-          ),
-        );
-        yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
-        return result;
-      });
-
   /** After a write: readers of the change request and of every listing read again. */
   const publishMutation = (ref: PullRequestRef) =>
     Effect.suspend(() => {
@@ -744,6 +821,23 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
       listingsEpoch = ++epochCounter;
       return SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
     });
+
+  const invalidatedByMutation =
+    <I extends PullRequestRef, A>(
+      method: (input: I) => Effect.Effect<A, PullRequestError>,
+    ): ((input: I) => Effect.Effect<A, PullRequestError>) =>
+    (input) =>
+      Effect.gen(function* () {
+        const ref = yield* canonicalRef(input);
+        return yield* readCache
+          .invalidate(refScope(ref))
+          .pipe(
+            Effect.andThen(method(input)),
+            Effect.ensuring(
+              readCache.invalidate(refScope(ref)).pipe(Effect.andThen(publishMutation(ref))),
+            ),
+          );
+      });
 
   return {
     summary,

@@ -113,12 +113,6 @@ describe("selectGitHubBaseRepository", () => {
       {
         remotes: remotes(["a", "git@github.com:me/web.git"], ["b", "git@github.com:acme/web.git"]),
       },
-      {
-        remotes: remotes(
-          ["origin", "git@github.com:me/web.git"],
-          ["mirror", "git@gitlab.com:me/web.git"],
-        ),
-      },
       { remotes: remotes(["origin", "git@work:me/web.git"]) },
       {
         remotes: remotes(
@@ -135,6 +129,43 @@ describe("selectGitHubBaseRepository", () => {
       },
     ]) {
       assert.strictEqual(select(input), null);
+    }
+  });
+  it("preserves gh-resolved base selection when a non-GitHub mirror remote is present", () => {
+    for (const ordered of [
+      remotes(
+        ["origin", "git@github.com:me/web.git"],
+        ["upstream", "git@github.com:acme/web.git"],
+        ["mirror", "git@gitlab.com:me/web.git"],
+      ),
+      remotes(
+        ["mirror", "git@gitlab.com:me/web.git"],
+        ["origin", "git@github.com:me/web.git"],
+        ["upstream", "git@github.com:acme/web.git"],
+      ),
+    ]) {
+      assert.deepStrictEqual(
+        select({ remotes: ordered, resolved: "remote.origin.gh-resolved base" }),
+        { owner: "me", name: "web" },
+      );
+      assert.deepStrictEqual(
+        resolveGitHubRepository({
+          remotes: ordered,
+          resolved: "remote.origin.gh-resolved base",
+          hostHint: undefined,
+          defaultHost: "github.com",
+        }),
+        { host: "github.com", locator: { host: "github.com", owner: "me", name: "web" } },
+      );
+      assert.deepStrictEqual(
+        resolveGitHubRepository({
+          remotes: ordered,
+          resolved: "remote.origin.gh-resolved acme/other",
+          hostHint: undefined,
+          defaultHost: "github.com",
+        }),
+        { host: "github.com", locator: { host: "github.com", owner: "acme", name: "other" } },
+      );
     }
   });
 });

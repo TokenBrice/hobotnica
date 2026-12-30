@@ -27,17 +27,23 @@ function timestampParts(value: string) {
   };
 }
 
+export function compareIsoTimestamps(left: string, right: string): number {
+  const leftParts = timestampParts(left);
+  const rightParts = timestampParts(right);
+  if (Number.isNaN(leftParts.time) || Number.isNaN(rightParts.time)) {
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
+  if (leftParts.time !== rightParts.time) return leftParts.time < rightParts.time ? -1 : 1;
+  const precision = Math.max(leftParts.fraction.length, rightParts.fraction.length);
+  const leftFraction = leftParts.fraction.padEnd(precision, "0");
+  const rightFraction = rightParts.fraction.padEnd(precision, "0");
+  return leftFraction < rightFraction ? -1 : leftFraction > rightFraction ? 1 : 0;
+}
+
 function isAtLeastAsNew(candidate: string | null, kept: string | null): boolean {
   if (candidate === null) return kept === null;
   if (kept === null) return true;
-  const candidateParts = timestampParts(candidate);
-  const keptParts = timestampParts(kept);
-  if (Number.isNaN(candidateParts.time) || Number.isNaN(keptParts.time)) return candidate >= kept;
-  if (candidateParts.time !== keptParts.time) return candidateParts.time > keptParts.time;
-  const precision = Math.max(candidateParts.fraction.length, keptParts.fraction.length);
-  return (
-    candidateParts.fraction.padEnd(precision, "0") >= keptParts.fraction.padEnd(precision, "0")
-  );
+  return compareIsoTimestamps(candidate, kept) >= 0;
 }
 
 export function rollupCheckStatuses(

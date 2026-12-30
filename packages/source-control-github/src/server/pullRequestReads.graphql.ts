@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema"
 import * as Shared from "../../schema/github.graphql.ts"
 
 /** Represents an individual commit status context */
-export const StatusContext = Schema.Struct({
+export const CheckContextWithoutRequiredStatusContext = Schema.Struct({
   __typename: Schema.Literal("StatusContext"),
   /** The Node ID of the StatusContext object */
   id: Shared.ID,
@@ -17,11 +17,9 @@ export const StatusContext = Schema.Struct({
   /** Identifies the date and time when the object was created. */
   createdAt: Shared.DateTime,
   /** The description for this status context. */
-  description: Schema.NullOr(Schema.String),
-  /** Whether this is required to pass before merging for a specific pull request. */
-  isRequired: Schema.optionalKey(Schema.Boolean)
+  description: Schema.NullOr(Schema.String)
 })
-export interface StatusContext extends Schema.Struct.Type<typeof StatusContext.fields> {}
+export interface CheckContextWithoutRequiredStatusContext extends Schema.Struct.Type<typeof CheckContextWithoutRequiredStatusContext.fields> {}
 
 /** A workflow contains meta information about an Actions workflow file. */
 export const CheckSuiteWorkflowRunWorkflowWorkflow = Schema.Struct({
@@ -53,7 +51,7 @@ export const CheckSuiteCheckSuite = Schema.Struct({
 export interface CheckSuiteCheckSuite extends Schema.Struct.Type<typeof CheckSuiteCheckSuite.fields> {}
 
 /** A check run. */
-export const CheckRun = Schema.Struct({
+export const CheckContextWithoutRequiredCheckRun = Schema.Struct({
   __typename: Schema.Literal("CheckRun"),
   /** The Node ID of the CheckRun object */
   id: Shared.ID,
@@ -71,12 +69,10 @@ export const CheckRun = Schema.Struct({
   completedAt: Schema.NullOr(Shared.DateTime),
   /** The URL from which to find full details of the check run on the integrator's site. */
   detailsUrl: Schema.NullOr(Shared.URI),
-  /** Whether this is required to pass before merging for a specific pull request. */
-  isRequired: Schema.optionalKey(Schema.Boolean),
   /** The check suite that this run is a part of. */
   checkSuite: CheckSuiteCheckSuite
 })
-export interface CheckRun extends Schema.Struct.Type<typeof CheckRun.fields> {}
+export interface CheckContextWithoutRequiredCheckRun extends Schema.Struct.Type<typeof CheckContextWithoutRequiredCheckRun.fields> {}
 
 /** Types that can be inside a StatusCheckRollup context. */
 export const StatusCheckRollupContextOther = Schema.Struct({
@@ -85,13 +81,71 @@ export const StatusCheckRollupContextOther = Schema.Struct({
 export interface StatusCheckRollupContextOther extends Schema.Struct.Type<typeof StatusCheckRollupContextOther.fields> {}
 
 /**
+ * `fragment CheckContextWithoutRequired on StatusCheckRollupContext`
+ *
+ * Types that can be inside a StatusCheckRollup context.
+ */
+export const CheckContextWithoutRequired = Schema.Union([
+  CheckContextWithoutRequiredStatusContext,
+  CheckContextWithoutRequiredCheckRun,
+  StatusCheckRollupContextOther
+])
+export type CheckContextWithoutRequired = typeof CheckContextWithoutRequired.Type
+
+/** Represents an individual commit status context */
+export const CheckContextStatusContext = Schema.Struct({
+  __typename: Schema.Literal("StatusContext"),
+  /** The Node ID of the StatusContext object */
+  id: Shared.ID,
+  /** The name of this status context. */
+  context: Schema.String,
+  /** The state of this status context. */
+  state: GraphQL.enumLiterals(Shared.StatusState.literals),
+  /** The URL for this status context. */
+  targetUrl: Schema.NullOr(Shared.URI),
+  /** Identifies the date and time when the object was created. */
+  createdAt: Shared.DateTime,
+  /** The description for this status context. */
+  description: Schema.NullOr(Schema.String),
+  /** Whether this is required to pass before merging for a specific pull request. */
+  isRequired: Schema.Boolean
+})
+export interface CheckContextStatusContext extends Schema.Struct.Type<typeof CheckContextStatusContext.fields> {}
+
+/** A check run. */
+export const CheckContextCheckRun = Schema.Struct({
+  __typename: Schema.Literal("CheckRun"),
+  /** The Node ID of the CheckRun object */
+  id: Shared.ID,
+  /** The permalink to the check run summary. */
+  permalink: Shared.URI,
+  /** The name of the check for this check run. */
+  name: Schema.String,
+  /** The current status of the check run. */
+  status: GraphQL.enumLiterals(Shared.CheckStatusState.literals),
+  /** The conclusion of the check run. */
+  conclusion: Schema.NullOr(GraphQL.enumLiterals(Shared.CheckConclusionState.literals)),
+  /** Identifies the date and time when the check run was started. */
+  startedAt: Schema.NullOr(Shared.DateTime),
+  /** Identifies the date and time when the check run was completed. */
+  completedAt: Schema.NullOr(Shared.DateTime),
+  /** The URL from which to find full details of the check run on the integrator's site. */
+  detailsUrl: Schema.NullOr(Shared.URI),
+  /** The check suite that this run is a part of. */
+  checkSuite: CheckSuiteCheckSuite,
+  /** Whether this is required to pass before merging for a specific pull request. */
+  isRequired: Schema.Boolean
+})
+export interface CheckContextCheckRun extends Schema.Struct.Type<typeof CheckContextCheckRun.fields> {}
+
+/**
  * `fragment CheckContext on StatusCheckRollupContext`
  *
  * Types that can be inside a StatusCheckRollup context.
  */
 export const CheckContext = Schema.Union([
-  StatusContext,
-  CheckRun,
+  CheckContextStatusContext,
+  CheckContextCheckRun,
   StatusCheckRollupContextOther
 ])
 export type CheckContext = typeof CheckContext.Type
@@ -409,27 +463,27 @@ export const PageInfo = Schema.Struct({
 export interface PageInfo extends Schema.Struct.Type<typeof PageInfo.fields> {}
 
 /** The connection type for StatusCheckRollupContext. */
-export const StatusCheckRollupContextConnection = Schema.Struct({
+export const PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection = Schema.Struct({
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CheckContext))),
   /** Information to aid in pagination. */
   pageInfo: PageInfo
 })
-export interface StatusCheckRollupContextConnection extends Schema.Struct.Type<typeof StatusCheckRollupContextConnection.fields> {}
+export interface PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection.fields> {}
 
 /** Represents the rollup for both the check runs and status for a commit. */
-export const StatusCheckRollup = Schema.Struct({
+export const PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup = Schema.Struct({
   /** The combined status for the commit. */
   state: GraphQL.enumLiterals(Shared.StatusState.literals),
   /** A list of status contexts and check runs for this commit. */
-  contexts: StatusCheckRollupContextConnection
+  contexts: PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection
 })
-export interface StatusCheckRollup extends Schema.Struct.Type<typeof StatusCheckRollup.fields> {}
+export interface PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup.fields> {}
 
 /** Represents a Git commit. */
 export const PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit = Schema.Struct({
   /** Check and Status rollup information for this commit. */
-  statusCheckRollup: Schema.NullOr(StatusCheckRollup)
+  statusCheckRollup: Schema.NullOr(PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup)
 })
 export interface PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit.fields> {}
 
@@ -489,7 +543,6 @@ export const PullRequestCore = GraphQL.query("PullRequestCore", {
       { name: "name", body: "String!" },
       { name: "number", body: "Int!" },
       { name: "headRef", body: "String!" },
-      { name: "required", body: "Boolean!" },
       { name: "requestedReviewers", body: "Int!" },
       { name: "mergeQueue", body: "Boolean!" },
       { name: "baseOid", body: "Boolean!=true" }
@@ -499,7 +552,8 @@ export const PullRequestCore = GraphQL.query("PullRequestCore", {
     ],
     fragments: [
       { name: "PullRequestOverviewFields", body: ["on PullRequest{number title url body state isDraft mergeable reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt mergeCommit{oid}mergedBy{__typename login avatarUrl...on User{name}}closedAt headRefName baseRefName baseRefOid@include(if:$", "baseOid", ")headRefOid isCrossRepository maintainerCanModify headRepositoryOwner{__typename login}headRepository{nameWithOwner viewerPermission}headRef{id}author{__typename login avatarUrl...on User{id name}}autoMergeRequest{mergeMethod}mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$", "mergeQueue", "){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}viewerCanUpdate viewerDidAuthor reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on User{login name}...on Bot{login}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}labels(first:100){nodes{name color description}}}"] },
-      { name: "CheckContext", body: ["on StatusCheckRollupContext{__typename...on StatusContext{id context state targetUrl createdAt description isRequired(pullRequestNumber:$", "number", ")@include(if:$", "required", ")}...on CheckRun{id permalink name status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber:$", "number", ")@include(if:$", "required", ")checkSuite{status workflowRun{event runNumber workflow{id name}}}}}"] }
+      { name: "CheckContext", body: ["on StatusCheckRollupContext{__typename...CheckContextWithoutRequired...on StatusContext{isRequired(pullRequestNumber:$", "number", ")}...on CheckRun{isRequired(pullRequestNumber:$", "number", ")}}"] },
+      { name: "CheckContextWithoutRequired", body: ["on StatusCheckRollupContext{__typename...on StatusContext{id context state targetUrl createdAt description}...on CheckRun{id permalink name status conclusion startedAt completedAt detailsUrl checkSuite{status workflowRun{event runNumber workflow{id name}}}}}"] }
     ]
   },
   variables: {
@@ -507,7 +561,6 @@ export const PullRequestCore = GraphQL.query("PullRequestCore", {
     name: Schema.String,
     number: Shared.Int,
     headRef: Schema.String,
-    required: Schema.Boolean,
     requestedReviewers: Shared.Int,
     mergeQueue: Schema.Boolean,
     /** @default true */
@@ -521,6 +574,119 @@ export const PullRequestCore = GraphQL.query("PullRequestCore", {
 export declare namespace PullRequestCore {
   export type Variables = typeof PullRequestCore.variables.Type
   export type Result = typeof PullRequestCore.result.Type
+}
+
+/** The connection type for StatusCheckRollupContext. */
+export const PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection = Schema.Struct({
+  /** A list of nodes. */
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CheckContextWithoutRequired))),
+  /** Information to aid in pagination. */
+  pageInfo: PageInfo
+})
+export interface PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection.fields> {}
+
+/** Represents the rollup for both the check runs and status for a commit. */
+export const PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup = Schema.Struct({
+  /** The combined status for the commit. */
+  state: GraphQL.enumLiterals(Shared.StatusState.literals),
+  /** A list of status contexts and check runs for this commit. */
+  contexts: PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupContextsStatusCheckRollupContextConnection
+})
+export interface PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup.fields> {}
+
+/** Represents a Git commit. */
+export const PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitCommit = Schema.Struct({
+  /** Check and Status rollup information for this commit. */
+  statusCheckRollup: Schema.NullOr(PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup)
+})
+export interface PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitCommit extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitCommit.fields> {}
+
+/** Represents a Git commit part of a pull request. */
+export const PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesPullRequestCommit = Schema.Struct({
+  /** The Git commit object */
+  commit: PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesCommitCommit
+})
+export interface PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesPullRequestCommit extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesPullRequestCommit.fields> {}
+
+/** The connection type for PullRequestCommit. */
+export const PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsPullRequestCommitConnection = Schema.Struct({
+  /** A list of nodes. */
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsNodesPullRequestCommit)))
+})
+export interface PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsPullRequestCommitConnection extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsPullRequestCommitConnection.fields> {}
+
+/** A repository pull request. */
+export const PullRequestCoreWithoutRequiredRepositoryPullRequestPullRequest = Schema.Struct({
+  ...PullRequestOverviewFields.fields,
+  /** Detailed information about the current pull request merge state status. */
+  mergeStateStatus: GraphQL.enumLiterals(Shared.MergeStateStatus.literals),
+  /**
+   * Whether or not the viewer can update the head ref of this PR, by merging or rebasing the base ref.
+   * If the head ref is up to date or unable to be updated by this user, this will return false.
+   */
+  viewerCanUpdateBranch: Schema.Boolean,
+  /** Identifies the base Ref associated with the pull request. */
+  baseRef: Schema.NullOr(BaseRefRef),
+  /** A list of commits present in this pull request's head branch not present in the base branch. */
+  commits: PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsPullRequestCommitConnection
+})
+export interface PullRequestCoreWithoutRequiredRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryPullRequestPullRequest.fields> {}
+
+/** A repository contains the content for a project. */
+export const PullRequestCoreWithoutRequiredRepositoryRepository = Schema.Struct({
+  /** Whether or not PRs are merged with a merge commit on this repository. */
+  mergeCommitAllowed: Schema.Boolean,
+  /** Whether or not squash-merging is enabled on this repository. */
+  squashMergeAllowed: Schema.Boolean,
+  /** Whether or not rebase-merging is enabled on this repository. */
+  rebaseMergeAllowed: Schema.Boolean,
+  /** Whether or not Auto-merge can be enabled on pull requests in this repository. */
+  autoMergeAllowed: Schema.Boolean,
+  /** The users permission level on the repository. Will return null if authenticated as an GitHub App. */
+  viewerPermission: Schema.NullOr(GraphQL.enumLiterals(Shared.RepositoryPermission.literals)),
+  /** Returns a single pull request from the current repository by number. */
+  pullRequest: Schema.NullOr(PullRequestCoreWithoutRequiredRepositoryPullRequestPullRequest)
+})
+export interface PullRequestCoreWithoutRequiredRepositoryRepository extends Schema.Struct.Type<typeof PullRequestCoreWithoutRequiredRepositoryRepository.fields> {}
+
+/** `query PullRequestCoreWithoutRequired` */
+export const PullRequestCoreWithoutRequired = GraphQL.query("PullRequestCoreWithoutRequired", {
+  document: {
+    variables: [
+      { name: "owner", body: "String!" },
+      { name: "name", body: "String!" },
+      { name: "number", body: "Int!" },
+      { name: "headRef", body: "String!" },
+      { name: "requestedReviewers", body: "Int!" },
+      { name: "mergeQueue", body: "Boolean!" },
+      { name: "baseOid", body: "Boolean!=true" }
+    ],
+    selections: [
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission pullRequest(number:$", "number", "){...", "PullRequestOverviewFields", " mergeStateStatus viewerCanUpdateBranch baseRef{compare(headRef:$", "headRef", "){behindBy}}commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename...CheckContextWithoutRequired}pageInfo{hasNextPage endCursor}}}}}}}}"] }
+    ],
+    fragments: [
+      { name: "PullRequestOverviewFields", body: ["on PullRequest{number title url body state isDraft mergeable reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt mergeCommit{oid}mergedBy{__typename login avatarUrl...on User{name}}closedAt headRefName baseRefName baseRefOid@include(if:$", "baseOid", ")headRefOid isCrossRepository maintainerCanModify headRepositoryOwner{__typename login}headRepository{nameWithOwner viewerPermission}headRef{id}author{__typename login avatarUrl...on User{id name}}autoMergeRequest{mergeMethod}mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT])@include(if:$", "mergeQueue", "){nodes{__typename...on RemovedFromMergeQueueEvent{id createdAt reason}}}viewerCanUpdate viewerDidAuthor reviewRequests(first:$", "requestedReviewers", "){nodes{requestedReviewer{__typename...on User{login name}...on Bot{login}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}labels(first:100){nodes{name color description}}}"] },
+      { name: "CheckContextWithoutRequired", body: ["on StatusCheckRollupContext{__typename...on StatusContext{id context state targetUrl createdAt description}...on CheckRun{id permalink name status conclusion startedAt completedAt detailsUrl checkSuite{status workflowRun{event runNumber workflow{id name}}}}}"] }
+    ]
+  },
+  variables: {
+    owner: Schema.String,
+    name: Schema.String,
+    number: Shared.Int,
+    headRef: Schema.String,
+    requestedReviewers: Shared.Int,
+    mergeQueue: Schema.Boolean,
+    /** @default true */
+    baseOid: Schema.optional(Schema.Boolean)
+  },
+  result: Schema.Struct({
+    /** Lookup a given repository by the owner and repository name. */
+    repository: Schema.NullOr(PullRequestCoreWithoutRequiredRepositoryRepository)
+  })
+})
+export declare namespace PullRequestCoreWithoutRequired {
+  export type Variables = typeof PullRequestCoreWithoutRequired.variables.Type
+  export type Result = typeof PullRequestCoreWithoutRequired.result.Type
 }
 
 /** A repository pull request. */
@@ -677,7 +843,7 @@ export const PullRequestCheckContextsRepositoryPullRequestCommitsNodesCommitComm
   /** The check suites associated with a commit. */
   checkSuites: Schema.optionalKey(Schema.NullOr(CheckSuiteConnection)),
   /** Check and Status rollup information for this commit. */
-  statusCheckRollup: Schema.NullOr(StatusCheckRollup)
+  statusCheckRollup: Schema.NullOr(PullRequestCoreRepositoryPullRequestCommitsNodesCommitStatusCheckRollupStatusCheckRollup)
 })
 export interface PullRequestCheckContextsRepositoryPullRequestCommitsNodesCommitCommit extends Schema.Struct.Type<typeof PullRequestCheckContextsRepositoryPullRequestCommitsNodesCommitCommit.fields> {}
 
@@ -726,7 +892,6 @@ export const PullRequestCheckContexts = GraphQL.query("PullRequestCheckContexts"
       { name: "owner", body: "String!" },
       { name: "name", body: "String!" },
       { name: "number", body: "Int!" },
-      { name: "required", body: "Boolean!" },
       { name: "after", body: "String" },
       { name: "workflowRuns", body: "Boolean!" }
     ],
@@ -734,14 +899,14 @@ export const PullRequestCheckContexts = GraphQL.query("PullRequestCheckContexts"
       { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){state headRefOid headRefName headRepositoryOwner{__typename login}isCrossRepository commits(last:1){nodes{commit{checkSuites(first:100 filterBy:{appId:15368})@include(if:$", "workflowRuns", "){totalCount nodes{status conclusion workflowRun{url workflow{name}}}}statusCheckRollup{state contexts(first:100 after:$", "after", "){nodes{__typename...", "CheckContext", "}pageInfo{hasNextPage endCursor}}}}}}}}"] }
     ],
     fragments: [
-      { name: "CheckContext", body: ["on StatusCheckRollupContext{__typename...on StatusContext{id context state targetUrl createdAt description isRequired(pullRequestNumber:$", "number", ")@include(if:$", "required", ")}...on CheckRun{id permalink name status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber:$", "number", ")@include(if:$", "required", ")checkSuite{status workflowRun{event runNumber workflow{id name}}}}}"] }
+      { name: "CheckContext", body: ["on StatusCheckRollupContext{__typename...CheckContextWithoutRequired...on StatusContext{isRequired(pullRequestNumber:$", "number", ")}...on CheckRun{isRequired(pullRequestNumber:$", "number", ")}}"] },
+      { name: "CheckContextWithoutRequired", body: ["on StatusCheckRollupContext{__typename...on StatusContext{id context state targetUrl createdAt description}...on CheckRun{id permalink name status conclusion startedAt completedAt detailsUrl checkSuite{status workflowRun{event runNumber workflow{id name}}}}}"] }
     ]
   },
   variables: {
     owner: Schema.String,
     name: Schema.String,
     number: Shared.Int,
-    required: Schema.Boolean,
     after: Schema.optional(Schema.NullOr(Schema.String)),
     workflowRuns: Schema.Boolean
   },
@@ -753,6 +918,62 @@ export const PullRequestCheckContexts = GraphQL.query("PullRequestCheckContexts"
 export declare namespace PullRequestCheckContexts {
   export type Variables = typeof PullRequestCheckContexts.variables.Type
   export type Result = typeof PullRequestCheckContexts.result.Type
+}
+
+/** A repository pull request. */
+export const PullRequestCheckContextsWithoutRequiredRepositoryPullRequestPullRequest = Schema.Struct({
+  /** Identifies the state of the pull request. */
+  state: GraphQL.enumLiterals(Shared.PullRequestState.literals),
+  /** Identifies the oid of the head ref associated with the pull request, even if the ref has been deleted. */
+  headRefOid: Shared.GitObjectID,
+  /** Identifies the name of the head Ref associated with the pull request, even if the ref has been deleted. */
+  headRefName: Schema.String,
+  /** The owner of the repository associated with this pull request's head Ref. */
+  headRepositoryOwner: Schema.NullOr(RepositoryOwner),
+  /** The head and base repositories are different. */
+  isCrossRepository: Schema.Boolean,
+  /** A list of commits present in this pull request's head branch not present in the base branch. */
+  commits: PullRequestCoreWithoutRequiredRepositoryPullRequestCommitsPullRequestCommitConnection
+})
+export interface PullRequestCheckContextsWithoutRequiredRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestCheckContextsWithoutRequiredRepositoryPullRequestPullRequest.fields> {}
+
+/** A repository contains the content for a project. */
+export const PullRequestCheckContextsWithoutRequiredRepositoryRepository = Schema.Struct({
+  /** Returns a single pull request from the current repository by number. */
+  pullRequest: Schema.NullOr(PullRequestCheckContextsWithoutRequiredRepositoryPullRequestPullRequest)
+})
+export interface PullRequestCheckContextsWithoutRequiredRepositoryRepository extends Schema.Struct.Type<typeof PullRequestCheckContextsWithoutRequiredRepositoryRepository.fields> {}
+
+/** `query PullRequestCheckContextsWithoutRequired` */
+export const PullRequestCheckContextsWithoutRequired = GraphQL.query("PullRequestCheckContextsWithoutRequired", {
+  document: {
+    variables: [
+      { name: "owner", body: "String!" },
+      { name: "name", body: "String!" },
+      { name: "number", body: "Int!" },
+      { name: "after", body: "String" }
+    ],
+    selections: [
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){state headRefOid headRefName headRepositoryOwner{__typename login}isCrossRepository commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100 after:$", "after", "){nodes{__typename...CheckContextWithoutRequired}pageInfo{hasNextPage endCursor}}}}}}}}"] }
+    ],
+    fragments: [
+      { name: "CheckContextWithoutRequired", body: ["on StatusCheckRollupContext{__typename...on StatusContext{id context state targetUrl createdAt description}...on CheckRun{id permalink name status conclusion startedAt completedAt detailsUrl checkSuite{status workflowRun{event runNumber workflow{id name}}}}}"] }
+    ]
+  },
+  variables: {
+    owner: Schema.String,
+    name: Schema.String,
+    number: Shared.Int,
+    after: Schema.optional(Schema.NullOr(Schema.String))
+  },
+  result: Schema.Struct({
+    /** Lookup a given repository by the owner and repository name. */
+    repository: Schema.NullOr(PullRequestCheckContextsWithoutRequiredRepositoryRepository)
+  })
+})
+export declare namespace PullRequestCheckContextsWithoutRequired {
+  export type Variables = typeof PullRequestCheckContextsWithoutRequired.variables.Type
+  export type Result = typeof PullRequestCheckContextsWithoutRequired.result.Type
 }
 
 /** Represents a comment on an Issue. */
@@ -1361,4 +1582,4 @@ export declare namespace PullRequestSourceBranch {
 }
 
 /** Every operation in pullRequestReads.graphql. */
-export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, PullRequestCore, PullRequestOverview, PullRequestMergeState, PullRequestCheckContexts, PullRequestActivity, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)
+export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, PullRequestCore, PullRequestCoreWithoutRequired, PullRequestOverview, PullRequestMergeState, PullRequestCheckContexts, PullRequestCheckContextsWithoutRequired, PullRequestActivity, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)

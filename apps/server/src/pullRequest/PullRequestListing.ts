@@ -9,6 +9,7 @@ import {
   type PullRequestProviderSummary,
 } from "@hobotnica/contracts";
 
+import { compareIsoTimestamps } from "@hobotnica/source-control-core/server/pullRequestChecks";
 import type {
   ProviderChangeRequest,
   ProviderListCursor,
@@ -71,6 +72,8 @@ function parseListCursor(raw: string): ListCursor | null {
   };
 }
 
+const sameInstant = (left: string, right: string) => compareIsoTimestamps(left, right) === 0;
+
 // Preserve exclusions across slices sharing a timestamp to avoid redelivery.
 function nextListCursor(
   previous: ListCursor | undefined,
@@ -82,7 +85,9 @@ function nextListCursor(
 ): string | null {
   if (fetched.length === 0) return null;
   // Use all fetched rows: a slice containing only duplicates must still advance to older rows.
-  const oldest = fetched.reduce((left, right) => (right.updatedAt < left.updatedAt ? right : left));
+  const oldest = fetched.reduce((left, right) =>
+    compareIsoTimestamps(right.updatedAt, left.updatedAt) < 0 ? right : left,
+  );
   return listCursorAt(previous, oldest.updatedAt, fetched, cursorAdvance, resumeAfter);
 }
 
@@ -94,8 +99,10 @@ function listCursorAt(
   resumeAfter?: string,
 ): string {
   const seenAt = new Set([
-    ...(previous?.updatedBefore === boundary ? previous.seenAt : []),
-    ...fetched.filter((item) => item.updatedAt === boundary).map((item) => item.number),
+    ...(previous !== undefined && sameInstant(previous.updatedBefore, boundary)
+      ? previous.seenAt
+      : []),
+    ...fetched.filter((item) => sameInstant(item.updatedAt, boundary)).map((item) => item.number),
   ]);
   const cursor = `${boundary}|${(previous?.delivered ?? 0) + deliveredCount}|${[...seenAt].join(",")}`;
   return resumeAfter === undefined ? cursor : `${cursor}|${resumeAfter}`;
@@ -270,85 +277,78 @@ export const makePullRequestListing = (
     const readSlice = (
       project: SupportedProject,
       cursor: ListCursor | undefined,
+      rawCursor: string | undefined,
     ): Effect.Effect<RepositoryBatch> => {
-      {
-        const viewer = viewers[project.host]!;
-        const key = project.cursorKey;
-        return project.api
-          .listChangeRequests({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            state: input.state,
-            involvement,
-            viewer,
-            limit,
-            query: input.query,
-            brief: input.brief,
-            ...(cursor === undefined
-              ? {}
-              : {
-                  cursor: {
-                    updatedBefore: cursor.updatedBefore,
-                    delivered: cursor.delivered,
-                    seenAt: cursor.seenAt,
-                    resumeAfter: cursor.resumeAfter,
-                  },
-                }),
-          })
-          .pipe(
-            observeRead,
-            Effect.map(({ value: page, observedAt }): RepositoryBatch => {
-              // The boundary instant was asked for inclusively, so the rows already sent at it
-              // come back with the slice. Dropping them here rather than asking for strictly
-              // older is what keeps their neighbours at the same instant from being skipped.
-              const items =
-                cursor === undefined
-                  ? page.items
-                  : page.items.filter(
-                      (item) =>
-                        item.updatedAt !== cursor.updatedBefore ||
-                        !cursor.seenAt.includes(item.number),
-                    );
-              return {
-                key,
-                entries: items.map((item) => toEntry({ project, item, viewer, observedAt })),
-                errors: [],
-                truncated: page.truncated,
-                nextCursor:
-                  page.continues && page.truncated
-                    ? nextListCursor(
-                        cursor,
-                        page.items,
-                        items,
-                        page.cursorAdvance,
-                        page.resumeAfter,
-                      )
-                    : null,
-              };
-            }),
-            Effect.catch((error): Effect.Effect<RepositoryBatch> =>
-              Effect.succeed({
-                key,
-                entries: [],
-                errors: [
-                  {
-                    projectId: project.project.id,
-                    projectTitle: project.project.title,
-                    message: repositoryReadError(project.repository, error),
-                  },
-                ],
-                truncated: false,
-                nextCursor: null,
+      const viewer = viewers[project.host]!;
+      const key = project.cursorKey;
+      return project.api
+        .listChangeRequests({
+          cwd: project.project.workspaceRoot,
+          repository: project.repository,
+          host: project.host,
+          state: input.state,
+          involvement,
+          viewer,
+          limit,
+          query: input.query,
+          brief: input.brief,
+          ...(cursor === undefined
+            ? {}
+            : {
+                cursor: {
+                  updatedBefore: cursor.updatedBefore,
+                  delivered: cursor.delivered,
+                  seenAt: cursor.seenAt,
+                  resumeAfter: cursor.resumeAfter,
+                },
               }),
-            ),
-          );
-      }
+        })
+        .pipe(
+          observeRead,
+          Effect.map(({ value: page, observedAt }): RepositoryBatch => {
+            // The boundary instant was asked for inclusively, so the rows already sent at it
+            // come back with the slice. Dropping them here rather than asking for strictly
+            // older is what keeps their neighbours at the same instant from being skipped.
+            const items =
+              cursor === undefined
+                ? page.items
+                : page.items.filter(
+                    (item) =>
+                      !sameInstant(item.updatedAt, cursor.updatedBefore) ||
+                      !cursor.seenAt.includes(item.number),
+                  );
+            return {
+              key,
+              entries: items.map((item) => toEntry({ project, item, viewer, observedAt })),
+              errors: [],
+              truncated: page.truncated,
+              nextCursor:
+                page.continues && page.truncated
+                  ? nextListCursor(cursor, page.items, items, page.cursorAdvance, page.resumeAfter)
+                  : null,
+            };
+          }),
+          Effect.catch((error): Effect.Effect<RepositoryBatch> =>
+            Effect.succeed({
+              key,
+              entries: [],
+              errors: [
+                {
+                  projectId: project.project.id,
+                  projectTitle: project.project.title,
+                  message: repositoryReadError(project.repository, error),
+                },
+              ],
+              truncated: rawCursor !== undefined,
+              nextCursor: rawCursor ?? null,
+            }),
+          ),
+        );
     };
 
     const batches = yield* Effect.forEach(
       readable,
-      (project) => readSlice(project, cursorOf(project)),
+      (project) => readSlice(project, cursorOf(project), input.cursors?.[project.cursorKey]),
       { concurrency: REPOSITORY_CONCURRENCY },
     );
 
@@ -358,7 +358,7 @@ export const makePullRequestListing = (
     }
     const entries = batches
       .flatMap((batch) => batch.entries)
-      .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      .toSorted((left, right) => compareIsoTimestamps(right.updatedAt, left.updatedAt));
     return {
       viewers: viewers as PullRequestListResult["viewers"],
       providers,

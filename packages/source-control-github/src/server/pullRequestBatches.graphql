@@ -1,63 +1,80 @@
 # One pull request per operation. `GraphQLResolver.aliased` repeats each under an alias per
 # pull request, so a batch is one request and a missing pull request fails only its own slice.
-# `stacks` is false off github.com: Enterprise Server has no pull request stacks.
+# Stack fields live in `PullRequestSummaryWithStack` (github.com only): Enterprise Server rejects
+# documents that name unknown fields regardless of `@include`.
+
+fragment PullRequestSummaryFields on PullRequest {
+  number
+  title
+  url
+  state
+  isDraft
+  mergeable
+  reviewDecision
+  additions
+  deletions
+  changedFiles
+  updatedAt
+  mergedAt
+  closedAt
+  headRefName
+  baseRefName
+  baseRefOid @include(if: $baseOid)
+  author {
+    login
+    avatarUrl
+    ... on User {
+      name
+    }
+  }
+  latestReviews(first: 20) {
+    nodes {
+      state
+      isMinimized
+      author {
+        login
+      }
+    }
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          state
+        }
+      }
+    }
+  }
+}
 
 query PullRequestSummary(
   $owner: String!
   $name: String!
   $number: Int!
-  $stacks: Boolean!
   $baseOid: Boolean! = true
 ) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number
-      title
-      url
-      state
-      isDraft
-      mergeable
-      reviewDecision
-      additions
-      deletions
-      changedFiles
-      updatedAt
-      mergedAt
-      closedAt
-      headRefName
-      baseRefName
-      baseRefOid @include(if: $baseOid)
-      author {
-        login
-        avatarUrl
-        ... on User {
-          name
-        }
-      }
-      latestReviews(first: 20) {
-        nodes {
-          state
-          isMinimized
-          author {
-            login
-          }
-        }
-      }
-      commits(last: 1) {
-        nodes {
-          commit {
-            statusCheckRollup {
-              state
-            }
-          }
-        }
-      }
-      stack @include(if: $stacks) {
+      ...PullRequestSummaryFields
+    }
+  }
+}
+
+query PullRequestSummaryWithStack(
+  $owner: String!
+  $name: String!
+  $number: Int!
+  $baseOid: Boolean! = true
+) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ...PullRequestSummaryFields
+      stack {
         number
         size
         baseRefName
       }
-      stackEntry @include(if: $stacks) {
+      stackEntry {
         position
       }
     }

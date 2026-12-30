@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import { GitCommandError, trimAsciiWhitespace } from "@hobotnica/contracts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { branchBaseConfigKey } from "./GitVcsDriverCore.baseBranch.ts";
+import { NON_INTERACTIVE_GIT_ENV } from "./GitVcsDriverCore.fetch.ts";
 import {
   classifyGitFailure,
   fetchFailureDetail,
@@ -430,13 +431,7 @@ export function makePushPull(
         {
           timeoutMs: 300_000,
           appendTruncationMarker: true,
-          env: {
-            GCM_INTERACTIVE: "never",
-            GIT_ASKPASS: "",
-            GIT_TERMINAL_PROMPT: "0",
-            SSH_ASKPASS: "",
-            SSH_ASKPASS_REQUIRE: "never",
-          },
+          env: NON_INTERACTIVE_GIT_ENV,
         },
       );
       return yield* mutateCheckout(

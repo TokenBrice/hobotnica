@@ -27,7 +27,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // Domain operations refer to one another only when the assembled service handles a call.
   const ops = {} as GitVcsDriverCoreOps;
   const session = { ...(yield* makeGitVcsDriverCoreSession), ops };
-  Object.assign(ops, makeExecute(session, options));
+  Object.assign(ops, yield* makeExecute(session, options));
   Object.assign(ops, yield* makeDetection(session));
   Object.assign(ops, yield* makeRepository(session));
   Object.assign(ops, makeRemotes(session));

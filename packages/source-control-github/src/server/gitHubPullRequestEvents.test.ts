@@ -194,3 +194,95 @@ it.effect("leaves users without the app sign-in, other hosts, and refusals to po
     assert.equal(missing.posts.length, 2, "other pull requests on the host still subscribe");
   }),
 );
+
+it.effect("times out hanging response headers and cleans up the subscription", () =>
+  Effect.gen(function* () {
+    const { rest, posts, deletes } = fakeRest(subscription);
+    let attempts = 0;
+    const httpClient = HttpClient.make(() =>
+      Effect.sync(() => {
+        attempts += 1;
+      }).pipe(Effect.andThen(Effect.never)),
+    );
+    const events = yield* eventsOf(rest, httpClient);
+    const fiber = yield* events(target).pipe(Stream.runCount, Effect.forkChild);
+    yield* TestClock.adjust("15 minutes");
+    assert.equal(yield* Fiber.join(fiber), 0);
+    assert.equal(attempts, 7);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(deletes, ["event-subscriptions/1"]);
+  }),
+);
+
+it.effect("cancels 429 response body and honors Retry-After before reconnecting", () =>
+  Effect.gen(function* () {
+    const { rest } = fakeRest(subscription);
+    let cancelled = false;
+    let attempts = 0;
+    const httpClient = HttpClient.make((request) =>
+      Effect.sync(() => {
+        attempts += 1;
+        if (attempts === 1) {
+          const body = new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          });
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(body, { status: 429, headers: { "retry-after": "120" } }),
+          );
+        }
+        return HttpClientResponse.fromWeb(request, new Response(": ok\n\n"));
+      }),
+    );
+    const events = yield* eventsOf(rest, httpClient);
+    const fiber = yield* events(target).pipe(Stream.take(1), Stream.runCount, Effect.forkChild);
+    yield* TestClock.adjust("60 seconds");
+    assert.equal(cancelled, true);
+    assert.equal(attempts, 1, "must wait the full Retry-After window");
+    yield* TestClock.adjust("61 seconds");
+    assert.equal(yield* Fiber.join(fiber), 1);
+    assert.equal(attempts, 2);
+  }),
+);
+
+it.effect(
+  "invalidates app token on 401 and stops infinite immediate subscription_ended renewals",
+  () =>
+    Effect.gen(function* () {
+      const invalidated: Array<readonly [string, string]> = [];
+      const base = fakeRest(subscription);
+      const rest = GitHubRest.GitHubRest.of({
+        ...base.rest,
+        invalidateCredential: (host, rejected) =>
+          Effect.sync(() => {
+            invalidated.push([host, rejected]);
+          }),
+      });
+      let calls = 0;
+      const httpClient = HttpClient.make((request) =>
+        Effect.sync(() => {
+          calls += 1;
+          if (calls === 1) {
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 401 }));
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              sse(["github.stream.end", '{"outcome":"subscription_ended","reason":"expired"}']),
+            ),
+          );
+        }),
+      );
+      const events = yield* eventsOf(rest, httpClient);
+      const fiber = yield* events(target).pipe(Stream.runCount, Effect.forkChild);
+      yield* TestClock.adjust("30 minutes");
+      yield* Fiber.join(fiber);
+      assert.deepEqual(invalidated, [["github.com", "app-token"]]);
+      // 1 initial 401 + 6 immediate subscription_ended renewals = 7 total attempts, bounded.
+      assert.equal(calls, 7);
+      assert.equal(base.posts.length, 6);
+      assert.equal(base.deletes.length, 6);
+    }),
+);

@@ -19,7 +19,7 @@ import type { GitManager, GitRemoteStatusOptions } from "./GitManager.ts";
 const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
 
 function isNotGitRepositoryError(error: GitCommandError): boolean {
-  return isNonRepositoryGitStderr(error.message);
+  return error.reason === "not_a_repository" || isNonRepositoryGitStderr(error.message);
 }
 
 export const makeStatus = Effect.fnUntraced(function* ({ ctx, state, ops }: GitManagerSession) {

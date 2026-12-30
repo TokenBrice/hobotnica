@@ -613,14 +613,13 @@ describe("GitHubSourceControlProvider writes", () => {
       api: { rest: () => Effect.sync(() => restResponse({ ...identity, head }, 201)) },
     });
     return Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const gh = yield* GitHubSourceControlProvider.make;
       const create = gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "feature",
         title: "Title",
-        bodyFile: yield* fs.makeTempFileScoped({ suffix: ".md" }),
+        body: "",
       });
       const expected = { number: 42, url: identity.html_url };
       assert.include(yield* create, expected);
@@ -662,16 +661,13 @@ describe("GitHubSourceControlProvider writes", () => {
       },
     });
     return Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
-      yield* fs.writeFileString(bodyFile, "Body");
       const gh = yield* GitHubSourceControlProvider.make;
       const create = gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "me:feature",
         title: "Title",
-        bodyFile,
+        body: "Body",
       });
       const partial = yield* create;
       assert.strictEqual(requests[0]!.method, "POST");
@@ -689,7 +685,7 @@ describe("GitHubSourceControlProvider writes", () => {
         baseRefName: "main",
         headSelector: "me:feature",
         title: "Title",
-        bodyFile,
+        body: "Body",
         draft: true,
       });
       assert.include(partial, { number: 1, url: "https://github.com/acme/web/pull/1" });
@@ -1162,9 +1158,6 @@ it.live.each([
   });
   return Effect.gen(function* () {
     const provider = yield* GitHubSourceControlProvider.make;
-    const fs = yield* FileSystem.FileSystem;
-    const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
-    yield* fs.writeFileString(bodyFile, "Enterprise PR");
     const input = {
       cwd: "/repo",
       context: {
@@ -1192,7 +1185,7 @@ it.live.each([
       baseRefName: "main",
       headSelector: "feature",
       title: "PR",
-      bodyFile,
+      body: "Enterprise PR",
     });
     assert.strictEqual(yield* provider.getDefaultBranch(input), "main");
     yield* provider.getRepositoryCloneUrls({ ...input, repository: "team/other" });
@@ -1261,9 +1254,6 @@ it.effect.each([
     });
     return Effect.gen(function* () {
       const provider = yield* GitHubSourceControlProvider.make;
-      const fs = yield* FileSystem.FileSystem;
-      const bodyFile = yield* fs.makeTempFileScoped();
-      yield* fs.writeFileString(bodyFile, "Body");
       const input = {
         cwd: "/repo",
         context: {
@@ -1282,7 +1272,7 @@ it.effect.each([
         baseRefName: "main",
         headSelector: "me:feature",
         title: "PR",
-        bodyFile,
+        body: "Body",
       });
       assert.deepStrictEqual(targets, [
         `${host}/repos/${expected}`,
@@ -1329,3 +1319,55 @@ it.effect(
     );
   },
 );
+
+it.effect("keeps gh-resolved base target when a GitLab mirror remote is present", () => {
+  const targets: string[] = [];
+  const { layer } = harness({
+    remotes: remotesOutput(
+      ["mirror", "git@gitlab.com:me/web.git"],
+      ["origin", "git@github.com:me/web.git"],
+      ["upstream", "git@github.com:acme/web.git"],
+    ),
+    resolved: "remote.origin.gh-resolved base",
+    api: {
+      rest: (input) =>
+        Effect.sync(() => {
+          targets.push(`${input.host}/${input.path}`);
+          return restResponse({
+            full_name: "me/web",
+            html_url: "https://github.com/me/web",
+            ssh_url: "git@github.com:me/web.git",
+            default_branch: "main",
+          });
+        }),
+    },
+  });
+  return Effect.gen(function* () {
+    const provider = yield* GitHubSourceControlProvider.make;
+    const input = {
+      cwd: "/repo",
+      context: {
+        provider: {
+          kind: SourceControlProviderKind.make("github"),
+          name: "GitHub",
+          baseUrl: "https://github.com",
+        },
+        remoteName: "origin",
+        remoteUrl: "git@github.com:me/web.git",
+      },
+    };
+    assert.strictEqual(yield* provider.getDefaultBranch(input), "main");
+    assert.strictEqual(
+      yield* provider.createsChangeRequestsIn!({ ...input, repository: "me/web" }),
+      true,
+    );
+    yield* provider.createChangeRequest({
+      ...input,
+      baseRefName: "main",
+      headSelector: "feature",
+      title: "PR",
+      body: "Body",
+    });
+    assert.deepStrictEqual(targets, ["github.com/repos/me/web", "github.com/repos/me/web/pulls"]);
+  }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+});

@@ -177,7 +177,7 @@ export class SourceControlProvider extends Context.Service<
       readonly baseRefName: string;
       readonly headSelector: string;
       readonly title: string;
-      readonly bodyFile: string;
+      readonly body: string;
       /** Honored only by a provider with `createsDraftChangeRequests`. */
       readonly draft?: boolean;
     }) => Effect.Effect<

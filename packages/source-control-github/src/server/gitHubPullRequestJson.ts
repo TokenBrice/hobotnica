@@ -38,9 +38,16 @@ import {
   type ProviderChangeRequestSummary,
 } from "@hobotnica/source-control-core/server/PullRequestProvider";
 
-import { nextCursorOf, nodesOf, toActor, trimmed } from "./gitHubJsonHelpers.ts";
+import {
+  nextCursorOf,
+  nodesOf,
+  parseValidatedGitHubRepository,
+  toActor,
+  trimmed,
+} from "./gitHubJsonHelpers.ts";
 import type {
-  PullRequestSummaryRepositoryPullRequestPullRequest as SummarizedPullRequest,
+  PullRequestSummaryFields as SummarizedPullRequest,
+  PullRequestSummaryWithStackRepositoryPullRequestPullRequest as SummarizedPullRequestWithStack,
   PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
 } from "./pullRequestBatches.graphql.ts";
 import {
@@ -52,9 +59,12 @@ import {
 import type { PullRequestActionSummary } from "./pullRequestMutations.graphql.ts";
 import type {
   CheckContext,
+  CheckContextWithoutRequired,
   PullRequestActivity,
   PullRequestCheckContexts,
+  PullRequestCheckContextsWithoutRequired,
   PullRequestCore,
+  PullRequestCoreWithoutRequired,
   PullRequestHeads,
   PullRequestSubject,
   ViewerPermissions,
@@ -501,11 +511,14 @@ function toCheckStatus(raw: CheckFields): PullRequestCheckStatus {
       return "cancelled";
     case "SKIPPED":
       return "skipped";
+    case "NEUTRAL":
+      return "neutral";
     case "PENDING":
     case "EXPECTED":
       return "pending";
+    case "STALE":
     default:
-      return "neutral";
+      return "action-required";
   }
 }
 
@@ -1000,7 +1013,6 @@ function toRow(
   const decodedNode = decodeRow(entry);
   if (!Exit.isSuccess(decodedNode)) return null;
   const node = decodedNode.value;
-  const stack = toStackMembership(node);
   const reviewRequests = nodesOf(node.reviewRequests).flatMap(
     (request): ReadonlyArray<ReviewRequestFields> => {
       const reviewer = request.requestedReviewer;
@@ -1012,16 +1024,13 @@ function toRow(
     },
   );
   return {
-    item: {
-      ...toListItem({
-        ...node,
-        latestReviews: nodesOf(node.latestReviews),
-        reviewRequests,
-        labels: nodesOf(node.labels),
-        statusCheckRollup: rollupStates(node.commits),
-      }),
-      ...(stack === undefined ? {} : { stack }),
-    },
+    item: toListItem({
+      ...node,
+      latestReviews: nodesOf(node.latestReviews),
+      reviewRequests,
+      labels: nodesOf(node.labels),
+      statusCheckRollup: rollupStates(node.commits),
+    }),
     repository: trimmed(node.repository.nameWithOwner),
   };
 }
@@ -1059,19 +1068,16 @@ export function toStackMembership(raw: {
     : undefined;
 }
 
-const REPOSITORY_PART = /^[A-Za-z0-9._-]+$/;
-
 /** Invalid selectors can fail an entire aliased request, not just their own lookup. */
 export function pullRequestLookup(changeRequest: {
   readonly repository: string;
   readonly number: number;
 }): { readonly owner: string; readonly name: string; readonly number: number } | null {
-  const [owner, name, ...rest] = changeRequest.repository.trim().split("/");
-  if (rest.length > 0 || owner === undefined || name === undefined) return null;
-  if (!REPOSITORY_PART.test(owner) || !REPOSITORY_PART.test(name)) return null;
+  const parsed = parseValidatedGitHubRepository(changeRequest.repository);
+  if (parsed === null) return null;
   const { number } = changeRequest;
   return Number.isSafeInteger(number) && number > 0 && number <= 2_147_483_647
-    ? { owner, name, number }
+    ? { ...parsed, number }
     : null;
 }
 
@@ -1098,7 +1104,9 @@ export interface GitHubPullRequestSummary {
   readonly stack?: PullRequestStackMembership | null;
 }
 
-export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullRequestSummary {
+export function toPullRequestSummary(
+  pr: SummarizedPullRequest | SummarizedPullRequestWithStack,
+): GitHubPullRequestSummary {
   const baseSha = trimmed(pr.baseRefOid);
   return {
     number: pr.number,
@@ -1119,7 +1127,7 @@ export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullReque
     reviewDecision: toReviewDecisionWithReviews(pr.reviewDecision, nodesOf(pr.latestReviews)),
     checksState: rollupChecksState(rollupStates(pr.commits)),
     mergeability: toMergeability(pr.mergeable),
-    ...(pr.stack === undefined ? {} : { stack: toStackMembership(pr) ?? null }),
+    ...("stack" in pr && pr.stack !== undefined ? { stack: toStackMembership(pr) ?? null } : {}),
   };
 }
 
@@ -1213,7 +1221,9 @@ type CoreRequestedReviewer = NonNullable<
   >["nodes"]
 >[number];
 
-export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullRequestCore | null {
+export function toPullRequestCore(
+  result: PullRequestCore.Result | PullRequestCoreWithoutRequired.Result,
+): GitHubPullRequestCore | null {
   const repository = result.repository;
   const pr = repository?.pullRequest;
   if (repository == null || pr == null) return null;
@@ -1356,14 +1366,28 @@ export function decodeUnfinishedWorkflowRunsJson(raw: string): Result.Result<
 export const workflowRunIdOf = (url: string | null) =>
   url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1] ?? null;
 
+type HeadWorkflowRunSuites = NonNullable<
+  NonNullable<
+    NonNullable<
+      NonNullable<
+        NonNullable<PullRequestCheckContexts.Result["repository"]>["pullRequest"]
+      >["commits"]["nodes"]
+    >[number]
+  >["commit"]["checkSuites"]
+>;
+
 /**
  * The same runs from the check suites of the head commit. Undefined unless the suites are complete
  * and name every run: GitHub withholds a run from a credential that cannot read Actions.
  */
 export function toHeadWorkflowRuns(
-  result: PullRequestCheckContexts.Result,
+  result: PullRequestCheckContexts.Result | PullRequestCheckContextsWithoutRequired.Result,
 ): GitHubHeadWorkflowRuns | undefined {
-  const suites = nodesOf(result.repository?.pullRequest?.commits)[0]?.commit.checkSuites;
+  const commit = nodesOf(result.repository?.pullRequest?.commits)[0]?.commit;
+  const suites: HeadWorkflowRunSuites | null | undefined =
+    commit !== undefined && "checkSuites" in commit
+      ? (commit.checkSuites as HeadWorkflowRunSuites | null | undefined)
+      : undefined;
   const nodes = nodesOf(suites);
   if (suites == null || nodes.length !== suites.totalCount) return undefined;
   const unfinished: GitHubWorkflowRunApproval[] = [];
@@ -1423,7 +1447,9 @@ export function toPullRequestActivityPage(
 /** A check context as the rollup reports it; opaque outside this module. */
 export type GitHubCheckContext = CheckFields;
 
-function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitHubCheckContext> {
+function toCheckContexts(
+  nodes: ReadonlyArray<CheckContext | CheckContextWithoutRequired>,
+): ReadonlyArray<GitHubCheckContext> {
   return nodes.map((check) =>
     check.__typename === "CheckRun"
       ? {
@@ -1437,7 +1463,11 @@ function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitH
 }
 
 export function toPullRequestCheckContextsPage(
-  result: PullRequestCheckContexts.Result | PullRequestCore.Result,
+  result:
+    | PullRequestCheckContexts.Result
+    | PullRequestCheckContextsWithoutRequired.Result
+    | PullRequestCore.Result
+    | PullRequestCoreWithoutRequired.Result,
 ): {
   readonly headSha: string;
   readonly contexts: ReadonlyArray<GitHubCheckContext>;
@@ -1461,7 +1491,7 @@ export function toPullRequestCheckContextsPage(
 
 /** The state and checks of the head, from every context read of it. */
 export function toPullRequestChecksRead(
-  result: PullRequestCheckContexts.Result,
+  result: PullRequestCheckContexts.Result | PullRequestCheckContextsWithoutRequired.Result,
   contexts: ReadonlyArray<GitHubCheckContext>,
   options: { readonly truncated: boolean; readonly rollupState: string | null },
 ): GitHubPullRequestChecksRead | null {

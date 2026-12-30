@@ -21,7 +21,7 @@ import {
 } from "./gitHubPullRequestApiErrors.ts";
 import type { GitHubPullRequestApi } from "./GitHubPullRequestApi.ts";
 import type { ApiContext } from "./gitHubPullRequestApiContext.ts";
-import { parseRepositorySelector } from "./gitHubJsonHelpers.ts";
+import { requireValidatedGitHubRepository } from "./gitHubJsonHelpers.ts";
 
 const CHECK_LOG_MAX_BYTES = 1024 * 1024;
 const NOT_A_JOB = "This check is not a GitHub Actions job, so GitHub cannot re-run it.";
@@ -116,7 +116,10 @@ export function makeCheckRuns(context: ApiContext) {
     readonly host: string;
     readonly headBranch: string;
   }) {
-    const { owner, name } = parseRepositorySelector(input.repository);
+    const { owner, name } = yield* requireValidatedGitHubRepository(
+      input,
+      "listWorkflowRunsRequiringApproval",
+    );
     const countHeads = (pages: ReadonlyArray<{ readonly heads: ReadonlyArray<unknown> }>) =>
       pages.reduce((total, page) => total + page.heads.length, 0);
     const target = {
@@ -168,14 +171,17 @@ export function makeCheckRuns(context: ApiContext) {
             : [],
         );
       }
-      const { owner, name } = parseRepositorySelector(input.repository);
+      const { apiPath } = yield* requireValidatedGitHubRepository(
+        input,
+        "listWorkflowRunsRequiringApproval",
+      );
       const runs: GitHubWorkflowRunApproval[] = [];
       for (let page = 1; runs.length <= workflowApprovalLimit; page++) {
         const read: GitHubWorkflowRunPage = yield* restRead({
           cwd: input.cwd,
           host: input.host,
           operation: "listWorkflowRunsRequiringApproval",
-          path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&branch=${encodeURIComponent(input.headBranch)}&event=pull_request&status=action_required&per_page=100&page=${page}`,
+          path: `${apiPath}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&branch=${encodeURIComponent(input.headBranch)}&event=pull_request&status=action_required&per_page=100&page=${page}`,
           decode: decodeWorkflowRunsJson,
         }).pipe(Effect.mapError((error) => workflowApprovalReadError(input.cwd, error)));
         runs.push(...read.runs);
@@ -244,8 +250,8 @@ export function makeCheckRuns(context: ApiContext) {
     listWorkflowRunsRequiringApproval,
     listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestApi.listUnfinishedWorkflowRuns")(
       function* (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
         const operation = "listUnfinishedWorkflowRuns";
+        const { apiPath } = yield* requireValidatedGitHubRepository(input, operation);
         const runs: GitHubWorkflowRunApproval[] = [];
         const seen = new Set<number>();
         let total: number | undefined;
@@ -255,7 +261,7 @@ export function makeCheckRuns(context: ApiContext) {
             cwd: input.cwd,
             host: input.host,
             operation,
-            path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100${page === 1 ? "" : `&page=${page}`}`,
+            path: `${apiPath}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100${page === 1 ? "" : `&page=${page}`}`,
             decode: decodeUnfinishedWorkflowRunsJson,
           });
           if (page === 1) total = read.totalCount;
@@ -275,7 +281,7 @@ export function makeCheckRuns(context: ApiContext) {
       },
     ),
     readCheckLogs: Effect.fn("GitHubPullRequestApi.readCheckLogs")(function* (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
+      const { apiPath } = yield* requireValidatedGitHubRepository(input, "readCheckLogs");
       const readCheckRun = <A, E>(path: string, decode: (body: string) => Effect.Effect<A, E>) =>
         api
           .rest({ host: input.host, operation: "readCheckRun", path })
@@ -296,7 +302,7 @@ export function makeCheckRuns(context: ApiContext) {
                     .rest({
                       host: input.host,
                       operation: "readCheckAnnotations",
-                      path: `repos/${owner}/${name}/check-runs/${id}/annotations?per_page=20`,
+                      path: `${apiPath}/check-runs/${id}/annotations?per_page=20`,
                       maxResponseBytes: 128 * 1024,
                       timeout: "5 seconds",
                     })
@@ -324,7 +330,7 @@ export function makeCheckRuns(context: ApiContext) {
               .rest({
                 host: input.host,
                 operation: "readCheckLog",
-                path: `repos/${owner}/${name}/actions/jobs/${jobId}/logs`,
+                path: `${apiPath}/actions/jobs/${jobId}/logs`,
                 maxResponseBytes: CHECK_LOG_MAX_BYTES,
                 timeout: "60 seconds",
                 logDownloadDeadline: "45 seconds",
@@ -370,10 +376,7 @@ export function makeCheckRuns(context: ApiContext) {
                 }),
               );
             function missingLog(jobId: string, fallback: string) {
-              return readCheckRun(
-                `repos/${owner}/${name}/check-runs/${jobId}`,
-                decodeCheckRun,
-              ).pipe(
+              return readCheckRun(`${apiPath}/check-runs/${jobId}`, decodeCheckRun).pipe(
                 Effect.map((run) =>
                   [
                     `GitHub returned no log for this job${run.conclusion ? `; it concluded ${run.conclusion}` : ""}.`,
@@ -403,8 +406,8 @@ export function makeCheckRuns(context: ApiContext) {
     }),
 
     rerunChecks: Effect.fn("GitHubPullRequestApi.rerunChecks")(function* (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      const root = `repos/${owner}/${name}/actions`;
+      const { apiPath } = yield* requireValidatedGitHubRepository(input, "rerunChecks");
+      const root = `${apiPath}/actions`;
       const located = yield* Effect.forEach(
         input.checks,
         (check): Effect.Effect<LocatedCheckJob, GitHubPullRequestApiError> => {

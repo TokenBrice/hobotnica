@@ -496,112 +496,136 @@ export const makeProjectResolver = Effect.gen(function* () {
       }),
     );
 
+  const isValidPullRequestRepository = (repository: string): boolean => {
+    if (repository.length === 0 || /[?#%\s\\]/.test(repository)) return false;
+    const segments = repository.split("/");
+    return (
+      segments.length >= 2 &&
+      segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..")
+    );
+  };
+
   // Azure derives organization from the checkout; require the matching repository.
   const requireProject = (ref: PullRequestRef): Effect.Effect<SupportedProject, PullRequestError> =>
-    listWorkspaceProjects({ projectId: ref.projectId }).pipe(
-      Effect.flatMap(({ supported }): Effect.Effect<SupportedProject, PullRequestError> => {
-        const own = supported[0];
-        const repository = ref.repository.trim();
-        const host = ref.host?.trim().toLowerCase();
-        if (own !== undefined && own.repository.toLowerCase() === repository.toLowerCase()) {
-          if (host === undefined || host === own.host) return Effect.succeed(own);
-        }
-        if (host === undefined) {
-          if (own === undefined) {
-            return Effect.fail(new PullRequestUnavailableError({ reason: "provider-unsupported" }));
+    Effect.suspend(() => {
+      const repository = ref.repository.trim();
+      const host = ref.host?.trim().toLowerCase();
+      if (
+        !isValidPullRequestRepository(repository) ||
+        (host !== undefined && (host.length === 0 || /[/?#%\s\\]/.test(host)))
+      ) {
+        return Effect.fail(
+          new PullRequestOperationError({
+            operation: "resolveRepository",
+            detail: "A repository was named that cannot be addressed.",
+          }),
+        );
+      }
+      return listWorkspaceProjects({ projectId: ref.projectId }).pipe(
+        Effect.flatMap(({ supported }): Effect.Effect<SupportedProject, PullRequestError> => {
+          const own = supported[0];
+          if (own !== undefined && own.repository.toLowerCase() === repository.toLowerCase()) {
+            if (host === undefined || host === own.host) return Effect.succeed(own);
           }
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "resolveRepository",
-              detail: "The change request does not belong to the selected project.",
-            }),
-          );
-        }
-        const referenceKey = `${host}/${repository}`.toLowerCase();
-        const repositoryKey = sourceControlDefinitions.canonicalRepositoryKey(referenceKey);
-        // A host that spells one repository several ways (Azure's SSH and legacy clone hosts)
-        // can differ from the browser URL's host. Compare the complete repository identity
-        // before narrowing those checkouts by host.
-        return listWorkspaceProjects(
-          sourceControlDefinitions.findByRepositoryKey(referenceKey) ? {} : { host },
-        ).pipe(
-          Effect.flatMap(({ supported }) => {
-            const onHost = supported.filter((candidate) => candidate.host === host);
-            const route =
-              supported.find(
-                (candidate) =>
-                  candidate.repositoryKey !== null && candidate.repositoryKey === repositoryKey,
-              ) ??
-              onHost.find(
-                (candidate) =>
-                  candidate.repositoryKey === null &&
-                  candidate.repository.toLowerCase() === repository.toLowerCase(),
-              ) ??
-              onHost.find((candidate) => candidate.repositoryKey === null);
-            if (route === undefined) {
-              return Effect.gen(function* () {
-                const publicHost = sourceControlDefinitions.findByPublicHost(host);
-                const api = publicHost === undefined ? null : registry.get(publicHost.kind);
-                if (publicHost !== undefined && api?.readsPublicHostWithoutCheckout) {
-                  const selected = yield* projects.getShell(ref.projectId).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new PullRequestOperationError({
-                          operation: "resolveRepository",
-                          detail: "The selected project could not be read.",
-                          cause,
-                        }),
-                    ),
-                  );
-                  if (Option.isSome(selected)) {
-                    return {
-                      cursorKey: listCursorKey(host, repository),
-                      project: selected.value,
-                      api: withRateLimitBackoff(api, host, rateLimits),
-                      kind: publicHost.kind,
+          if (host === undefined) {
+            if (own === undefined) {
+              return Effect.fail(
+                new PullRequestUnavailableError({ reason: "provider-unsupported" }),
+              );
+            }
+            return Effect.fail(
+              new PullRequestOperationError({
+                operation: "resolveRepository",
+                detail: "The change request does not belong to the selected project.",
+              }),
+            );
+          }
+          const referenceKey = `${host}/${repository}`.toLowerCase();
+          const repositoryKey = sourceControlDefinitions.canonicalRepositoryKey(referenceKey);
+          // A host that spells one repository several ways (Azure's SSH and legacy clone hosts)
+          // can differ from the browser URL's host. Compare the complete repository identity
+          // before narrowing those checkouts by host.
+          return listWorkspaceProjects(
+            sourceControlDefinitions.findByRepositoryKey(referenceKey) ? {} : { host },
+          ).pipe(
+            Effect.flatMap(({ supported }) => {
+              const onHost = supported.filter((candidate) => candidate.host === host);
+              const route =
+                supported.find(
+                  (candidate) =>
+                    candidate.repositoryKey !== null && candidate.repositoryKey === repositoryKey,
+                ) ??
+                onHost.find(
+                  (candidate) =>
+                    candidate.repositoryKey === null &&
+                    candidate.repository.toLowerCase() === repository.toLowerCase(),
+                ) ??
+                onHost.find((candidate) => candidate.repositoryKey === null);
+              if (route === undefined) {
+                return Effect.gen(function* () {
+                  const publicHost = sourceControlDefinitions.findByPublicHost(host);
+                  const api = publicHost === undefined ? null : registry.get(publicHost.kind);
+                  if (publicHost !== undefined && api?.readsPublicHostWithoutCheckout) {
+                    const selected = yield* projects.getShell(ref.projectId).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new PullRequestOperationError({
+                            operation: "resolveRepository",
+                            detail: "The selected project could not be read.",
+                            cause,
+                          }),
+                      ),
+                    );
+                    if (Option.isSome(selected)) {
+                      return {
+                        cursorKey: listCursorKey(host, repository),
+                        project: selected.value,
+                        api: withRateLimitBackoff(api, host, rateLimits),
+                        kind: publicHost.kind,
+                        repository,
+                        host,
+                        remote: sourceControlDefinitions.repositoryKeyFromRemote(
+                          `https://${host}/${repository}`,
+                        ),
+                        repositoryKey: null,
+                      };
+                    }
+                  }
+                  const owner =
+                    publicHost ?? sourceControlDefinitions.findByRepositoryKey(referenceKey);
+                  const readable = owner === undefined ? null : registry.get(owner.kind);
+                  if (
+                    readable !== null &&
+                    !readable.readsPublicHostWithoutCheckout &&
+                    readable.servesHost?.(host) !== false
+                  ) {
+                    // Without repository keys, any checkout on the host routes the read.
+                    return yield* new PullRequestUnavailableError(
+                      readable.repositoryKey === undefined
+                        ? { reason: "repository-without-project", host }
+                        : { reason: "repository-without-project", repository },
+                    );
+                  }
+                  return yield* new PullRequestUnavailableError({ reason: "provider-unsupported" });
+                });
+              }
+              return Effect.succeed(
+                route.repositoryKey !== null ||
+                  route.repository.toLowerCase() === repository.toLowerCase()
+                  ? route
+                  : {
+                      ...route,
                       repository,
-                      host,
                       remote: sourceControlDefinitions.repositoryKeyFromRemote(
                         `https://${host}/${repository}`,
                       ),
-                      repositoryKey: null,
-                    };
-                  }
-                }
-                const owner =
-                  publicHost ?? sourceControlDefinitions.findByRepositoryKey(referenceKey);
-                const readable = owner === undefined ? null : registry.get(owner.kind);
-                if (
-                  readable !== null &&
-                  !readable.readsPublicHostWithoutCheckout &&
-                  readable.servesHost?.(host) !== false
-                ) {
-                  // Without repository keys, any checkout on the host routes the read.
-                  return yield* new PullRequestUnavailableError(
-                    readable.repositoryKey === undefined
-                      ? { reason: "repository-without-project", host }
-                      : { reason: "repository-without-project", repository },
-                  );
-                }
-                return yield* new PullRequestUnavailableError({ reason: "provider-unsupported" });
-              });
-            }
-            return Effect.succeed(
-              route.repositoryKey !== null ||
-                route.repository.toLowerCase() === repository.toLowerCase()
-                ? route
-                : {
-                    ...route,
-                    repository,
-                    remote: sourceControlDefinitions.repositoryKeyFromRemote(
-                      `https://${host}/${repository}`,
-                    ),
-                  },
-            );
-          }),
-        );
-      }),
-    );
+                    },
+              );
+            }),
+          );
+        }),
+      );
+    });
 
   const canonicalRef = Effect.fn("PullRequestService.canonicalRef")(function* <
     I extends PullRequestRef,

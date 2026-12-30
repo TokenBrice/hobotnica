@@ -34,13 +34,14 @@ const STATUS_UPSTREAM_FETCH_TIMEOUT = Duration.minutes(5);
 
 const STATUS_UPSTREAM_REFRESH_FAILURE_BASE_COOLDOWN = Duration.seconds(30);
 const STATUS_UPSTREAM_REFRESH_FAILURE_MAX_COOLDOWN = Duration.minutes(15);
-const STATUS_UPSTREAM_REFRESH_ENV = Object.freeze({
+export const NON_INTERACTIVE_GIT_ENV = Object.freeze({
   GCM_INTERACTIVE: "never",
   GIT_ASKPASS: "",
   GIT_TERMINAL_PROMPT: "0",
   SSH_ASKPASS: "",
   SSH_ASKPASS_REQUIRE: "never",
 } satisfies NodeJS.ProcessEnv);
+const STATUS_UPSTREAM_REFRESH_ENV = NON_INTERACTIVE_GIT_ENV;
 
 class StatusRemoteRefreshCacheKey extends Data.Class<{
   gitCommonDir: string;
@@ -495,7 +496,11 @@ export const makeFetch = Effect.fnUntraced(function* ({
         "GitVcsDriver.fetchRemoteTrackingBranch",
         input.cwd,
         args,
-        { timeoutMs: FETCH_REMOTE_TIMEOUT_MS, allowNonZeroExit: true },
+        {
+          timeoutMs: FETCH_REMOTE_TIMEOUT_MS,
+          allowNonZeroExit: true,
+          env: NON_INTERACTIVE_GIT_ENV,
+        },
       );
       if (result.exitCode === 0) return;
       const reason = classifyGitFailure(result.stderr);

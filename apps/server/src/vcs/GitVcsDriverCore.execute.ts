@@ -8,11 +8,11 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import { ChildProcess } from "effect/process";
 import * as Schedule from "effect/Schedule";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { GitCommandError, trimAsciiWhitespace } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@hobotnica/shared/shell";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import {
@@ -57,7 +57,7 @@ export const makeRetryWhileConfigLocked =
       }),
     );
 
-export function makeExecute(
+export const makeExecute = Effect.fnUntraced(function* (
   { ctx, ops }: GitVcsDriverCoreSession,
   options: MakeExecuteOptions = {},
 ) {
@@ -496,19 +496,15 @@ export function makeExecute(
     },
   );
 
-  const sharedConfigLocks = new Map<string, Semaphore.Semaphore>();
+  const sharedConfigLocks = yield* KeyedLock.make<string>();
   const withSharedConfigLock = <A, E>(cwd: string, effect: Effect.Effect<A, E>) =>
     ops.resolveRepositoryPaths(cwd).pipe(
       Effect.orElseSucceed(() => null),
-      Effect.flatMap((repositoryPaths) => {
-        if (repositoryPaths === null) return effect;
-        let lock = sharedConfigLocks.get(repositoryPaths.gitCommonDir);
-        if (lock === undefined) {
-          lock = Semaphore.makeUnsafe(1);
-          sharedConfigLocks.set(repositoryPaths.gitCommonDir, lock);
-        }
-        return lock.withPermit(effect);
-      }),
+      Effect.flatMap((repositoryPaths) =>
+        repositoryPaths === null
+          ? effect
+          : sharedConfigLocks.withLock(repositoryPaths.gitCommonDir, effect),
+      ),
     );
 
   const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
@@ -634,10 +630,17 @@ export function makeExecute(
     );
 
   const readConfigValue: GitVcsDriver.GitVcsDriver["Service"]["readConfigValue"] = (cwd, key) =>
-    runGitStdout("GitVcsDriver.readConfigValue", cwd, ["config", "--get", key], true).pipe(
-      Effect.map(trimAsciiWhitespace),
-      Effect.map((trimmed) => (trimmed.length > 0 ? trimmed : null)),
-    );
+    key.startsWith("-")
+      ? Effect.succeed(null)
+      : runGitStdout(
+          "GitVcsDriver.readConfigValue",
+          cwd,
+          ["config", "--get", "--", key],
+          true,
+        ).pipe(
+          Effect.map(trimAsciiWhitespace),
+          Effect.map((trimmed) => (trimmed.length > 0 ? trimmed : null)),
+        );
 
   // Git never waits for .git/config.lock, and git run outside T3, such as an agent's, can hold it.
   // Only writes that are safe to repeat retry.
@@ -646,10 +649,21 @@ export function makeExecute(
   const writeConfigValue: GitVcsDriver.GitVcsDriver["Service"]["writeConfigValue"] = Effect.fn(
     "writeConfigValue",
   )(function* (input) {
+    // Git 2.46+ still interprets a dash-prefixed first positional after `git config --` as a flag.
+    if (input.key.startsWith("-")) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({
+          operation: "GitVcsDriver.writeConfigValue",
+          cwd: input.cwd,
+          args: ["config", "--", input.key, input.value],
+        }),
+        detail: "Git config keys cannot start with '-'.",
+      });
+    }
     yield* executeGitWithStableDiagnostics(
       "GitVcsDriver.writeConfigValue",
       input.cwd,
-      ["config", input.key, input.value],
+      ["config", "--", input.key, input.value],
       { writesSharedConfig: true },
     ).pipe(retryWhileConfigLocked);
   });
@@ -679,4 +693,4 @@ export function makeExecute(
     | "retryWhileConfigLocked"
     | "writeConfigValue"
   >;
-}
+});

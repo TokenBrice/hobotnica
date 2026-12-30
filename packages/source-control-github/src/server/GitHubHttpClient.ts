@@ -1,5 +1,4 @@
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,14 +6,15 @@ import * as Stream from "effect/Stream";
 import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 
 import { GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
+import { makeGhProcess } from "./gitHubCliProcess.ts";
 
 export const layer = Layer.effect(
   HttpClient.HttpClient,
   Effect.gen(function* () {
     const fallback = yield* HttpClient.HttpClient;
-    const host = yield* SourceControlHost.SourceControlHost;
+    const ghProcess = yield* makeGhProcess;
     const cwd = yield* HostProcess.WorkingDirectory;
-    const socketPath = yield* host.process
+    const socketPath = yield* ghProcess
       .run({
         operation: "GitHubHttpClient.config",
         command: "gh",
@@ -56,7 +56,10 @@ export const layer = Layer.effect(
           ) {
             return response;
           }
-          const destination = new URL(location, originalUrl);
+          const destination = URL.parse(location, originalUrl);
+          if (destination === null || destination.protocol !== "https:") {
+            return response;
+          }
           if (destination.origin !== originalUrl.origin) {
             if (request.body._tag !== "Empty") return response;
             request = request.pipe(
@@ -74,6 +77,7 @@ export const layer = Layer.effect(
               HttpClientRequest.setBody(HttpBody.empty),
             );
           }
+          // Release the redirect response without waiting for an unended body on keepAlive:false sockets.
           yield* Effect.scoped(Effect.asVoid(Stream.toPull(response.stream)));
           request = HttpClientRequest.setUrl(request, destination);
           originalUrl = destination;

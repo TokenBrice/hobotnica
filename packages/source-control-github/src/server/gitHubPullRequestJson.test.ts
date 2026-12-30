@@ -381,7 +381,9 @@ describe("pull request detail decoding", () => {
                     statusCheckRollup: {
                       state: rollupState,
                       contexts: {
-                        nodes: rollup,
+                        nodes: rollup.map((node) =>
+                          "isRequired" in node ? node : { isRequired: false, ...node },
+                        ),
                         pageInfo: { hasNextPage, endCursor: hasNextPage ? "Y3Vyc29yOjE" : null },
                       },
                     },
@@ -1170,12 +1172,13 @@ describe("pull request detail decoding", () => {
       description: "GitHub reported a failing check beyond the first 1,000 check contexts.",
       url: null,
     };
-    const build = check({ name: "build", conclusion: "SUCCESS" });
+    const build = check({ name: "build", conclusion: "SUCCESS", isRequired: false });
     const passingBuild = {
       name: "build",
       status: "success",
       description: null,
       url: null,
+      required: false,
       observationId: "CHECK_1",
     };
     for (const rollupState of ["FAILURE", "ERROR"] as const) {
@@ -1268,6 +1271,27 @@ describe("pull request detail decoding", () => {
         "PENDING",
       ),
     ).toMatchObject({ checksState: "failing", checksTruncated: true, checksInProgress: true });
+  });
+
+  it("maps STALE and null or unknown completed check conclusions to action-required, never passing", () => {
+    for (const conclusion of ["STALE", null, "FUTURE_CONCLUSION"] as const) {
+      const detail = detailOf([
+        check({ name: "build", status: "COMPLETED", conclusion: "SUCCESS" }),
+        check({ name: "policy", status: "COMPLETED", conclusion }),
+      ]);
+      expect(detail.checksState).toBe("pending");
+      expect(detail.checks.find((entry) => entry.name === "policy")?.status).toBe(
+        "action-required",
+      );
+    }
+    const neutralAndSkipped = detailOf([
+      check({ name: "build", status: "COMPLETED", conclusion: "SUCCESS" }),
+      check({ name: "info", status: "COMPLETED", conclusion: "NEUTRAL" }),
+      check({ name: "opt", status: "COMPLETED", conclusion: "SKIPPED" }),
+    ]);
+    expect(neutralAndSkipped.checksState).toBe("passing");
+    expect(neutralAndSkipped.checks.find((entry) => entry.name === "info")?.status).toBe("neutral");
+    expect(neutralAndSkipped.checks.find((entry) => entry.name === "opt")?.status).toBe("skipped");
   });
 
   it("folds what the contexts say about a paged read into one checks state", () => {

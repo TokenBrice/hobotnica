@@ -1,7 +1,6 @@
 import { requireSettingsSecretLiteral, SourceControlProviderKind } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import {
   GraphQL,
   GraphQLClient,
@@ -546,7 +545,6 @@ export const make = Effect.gen(function* () {
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const environment = yield* HostProcess.Environment;
   const git = sourceControlHost.git;
-  const fileSystem = yield* FileSystem.FileSystem;
 
   const gitRead = (cwd: string, args: ReadonlyArray<string>) =>
     git.execute({
@@ -969,13 +967,6 @@ export const make = Effect.gen(function* () {
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
-        const body = yield* fileSystem
-          .readFileString(input.bodyFile)
-          .pipe(
-            Effect.mapError((cause) =>
-              failure("The pull request description could not be read.", cause),
-            ),
-          );
         const response = yield* rest({
           host: locator.host,
           operation: "createPullRequest",
@@ -987,7 +978,7 @@ export const make = Effect.gen(function* () {
             base: input.baseRefName,
             head: input.headSelector,
             title: input.title,
-            body,
+            body: input.body,
             maintainer_can_modify: true,
             ...(input.draft === true ? { draft: true } : {}),
           },

@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
+import { requireValidatedGitHubRepository } from "./gitHubJsonHelpers.ts";
 import { decodePullRequestStacksJson, toCanWrite } from "./gitHubPullRequestJson.ts";
 import { cascadeRebaseStack } from "./githubStackRebase.ts";
 import { StackActionsGraphQLGroup } from "./stackActions.graphql.ts";
@@ -130,7 +131,11 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
     input.action !== "enable-auto-merge"
   )
     return yield* new GitHubStackUnsupportedError({ ...identity });
-  const endpoint = `repos/${input.repository}`;
+  const {
+    owner,
+    name,
+    apiPath: endpoint,
+  } = yield* requireValidatedGitHubRepository(input, "runGitHubStackAction");
   const read = yield* api.rest({
     host: input.host,
     operation: "runGitHubStackAction",
@@ -171,7 +176,6 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   if (open.length === 0 || open.some((layer) => layer.state !== "open"))
     return yield* new GitHubStackUnsupportedError({ ...identity });
   if (input.action === "update-branch") {
-    const [owner, name] = input.repository.split("/");
     const client = yield* GraphQLClient.make(
       StackActionsGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
     ).pipe(Effect.provide(GitHubGraphQlClient.layer));
@@ -180,8 +184,7 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
     }).pipe(RequestResolver.batchN(open.length));
     const access = yield* Effect.forEach(
       open,
-      (layer) =>
-        GraphQLResolver.request({ owner: owner!, name: name!, number: layer.number }, resolver),
+      (layer) => GraphQLResolver.request({ owner, name, number: layer.number }, resolver),
       { concurrency: "unbounded" },
     ).pipe(
       GitHubGraphQlClient.call({

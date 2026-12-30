@@ -79,4 +79,47 @@ describe("GitHubQuota", () => {
       yield* quota.admit("github.com", "core");
     }).pipe(Effect.provide(GitHubQuota.layer)),
   );
+
+  it.effect("reclaims expired low-balance windows while keeping live windows enforced", () =>
+    Effect.gen(function* () {
+      const quota = yield* GitHubQuota.GitHubQuota;
+      yield* TestClock.setTime(10_000);
+      yield* quota
+        .observe("github.com", {
+          "x-ratelimit-resource": "graphql",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": "20",
+        })
+        .pipe(Effect.provideService(CredentialScope, "expired-scope"));
+      yield* quota
+        .observe("github.com", {
+          "x-ratelimit-resource": "graphql",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": "120",
+        })
+        .pipe(Effect.provideService(CredentialScope, "live-scope"));
+
+      yield* TestClock.setTime(30_000);
+      yield* quota
+        .observe("github.com", {
+          "x-ratelimit-resource": "core",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4900",
+          "x-ratelimit-reset": "120",
+        })
+        .pipe(Effect.provideService(CredentialScope, "healthy-scope"));
+
+      yield* quota
+        .admit("github.com", "graphql")
+        .pipe(Effect.provideService(CredentialScope, "expired-scope"));
+      const livePaused = yield* Effect.flip(
+        quota
+          .admit("github.com", "graphql")
+          .pipe(Effect.provideService(CredentialScope, "live-scope")),
+      );
+      assert.strictEqual(livePaused.retryAt, 120_000);
+    }).pipe(Effect.provide(GitHubQuota.layer)),
+  );
 });

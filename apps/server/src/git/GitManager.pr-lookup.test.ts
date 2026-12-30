@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
+import { SourceControlProviderError, SourceControlProviderKind } from "@hobotnica/contracts";
 import { pullRequestRepositoryKey } from "./GitManager.prMatching.ts";
 import {
   type FakeChangeRequest,
@@ -452,7 +453,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(listed(providerCalls)).toHaveLength(0);
         expect(countMatching((cmd) => cmd === "remote")).toBe(1);
         expect(
-          countMatching((cmd) => cmd === "config --get branch.feature/no-upstream.remote"),
+          countMatching((cmd) => cmd === "config --get -- branch.feature/no-upstream.remote"),
         ).toBe(1);
         expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(1);
         expect(gitCommands.length).toBeLessThanOrEqual(9);
@@ -467,7 +468,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         ).toBeNull();
         expect(countMatching((cmd) => cmd === "remote")).toBe(1);
         expect(
-          countMatching((cmd) => cmd === "config --get branch.feature/no-upstream.remote"),
+          countMatching((cmd) => cmd === "config --get -- branch.feature/no-upstream.remote"),
         ).toBe(1);
         expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(1);
         expect(gitCommands.length).toBeLessThanOrEqual(9);
@@ -497,7 +498,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(warmForkPr?.number).toBe(410);
         expect(countMatching((cmd) => cmd === "remote")).toBe(1);
         expect(
-          countMatching((cmd) => cmd === "config --get branch.feature/fork-no-upstream.remote"),
+          countMatching((cmd) => cmd === "config --get -- branch.feature/fork-no-upstream.remote"),
         ).toBe(1);
         expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(1);
         // Fork URL is cold in the TTL map, so post-provider identity re-reads it to catch repoints.
@@ -517,7 +518,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(listedSelectors(providerCalls)).toContain("feature/no-upstream");
         expect(countMatching((cmd) => cmd === "remote")).toBe(1);
         expect(
-          countMatching((cmd) => cmd === "config --get branch.feature/no-upstream.remote"),
+          countMatching((cmd) => cmd === "config --get -- branch.feature/no-upstream.remote"),
         ).toBe(1);
         expect(countMatching((cmd) => cmd === "config --get-all remote.origin.url")).toBe(2);
         expect(countMatching((cmd) => cmd === "config --get-all remote.fork.url")).toBe(2);
@@ -782,6 +783,83 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         branch: "feature/local-base",
       });
       expect(branchPullRequest).toBeNull();
+    }),
+  );
+
+  it.effect(
+    "scopes branchPullRequest remote tracking ref lookup to targeted refs/remotes/<remote>/<branch>",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-targeted-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/remote-only"]);
+        yield* runGit(repoDir, ["push", "origin", "feature/remote-only"]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        yield* runGit(repoDir, ["branch", "-D", "feature/remote-only"]);
+
+        const gitCommands: string[] = [];
+        const { manager } = yield* makeManager({
+          gitCommands,
+          providerScenario: { prListByHeadSelector: {} },
+        });
+        yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/remote-only" });
+
+        expect(
+          gitCommands.includes(
+            "for-each-ref --format=%(refname) -- refs/remotes/origin/feature/remote-only",
+          ),
+        ).toBe(true);
+        expect(gitCommands.includes("for-each-ref --format=%(refname) refs/remotes")).toBe(false);
+      }),
+  );
+
+  it.effect("keeps PR lookup failure exponential backoff streak across invalidateStatus", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-backoff-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/backoff"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/backoff"]);
+
+      let listCalls = 0;
+      const { service: baseProvider } = createFakeSourceControlProvider();
+      const { manager } = yield* makeManager({
+        sourceControlProvider: {
+          ...baseProvider,
+          listChangeRequests: () =>
+            Effect.suspend(() => {
+              listCalls += 1;
+              return Effect.fail(
+                new SourceControlProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "listChangeRequests",
+                  cwd: repoDir,
+                  detail: "rate limited",
+                }),
+              );
+            }),
+        },
+      });
+
+      // Failure #1 -> 20s TTL (streak = 1).
+      yield* Effect.flip(manager.branchPullRequest({ cwd: repoDir, branch: "feature/backoff" }));
+      expect(listCalls).toBe(1);
+      // Invalidate bumps the lookup epoch; the failure streak must survive across epochs.
+      yield* manager.invalidateStatus(repoDir);
+      // Failure #2 -> 40s TTL (streak = 2).
+      yield* Effect.flip(manager.branchPullRequest({ cwd: repoDir, branch: "feature/backoff" }));
+      expect(listCalls).toBe(2);
+      // After 25s (< 40s streak-2 TTL, > 20s streak-1 TTL), cache still suppresses a 3rd call.
+      yield* TestClock.adjust("25 seconds");
+      yield* Effect.flip(manager.branchPullRequest({ cwd: repoDir, branch: "feature/backoff" }));
+      expect(listCalls).toBe(2);
+      // After 20 more seconds (45s > 40s), the 3rd attempt runs.
+      yield* TestClock.adjust("20 seconds");
+      yield* Effect.flip(manager.branchPullRequest({ cwd: repoDir, branch: "feature/backoff" }));
+      expect(listCalls).toBe(3);
     }),
   );
 });

@@ -355,7 +355,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       );
 
       expect(remote?.pr ?? null).toBeNull();
-      expect(count("config --get branch.feature/turn-end.remote")).toBe(1);
+      expect(count("config --get -- branch.feature/turn-end.remote")).toBe(1);
       expect(count("config --get-all remote.origin.url")).toBe(1);
 
       // The thread's PR backfill can reach the lookup before the status refresh does.
@@ -371,7 +371,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         { refreshUpstream: false, refreshMissingPullRequest: true },
       );
       expect(
-        backfillCommands.filter((args) => args === "config --get branch.feature/turn-end.remote")
+        backfillCommands.filter((args) => args === "config --get -- branch.feature/turn-end.remote")
           .length,
       ).toBe(1);
 

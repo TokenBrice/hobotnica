@@ -9,6 +9,11 @@ import { PositiveInt, type PullRequestChecks } from "@hobotnica/contracts";
 
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
+import {
+  gitHubRepositoryApiPath,
+  parseValidatedGitHubRepository,
+  GitHubRepositorySelectorError,
+} from "./gitHubJsonHelpers.ts";
 import type { GitHubPullRequestDetail } from "./gitHubPullRequestJson.ts";
 import type { GitHubPullRequestApiError } from "./gitHubPullRequestApiErrors.ts";
 import type { ProviderRepositoryRef } from "@hobotnica/source-control-core/server/PullRequestProvider";
@@ -66,6 +71,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
         value: null as PullRequestChecks | null,
         readAt: 0,
         supported: true,
+        actionsRunsSupported: true,
       })),
     { capacity: 128, timeToLive: () => "30 minutes" },
   );
@@ -79,9 +85,16 @@ export const makeChecksRevalidator = Effect.gen(function* () {
     >,
   ) =>
     Effect.gen(function* () {
+      const parsedRepo = parseValidatedGitHubRepository(input.repository);
+      if (parsedRepo === null) {
+        return yield* new GitHubRepositorySelectorError({
+          cwd: input.cwd,
+          operation: "revalidateChecks",
+        });
+      }
       const credential = yield* GitHubRequestPolicy.PinnedGitHubCredential;
       if (credential === null) return yield* read;
-      const key = `${credential.credentialFingerprint}\0${input.host}\0${input.repository}\0${input.number}`;
+      const key = `${credential.credentialFingerprint}\0${input.host}\0${parsedRepo.owner}/${parsedRepo.name}\0${input.number}`;
       const entry = yield* Cache.get(entries, key);
       return yield* entry.gate.withPermit(
         Effect.gen(function* () {
@@ -113,7 +126,13 @@ export const makeChecksRevalidator = Effect.gen(function* () {
                     }),
                   GitHubApiResponseError: (error) =>
                     Effect.sync(() => {
-                      entry.supported &&= !UNSUPPORTED_STATUSES.has(error.status);
+                      if (error.status === 403) {
+                        // Rate-limit 403s already fail as GitHubApiRateLimitError in GitHubRest.
+                        if (kind === "runs") entry.actionsRunsSupported = false;
+                        else entry.supported = false;
+                      } else {
+                        entry.supported &&= !UNSUPPORTED_STATUSES.has(error.status);
+                      }
                       return null;
                     }),
                 }),
@@ -149,7 +168,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
             entry.validators.set(endpoint, validator);
             return validator.next;
           });
-          const root = `repos/${input.repository}`;
+          const root = gitHubRepositoryApiPath(parsedRepo.owner, parsedRepo.name);
           if ((yield* get(`${root}/pulls/${input.number}`, "head")) === null) return yield* read;
           const head = entry.head;
           if (head === null) return yield* fail(200);
@@ -157,7 +176,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           const endpoints = [
             `${root}/commits/${head.head.sha}/check-runs?filter=all`,
             `${root}/commits/${head.head.sha}/status`,
-            runsEndpoint,
+            ...(entry.actionsRunsSupported ? [runsEndpoint] : []),
           ];
           const runPages: Array<string> = [];
           // Each endpoint has its own cursor; only pages within one endpoint depend on each other.
@@ -169,7 +188,11 @@ export const makeChecksRevalidator = Effect.gen(function* () {
                 if (page > 100) return yield* fail(200);
                 const paged = `${endpoint}${endpoint.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
                 const next = yield* get(paged, endpoint === runsEndpoint ? "runs" : undefined);
-                if (next === null) return yield* new ChecksUnavailable();
+                if (next === null) {
+                  // A 403 on Actions runs still allows 304 caching for check-runs and status.
+                  if (endpoint === runsEndpoint && !entry.actionsRunsSupported) return;
+                  return yield* new ChecksUnavailable();
+                }
                 if (endpoint === runsEndpoint) runPages.push(paged);
                 if (!next) return;
               }
@@ -185,12 +208,13 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           const pages = runPages.map(
             (endpoint) => entry.validators.get(endpoint)?.workflowRuns ?? Option.none(),
           );
-          const known = pages.every(Option.isSome)
-            ? {
-                headSha: head.head.sha,
-                runs: pages.flatMap((page) => (Option.isSome(page) ? page.value : [])),
-              }
-            : null;
+          const known =
+            entry.actionsRunsSupported && runPages.length > 0 && pages.every(Option.isSome)
+              ? {
+                  headSha: head.head.sha,
+                  runs: pages.flatMap((page) => (Option.isSome(page) ? page.value : [])),
+                }
+              : null;
           const fresh = yield* read.pipe(Effect.provideService(KnownWorkflowRuns, known));
           const value = {
             state: fresh.state,

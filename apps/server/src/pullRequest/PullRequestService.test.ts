@@ -3075,11 +3075,14 @@ it.effect("caches a diff page by the revision it was read at, until the PR is in
   Effect.gen(function* () {
     const reads: Array<string> = [];
     const raw: Array<boolean | undefined> = [];
+    let currentRevision = { headSha: "head-1", baseSha: "base" };
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
     const service = yield* makeService({
       projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
       providers: [
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => ({ ...hostedChangeRequest("body"), ...currentRevision })),
           getDiff: (input) =>
             Effect.sync(() => {
               reads.push(input.cursor ?? "first");
@@ -3102,9 +3105,11 @@ it.effect("caches a diff page by the revision it was read at, until the PR is in
     assert.deepStrictEqual(reads, ["first", "2"]);
 
     // A push and a base that moved under the same head each name another diff.
+    currentRevision = { headSha: "head-1", baseSha: "base-2" };
     yield* service.diff({ ...reference, revision: { headSha: "head-1", baseSha: "base-2" } });
     assert.deepStrictEqual(reads.splice(2), ["first"]);
     raw.pop();
+    currentRevision = { headSha: "head-2", baseSha: "base" };
     yield* service.diff(at("head-2"));
     // Without a revision there is nothing to pin a cached patch to.
     yield* service.diff(reference);
@@ -3112,6 +3117,7 @@ it.effect("caches a diff page by the revision it was read at, until the PR is in
     // Unpinned reads stay raw too, so a withheld file's patch keeps its whole lines and source.
     assert.deepStrictEqual(raw, [true, true, true, true]);
 
+    currentRevision = { headSha: "head-1", baseSha: "base" };
     yield* service.invalidate({ reference });
     assert.strictEqual((yield* service.diff(at("head-1"))).patch, "page first");
     assert.strictEqual(reads.length, 5);
@@ -4120,5 +4126,322 @@ it.effect("does not pause a host for a read its transport already held back", ()
     assert.strictEqual(activityReads, 1);
     // Another quota on the same host still answers.
     assert.strictEqual((yield* service.diff(reference)).patch, "diff");
+  }),
+);
+
+it.effect("rejects invalid or path-traversal repository refs before calling any provider", () =>
+  Effect.gen(function* () {
+    let providerCalls = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getDiff: () =>
+            Effect.sync(() => {
+              providerCalls += 1;
+              return { patch: "", truncated: false, nextCursor: null };
+            }),
+        }),
+      ],
+    });
+    for (const repository of ["../user#", "owner/..", "owner/repo?x=1#", "owner/repo%2f.."]) {
+      const error = yield* Effect.flip(
+        service.diff({
+          projectId: "p1" as ProjectId,
+          host: "github.com",
+          repository,
+          number: 1,
+        }),
+      );
+      assert.strictEqual(error._tag, "PullRequestOperationError");
+    }
+    assert.strictEqual(providerCalls, 0);
+  }),
+);
+
+it.effect("updates summary review, checks, headSha, and auto-merge from a newer detail read", () =>
+  Effect.gen(function* () {
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestSummary: () =>
+            Effect.succeed({
+              ...changeRequest(1, "2026-07-02T00:00:00Z"),
+              reviewDecision: "approved",
+              checksState: "passing",
+              headSha: "old-head",
+              baseSha: "old-base",
+            }),
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("updated body", 2),
+              updatedAt: "2026-07-03T00:00:00Z",
+              reviewDecision: "changes-requested",
+              headSha: "new-head",
+              baseSha: "new-base",
+              autoMergeEnabled: true,
+              autoMergeMethod: "squash",
+              checks: [{ name: "ci", status: "failure", description: null, url: null }],
+            }),
+        }),
+      ],
+    });
+    const initial = yield* service.summary(reference);
+    assert.strictEqual(initial.reviewDecision, "approved");
+    assert.strictEqual(initial.checksState, "passing");
+
+    yield* service.detail(reference);
+    const updated = yield* service.summary(reference);
+    assert.strictEqual(updated.reviewDecision, "changes-requested");
+    assert.strictEqual(updated.checksState, "failing");
+    assert.strictEqual(updated.headSha, "new-head");
+    assert.strictEqual(updated.baseSha, "new-base");
+    assert.strictEqual(updated.autoMergeEnabled, true);
+    assert.strictEqual(updated.autoMergeMethod, "squash");
+  }),
+);
+
+it.effect("invalidates in-memory detail cache when a multi-step mutation partially fails", () =>
+  Effect.gen(function* () {
+    const github = SourceControlProviderKind.make("github");
+    const labels = ["blue", "green"];
+    let detailReads = 0;
+    let setLabelsCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const provider = fakePullRequestProvider(github, {
+      getChangeRequest: () =>
+        Effect.sync(() => {
+          detailReads += 1;
+          return {
+            ...hostedChangeRequest("body"),
+            labels: labels.map((name) => ({ name, color: "ffffff", description: null })),
+          };
+        }),
+      setLabels: (input) =>
+        Effect.suspend(() => {
+          setLabelsCalls += 1;
+          // Simulate removing the first label on the host before failing on the second.
+          const first = input.labels[0];
+          const idx = first === undefined ? -1 : labels.indexOf(first);
+          if (idx >= 0) labels.splice(idx, 1);
+          return Effect.fail(
+            new PullRequestProviderError({
+              provider: github,
+              operation: "setLabels",
+              reason: "failed",
+              detail: "Failed removing second label.",
+            }),
+          );
+        }),
+    });
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [{ ...provider, capabilities: { ...provider.capabilities, labels: true } }],
+    });
+
+    const before = yield* service.detail(reference);
+    assert.deepStrictEqual(
+      before.labels.map((label) => label.name),
+      ["blue", "green"],
+    );
+    const failed = yield* Effect.flip(
+      service.setLabels({ ...reference, labels: ["blue", "green"], applied: false }),
+    );
+    assert.strictEqual(failed._tag, "PullRequestOperationError");
+    assert.strictEqual(setLabelsCalls, 1);
+
+    const after = yield* service.detail(reference);
+    assert.ok(detailReads >= 2);
+    assert.deepStrictEqual(
+      after.labels.map((label) => label.name),
+      ["green"],
+    );
+  }),
+);
+
+it.effect("does not cache a diff under a requested revision when the PR head moved", () =>
+  Effect.gen(function* () {
+    let hostRevision = { headSha: "sha-B", baseSha: "base-1" };
+    let diffCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => ({ ...hostedChangeRequest("body"), ...hostRevision })),
+          getDiff: () =>
+            Effect.sync(() => {
+              diffCalls += 1;
+              return { patch: `patch-${hostRevision.headSha}`, truncated: false, nextCursor: null };
+            }),
+        }),
+      ],
+    });
+
+    // Request sha-A while host is actually on sha-B: mismatch must not be cached under sha-A.
+    const stale = yield* service.diff({
+      ...reference,
+      revision: { headSha: "sha-A", baseSha: "base-1" },
+    });
+    assert.strictEqual(stale.patch, "patch-sha-B");
+
+    hostRevision = { headSha: "sha-A", baseSha: "base-1" };
+    const fresh = yield* service.diff({
+      ...reference,
+      revision: { headSha: "sha-A", baseSha: "base-1" },
+    });
+    assert.strictEqual(fresh.patch, "patch-sha-A");
+    assert.strictEqual(diffCalls, 2);
+
+    // Once verified at sha-A, subsequent reads reuse the cached patch.
+    const cached = yield* service.diff({
+      ...reference,
+      revision: { headSha: "sha-A", baseSha: "base-1" },
+    });
+    assert.strictEqual(cached.patch, "patch-sha-A");
+    assert.strictEqual(diffCalls, 2);
+  }),
+);
+
+it.effect(
+  "does not cache error-bearing listing continuations and preserves failed slice cursors",
+  () =>
+    Effect.gen(function* () {
+      const github = SourceControlProviderKind.make("github");
+      let page2Calls = 0;
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(github, {
+            listChangeRequests: (input) => {
+              if (input.cursor === undefined) {
+                return Effect.succeed({
+                  items: [changeRequest(2, "2026-07-02T00:00:00Z")],
+                  truncated: true,
+                  continues: true,
+                });
+              }
+              page2Calls += 1;
+              if (page2Calls === 1) {
+                return Effect.fail(
+                  new PullRequestProviderError({
+                    provider: github,
+                    operation: "listChangeRequests",
+                    reason: "failed",
+                    detail: "Transient backend error",
+                  }),
+                );
+              }
+              return Effect.succeed({
+                items: [changeRequest(1, "2026-07-01T00:00:00Z")],
+                truncated: false,
+                continues: true,
+              });
+            },
+          }),
+        ],
+      });
+
+      const first = yield* service.list({ state: "open" });
+      const cursors = first.nextCursors;
+      assert.strictEqual(Object.keys(cursors).length, 1);
+
+      const failed = yield* service.list({ state: "open", cursors });
+      assert.strictEqual(failed.errors.length, 1);
+      assert.deepStrictEqual(failed.nextCursors, cursors);
+
+      // Immediate retry with the same cursor recovers instead of hitting a 30s cached failure.
+      const recovered = yield* service.list({ state: "open", cursors: failed.nextCursors });
+      assert.strictEqual(recovered.errors.length, 0);
+      assert.deepStrictEqual(
+        recovered.entries.map((entry) => entry.number),
+        [1],
+      );
+      assert.strictEqual(page2Calls, 2);
+    }),
+);
+
+it.effect("orders and compares PR timestamps with timezone offsets by instant", () =>
+  Effect.gen(function* () {
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [
+                // 2026-07-05T23:00:00Z (older)
+                changeRequest(1, "2026-07-06T01:00:00+02:00"),
+                // 2026-07-05T23:30:00Z (30 min newer)
+                changeRequest(2, "2026-07-05T23:30:00Z"),
+              ],
+              truncated: true,
+              continues: true,
+            }),
+          getChangeRequestSummary: () =>
+            Effect.succeed({
+              ...changeRequest(1, "2026-07-06T01:00:00+02:00"),
+              title: "Older offset title",
+            }),
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("body"),
+              title: "Newer UTC title",
+              updatedAt: "2026-07-05T23:30:00Z",
+            }),
+        }),
+      ],
+    });
+
+    const listed = yield* service.list({ state: "open" });
+    assert.deepStrictEqual(
+      listed.entries.map((entry) => entry.number),
+      [2, 1],
+    );
+    const cursor = Object.values(listed.nextCursors)[0]!;
+    assert.ok(cursor.startsWith("2026-07-06T01:00:00+02:00|"));
+
+    yield* service.summary(reference);
+    yield* service.detail(reference);
+    assert.strictEqual((yield* service.summary(reference)).title, "Newer UTC title");
+  }),
+);
+
+it.effect("never re-exposes pre-mutation detail after 2,048 distinct ref invalidations", () =>
+  Effect.gen(function* () {
+    let title = "first";
+    let detailReads = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              detailReads += 1;
+              return { ...hostedChangeRequest("body"), title };
+            }),
+        }),
+      ],
+    });
+
+    assert.strictEqual((yield* service.detail(reference)).title, "first");
+    title = "second";
+    yield* service.comment({ ...reference, body: "bump" });
+    assert.strictEqual((yield* service.detail(reference)).title, "second");
+
+    // Churn past REF_EPOCH_CAPACITY (2,048) on other PR numbers.
+    for (let number = 2; number <= 2_060; number++) {
+      yield* service.comment({ ...reference, number, body: "churn" });
+    }
+    const afterChurn = yield* service.detail(reference);
+    assert.strictEqual(afterChurn.title, "second");
+    assert.ok(detailReads >= 2);
   }),
 );

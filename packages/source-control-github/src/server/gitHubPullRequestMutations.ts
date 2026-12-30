@@ -29,7 +29,7 @@ import {
   toleratingMissingPullRef,
   type ApiContext,
 } from "./gitHubPullRequestApiContext.ts";
-import { parseRepositorySelector } from "./gitHubJsonHelpers.ts";
+import { requireValidatedGitHubRepository } from "./gitHubJsonHelpers.ts";
 import { PullRequestActionState } from "./pullRequestReads.graphql.ts";
 
 const decodePullRequestActionState = Schema.decodeUnknownEffect(PullRequestActionState.result);
@@ -96,24 +96,24 @@ export function makePullRequestMutations(
     );
 
   return {
-    setReviewerRequest: Effect.fn("GitHubPullRequestApi.setReviewerRequest")(function (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      return api
+    setReviewerRequest: Effect.fn("GitHubPullRequestApi.setReviewerRequest")(function* (input) {
+      const { apiPath } = yield* requireValidatedGitHubRepository(input, "setReviewerRequest");
+      return yield* api
         .rest({
           host: input.host,
           operation: "setReviewerRequest",
           method: input.requested ? "POST" : "DELETE",
-          path: `repos/${owner}/${name}/pulls/${input.number}/requested_reviewers`,
+          path: `${apiPath}/pulls/${input.number}/requested_reviewers`,
           body: buildReviewerRequest(input.reviewers),
         })
         .pipe(Effect.asVoid);
     }),
 
-    setLabels: Effect.fn("GitHubPullRequestApi.setLabels")(function (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      const issue = `repos/${owner}/${name}/issues/${input.number}/labels`;
+    setLabels: Effect.fn("GitHubPullRequestApi.setLabels")(function* (input) {
+      const { apiPath } = yield* requireValidatedGitHubRepository(input, "setLabels");
+      const issue = `${apiPath}/issues/${input.number}/labels`;
       if (input.applied) {
-        return api
+        return yield* api
           .rest({
             host: input.host,
             operation: "setLabels",
@@ -123,7 +123,7 @@ export function makePullRequestMutations(
           })
           .pipe(Effect.asVoid);
       }
-      return Effect.forEach(
+      return yield* Effect.forEach(
         input.labels,
         (label) =>
           api.rest({
@@ -145,7 +145,10 @@ export function makePullRequestMutations(
               reason: "stack",
             });
           }
-          const { owner, name } = parseRepositorySelector(input.repository);
+          const { owner, name } = yield* requireValidatedGitHubRepository(
+            input,
+            "deletePullRequestBranch",
+          );
           const target = { ...input, operation: "deletePullRequestBranch" };
           const branch = yield* client
             .PullRequestBranchToDelete({ owner, name, number: input.number })
@@ -279,82 +282,85 @@ export function makePullRequestMutations(
         );
       }
       if (input.action === "approve-workflows") {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        return getPullRequestDetail(input).pipe(
-          Effect.flatMap((detail) => {
-            if (detail.headSha == null || detail.headRepositoryOwner == null) {
-              return Effect.fail(
-                new GitHubWorkflowApprovalHeadUnavailableError({
-                  cwd: input.cwd,
-                  number: input.number,
-                }),
-              );
-            }
-            const expectedHeadSha = detail.headSha;
-            const expectedHeadBranch = detail.headBranch;
-            const expectedHeadRepositoryOwner = detail.headRepositoryOwner;
-            return listWorkflowRunsRequiringApproval({
-              ...input,
-              headSha: expectedHeadSha,
-              headBranch: expectedHeadBranch,
-              headRepositoryOwner: expectedHeadRepositoryOwner,
-              isCrossRepository: detail.isCrossRepository === true,
-            }).pipe(
-              Effect.flatMap((runs) =>
-                Effect.forEach(
-                  runs,
-                  (run) =>
-                    getPullRequestDetail(input).pipe(
-                      Effect.flatMap((current) => {
-                        if (current.headSha == null || current.headRepositoryOwner == null) {
-                          return Effect.fail(
-                            new GitHubWorkflowApprovalHeadUnavailableError({
-                              cwd: input.cwd,
-                              number: input.number,
-                            }),
-                          );
-                        }
-                        if (
-                          current.isCrossRepository !== detail.isCrossRepository ||
-                          current.headSha !== expectedHeadSha ||
-                          current.headBranch !== expectedHeadBranch ||
-                          current.headRepositoryOwner.toLowerCase() !==
-                            expectedHeadRepositoryOwner.toLowerCase()
-                        ) {
-                          return Effect.fail(
-                            new GitHubWorkflowApprovalHeadChangedError({
-                              cwd: input.cwd,
-                              number: input.number,
-                            }),
-                          );
-                        }
-                        return listWorkflowRunsRequiringApproval({
-                          ...input,
-                          headSha: current.headSha,
-                          headBranch: current.headBranch,
-                          headRepositoryOwner: current.headRepositoryOwner,
-                          isCrossRepository: detail.isCrossRepository === true,
-                        });
-                      }),
-                      Effect.flatMap((currentRuns) =>
-                        currentRuns.some((current) => current.id === run.id)
-                          ? api
-                              .rest({
-                                host: input.host,
-                                operation: "approveWorkflowRun",
-                                method: "POST",
-                                path: `repos/${owner}/${name}/actions/runs/${run.id}/approve`,
-                                discardSuccessBody: true,
-                              })
-                              .pipe(Effect.asVoid)
-                          : Effect.void,
-                      ),
+        return requireValidatedGitHubRepository(input, "approveWorkflowRun").pipe(
+          Effect.flatMap(({ apiPath }) =>
+            getPullRequestDetail(input).pipe(
+              Effect.flatMap((detail) => {
+                if (detail.headSha == null || detail.headRepositoryOwner == null) {
+                  return Effect.fail(
+                    new GitHubWorkflowApprovalHeadUnavailableError({
+                      cwd: input.cwd,
+                      number: input.number,
+                    }),
+                  );
+                }
+                const expectedHeadSha = detail.headSha;
+                const expectedHeadBranch = detail.headBranch;
+                const expectedHeadRepositoryOwner = detail.headRepositoryOwner;
+                return listWorkflowRunsRequiringApproval({
+                  ...input,
+                  headSha: expectedHeadSha,
+                  headBranch: expectedHeadBranch,
+                  headRepositoryOwner: expectedHeadRepositoryOwner,
+                  isCrossRepository: detail.isCrossRepository === true,
+                }).pipe(
+                  Effect.flatMap((runs) =>
+                    Effect.forEach(
+                      runs,
+                      (run) =>
+                        getPullRequestDetail(input).pipe(
+                          Effect.flatMap((current) => {
+                            if (current.headSha == null || current.headRepositoryOwner == null) {
+                              return Effect.fail(
+                                new GitHubWorkflowApprovalHeadUnavailableError({
+                                  cwd: input.cwd,
+                                  number: input.number,
+                                }),
+                              );
+                            }
+                            if (
+                              current.isCrossRepository !== detail.isCrossRepository ||
+                              current.headSha !== expectedHeadSha ||
+                              current.headBranch !== expectedHeadBranch ||
+                              current.headRepositoryOwner.toLowerCase() !==
+                                expectedHeadRepositoryOwner.toLowerCase()
+                            ) {
+                              return Effect.fail(
+                                new GitHubWorkflowApprovalHeadChangedError({
+                                  cwd: input.cwd,
+                                  number: input.number,
+                                }),
+                              );
+                            }
+                            return listWorkflowRunsRequiringApproval({
+                              ...input,
+                              headSha: current.headSha,
+                              headBranch: current.headBranch,
+                              headRepositoryOwner: current.headRepositoryOwner,
+                              isCrossRepository: detail.isCrossRepository === true,
+                            });
+                          }),
+                          Effect.flatMap((currentRuns) =>
+                            currentRuns.some((current) => current.id === run.id)
+                              ? api
+                                  .rest({
+                                    host: input.host,
+                                    operation: "approveWorkflowRun",
+                                    method: "POST",
+                                    path: `${apiPath}/actions/runs/${run.id}/approve`,
+                                    discardSuccessBody: true,
+                                  })
+                                  .pipe(Effect.asVoid)
+                              : Effect.void,
+                          ),
+                        ),
+                      { concurrency: 1, discard: true },
                     ),
-                  { concurrency: 1, discard: true },
-                ),
-              ),
-            );
-          }),
+                  ),
+                );
+              }),
+            ),
+          ),
         );
       }
       const action = input.action;
@@ -369,7 +375,10 @@ export function makePullRequestMutations(
         );
       }
       return Effect.gen(function* () {
-        const { owner, name } = parseRepositorySelector(input.repository);
+        const { owner, name } = yield* requireValidatedGitHubRepository(
+          input,
+          "runPullRequestAction",
+        );
         // Fresh head and merge-queue state determine the mutation's revision and route.
         const target = { ...input, operation: "runPullRequestAction" };
         const state = yield* client
@@ -460,14 +469,14 @@ export function makePullRequestMutations(
         Effect.asVoid,
       );
     }),
-    submitReview: Effect.fn("GitHubPullRequestApi.submitReview")(function (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      return api
+    submitReview: Effect.fn("GitHubPullRequestApi.submitReview")(function* (input) {
+      const { apiPath } = yield* requireValidatedGitHubRepository(input, "submitReview");
+      return yield* api
         .rest({
           host: input.host,
           operation: "submitReview",
           method: "POST",
-          path: `repos/${owner}/${name}/pulls/${input.number}/reviews`,
+          path: `${apiPath}/pulls/${input.number}/reviews`,
           body: buildReviewSubmission({
             verdict: input.verdict,
             body: input.body,
@@ -498,14 +507,14 @@ export function makePullRequestMutations(
       },
     ),
 
-    updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      return api
+    updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function* (input) {
+      const { apiPath } = yield* requireValidatedGitHubRepository(input, "updatePullRequest");
+      return yield* api
         .rest({
           host: input.host,
           operation: "updatePullRequest",
           method: "PATCH",
-          path: `repos/${owner}/${name}/pulls/${input.number}`,
+          path: `${apiPath}/pulls/${input.number}`,
           body: {
             ...(input.maintainerCanModify === undefined
               ? {}

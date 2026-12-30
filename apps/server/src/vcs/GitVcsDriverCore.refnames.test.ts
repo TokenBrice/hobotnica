@@ -356,5 +356,61 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
       }),
     );
+
+    it.effect(
+      "passes -- to readConfigValue and writeConfigValue so dash-prefixed keys cannot inject flags",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* driver.writeConfigValue({
+            cwd,
+            key: "branch.main.t3-merge-base",
+            value: "abc123",
+          });
+          // A dash-prefixed key like --unset must fail as an invalid key rather than deleting keys.
+          const writeBad = yield* driver
+            .writeConfigValue({ cwd, key: "--unset", value: "branch.main.t3-merge-base" })
+            .pipe(Effect.result);
+          assert.isTrue(Result.isFailure(writeBad));
+          assert.equal(yield* driver.readConfigValue(cwd, "branch.main.t3-merge-base"), "abc123");
+          // A dash-prefixed read key like --list must not be parsed as a git config flag.
+          assert.isNull(yield* driver.readConfigValue(cwd, "--list"));
+        }),
+    );
+
+    it.effect("passes NON_INTERACTIVE_GIT_ENV on fetchRemoteTrackingBranch", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-fetch-env-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fetchEnvs: Array<Record<string, unknown>> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+            fetchEnvs.push({ ...command.options.env });
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* driver.fetchRemoteTrackingBranch({
+          cwd,
+          remoteName: "origin",
+          remoteBranch: initialBranch,
+        });
+        assert.equal(fetchEnvs.length, 1);
+        assert.equal(fetchEnvs[0]?.GIT_TERMINAL_PROMPT, "0");
+        assert.equal(fetchEnvs[0]?.GIT_ASKPASS, "");
+        assert.equal(fetchEnvs[0]?.GCM_INTERACTIVE, "never");
+        assert.equal(fetchEnvs[0]?.SSH_ASKPASS_REQUIRE, "never");
+      }),
+    );
   });
 });

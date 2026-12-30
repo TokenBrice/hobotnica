@@ -190,6 +190,7 @@ export const makeBaseBranch = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsD
   // points, so commits and fetches keep the stamp. packed-refs names are re-read only when the file
   // changes (repack, packed delete); a loose ref shadowing a packed one adds no name. Reftable keeps
   // no names in files, so its table list's stat stands in for them.
+  const PACKED_REF_NAMES_CAPACITY = 64;
   const packedRefNames = new Map<
     string,
     { readonly token: string; readonly hash: string; readonly names: ReadonlySet<string> }
@@ -220,7 +221,10 @@ export const makeBaseBranch = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsD
         { concurrency: "unbounded" },
       );
       let packed = packedRefNames.get(gitCommonDir);
-      if (packed?.token !== packedToken) {
+      if (packed?.token === packedToken) {
+        packedRefNames.delete(gitCommonDir);
+        packedRefNames.set(gitCommonDir, packed);
+      } else {
         const contents =
           packedToken === "-"
             ? ""
@@ -236,6 +240,11 @@ export const makeBaseBranch = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsD
           hash: yield* sha256Hex(names.join("\0")),
           names: new Set(names),
         };
+        packedRefNames.delete(gitCommonDir);
+        if (packedRefNames.size >= PACKED_REF_NAMES_CAPACITY) {
+          const oldest = packedRefNames.keys().next().value;
+          if (oldest !== undefined) packedRefNames.delete(oldest);
+        }
         packedRefNames.set(gitCommonDir, packed);
       }
       const remotesDirectory = path.join(gitCommonDir, "refs", "remotes");

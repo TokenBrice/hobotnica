@@ -28,6 +28,7 @@ const KIND = SourceControlProviderKind.make("github");
 const REQUEST_TIMEOUT = Duration.seconds(15);
 // Refresh ahead of expiry so a token never lapses between the check and a long request.
 const REFRESH_MARGIN_MS = Duration.toMillis(Duration.minutes(5));
+const REFUSED_TOKENS_CAPACITY = 64;
 
 const GitHubAppSession = Schema.Struct({
   accessToken: Schema.String,
@@ -160,6 +161,12 @@ export const make = Effect.gen(function* () {
     host: string,
     session: GitHubAppSession,
   ) {
+    yield* Ref.update(refused, (current) => {
+      if (!current.has(session.accessToken)) return current;
+      const next = new Set(current);
+      next.delete(session.accessToken);
+      return next;
+    });
     const cleared = yield* replaceSession(host, session, null).pipe(Effect.option);
     return Option.contains(cleared, false)
       ? Option.map(yield* readSession(host), (current) => current.accessToken)
@@ -256,7 +263,15 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-    if (saved) return Option.some(next.accessToken);
+    if (saved) {
+      yield* Ref.update(refused, (current) => {
+        if (!current.has(session.accessToken)) return current;
+        const next = new Set(current);
+        next.delete(session.accessToken);
+        return next;
+      });
+      return Option.some(next.accessToken);
+    }
     // Signed out or signed in again meanwhile: serve whatever is stored now.
     return Option.map(yield* readSession(host), (current) => current.accessToken);
   });
@@ -318,7 +333,16 @@ export const make = Effect.gen(function* () {
     const session = yield* readSession(rawHost.trim().toLowerCase());
     // A refused fallback token says nothing about the app session.
     if (Option.isNone(session) || session.value.accessToken !== rejected) return;
-    yield* Ref.update(refused, (current) => new Set([...current, rejected]));
+    yield* Ref.update(refused, (current) => {
+      const next = new Set(current);
+      next.delete(rejected);
+      if (next.size >= REFUSED_TOKENS_CAPACITY) {
+        const oldest = next.values().next().value;
+        if (oldest !== undefined) next.delete(oldest);
+      }
+      next.add(rejected);
+      return next;
+    });
   });
 
   const poll = Effect.fn("GitHubAppSignIn.poll")(function* (
@@ -467,7 +491,16 @@ export const make = Effect.gen(function* () {
       if (current === undefined) {
         return yield* signInError(host, "not-started", "No sign-in is in progress. Start again.");
       }
-      return yield* Deferred.await(current.deferred);
+      return yield* Deferred.await(current.deferred).pipe(
+        Effect.ensuring(
+          Ref.update(pending, (entries) => {
+            if (entries.get(host) !== current) return entries;
+            const next = new Map(entries);
+            next.delete(host);
+            return next;
+          }),
+        ),
+      );
     },
   );
 
@@ -481,6 +514,13 @@ export const make = Effect.gen(function* () {
         signInError(host, "cancelled", "The sign-in was cancelled."),
       );
       yield* Fiber.interrupt(current.fiber);
+      yield* Effect.yieldNow;
+      yield* Ref.update(pending, (entries) => {
+        if (entries.get(host) !== current) return entries;
+        const next = new Map(entries);
+        next.delete(host);
+        return next;
+      });
     },
   );
 

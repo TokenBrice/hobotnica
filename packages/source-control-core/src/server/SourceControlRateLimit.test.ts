@@ -105,3 +105,41 @@ it.effect("keeps a fresh provider reset from an older request", () =>
     assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 61_000);
   }).pipe(Effect.provide(SourceControlRateLimit.layer)),
 );
+
+it.effect(
+  "reclaims idle rate-limit entries after success while protecting against stale leases and active pauses",
+  () =>
+    Effect.gen(function* () {
+      const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
+      const activeScope = { provider: github.provider, host: "active.example.com" };
+      const activeLease = yield* limits.check(activeScope);
+      yield* limits.recordRateLimit({ ...activeScope, lease: activeLease, retryAt: 600_000 });
+
+      let staleLease = 0;
+      for (let i = 0; i < 40; i++) {
+        const key = { provider: github.provider, host: `scope-${i}.example.com` };
+        const before = yield* limits.check(key);
+        if (i === 0) staleLease = before;
+        yield* limits.recordRateLimit({ ...key, lease: before, retryAt: 5_000 });
+      }
+
+      yield* TestClock.adjust("10 seconds");
+      for (let i = 0; i < 40; i++) {
+        const key = { provider: github.provider, host: `scope-${i}.example.com` };
+        const after = yield* limits.check(key);
+        yield* limits.recordSuccess({ ...key, lease: after });
+      }
+
+      // Stale lease without a future retryAt must not install a fallback cooldown after reclamation.
+      yield* limits.recordRateLimit({
+        provider: github.provider,
+        host: "scope-0.example.com",
+        lease: staleLease,
+      });
+      yield* limits.check({ provider: github.provider, host: "scope-0.example.com" });
+
+      // Live pause on an active host must never be evicted by cleanup.
+      const stillPaused = yield* Effect.flip(limits.check(activeScope));
+      assert.equal(stillPaused.retryAt, 600_000);
+    }).pipe(Effect.provide(SourceControlRateLimit.layer)),
+);

@@ -11,8 +11,62 @@ import {
 
 import { GITHUB_CREDENTIALED_MEDIA_HOSTS, gitHubLfsMediaUrl } from "../shared/gitHubMedia.ts";
 
-import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+
+const isDisallowedIpv4 = (octets: readonly [number, number, number, number]): boolean => {
+  const [a, b] = octets;
+  return (
+    a === 0 ||
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  );
+};
+
+const parseIpv4Octets = (host: string): readonly [number, number, number, number] | null => {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const nums = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : -1));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+};
+
+const isDisallowedRedirectHost = (hostname: string): boolean => {
+  const normalized = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/u, "");
+  if (normalized === "" || normalized === "localhost" || normalized.endsWith(".localhost")) {
+    return true;
+  }
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4 !== null) return isDisallowedIpv4(ipv4);
+  if (normalized.includes(":")) {
+    if (normalized === "::" || normalized === "::1") return true;
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
+    if (mappedHex !== null) {
+      const hi = Number.parseInt(mappedHex[1]!, 16);
+      const lo = Number.parseInt(mappedHex[2]!, 16);
+      return isDisallowedIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
+    }
+    const mappedDotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
+    if (mappedDotted !== null) {
+      const mapped = parseIpv4Octets(mappedDotted[1]!);
+      return mapped === null || isDisallowedIpv4(mapped);
+    }
+    const firstGroup = normalized.split(":", 1)[0] ?? "";
+    const first = firstGroup === "" ? 0 : Number.parseInt(firstGroup, 16);
+    if (Number.isNaN(first)) return true;
+    if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00) {
+      return true;
+    }
+  }
+  return false;
+};
 
 /**
  * Everything a redirect leads to — the presigned object stores GitHub hands assets off to —
@@ -65,14 +119,12 @@ const uploadRepository = (request: SourceControlMediaRequest) => {
 };
 
 export const make = Effect.gen(function* () {
-  const credentials = yield* GitHubCredentials.GitHubCredentials;
   const rest = yield* GitHubRest.GitHubRest;
   const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
   const signedUrls = new Map<string, { readonly at: number; readonly url: string }>();
 
-  // Both media hosts are served by github.com's account, which is the host `gh` stores it under.
-  // Read on every fetch, so media loads as soon as the user signs in.
-  const credential = Effect.suspend(() => credentials.get("github.com")).pipe(
+  // Both media hosts are served by github.com's account; rest.credential honors settings, app sign-in, env, and gh.
+  const credential = Effect.suspend(() => rest.credential("github.com")).pipe(
     Effect.orElseSucceed(() => null),
   );
 
@@ -105,7 +157,14 @@ export const make = Effect.gen(function* () {
       if (response.status < 300 || response.status >= 400) return response;
       if (!location || hop >= MAX_REDIRECTS) return null;
       const next = URL.parse(location, target);
-      if (next === null || next.protocol !== "https:" || next.username || next.password) {
+      if (
+        next === null ||
+        next.protocol !== "https:" ||
+        next.port !== "" ||
+        next.username ||
+        next.password ||
+        isDisallowedRedirectHost(next.hostname)
+      ) {
         return null;
       }
       target = next.toString();

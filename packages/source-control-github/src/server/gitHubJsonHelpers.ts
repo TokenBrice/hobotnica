@@ -1,5 +1,19 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { PullRequestActor } from "@hobotnica/contracts";
 import { trimOptionalString } from "@hobotnica/source-control-core/server/pullRequestUtils";
+
+export class GitHubRepositorySelectorError extends Schema.TaggedError<GitHubRepositorySelectorError>()(
+  "GitHubRepositorySelectorError",
+  {
+    cwd: Schema.String,
+    operation: Schema.String,
+  },
+) {
+  override get message(): string {
+    return "A repository was named that GitHub cannot address.";
+  }
+}
 
 export const trimmed = trimOptionalString;
 
@@ -45,10 +59,44 @@ export function toActor(
       };
 }
 
-export function parseRepositorySelector(value: string): {
+const VALID_GITHUB_REPOSITORY_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+export function parseValidatedGitHubRepository(value: string): {
   readonly owner: string;
   readonly name: string;
-} {
-  const parts = value.trim().split("/").filter(Boolean);
-  return { name: parts.at(-1) ?? "", owner: parts.at(-2) ?? "" };
+} | null {
+  const trimmedValue = value.trim();
+  if (!VALID_GITHUB_REPOSITORY_PATTERN.test(trimmedValue)) return null;
+  const [owner, name] = trimmedValue.split("/");
+  if (
+    owner === undefined ||
+    name === undefined ||
+    owner === "." ||
+    owner === ".." ||
+    name === "." ||
+    name === ".."
+  ) {
+    return null;
+  }
+  return { owner, name };
+}
+
+export function gitHubRepositoryApiPath(owner: string, name: string): string {
+  return `repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+}
+
+export function requireValidatedGitHubRepository(
+  input: { readonly cwd?: string; readonly repository: string },
+  operation: string,
+): Effect.Effect<
+  { readonly owner: string; readonly name: string; readonly apiPath: string },
+  GitHubRepositorySelectorError
+> {
+  const parsed = parseValidatedGitHubRepository(input.repository);
+  return parsed === null
+    ? Effect.fail(new GitHubRepositorySelectorError({ cwd: input.cwd ?? "", operation }))
+    : Effect.succeed({
+        ...parsed,
+        apiPath: gitHubRepositoryApiPath(parsed.owner, parsed.name),
+      });
 }

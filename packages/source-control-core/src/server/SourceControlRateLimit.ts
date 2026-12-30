@@ -106,6 +106,22 @@ export function retryAtFromHeader(value: string | undefined, now: number): numbe
 /** @public */
 export const make = Effect.gen(function* () {
   const entries = yield* Ref.make<ReadonlyMap<string, RateLimitEntry>>(new Map());
+  // Monotonic floor prevents reclaimed idle keys from reusing old generations or accepting stale leases.
+  let generationFloor = 0;
+
+  const pruneIdleEntries = (
+    map: Map<string, RateLimitEntry>,
+    now: number,
+    skipKey?: string,
+  ): void => {
+    for (const [existingKey, existing] of map) {
+      if (existingKey === skipKey) continue;
+      if (existing.retryAt <= now && existing.attempt === 0) {
+        generationFloor = Math.max(generationFloor, existing.generation);
+        map.delete(existingKey);
+      }
+    }
+  };
 
   const check: SourceControlRateLimit["Service"]["check"] = Effect.fn(
     "SourceControlRateLimit.check",
@@ -120,7 +136,7 @@ export const make = Effect.gen(function* () {
         retryAt: entry.retryAt,
       });
     }
-    return entry?.generation ?? 0;
+    return entry?.generation ?? generationFloor;
   });
 
   const recordRateLimit: SourceControlRateLimit["Service"]["recordRateLimit"] = Effect.fn(
@@ -130,17 +146,24 @@ export const make = Effect.gen(function* () {
     const key = normalizedKey(input, yield* CredentialScope);
     yield* Ref.update(entries, (current) => {
       const previous = current.get(key);
-      if (previous !== undefined && previous.generation > input.lease) {
-        if (previous.retryAt <= now && (input.retryAt === undefined || input.retryAt <= now)) {
+      const effectiveGeneration = previous?.generation ?? generationFloor;
+      if (effectiveGeneration > input.lease) {
+        const previousRetryAt = previous?.retryAt ?? 0;
+        if (previousRetryAt <= now && (input.retryAt === undefined || input.retryAt <= now)) {
           return current;
         }
         const retryAt =
-          input.retryAt !== undefined && input.retryAt > previous.retryAt
+          input.retryAt !== undefined && input.retryAt > previousRetryAt
             ? input.retryAt
-            : previous.retryAt;
-        if (retryAt === previous.retryAt) return current;
+            : previousRetryAt;
+        if (previous !== undefined && retryAt === previous.retryAt) return current;
         const next = new Map(current);
-        next.set(key, { ...previous, retryAt });
+        pruneIdleEntries(next, now, key);
+        next.set(key, {
+          attempt: previous?.attempt ?? 1,
+          generation: effectiveGeneration,
+          retryAt,
+        });
         return next;
       }
 
@@ -154,9 +177,10 @@ export const make = Effect.gen(function* () {
           ? Math.max(previous.retryAt, proposedRetryAt)
           : proposedRetryAt;
       const next = new Map(current);
+      pruneIdleEntries(next, now, key);
       next.set(key, {
         attempt,
-        generation: Math.max(previous?.generation ?? 0, input.lease) + 1,
+        generation: Math.max(effectiveGeneration, input.lease) + 1,
         retryAt,
       });
       return next;
@@ -174,7 +198,9 @@ export const make = Effect.gen(function* () {
         return current;
       }
       const next = new Map(current);
-      next.set(key, { attempt: 0, generation: previous.generation, retryAt: 0 });
+      generationFloor = Math.max(generationFloor, previous.generation);
+      next.delete(key);
+      pruneIdleEntries(next, now);
       return next;
     });
   });

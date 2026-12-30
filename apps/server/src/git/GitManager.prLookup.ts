@@ -138,18 +138,19 @@ export const makePrLookup = Effect.fnUntraced(function* ({ ctx, state, ops }: Gi
       details.remoteName ?? "",
       String(prLookupEpoch(cwd)),
     ].join("\u0000");
+  const prLookupFailureStreakKey = (cacheKey: string) =>
+    cacheKey.slice(0, cacheKey.lastIndexOf("\u0000"));
   const prLookupFailureStreakByKey = new Map<string, number>();
-  const nextPrLookupFailureTtl = (key: string) => {
-    if (
-      !prLookupFailureStreakByKey.has(key) &&
-      prLookupFailureStreakByKey.size >= PR_LOOKUP_CACHE_CAPACITY
-    ) {
+  const nextPrLookupFailureTtl = (cacheKey: string) => {
+    const key = prLookupFailureStreakKey(cacheKey);
+    const streak = (prLookupFailureStreakByKey.get(key) ?? 0) + 1;
+    prLookupFailureStreakByKey.delete(key);
+    if (prLookupFailureStreakByKey.size >= PR_LOOKUP_CACHE_CAPACITY) {
       const oldestKey = prLookupFailureStreakByKey.keys().next().value;
       if (oldestKey !== undefined) {
         prLookupFailureStreakByKey.delete(oldestKey);
       }
     }
-    const streak = (prLookupFailureStreakByKey.get(key) ?? 0) + 1;
     prLookupFailureStreakByKey.set(key, streak);
     return prLookupFailureTtl(streak);
   };
@@ -221,7 +222,7 @@ export const makePrLookup = Effect.fnUntraced(function* ({ ctx, state, ops }: Gi
       capacity: PR_LOOKUP_CACHE_CAPACITY,
       timeToLive: (exit, key) => {
         if (Exit.isSuccess(exit)) {
-          prLookupFailureStreakByKey.delete(key);
+          prLookupFailureStreakByKey.delete(prLookupFailureStreakKey(key));
           return exit.value.latest?.state === "open"
             ? PR_LOOKUP_CACHE_TTL
             : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
@@ -772,7 +773,12 @@ export const makePrLookup = Effect.fnUntraced(function* ({ ctx, state, ops }: Gi
           .execute({
             operation: "GitManager.branchPullRequest.remoteTrackingRefs",
             cwd: cacheCwd,
-            args: ["for-each-ref", "--format=%(refname)", "refs/remotes"],
+            args: [
+              "for-each-ref",
+              "--format=%(refname)",
+              "--",
+              ...remoteNames.map((candidate) => `refs/remotes/${candidate}/${branch}`),
+            ],
           })
           .pipe(
             Effect.map((trackingRefs) => {

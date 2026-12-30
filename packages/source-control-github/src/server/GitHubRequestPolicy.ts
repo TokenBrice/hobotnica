@@ -181,6 +181,8 @@ export function rateLimitTag(input: {
   readonly body?: string;
 }): "RateLimited" | "SecondaryRateLimited" | undefined {
   const { status, headers, graphqlErrors: errors } = input;
+  const secondary = (text: unknown) =>
+    typeof text === "string" && /secondary rate limit|abuse detection mechanism/i.test(text);
   const limited =
     status === 429 ||
     (errors !== undefined &&
@@ -188,6 +190,7 @@ export function rateLimitTag(input: {
         errors.some(
           (error) =>
             error.type === "RATE_LIMITED" ||
+            secondary(error.message) ||
             (typeof error.message === "string" &&
               /rate limit (already )?exceeded/i.test(error.message)),
         ))) ||
@@ -196,8 +199,6 @@ export function rateLimitTag(input: {
         namesLimit(input.body) ||
         (errors ?? []).some((error) => namesLimit(error.message))));
   if (!limited) return undefined;
-  const secondary = (text: unknown) =>
-    typeof text === "string" && /secondary rate limit|abuse detection mechanism/i.test(text);
   return headers["retry-after"] !== undefined ||
     secondary(input.body) ||
     errors?.some((error) => secondary(error.message))
@@ -260,6 +261,8 @@ export class GitHubRequestPolicy extends Context.Service<
     readonly appCredential: (
       host: string,
     ) => Effect.Effect<Option.Option<GitHubHeldCredential>, GitHubApiError>;
+    /** Invalidates cached app/personal credentials after a 401 outside `request`. */
+    readonly invalidateCredential?: (host: string, rejected: string) => Effect.Effect<void>;
   }
 >()("@hobotnica/source-control-github/server/GitHubRequestPolicy") {}
 
@@ -507,7 +510,16 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  return GitHubRequestPolicy.of({ request, credential, appCredential });
+  const invalidateCredential = Effect.fn("GitHubRequestPolicy.invalidateCredential")(function* (
+    rawHost: string,
+    rejected: string,
+  ) {
+    const host = normalizeHost(rawHost);
+    yield* appSignIn.invalidate(host, rejected);
+    yield* credentials.invalidate(host);
+  });
+
+  return GitHubRequestPolicy.of({ request, credential, appCredential, invalidateCredential });
 });
 
 export const layer = Layer.effect(GitHubRequestPolicy, make);

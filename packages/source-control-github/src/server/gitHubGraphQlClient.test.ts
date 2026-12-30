@@ -311,6 +311,34 @@ describe("GitHubGraphQlAuth", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("recognizes HTTP 200 GraphQL secondary rate-limit errors and installs pause", () => {
+    const answers = [
+      json(
+        { data: null, errors: [{ message: "You have exceeded a secondary rate limit." }] },
+        {
+          status: 200,
+          headers: { "x-ratelimit-remaining": "4999", "retry-after": "60" },
+        },
+      ),
+      json({ data: { _0_repository: { pullRequest: stats } } }),
+    ];
+    const { layer, requests } = harness(() => answers.shift()!);
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const first = yield* Effect.flip(readStats("github.com"));
+      expect(first).toMatchObject({
+        _tag: "GitHubApiRateLimitError",
+        retryAt: NOW + 60_000,
+      });
+      const paused = yield* Effect.flip(readStats("github.com"));
+      expect(paused._tag).toBe("SourceControlRateLimitPausedError");
+      expect(requests).toHaveLength(1);
+      yield* TestClock.adjust("61 seconds");
+      yield* readStats("github.com");
+      expect(requests).toHaveLength(2);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("keeps the quota reserve for interactive requests", () => {
     const reset = Math.floor(NOW / 1000) + 600;
     const { layer, requests } = harness(() =>

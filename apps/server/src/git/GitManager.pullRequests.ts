@@ -73,8 +73,6 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
     projects,
     gitCore,
     path,
-    tempDir,
-    randomUUIDv4,
     fileSystem,
     pullRequests,
   } = ctx;
@@ -423,21 +421,6 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       baseRef,
       headBranch: headContext.headBranch,
     });
-    const bodyFile = path.join(
-      tempDir,
-      `hobotnica-pr-body-${process.pid}-${yield* randomUUIDv4(cwd)}.md`,
-    );
-    yield* fileSystem.writeFileString(bodyFile, generated.body).pipe(
-      Effect.mapError(
-        (cause) =>
-          new GitManagerError({
-            operation: "createPullRequest",
-            cwd,
-            detail: "Failed to write pull request body temp file.",
-            cause,
-          }),
-      ),
-    );
     const response = yield* provider
       .createChangeRequest({
         cwd,
@@ -454,10 +437,10 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
             }
           : {}),
         title: generated.title,
-        bodyFile,
+        body: generated.body,
         ...(draft ? { draft: true } : {}),
       })
-      .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)), Effect.result);
+      .pipe(Effect.result);
     if (Result.isFailure(response)) {
       if (createFirst && provider.isDuplicateChangeRequestError?.(response.failure)) {
         // Forks with the same head name can fill the host's entire first page.

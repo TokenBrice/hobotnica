@@ -25,8 +25,8 @@ const makeSsoFixture = (uploadUrl: string) => {
       source: "gh" as const,
     }));
   const layer = Layer.mergeAll(
-    Layer.mock(GitHubCredentials.GitHubCredentials)({ get: credential }),
     Layer.mock(GitHubRest.GitHubRest)({
+      credential,
       rest: (input) =>
         Effect.sync(() => {
           rendered.push(input);
@@ -92,20 +92,16 @@ describe("GitHubMediaFetch", () => {
       expect(authorizations).toEqual([undefined, "Bearer signed-in", "Bearer signed-in"]);
     }).pipe(
       Effect.provide(
-        Layer.merge(
-          Layer.mock(GitHubRest.GitHubRest)({}),
-          Layer.mock(GitHubCredentials.GitHubCredentials)({
-            get: (host) =>
-              ++lookups === 1
-                ? Effect.fail(new GitHubCredentials.GitHubNotSignedInError({ host }))
-                : Effect.succeed({
-                    host,
-                    token: Redacted.make("signed-in"),
-                    source: "gh" as const,
-                    fingerprint: "fingerprint",
-                  }),
-          }),
-        ),
+        Layer.mock(GitHubRest.GitHubRest)({
+          credential: (host) =>
+            ++lookups === 1
+              ? Effect.fail(new GitHubCredentials.GitHubNotSignedInError({ host }))
+              : Effect.succeed({
+                  token: Redacted.make("signed-in"),
+                  source: "gh" as const,
+                  fingerprint: "fingerprint",
+                }),
+        }),
       ),
       Effect.provideService(
         HttpClient.HttpClient,
@@ -139,18 +135,14 @@ describe("GitHubMediaFetch", () => {
       expect(yield* response!.text).toBe(object);
     }).pipe(
       Effect.provide(
-        Layer.merge(
-          Layer.mock(GitHubRest.GitHubRest)({}),
-          Layer.mock(GitHubCredentials.GitHubCredentials)({
-            get: (host) =>
-              Effect.succeed({
-                host,
-                token: Redacted.make("signed-in"),
-                source: "gh" as const,
-                fingerprint: "fingerprint",
-              }),
-          }),
-        ),
+        Layer.mock(GitHubRest.GitHubRest)({
+          credential: () =>
+            Effect.succeed({
+              token: Redacted.make("signed-in"),
+              source: "gh" as const,
+              fingerprint: "fingerprint",
+            }),
+        }),
       ),
       // GitHub's two routes to the object: the LFS media host and the Git LFS batch API.
       Effect.provideService(
@@ -204,18 +196,14 @@ describe("GitHubMediaFetch", () => {
       ]);
     }).pipe(
       Effect.provide(
-        Layer.merge(
-          Layer.mock(GitHubRest.GitHubRest)({}),
-          Layer.mock(GitHubCredentials.GitHubCredentials)({
-            get: (host) =>
-              Effect.succeed({
-                host,
-                token: Redacted.make("signed-in"),
-                source: "gh" as const,
-                fingerprint: "fingerprint",
-              }),
-          }),
-        ),
+        Layer.mock(GitHubRest.GitHubRest)({
+          credential: () =>
+            Effect.succeed({
+              token: Redacted.make("signed-in"),
+              source: "gh" as const,
+              fingerprint: "fingerprint",
+            }),
+        }),
       ),
       Effect.provideService(
         HttpClient.HttpClient,
@@ -300,5 +288,112 @@ describe("GitHubMediaFetch", () => {
       expect(fixture.rendered).toHaveLength(4);
       expect(fixture.requests.at(-1)?.url).toBe(fixture.signedUrls.at(-1));
     }).pipe(Effect.provide(fixture.layer));
+  });
+
+  it.effect(
+    "loads private raw media and SAML SSO uploads using GitHub App credentials via GitHubRest",
+    () => {
+      const uploadUrl = "https://github.com/user-attachments/assets/app-only-sso";
+      const rawUrl = "https://raw.githubusercontent.com/enterprise/private/main/pic.png";
+      const signedUrl = "https://private-user-images.githubusercontent.com/1/pic.png?jwt=app-jwt";
+      const authorizations: Array<[string, string | undefined]> = [];
+      return Effect.gen(function* () {
+        const fetchMedia = yield* GitHubMediaFetch.make;
+        const raw = yield* fetchMedia({ url: rawUrl, headers: {} });
+        expect(raw?.status).toBe(200);
+        const sso = yield* fetchMedia({ url: uploadUrl, headers: {}, repository: PR_REPOSITORY });
+        expect(sso?.status).toBe(200);
+        expect(authorizations).toEqual([
+          [rawUrl, "Bearer app-session-token"],
+          [uploadUrl, "Bearer app-session-token"],
+          [signedUrl, undefined],
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mock(GitHubRest.GitHubRest)({
+            credential: () =>
+              Effect.succeed({
+                token: Redacted.make("app-session-token"),
+                fingerprint: "app-fp",
+                source: "app" as const,
+              }),
+            rest: () =>
+              Effect.succeed({
+                status: 200,
+                headers: {},
+                body: `<img src="${signedUrl}">`,
+                truncated: false,
+                invalidUtf8: false,
+              }),
+          }),
+        ),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            authorizations.push([request.url, request.headers.authorization]);
+            if (request.url === uploadUrl) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response("<html>SSO</html>", { headers: { "content-type": "text/html" } }),
+                ),
+              );
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(null, { status: 200, headers: { "content-type": "image/png" } }),
+              ),
+            );
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect.each([
+    "https://127.0.0.1:8443/secret",
+    "https://127.0.0.1/secret",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://10.0.0.1/internal",
+    "https://192.168.1.1/admin",
+    "https://[::1]/secret",
+    "https://[::ffff:127.0.0.1]/secret",
+    "https://localhost/secret",
+    "https://objects.example.com:8443/non-default-port",
+  ])("rejects 3xx media redirect to unsafe target %s", (location) => {
+    const requested: Array<string> = [];
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const response = yield* fetchMedia({
+        url: "https://github.com/user-attachments/assets/redirect-check",
+        headers: {},
+      });
+      expect(response).toBeNull();
+      expect(requested).toEqual(["https://github.com/user-attachments/assets/redirect-check"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mock(GitHubRest.GitHubRest)({
+          credential: () =>
+            Effect.succeed({
+              token: Redacted.make("token"),
+              fingerprint: "fp",
+              source: "gh" as const,
+            }),
+        }),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          requested.push(request.url);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(null, { status: 302, headers: { location } }),
+            ),
+          );
+        }),
+      ),
+    );
   });
 });
