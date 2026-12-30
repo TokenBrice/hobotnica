@@ -298,7 +298,9 @@ describe("UnifiedDiffView quote in reply", () => {
     expect(draft()).toContain("> -const before = 2;");
 
     // A range that stops at the start of the next line does not include that line.
-    useCockpitStore.setState({ draftsByThreadId: {} });
+    act(() => {
+      useCockpitStore.setState({ draftsByThreadId: {} });
+    });
     selectLines("const keep = 1;", "const before = 2;", 0);
     act(() => buttons()[0]!.click());
     expect(draft()).toContain("> `src/a.txt:1`");

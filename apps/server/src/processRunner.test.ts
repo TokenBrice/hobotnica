@@ -514,6 +514,7 @@ describe("ProcessRunner.layer", () => {
             command: "sh",
             // The descendant prints its pid only once it ignores SIGTERM.
             args: ["-c", `sh -c 'trap "" TERM; echo $$; exec sleep 1000' & wait`],
+            forceKillAfter: "50 millis",
             onStdoutChunk: (chunk) =>
               Deferred.doneUnsafe(started, Exit.succeed(Number(new TextDecoder().decode(chunk)))),
           })
@@ -721,7 +722,7 @@ describe("ProcessRunner.layer", () => {
       }).pipe(
         Effect.provide(
           ProcessRunner.layer.pipe(
-            Layer.provideMerge(Layer.effectContext(ProcessLauncher.make("1 second"))),
+            Layer.provideMerge(Layer.effectContext(ProcessLauncher.make("200 millis"))),
             Layer.provide(NodeServices.layer),
           ),
         ),
@@ -746,7 +747,7 @@ describe("ProcessRunner.layer", () => {
                 if (event.type !== "pid" || blocked) return;
                 blocked = true;
                 // Holds the server's event loop past the reply deadline, as a loaded server does.
-                NodeChildProcess.execFileSync("sleep", ["1.5"]);
+                NodeChildProcess.execFileSync("sleep", ["0.35"]);
               });
               return helper;
             }) as typeof spawn;
@@ -761,7 +762,7 @@ describe("ProcessRunner.layer", () => {
         const runner = Context.get(
           yield* Layer.build(
             ProcessRunner.layer.pipe(
-              Layer.provide(Layer.effectContext(ProcessLauncher.make("1 second"))),
+              Layer.provide(Layer.effectContext(ProcessLauncher.make("200 millis"))),
             ),
           ),
           ProcessRunner.ProcessRunner,

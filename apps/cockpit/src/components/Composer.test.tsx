@@ -567,6 +567,7 @@ describe("tactical composer instruments", () => {
 
   it("uploads files and large pastes without inserting them over existing draft text", async () => {
     seedThread(20_000);
+    let nextUploadId = 0;
     const uploadAttachment = vi.fn(
       async (
         _threadId: string,
@@ -577,7 +578,7 @@ describe("tactical composer instruments", () => {
         name: file.name,
         sizeBytes: file.size,
         mimeType: file.type,
-        id: file.name + file.size,
+        id: `upload-${++nextUploadId}-${file.name}`,
         ...(options?.source === undefined ? {} : { source: options.source }),
       }),
     );

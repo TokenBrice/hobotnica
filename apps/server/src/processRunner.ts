@@ -25,6 +25,8 @@ export interface ProcessRunInput {
   readonly cwd?: string | undefined;
   readonly spawnCwd?: string | undefined;
   readonly timeout?: Duration.Input | undefined;
+  /** Delay between SIGTERM and SIGKILL on interruption/timeout; defaults to 1 second. */
+  readonly forceKillAfter?: Duration.Input | undefined;
   /** Waiting for an earlier poll to finish cleanup counts against this run's timeout. */
   readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
@@ -329,7 +331,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           : {}),
         stdin: input.stdin === undefined ? "ignore" : "pipe",
         shell: spawnCommand.shell,
-        forceKillAfter: FORCE_KILL_AFTER,
+        forceKillAfter: input.forceKillAfter ?? FORCE_KILL_AFTER,
       }),
     )
     .pipe(

@@ -87,6 +87,12 @@ const imageRow = {
 
 const projection: WireOrchestrationV2ThreadProjection = makeProjection(
   "thread-1",
+  { turnItems: [], visibleTurnItems: [] },
+  { title: "Escape Thread", runtimeMode: "auto", branch: "main" },
+);
+
+const imageProjection: WireOrchestrationV2ThreadProjection = makeProjection(
+  "thread-1",
   { turnItems: [imageRow.item], visibleTurnItems: [imageRow] },
   { title: "Escape Thread", runtimeMode: "auto", branch: "main" },
 );
@@ -104,7 +110,10 @@ describe("App topmost-layer Escape arbiter", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    windowWidth: 1440,
+    hidePortraits: true,
+  });
 
   beforeEach(() => {
     useCockpitStore.setState({
@@ -121,7 +130,11 @@ describe("App topmost-layer Escape arbiter", () => {
         threadsById: { "thread-1": threadShell },
       },
       activeThreadId: "thread-1",
-      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
     });
   });
 
@@ -233,9 +246,10 @@ describe("App topmost-layer Escape arbiter", () => {
         await vi.dynamicImportSettled();
       });
       expect(useCockpitStore.getState().activeThreadId).toBe(latestId);
-      act(() => {
+      await act(async () => {
         window.history.replaceState(null, "", "#attention=oldest");
         window.dispatchEvent(new HashChangeEvent("hashchange"));
+        await vi.dynamicImportSettled();
       });
       expect(window.location.hash).toBe("");
       expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
@@ -505,6 +519,13 @@ describe("App topmost-layer Escape arbiter", () => {
       import("./components/ImageLightbox.tsx"),
       import("./components/LiveChildInspector.tsx"),
     ]);
+    useCockpitStore.setState({
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: imageProjection,
+      },
+    });
     await act(async () => {
       root.render(<App />);
       await vi.dynamicImportSettled();
@@ -615,6 +636,13 @@ describe("App topmost-layer Escape arbiter", () => {
       import("./components/ChatPane.tsx"),
       import("./components/ImageLightbox.tsx"),
     ]);
+    useCockpitStore.setState({
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: imageProjection,
+      },
+    });
     await act(async () => {
       root.render(<App />);
       await vi.dynamicImportSettled();
@@ -1096,24 +1124,28 @@ describe("App topmost-layer Escape arbiter", () => {
       });
     };
 
-    useCockpitStore.setState({
-      pendingUploadsByDraftKey: {
-        "thread-1": [
-          {
-            id: "up-1",
-            name: "shot.png",
-            mimeType: "image/png",
-            status: "uploading",
-            file: new File([], "shot.png"),
-          },
-        ],
-      },
+    act(() => {
+      useCockpitStore.setState({
+        pendingUploadsByDraftKey: {
+          "thread-1": [
+            {
+              id: "up-1",
+              name: "shot.png",
+              mimeType: "image/png",
+              status: "uploading",
+              file: new File([], "shot.png"),
+            },
+          ],
+        },
+      });
     });
     await clickSend();
     expect(dispatchCommand).not.toHaveBeenCalled();
     expect(useCockpitStore.getState().lastError).toContain("finish uploading");
 
-    useCockpitStore.setState({ pendingUploadsByDraftKey: {} });
+    act(() => {
+      useCockpitStore.setState({ pendingUploadsByDraftKey: {} });
+    });
     expect(beginDraftSubmission("thread-1")).toBe(true);
     await clickSend();
     expect(dispatchCommand).not.toHaveBeenCalled();
@@ -1135,6 +1167,9 @@ describe("App topmost-layer Escape arbiter", () => {
   });
 
   it("dismisses Constellation floating inspector on first Escape before leaving the lens on second Escape", async () => {
+    using _canvasContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
     await import("./components/synaptic/ConstellationView.tsx");
     useCockpitStore.setState({ activeLens: "constellation" });
     await act(async () => {
@@ -1169,6 +1204,9 @@ describe("App topmost-layer Escape arbiter", () => {
   });
 
   it("switches from Constellation with an open inspector to Synapse composer in one Ctrl+Space press", async () => {
+    using _canvasContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
     await Promise.all([
       import("./components/ChatPane.tsx"),
       import("./components/synaptic/ConstellationView.tsx"),

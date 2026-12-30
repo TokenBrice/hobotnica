@@ -6,7 +6,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useContextMenuState } from "../state/contextMenu.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -41,36 +41,24 @@ const THREAD_ID = "thread-wave-header";
 const WAVE_ID = "run-3:wave-0";
 
 function makeTelemetry(key: string, overrides: Partial<WireSubagentTelemetryEntry>) {
-  const entry: WireSubagentTelemetryEntry = {
+  return makeFleetTelemetry({
     key,
     subagentId: key,
     owningThreadId: THREAD_ID,
     parentThreadId: THREAD_ID,
     childThreadId: null,
-    origin: "app_owned",
     waveId: WAVE_ID,
     role: "reviewer",
     title: `Seat ${key}`,
-    providerDriver: "codex",
-    providerInstanceId: "codex",
     model: "gpt-6.2-astra",
-    nativeSessionId: null,
     cwd: "/repo",
     projectName: "Repo",
     phase: "completed",
-    activeToolName: null,
-    currentActivityLabel: null,
-    latestSnippet: null,
-    workingSet: [],
-    planProgress: null,
-    tokenUsage: null,
-    pendingActions: [],
     startedAtMs: T0_MS,
     updatedAtMs: T0_MS + 60_000,
     completedAtMs: T0_MS + 60_000,
     ...overrides,
-  };
-  return entry;
+  });
 }
 
 function makeWaveHeaderProjection(): WireOrchestrationV2ThreadProjection {
@@ -1373,7 +1361,11 @@ describe("FleetRail laser bars and seat signals", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  useCockpitTestRoot((view) => ({ container, root } = view));
+  useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   const NOW = FIXTURE_T0_MS + 60 * 60_000;
   const OWNER = "thread-laser";
@@ -1570,16 +1562,16 @@ describe("FleetRail laser bars and seat signals", () => {
 
   it("tints the elapsed laser to fail tone for a flatlined seat without SeatUnderBars", () => {
     renderFleet();
-    useCockpitStore.setState((state) => ({
-      subagentTelemetryByKey: {
-        ...state.subagentTelemetryByKey,
-        "seat-flat-bare": seat("seat-flat-bare", {
-          lastTurnActivityAtMs: NOW - 5 * 60_000,
-          startedAtMs: NOW - 8 * 60_000,
-        }),
-      },
-    }));
     act(() => {
+      useCockpitStore.setState((state) => ({
+        subagentTelemetryByKey: {
+          ...state.subagentTelemetryByKey,
+          "seat-flat-bare": seat("seat-flat-bare", {
+            lastTurnActivityAtMs: NOW - 5 * 60_000,
+            startedAtMs: NOW - 8 * 60_000,
+          }),
+        },
+      }));
       root.render(<FleetRail threadId={OWNER} />);
     });
     const bareLaser = row("seat-flat-bare")?.querySelector("[data-agent-laser]");

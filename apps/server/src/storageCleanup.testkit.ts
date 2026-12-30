@@ -19,8 +19,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as References from "effect/References";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -448,7 +450,126 @@ export const pausedMeasurementFixture = (storageCleanup?: StorageCleanupSettings
 export const cleanupTestLayer = GitVcsDriver.layer.pipe(
   Layer.provideMerge(configTest("storage-cleanup-")),
   Layer.provideMerge(layerNodePlatform),
+  Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, "Error" as LogLevel.Severity)),
 );
+
+export const fileCleanupTestLayer = configTest("storage-cleanup-").pipe(
+  Layer.provideMerge(layerNodePlatform),
+  Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, "Error" as LogLevel.Severity)),
+);
+
+const inertGitVcsDriver = new Proxy(
+  {},
+  {
+    get(_target, property) {
+      return () =>
+        Effect.die(
+          new Error(`Unexpected GitVcsDriver.${String(property)} call in fileCleanupFixture`),
+        );
+    },
+  },
+) as unknown as GitVcsDriver.GitVcsDriver["Service"];
+
+export const fileCleanupFixture = (
+  storageCleanup: StorageCleanupSettings = {
+    ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+    worktreeAfterDays: null,
+    worktreeOnDelete: false,
+    browserArtifactsAfterDays: 8,
+    logsAfterDays: 8,
+  },
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    let settings: import("@hobotnica/contracts").ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      storageCleanup,
+    };
+    const activated = yield* Deferred.make<void>();
+    const service = yield* StorageCleanup.make.pipe(
+      Effect.provideService(GitVcsDriver.GitVcsDriver, inertGitVcsDriver),
+      Effect.provideService(Settings.ServerSettingsService, {
+        getSettings: Effect.sync(() => settings),
+        subscribeChanges: Effect.succeed(Stream.empty),
+      } as unknown as Settings.ServerSettingsService["Service"]),
+      Effect.provideService(ProjectStore.ProjectStoreV2, {
+        list: () => Effect.succeed([]),
+        listShells: () => Effect.succeed([]),
+      } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
+        getThreadWorktreePaths: () => Effect.succeed([]),
+        getThreadShell: () => Effect.succeed(null),
+      } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
+        dispatch: () => Effect.succeed({ sequence: 0, storedEvents: [] }),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+      Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
+        isLive: () => Effect.succeed(false),
+      } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
+      Effect.provideService(Orchestrator.OrchestratorV2, {
+        streamReactorEvents: () => Stream.empty,
+      } as unknown as Orchestrator.OrchestratorV2["Service"]),
+      Effect.provideService(
+        SqlClient.SqlClient,
+        cleanupSqlStub(() => Effect.succeed([])),
+      ),
+      Effect.provideService(GitManager.GitManager, {
+        invalidateStatus: () => Effect.void,
+        branchPullRequest: () => Effect.succeed(null),
+      } as unknown as GitManager.GitManager["Service"]),
+      Effect.provideService(ServerActivation, Deferred.await(activated)),
+      Effect.provideService(TaskFolders.TaskFolders, {
+        find: () => Effect.succeed(null),
+        remove: () => Effect.succeed({ removed: [], kept: [] }),
+      } as unknown as TaskFolders.TaskFolders["Service"]),
+    );
+    return {
+      service,
+      fs,
+      config,
+      enableFiles: () => {
+        settings = {
+          ...settings,
+          storageCleanup: {
+            ...settings.storageCleanup,
+            browserArtifactsAfterDays: 8,
+            logsAfterDays: 8,
+          },
+        };
+      },
+      setSettings: (next: Partial<typeof settings>) => {
+        settings = { ...settings, ...next };
+      },
+      disable: () => {
+        settings = {
+          ...settings,
+          storageCleanup: {
+            ...settings.storageCleanup,
+            worktreeAfterDays: null,
+            worktreeOnDelete: false,
+          },
+        };
+      },
+    };
+  });
+
+export const runFileCleanupTest = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    FileSystem.FileSystem | Digest.Digest | ServerConfig.ServerConfig | Path.Path | Scope.Scope
+  >,
+  options?: { readonly logLevel?: LogLevel.Severity },
+) =>
+  effect.pipe(
+    Effect.provide(fileCleanupTestLayer),
+    options?.logLevel !== undefined
+      ? Effect.provideService(References.MinimumLogLevel, options.logLevel)
+      : (self) => self,
+  );
 export const annexWorktree = Effect.fnUntraced(function* (
   fixture: Effect.Success<ReturnType<typeof cleanupFixture>>,
   worktree: string,
@@ -469,7 +590,14 @@ export const runCleanupTest = <A, E>(
     | Path.Path
     | Scope.Scope
   >,
-) => effect.pipe(Effect.provide(cleanupTestLayer));
+  options?: { readonly logLevel?: LogLevel.Severity },
+) =>
+  effect.pipe(
+    Effect.provide(cleanupTestLayer),
+    options?.logLevel !== undefined
+      ? Effect.provideService(References.MinimumLogLevel, options.logLevel)
+      : (self) => self,
+  );
 
 export const submoduleCleanupFixture = () =>
   Effect.gen(function* () {

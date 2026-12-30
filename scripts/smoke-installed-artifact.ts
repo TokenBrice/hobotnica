@@ -14,6 +14,7 @@ import {
 import { readClientSourceMap, verifyClientBundleBudgets } from "./lib/cockpit-budgets.ts";
 import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
 import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
+import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 const iconSources = {
@@ -631,7 +632,24 @@ export async function waitForHttpReady(
   throw new Error(`Timed out waiting for staged server at ${url}:\n${getLogs()}`);
 }
 
-export async function verifyHttpEndpoint(baseUrl: string, pathname: string): Promise<number> {
+export interface VerifyHttpEndpointOptions {
+  readonly expectedContentType?: RegExp;
+  readonly expectedBytes?: Uint8Array;
+}
+
+export function resolveExpectedServerVersion(
+  packageVersion: string,
+  env: NodeJS.ProcessEnv = process.env,
+  root: string = repoRoot,
+): string {
+  return env.APP_VERSION?.trim() || resolveTaggedSourceVersion(root, packageVersion);
+}
+
+export async function verifyHttpEndpoint(
+  baseUrl: string,
+  pathname: string,
+  options?: VerifyHttpEndpointOptions,
+): Promise<number> {
   const response = await fetchStaged(`${baseUrl}${pathname}`);
   const body = new Uint8Array(await response.arrayBuffer());
   assertCondition(
@@ -639,6 +657,19 @@ export async function verifyHttpEndpoint(baseUrl: string, pathname: string): Pro
     `GET ${pathname} returned HTTP ${response.status} (expected 200)`,
   );
   assertCondition(body.byteLength > 0, `GET ${pathname} returned empty body`);
+  if (options?.expectedContentType !== undefined) {
+    const contentType = response.headers.get("content-type") ?? "";
+    assertCondition(
+      options.expectedContentType.test(contentType),
+      `GET ${pathname} returned Content-Type "${contentType}" (expected ${String(options.expectedContentType)})`,
+    );
+  }
+  if (options?.expectedBytes !== undefined) {
+    assertCondition(
+      Buffer.from(body).equals(Buffer.from(options.expectedBytes)),
+      `GET ${pathname} body did not match staged asset bytes`,
+    );
+  }
   return body.byteLength;
 }
 
@@ -791,8 +822,12 @@ async function main(): Promise<void> {
     serverPackageJson.name === "hobotnica",
     `Expected apps/server/package.json name to be "hobotnica", got ${String(serverPackageJson.name)}`,
   );
-  const version = serverPackageJson.version;
-  assertCondition(typeof version === "string", "Missing version in apps/server/package.json");
+  const packageVersion = serverPackageJson.version;
+  assertCondition(
+    typeof packageVersion === "string",
+    "Missing version in apps/server/package.json",
+  );
+  const version = resolveExpectedServerVersion(packageVersion);
   const binRelativePath = serverPackageJson.bin?.hobotnica;
   assertCondition(
     typeof binRelativePath === "string" && binRelativePath.length > 0,
@@ -917,22 +952,25 @@ async function main(): Promise<void> {
       `No emitted .css assets in ${stagedAssetsDir}`,
     );
 
-    const endpoints = [
-      "/",
-      "/threads/smoke-deep-link",
-      ...icons.map(([name]) => `/${name}`),
-      ...emittedAssets.map((name) => `/assets/${name}`),
+    const endpointChecks: Array<readonly [string, VerifyHttpEndpointOptions | undefined]> = [
+      ["/", { expectedContentType: /^text\/html\b/i }],
+      ["/threads/smoke-deep-link", { expectedContentType: /^text\/html\b/i }],
+      ...icons.map(([name, expected]): readonly [string, VerifyHttpEndpointOptions] => [
+        `/${name}`,
+        { expectedBytes: expected },
+      ]),
+      ...emittedAssets.map((name): readonly [string, VerifyHttpEndpointOptions] => [
+        `/assets/${name}`,
+        {
+          expectedContentType: name.endsWith(".css")
+            ? /^text\/css\b/i
+            : /(?:text|application)\/javascript\b/i,
+          expectedBytes: NodeFS.readFileSync(NodePath.join(stagedAssetsDir, name)),
+        },
+      ]),
     ];
-    for (const endpoint of endpoints) {
-      await verifyHttpEndpoint(baseUrl, endpoint);
-    }
-
-    for (const [name, expected] of icons) {
-      const shippedIcon = await fetchStaged(`${baseUrl}/${name}`);
-      assertCondition(
-        shippedIcon.status === 200 && expected.equals(Buffer.from(await shippedIcon.arrayBuffer())),
-        `Served ${name} differs from its source icon`,
-      );
+    for (const [endpoint, options] of endpointChecks) {
+      await verifyHttpEndpoint(baseUrl, endpoint, options);
     }
 
     const sessionResponse = await fetchStaged(`${baseUrl}/api/auth/session`);
@@ -962,7 +1000,7 @@ async function main(): Promise<void> {
     );
 
     console.log(
-      `smoke:artifact passed (maps=${mapCount}, css=${cssCount}, entryJsGz=${budgets.entryJsGzipBytes}B, entryCssGz=${budgets.entryCssGzipBytes}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B, assets=${emittedAssets.length}, endpoints=${endpoints.length}, port=${port})`,
+      `smoke:artifact passed (maps=${mapCount}, css=${cssCount}, entryJsGz=${budgets.entryJsGzipBytes}B, entryCssGz=${budgets.entryCssGzipBytes}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B, assets=${emittedAssets.length}, endpoints=${endpointChecks.length}, port=${port})`,
     );
   } finally {
     if (serverChild !== null) {

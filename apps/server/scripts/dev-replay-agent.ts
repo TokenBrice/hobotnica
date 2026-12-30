@@ -95,6 +95,12 @@ const FRAME_DELAY_MS = 250;
 const MAX_RECORDED_DELAY_MS = 2_000;
 const WORDS_PER_CHUNK = 3;
 
+function parseReplayDelayOverride(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
 function isReplayedFrame(frame: LogicalFrame): boolean {
   if (frame.kind === "request") return REPLAYED_REQUESTS.has(frame.method);
   if (frame.kind !== "notification" || frame.method !== "session/update") return false;
@@ -212,11 +218,12 @@ function runAgent(): void {
         resolve();
       });
     });
-  const sleep = (ms: number, signal: AbortSignal) =>
-    untilAbort(
-      new Promise((resolve) => setTimeout(resolve, Math.min(ms, MAX_RECORDED_DELAY_MS))),
-      signal,
-    );
+  const replayDelayOverrideMs = parseReplayDelayOverride(process.env.HOBOTNICA_REPLAY_DELAY_MS);
+  const sleep = (ms: number, signal: AbortSignal) => {
+    const effectiveMs = replayDelayOverrideMs ?? Math.min(ms, MAX_RECORDED_DELAY_MS);
+    if (effectiveMs <= 0 || signal.aborted) return Promise.resolve();
+    return untilAbort(new Promise((resolve) => setTimeout(resolve, effectiveMs)), signal);
+  };
 
   const playTurn = async (
     sessionId: string,

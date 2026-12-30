@@ -407,6 +407,11 @@ describe("MarkdownContent XSS and link hardening", () => {
   });
 
   it("renders mermaid fences via lazy MermaidDiagram with Source + Fit/100% toggles on valid diagrams and hides Source toggle on error fallback", async () => {
+    // jsdom lacks canvas 2D context; provide a local measureText stub so pele layout runs without stderr noise.
+    using _canvasContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      font: "",
+      measureText: (text: string) => ({ width: text.length * 7 }),
+    } as unknown as CanvasRenderingContext2D);
     const validMarkdown = ["```mermaid", "flowchart LR", "  A[Start] --> B[End]", "```"].join("\n");
 
     act(() => {

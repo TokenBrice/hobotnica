@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
 import {
+  resolveExpectedServerVersion,
   stagedEnvironment,
   stopChildProcess,
   verifyExternalImports,
@@ -206,4 +207,49 @@ it("clears the shutdown timer when the staged server closes promptly", async () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("resolves expected server version from APP_VERSION before tagged or manifest version", () => {
+  expect(resolveExpectedServerVersion("1.2.3", { APP_VERSION: " 9.8.7-rc.1 " })).toBe("9.8.7-rc.1");
+  expect(resolveExpectedServerVersion("1.2.3", { APP_VERSION: "   " }, "/nonexistent-repo")).toBe(
+    "1.2.3",
+  );
+});
+
+it("rejects HTTP 200 HTML SPA fallbacks and mismatched bytes for JS/CSS assets", async () => {
+  const expectedJs = new TextEncoder().encode("export const chunk = 1;\n");
+  using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname === "/assets/missing-chunk.js") {
+      return new Response("<!doctype html><html></html>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    if (pathname === "/assets/stale-chunk.js") {
+      return new Response("export const chunk = 2;\n", {
+        status: 200,
+        headers: { "content-type": "text/javascript; charset=utf-8" },
+      });
+    }
+    return new Response(expectedJs, {
+      status: 200,
+      headers: { "content-type": "text/javascript; charset=utf-8" },
+    });
+  });
+
+  const url = "http://127.0.0.1:1234";
+  const jsOptions = {
+    expectedContentType: /(?:text|application)\/javascript\b/i,
+    expectedBytes: expectedJs,
+  };
+  await expect(verifyHttpEndpoint(url, "/assets/missing-chunk.js", jsOptions)).rejects.toThrow(
+    "Content-Type",
+  );
+  await expect(verifyHttpEndpoint(url, "/assets/stale-chunk.js", jsOptions)).rejects.toThrow(
+    "staged asset bytes",
+  );
+  await expect(verifyHttpEndpoint(url, "/assets/app-123.js", jsOptions)).resolves.toBe(
+    expectedJs.byteLength,
+  );
 });

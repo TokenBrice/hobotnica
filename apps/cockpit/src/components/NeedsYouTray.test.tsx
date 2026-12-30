@@ -63,16 +63,6 @@ import { resetCockpitSingletonStateForTest } from "../testUtils/testResetHooks.t
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
-function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto =
-    element instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-  setter?.call(element, value);
-  element.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
 function makeQuestionProjection(
   questions: Extract<WireOrchestrationV2TurnItem, { type: "user_input_request" }>["questions"],
 ): WireOrchestrationV2ThreadProjection {
@@ -346,7 +336,7 @@ describe("NeedsYouTray question box", () => {
     expect(container.textContent).toContain("1 of 60");
 
     act(() => {
-      setNativeInputValue(feedback(), "Too broad");
+      setNativeValue(feedback(), "Too broad");
     });
     await act(async () => button("Next pending action").click());
     expect(container.textContent).toContain("2 of 60");
@@ -1236,7 +1226,7 @@ describe("NeedsYouTray card stability", () => {
         },
       }));
     const type = (selector: string, value: string) =>
-      act(() => setNativeInputValue(container.querySelector<HTMLInputElement>(selector)!, value));
+      act(() => setNativeValue(container.querySelector<HTMLInputElement>(selector)!, value));
     const seed = (owner: "root" | "child", kind: "question" | "secret") => {
       const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
       const answerSecretRequest = vi.fn().mockResolvedValue(undefined);
@@ -1468,7 +1458,7 @@ describe("NeedsYouTray card stability", () => {
     await renderTray();
     const input = () => container.querySelector<HTMLInputElement>('[aria-label="Deploy token"]')!;
     act(() => button("Next pending action").click());
-    act(() => setNativeInputValue(input(), "hunter2"));
+    act(() => setNativeValue(input(), "hunter2"));
     act(() => button("Previous pending action").click());
     expect(input()).toBeNull();
     act(() => button("Next pending action").click());
@@ -2623,8 +2613,8 @@ describe("NeedsYouTray operator requests", () => {
     );
 
     await act(async () => {
-      setNativeInputValue(emailInput!, "ops@hobotnica.dev");
-      setNativeInputValue(tokenInput!, "super-secret-value-999");
+      setNativeValue(emailInput!, "ops@hobotnica.dev");
+      setNativeValue(tokenInput!, "super-secret-value-999");
       forms[1]!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await Promise.resolve();
     });
@@ -2872,7 +2862,7 @@ describe("NeedsYouTray operator requests", () => {
     )!;
     expect(feedbackInput.placeholder).toBe("Optional decline reason...");
     act(() => {
-      setNativeInputValue(feedbackInput, "Too risky");
+      setNativeValue(feedbackInput, "Too risky");
     });
 
     const allButtons = Array.from(container.querySelectorAll("button"));
@@ -3020,11 +3010,13 @@ describe("NeedsYouTray operator requests", () => {
     const origScrollIntoView = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = protoScrollSpy;
     try {
-      act(() => {
+      await act(async () => {
         useCockpitStore.getState().requestFocusNeedsYou({
           childKey: "child-2",
           requestId: "req-2",
         });
+        await Promise.resolve();
+        await Promise.resolve();
       });
 
       expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
@@ -3038,11 +3030,13 @@ describe("NeedsYouTray operator requests", () => {
       expect(protoScrollSpy).toHaveBeenCalled();
 
       // Now target request 3 by childKey only (requestId: null) while already expanded.
-      act(() => {
+      await act(async () => {
         useCockpitStore.getState().requestFocusNeedsYou({
           childKey: "child-3",
           requestId: null,
         });
+        await Promise.resolve();
+        await Promise.resolve();
       });
 
       const focusedCard3 = container.querySelector<HTMLElement>('[data-request-id="req-3"]')!;
@@ -3138,36 +3132,44 @@ describe("NeedsYouTray operator requests", () => {
     expect(tabs[2]!.tabIndex).toBe(-1);
 
     tabs[0]!.focus();
-    act(() => {
+    await act(async () => {
       tabs[0]!.dispatchEvent(
         new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
     expect(tabs[1]!.tabIndex).toBe(0);
     expect(tabs[0]!.tabIndex).toBe(-1);
     expect(document.activeElement).toBe(tabs[1]);
 
-    act(() => {
+    await act(async () => {
       tabs[1]!.dispatchEvent(
         new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tabs[2]);
 
-    act(() => {
+    await act(async () => {
       tabs[2]!.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tabs[0]);
 
-    act(() => {
+    await act(async () => {
       tabs[0]!.dispatchEvent(
         new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tabs[2]);

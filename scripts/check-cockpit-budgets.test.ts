@@ -26,7 +26,12 @@ function makeIncompressibleText(bytes: number): string {
 
 function makeFixtureDist(
   root: string,
-  files: { readonly entryJs: string; readonly entryCss: string },
+  files: {
+    readonly entryJs: string;
+    readonly entryCss: string;
+    readonly workspaceJs?: string;
+    readonly workspaceCss?: string;
+  },
 ) {
   const distDir = NodePath.join(root, "apps", "cockpit", "dist");
   const assetsDir = NodePath.join(distDir, "assets");
@@ -44,12 +49,72 @@ function makeFixtureDist(
     }),
   );
   NodeFS.writeFileSync(NodePath.join(assetsDir, "index-1.css"), files.entryCss);
+  NodeFS.writeFileSync(
+    NodePath.join(assetsDir, "App-1.js"),
+    files.workspaceJs ?? "export const app = 1;",
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(assetsDir, "App-1.js.map"),
+    JSON.stringify({
+      sources: ["src/App.tsx"],
+      sourcesContent: ["export const App = () => null;"],
+    }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(assetsDir, "App-1.css"),
+    files.workspaceCss ?? ".workspace{display:flex}",
+  );
   NodeFS.writeFileSync(NodePath.join(assetsDir, "words-lazy.js"), "export const w = 1;");
   NodeFS.writeFileSync(
     NodePath.join(assetsDir, "words-lazy.js.map"),
     JSON.stringify({ sources: ["node_modules/@pierre/words/index.js"] }),
   );
 }
+
+it.effect("passes cleanly when entry, workspace, and lazy chunks are within budget", () =>
+  Effect.gen(function* () {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-budget-pass-"));
+    const warnings: Array<string> = [];
+    const logs: Array<string> = [];
+    const baseConsole = yield* Console.Console;
+    try {
+      makeFixtureDist(root, {
+        entryJs: "export const ok = 1;",
+        entryCss: "@layer base{body{margin:0}}",
+        workspaceJs: "export const workspace = 1;",
+        workspaceCss: ".workspace{display:flex}",
+      });
+
+      const budgets = yield* checkCockpitBudgets(root, { skipBuild: true }).pipe(
+        Effect.provideService(Console.Console, {
+          ...baseConsole,
+          warn: (...args: ReadonlyArray<unknown>) => {
+            warnings.push(args.map(String).join(" "));
+          },
+          log: (...args: ReadonlyArray<unknown>) => {
+            logs.push(args.map(String).join(" "));
+          },
+        }),
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromUnknown({ GITHUB_ACTIONS: "true" })),
+            NodeServices.layer,
+          ),
+        ),
+      );
+
+      expect(warnings).toEqual([]);
+      expect(budgets.entryJsGzipBytes).toBeGreaterThan(0);
+      expect(budgets.entryCssGzipBytes).toBeGreaterThan(0);
+      expect(budgets.workspaceJsGzipBytes).toBeGreaterThan(0);
+      expect(budgets.workspaceCssGzipBytes).toBeGreaterThan(0);
+      expect(budgets.pierreWordsGzipBytes).toBeGreaterThan(0);
+      expect(logs.some((line) => line.startsWith("check:cockpit-budgets passed"))).toBe(true);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }),
+);
 
 it.effect("flushes JS top-5 sources and CI warnings when entry JS budget fails", () =>
   Effect.gen(function* () {

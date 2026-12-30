@@ -205,4 +205,97 @@ describe("parseCouncilReport", () => {
     clearParsedCouncilReports();
     expect(parseCouncilReport(text)).not.toBe(first);
   });
+
+  it.each([
+    {
+      label: "explicit approve heading",
+      markdown: lines("## Verdict", "APPROVE"),
+      expectedVerdict: "approve",
+      expectedCounts: [0, 0, 0],
+    },
+    {
+      label: "explicit LGTM inline verdict",
+      markdown: lines("**Verdict:** LGTM", "", "No defects found."),
+      expectedVerdict: "approve",
+      expectedCounts: [0, 0, 0],
+    },
+    {
+      label: "approve with nits maps to warning",
+      markdown: lines(
+        "## Verdict: APPROVE WITH NITS",
+        "",
+        "- [P2] Clarify retry comment (`src/retry.ts:14`)",
+      ),
+      expectedVerdict: "warning",
+      expectedCounts: [0, 0, 1],
+    },
+    {
+      label: "approve with caveats maps to approve",
+      markdown: lines(
+        "## Verdict: APPROVE WITH CAVEATS",
+        "",
+        "- [P2] Clarify retry comment (`src/retry.ts:14`)",
+      ),
+      expectedVerdict: "approve",
+      expectedCounts: [0, 0, 1],
+    },
+    {
+      label: "request changes with major finding",
+      markdown: lines(
+        "## Verdict",
+        "Request changes",
+        "",
+        "### [P1] Unbounded listener leak",
+        "- **Location**: `src/events.ts:88`",
+      ),
+      expectedVerdict: "changes",
+      expectedCounts: [0, 1, 0],
+    },
+    {
+      label: "reject / block with P0 blocker",
+      markdown: lines(
+        "Verdict: REJECT",
+        "",
+        "### [P0] Arbitrary path traversal in upload route",
+        "- **Location**: `src/upload.ts:19`",
+      ),
+      expectedVerdict: "block",
+      expectedCounts: [1, 0, 0],
+    },
+    {
+      label: "do not merge headline",
+      markdown: lines("## Recommendation: DO NOT MERGE", "", "- [P0] Data loss on restart"),
+      expectedVerdict: "block",
+      expectedCounts: [1, 0, 0],
+    },
+    {
+      label: "negated approve is not counted as approve",
+      markdown: lines("## Verdict", "Not approved", "", "- [P1] Missing auth check"),
+      expectedVerdict: "block",
+      expectedCounts: [0, 1, 0],
+    },
+    {
+      label: "mixed severities preserve counts alongside changes verdict",
+      markdown: lines(
+        "**Verdict: CHANGES REQUESTED**",
+        "",
+        "- [P0] Crash on null payload (`src/a.ts:10`)",
+        "- [P1] Stale cache after switch (`src/b.ts:20`)",
+        "- [P1] Missing retry cap (`src/c.ts:30`)",
+        "- [P2] Typo in tooltip (`src/d.ts:40`)",
+      ),
+      expectedVerdict: "changes",
+      expectedCounts: [1, 2, 1],
+    },
+    {
+      label: "plain prose without verdict or findings yields null verdict and zero counts",
+      markdown: lines("## Notes", "Walked through the diff and checked helper signatures."),
+      expectedVerdict: null,
+      expectedCounts: [0, 0, 0],
+    },
+  ] as const)("matrix: $label", ({ markdown, expectedVerdict, expectedCounts }) => {
+    const report = parseCouncilReport(markdown);
+    expect(report.verdict?.kind ?? null).toBe(expectedVerdict);
+    expect(countsOf(report)).toEqual([...expectedCounts]);
+  });
 });

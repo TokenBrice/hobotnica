@@ -32,7 +32,10 @@ async function talkToAgent(
   const agent = NodeChildProcess.spawn(
     process.execPath,
     [NodeURL.fileURLToPath(new URL("./dev-replay-agent.ts", import.meta.url))],
-    { stdio: ["pipe", "pipe", "inherit"] },
+    {
+      stdio: ["pipe", "pipe", "inherit"],
+      env: { ...process.env, HOBOTNICA_REPLAY_DELAY_MS: "0" },
+    },
   );
   const lines = NodeReadline.createInterface({ input: agent.stdout })[Symbol.asyncIterator]();
   const received: Array<AgentMessage> = [];

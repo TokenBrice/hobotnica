@@ -5,7 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   refreshClaudeVillePortraitStatus,
@@ -177,6 +177,16 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  beforeAll(async () => {
+    await Promise.all([import("./ProjectSwitcher.tsx"), import("./RemoveProjectConfirm.tsx")]);
+  });
+
+  // Register afterEach before useCockpitTestRoot so Vitest's LIFO teardown unmounts first.
+  afterEach(() => {
+    closeContextMenu();
+    resetClaudeVillePortraitCacheForTest();
+  });
+
   useCockpitTestRoot((view) => ({ container, root } = view));
 
   beforeEach(async () => {
@@ -186,11 +196,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }));
     await refreshClaudeVillePortraitStatus();
     offlineFetchSpy.mockRestore();
-  });
-
-  afterEach(() => {
-    closeContextMenu();
-    resetClaudeVillePortraitCacheForTest();
   });
 
   it("keeps sibling pane shortcuts stable while the active shell streams", async () => {
@@ -228,6 +233,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     await act(async () => {
       await vi.dynamicImportSettled();
     });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
     const siblingShortcut = () =>
       render.mock.calls.findLast(([props]) => props.threadId === "b")?.[0].onForwardedShortcut;
     const before = siblingShortcut();
@@ -238,9 +246,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       });
     });
     expect(siblingShortcut()).toBe(before);
+    render.mockRestore();
   });
 
-  it("renders only the streaming row and the two rows switching selection", () => {
+  it("renders only the streaming row and the two rows switching selection", async () => {
     const a = makeNavThread("a", "p");
     const b = makeNavThread("b", "p");
     const c = makeNavThread("c", "p");
@@ -256,10 +265,11 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const body = vi.spyOn(cardParts, "ThreadCardBody");
     const rendered = () => body.mock.calls.map(([props]) => props.thread.id).sort();
     try {
-      act(() => {
+      await act(async () => {
         root.render(
           <NavRail searchInputRef={createRef<HTMLInputElement>()} onStartDraft={vi.fn()} />,
         );
+        await vi.dynamicImportSettled();
       });
       expect(rendered()).toEqual(["a", "b", "c"]);
       body.mockClear();
@@ -2957,14 +2967,19 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
     expect(menu.textContent).not.toContain("Open beside");
     expect(menu.textContent).toContain("Rename thread");
-    closeContextMenu();
+    act(() => {
+      closeContextMenu();
+    });
   });
 });
 
 describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
   let container: HTMLDivElement;
   let root: Root;
-  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    windowWidth: 1440,
+    hidePortraits: true,
+  });
 
   it("NavRail colors ArmMeter segments per active child provider and NeedsYouTray auto-expands on focusNeedsYouNonce", async () => {
     const shell = {
@@ -3396,7 +3411,7 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(useCockpitStore.getState().workspace.libraryPinned).toBe(true);
   });
 
-  it("toggles sticky project sector headers, persists preference, collapses sectors, and reorders within a sector", () => {
+  it("toggles sticky project sector headers, persists preference, collapses sectors, and reorders within a sector", async () => {
     window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
     const dispatchCommand = vi.fn().mockResolvedValue(undefined);
     useCockpitStore.setState({
@@ -3482,10 +3497,11 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
         toJSON: () => ({}),
       });
     });
-    act(() => {
+    await act(async () => {
       alphaCards[0]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 40, clientY: 120 }));
       window.dispatchEvent(makePointerEvent("pointermove", { clientX: 40, clientY: 210 }));
       window.dispatchEvent(makePointerEvent("pointerup", { clientX: 40, clientY: 210 }));
+      await Promise.resolve();
     });
     expect(dispatchCommand).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -3496,7 +3512,9 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
 
     // Collapsing a sector hides its threads while keeping its header visible.
     const selectThread = vi.fn();
-    useCockpitStore.setState({ selectThread });
+    act(() => {
+      useCockpitStore.setState({ selectThread });
+    });
     const searchInput = searchRef.current!;
     act(() => {
       alphaHeader.dispatchEvent(makePointerEvent("pointerdown", { clientX: 20, clientY: 80 }));

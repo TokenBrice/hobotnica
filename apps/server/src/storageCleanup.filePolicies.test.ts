@@ -13,8 +13,10 @@ import {
   at,
   cleanupFixture,
   DAY_MS,
+  fileCleanupFixture,
   NOW_MS,
   runCleanupTest,
+  runFileCleanupTest,
   shell,
 } from "./storageCleanup.testkit.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
@@ -515,11 +517,9 @@ describe("storage cleanup reports and local file policies", () => {
     ),
   );
   it.live("aggregates expired artifacts and rotated logs while retaining current logs", () =>
-    runCleanupTest(
+    runFileCleanupTest(
       Effect.gen(function* () {
-        const { service, fs, config, enableFiles, disable } = yield* cleanupFixture();
-        disable();
-        enableFiles();
+        const { service, fs, config } = yield* fileCleanupFixture();
         yield* fs.makeDirectory(config.browserArtifactsDir, { recursive: true });
         yield* fs.makeDirectory(config.logsDir, { recursive: true });
         for (const name of ["one.png", "two.webm"]) {
@@ -568,11 +568,9 @@ describe("storage cleanup reports and local file policies", () => {
     { kind: "logs", name: "server.log.1", label: "rotated logs" },
     { kind: "browser-artifacts", name: "capture.png", label: "browser artifacts" },
   ] as const)("skips dangling symlinks during $kind cleanup", ({ kind, name, label }) =>
-    runCleanupTest(
+    runFileCleanupTest(
       Effect.gen(function* () {
-        const { service, fs, config, enableFiles, disable } = yield* cleanupFixture();
-        disable();
-        enableFiles();
+        const { service, fs, config } = yield* fileCleanupFixture();
         const directory = kind === "logs" ? `${config.logsDir}/nested` : config.browserArtifactsDir;
         yield* fs.makeDirectory(directory, { recursive: true });
         const expired = `${directory}/${name}`;
@@ -600,7 +598,7 @@ describe("storage cleanup reports and local file policies", () => {
   ] as const)(
     "rotated logs behind a symlinked $linked are $outcome",
     ({ linked, outcome, reason }) =>
-      runCleanupTest(
+      runFileCleanupTest(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const config = yield* ServerConfig.ServerConfig;
@@ -614,14 +612,12 @@ describe("storage cleanup reports and local file policies", () => {
           }
           yield* fs.writeFileString(`${disk}/real/logs/server.log.1`, "log");
           yield* fs.utimes(`${disk}/real/logs/server.log.1`, 1, 1);
-          const { service, enableFiles, disable } = yield* cleanupFixture().pipe(
+          const { service } = yield* fileCleanupFixture().pipe(
             Effect.provideService(ServerConfig.ServerConfig, {
               ...config,
               logsDir: `${disk}/home/logs`,
             }),
           );
-          disable();
-          enableFiles();
           const report = yield* service.sweepNow;
           expect(report.entries.filter((entry) => entry.kind === "logs")).toMatchObject([
             { outcome, reason },
@@ -633,7 +629,7 @@ describe("storage cleanup reports and local file policies", () => {
   it.effect.each(["rotated", "modified", "removed"] as const)(
     "skips an expired log %s after the first stat",
     (change) =>
-      runCleanupTest(
+      runFileCleanupTest(
         Effect.gen(function* () {
           yield* TestClock.setTime(NOW_MS);
           const fs = yield* FileSystem.FileSystem;
@@ -647,7 +643,7 @@ describe("storage cleanup reports and local file policies", () => {
           // Even an identical timestamp must not authorize removal of a different inode.
           yield* fs.utimes(filePath, 1, 1);
           let changed = false;
-          const fixture = yield* cleanupFixture().pipe(
+          const fixture = yield* fileCleanupFixture().pipe(
             Effect.provideService(FileSystem.FileSystem, {
               ...fs,
               lstat: (target) =>
@@ -663,8 +659,6 @@ describe("storage cleanup reports and local file policies", () => {
                 }),
             }),
           );
-          fixture.disable();
-          fixture.enableFiles();
           const report = yield* fixture.service.sweepNow;
           expect(report.entries.find((entry) => entry.kind === "logs")).toMatchObject({
             outcome: "kept",
@@ -677,7 +671,7 @@ describe("storage cleanup reports and local file policies", () => {
       ),
   );
   it.live("keeps external rotated logs when a scanned directory is replaced by a symlink", () =>
-    runCleanupTest(
+    runFileCleanupTest(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const config = yield* ServerConfig.ServerConfig;
@@ -689,7 +683,7 @@ describe("storage cleanup reports and local file policies", () => {
         yield* fs.writeFileString(expired, "external log");
         yield* fs.utimes(expired, 1, 1);
 
-        const { service, enableFiles, disable } = yield* cleanupFixture().pipe(
+        const { service } = yield* fileCleanupFixture().pipe(
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
             readDirectory: (directory, options) =>
@@ -702,8 +696,6 @@ describe("storage cleanup reports and local file policies", () => {
               }),
           }),
         );
-        disable();
-        enableFiles();
         const report = yield* service.sweepNow;
         expect(yield* fs.exists(expired)).toBe(true);
         expect(report.entries.find((entry) => entry.kind === "logs")).toMatchObject({

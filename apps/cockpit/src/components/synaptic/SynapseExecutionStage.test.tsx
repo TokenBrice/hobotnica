@@ -256,8 +256,10 @@ describe("SynapticPlanStrip", () => {
     expect(strip.querySelector(".syn-plan-bar")).toBeNull();
     expect(strip.querySelector(".syn-plan-eyebrow")?.textContent).toBe("Mission plan");
 
-    seedStore([], planProjection(steps(13), "run-1"));
-    act(() => root.render(<SynapticPlanStrip threadId={THREAD_ID} />));
+    act(() => {
+      seedStore([], planProjection(steps(13), "run-1"));
+      root.render(<SynapticPlanStrip threadId={THREAD_ID} />);
+    });
     strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
     expect(strip.querySelectorAll("[data-plan-dot]")).toHaveLength(0);
     const bar = strip.querySelector<HTMLElement>('.syn-plan-bar[role="progressbar"]')!;
@@ -949,7 +951,9 @@ describe("SynapseExecutionStage", () => {
     expect(send.textContent).toBe("Steer 2");
 
     // Beta's run ends before Send; its telemetry still reads live, so it stays in the fan-out.
-    setChildRuns({ "child-alpha": "run-alpha", "child-beta": null });
+    act(() => {
+      setChildRuns({ "child-alpha": "run-alpha", "child-beta": null });
+    });
     expect(send.textContent).toBe("Steer 2");
     await act(async () => send.click());
     await flushMicrotasks();
@@ -1062,7 +1066,9 @@ describe("SynapseExecutionStage", () => {
     );
 
     // Beta's run ends before the retry: the retry never reaches a settled seat.
-    setChildRuns({ "child-alpha": "run-a", "child-beta": null });
+    act(() => {
+      setChildRuns({ "child-alpha": "run-a", "child-beta": null });
+    });
     await act(async () =>
       bar.querySelector<HTMLButtonElement>("[data-stage-wave-steer-retry]")!.click(),
     );
@@ -1076,7 +1082,9 @@ describe("SynapseExecutionStage", () => {
     // A failed steer can be discarded instead, which unpins the draft.
     dispatchCommand.mockRejectedValueOnce(new CockpitRpcError({ kind: "fail", message: "nope" }));
     dispatchCommand.mockRejectedValueOnce(new CockpitRpcError({ kind: "fail", message: "nope" }));
-    setChildRuns({ "child-alpha": "run-a", "child-beta": "run-b" });
+    act(() => {
+      setChildRuns({ "child-alpha": "run-a", "child-beta": "run-b" });
+    });
     typeSteer(bar, "Second try");
     await act(async () => bar.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
     await flushMicrotasks();

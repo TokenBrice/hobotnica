@@ -112,7 +112,10 @@ describe("streaming render performance", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  useCockpitTestRoot((view) => ({ container, root } = view));
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
 
   it("commits only the receiving timeline during interleaved multi-project streaming", async () => {
     setWindowWidth(2006);
@@ -137,8 +140,15 @@ describe("streaming render performance", () => {
         threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
       },
     });
-    await import("./ChatPane.tsx");
-    await act(async () => root.render(<App />));
+    await Promise.all([
+      import("./ChatPane.tsx"),
+      import("./NavRail.tsx"),
+      import("./ProjectSwitcher.tsx"),
+    ]);
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
     expect(container.querySelectorAll("[data-chat-pane]")).toHaveLength(3);
     for (const id of ids)
       expect(navCommit.mock.calls.some(([key]) => key === "Timeline:" + id)).toBe(true);
@@ -174,7 +184,6 @@ describe("streaming render performance", () => {
     expect(navCommit.mock.calls.filter(([key]) => key === "Timeline:second")).toHaveLength(50);
     expect(navCommit.mock.calls.filter(([key]) => key === "Timeline:third")).toHaveLength(50);
     navCommit.mockClear();
-    setWindowWidth(1024);
   });
 
   it("streams 200 assistant frames without navigation commits or fleet re-derivation", async () => {
@@ -248,71 +257,80 @@ describe("streaming render performance", () => {
     });
 
     const workspaceCommit = vi.fn();
-    await act(async () => {
-      await Promise.all([import("./ChatPane.tsx"), import("./NavRail.tsx")]);
-      root.render(
-        <Profiler id="workspace" onRender={workspaceCommit}>
-          <App />
-        </Profiler>,
-      );
-    });
-    expect(
-      navCommit.mock.calls.filter(([id, phase]) => id === "NavRail" && phase === "mount"),
-    ).toHaveLength(1);
-    expect(
-      navCommit.mock.calls.filter(
-        ([id, phase]) => id.startsWith("ThreadCard:") && phase === "mount",
-      ),
-    ).toHaveLength(3);
-    expect(readWorkingSet).toHaveBeenCalledTimes(1);
-    navCommit.mockClear();
-    readWorkingSet.mockClear();
-    workspaceCommit.mockClear();
-
-    for (let frame = 1; frame <= 200; frame += 1) {
-      act(() => {
-        useCockpitStore.setState((state) => ({
-          activeThread: applyThreadStreamItem(state.activeThread, thread.id, {
-            kind: "event",
-            sequence: frame + 1,
-            event: {
-              type: "turn-item.updated",
-              id: `event-${frame}`,
-              threadId: thread.id,
-              occurredAt: NOW,
-              payload: { ...item, text: `Assistant token ${frame}` },
-            },
-          }),
-        }));
+    try {
+      await act(async () => {
+        await Promise.all([
+          import("./ChatPane.tsx"),
+          import("./NavRail.tsx"),
+          import("./ProjectSwitcher.tsx"),
+        ]);
+        root.render(
+          <Profiler id="workspace" onRender={workspaceCommit}>
+            <App />
+          </Profiler>,
+        );
+        await vi.dynamicImportSettled();
       });
+      expect(
+        navCommit.mock.calls.filter(([id, phase]) => id === "NavRail" && phase === "mount"),
+      ).toHaveLength(1);
+      expect(
+        navCommit.mock.calls.filter(
+          ([id, phase]) => id.startsWith("ThreadCard:") && phase === "mount",
+        ),
+      ).toHaveLength(3);
+      expect(readWorkingSet).toHaveBeenCalledTimes(1);
+      navCommit.mockClear();
+      readWorkingSet.mockClear();
+      workspaceCommit.mockClear();
+
+      for (let frame = 1; frame <= 200; frame += 1) {
+        act(() => {
+          useCockpitStore.setState((state) => ({
+            activeThread: applyThreadStreamItem(state.activeThread, thread.id, {
+              kind: "event",
+              sequence: frame + 1,
+              event: {
+                type: "turn-item.updated",
+                id: `event-${frame}`,
+                threadId: thread.id,
+                occurredAt: NOW,
+                payload: { ...item, text: `Assistant token ${frame}` },
+              },
+            }),
+          }));
+        });
+      }
+
+      expect(container.textContent).toContain("Assistant token 200");
+      expect(workspaceCommit.mock.calls.length).toBeGreaterThanOrEqual(200);
+      expect(navCommit.mock.calls.filter(([key]) => !key.startsWith("Timeline:"))).toHaveLength(0);
+      expect(readWorkingSet).not.toHaveBeenCalled();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-thread-card="second"] button[aria-label="Delete thread"]',
+          )!
+          .click();
+      });
+      expect(navCommit.mock.calls.map(([id]) => id)).toContain("ThreadCard:second");
+      expect(navCommit.mock.calls.map(([id]) => id)).not.toContain("ThreadCard:active");
+      expect(navCommit.mock.calls.map(([id]) => id)).not.toContain("ThreadCard:third");
+
+      const completedChild: WireSubagentTelemetryEntry = {
+        ...child,
+        phase: "completed",
+        get workingSet() {
+          return readWorkingSet();
+        },
+      };
+      readWorkingSet.mockClear();
+      act(() => useCockpitStore.setState({ subagentTelemetryByKey: { child: completedChild } }));
+      expect(readWorkingSet).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
-
-    expect(container.textContent).toContain("Assistant token 200");
-    expect(workspaceCommit.mock.calls.length).toBeGreaterThanOrEqual(200);
-    expect(navCommit.mock.calls.filter(([key]) => !key.startsWith("Timeline:"))).toHaveLength(0);
-    expect(readWorkingSet).not.toHaveBeenCalled();
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-thread-card="second"] button[aria-label="Delete thread"]',
-        )!
-        .click();
-    });
-    expect(navCommit.mock.calls.map(([id]) => id)).toContain("ThreadCard:second");
-    expect(navCommit.mock.calls.map(([id]) => id)).not.toContain("ThreadCard:active");
-    expect(navCommit.mock.calls.map(([id]) => id)).not.toContain("ThreadCard:third");
-
-    const completedChild: WireSubagentTelemetryEntry = {
-      ...child,
-      phase: "completed",
-      get workingSet() {
-        return readWorkingSet();
-      },
-    };
-    readWorkingSet.mockClear();
-    act(() => useCockpitStore.setState({ subagentTelemetryByKey: { child: completedChild } }));
-    expect(readWorkingSet).toHaveBeenCalledTimes(1);
   });
 });
 

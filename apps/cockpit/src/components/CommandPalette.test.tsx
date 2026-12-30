@@ -154,7 +154,9 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     act(() => {
       findOption(container, "Fork thread")!.click();
     });
-    useCockpitStore.setState({ activeThreadId: "thread-2" });
+    act(() => {
+      useCockpitStore.setState({ activeThreadId: "thread-2" });
+    });
     await act(async () => {
       landFork({ sequence: 2 });
       await Promise.resolve();
