@@ -1,11 +1,9 @@
 import {
   CommandId,
   OrchestrationV2Command,
-  type OrchestrationV2InternalCommand,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
@@ -14,7 +12,6 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { isActiveRun } from "../CommandPolicy.ts";
 import { cohortWasStopped, runOutcome } from "../RestartBackgroundNote.ts";
 import {
   PARENT_STOP_TIMEOUT_INTERRUPT_REASON,
@@ -28,12 +25,7 @@ import {
   lifecycleHasSettledResult,
   transitionDelegatedTask,
 } from "./delegatedTaskReducer.ts";
-import {
-  delegatedChildStopCommandId,
-  delegatedTaskTerminalStatus,
-  hasLiveRun,
-  providerTurnForRun,
-} from "./helpers.ts";
+import { delegatedChildStopCommandId, delegatedTaskTerminalStatus, hasLiveRun } from "./helpers.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
@@ -64,7 +56,6 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     effectOutbox,
     emit,
     eventSink,
-    nextTurnItemOrdinal,
     planDelegatedCompletionDelivery,
     projectionStore,
     taskTimeouts,
@@ -278,123 +269,6 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     }
     return completionPlan.parentRun?.id;
   });
-
-  const dispatchSecretRequestRecord = Effect.fn("orchestrationV2.dispatch.secretRequestRecord")(
-    function* (
-      command: Extract<OrchestrationV2InternalCommand, { readonly type: "secret_request.record" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    ) {
-      const projection = yield* projectionStore
-        .getRunCardRecords(command.threadId, command.runId, command.nodeId, "secret_request")
-        .pipe(
-          Effect.mapError(
-            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-          ),
-        );
-      const run = projection.runs.find((candidate) => candidate.id === command.runId);
-      if (run === undefined) {
-        return yield* reject(command, "not_found", `Run ${command.runId} was not found.`);
-      }
-      const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
-      if (existing !== undefined && existing.type !== "secret_request") {
-        return yield* reject(command, "invalid", "The turn item is not a secret request.");
-      }
-      if (existing !== undefined && existing.runId !== command.runId) {
-        return yield* reject(command, "invalid", "The secret request belongs to another run.");
-      }
-      if (existing !== undefined && existing.secretStatus !== "pending") return;
-      const pending = command.secretStatus === "pending";
-      if (command.secretStatus === "cancelled") {
-        if (existing === undefined) return;
-      } else if (
-        run.rootNodeId !== command.nodeId ||
-        (existing !== undefined && existing.nodeId !== command.nodeId)
-      ) {
-        return yield* reject(
-          command,
-          "invalid",
-          `Node ${command.nodeId} is not the root of run ${command.runId} that owns the secret request.`,
-        );
-      } else if (
-        !isActiveRun(run) ||
-        projection.thread.archivedAt != null ||
-        projection.thread.deletedAt != null ||
-        projection.thread.settledOverride === "settled"
-      ) {
-        return yield* reject(
-          command,
-          "invalid",
-          "The run that asked for the secret is no longer active.",
-        );
-      }
-      const generation = existing?.answerGeneration;
-      if (pending && command.answerGeneration === undefined && existing !== undefined) return;
-      if (
-        (pending &&
-          command.answerGeneration !== undefined &&
-          (existing?.fields === undefined || command.answerGeneration !== (generation ?? 0) + 1)) ||
-        (command.secretStatus === "saved" &&
-          (existing === undefined || command.answerGeneration !== generation))
-      ) {
-        return yield* reject(
-          command,
-          "conflict",
-          "The secret answer generation is no longer current.",
-        );
-      }
-      const answerGeneration = pending ? command.answerGeneration : generation;
-      const nodeId = existing?.nodeId ?? command.nodeId;
-      const { label, reason, url, placeholder, delivery, referenceDelivery, fields } =
-        existing ?? command;
-      const now = yield* DateTime.now;
-      const turnItem: OrchestrationV2TurnItem = {
-        id: command.turnItemId,
-        threadId: command.threadId,
-        runId: command.runId,
-        nodeId,
-        // An update keeps where the card was asked, even after a restart.
-        ...(existing === undefined
-          ? {
-              providerThreadId: run.providerThreadId,
-              providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
-            }
-          : {
-              providerThreadId: existing.providerThreadId,
-              providerTurnId: existing.providerTurnId,
-            }),
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
-        status: pending ? "waiting" : command.secretStatus === "saved" ? "completed" : "cancelled",
-        title: label,
-        startedAt: existing?.startedAt ?? now,
-        completedAt: pending ? null : now,
-        updatedAt: now,
-        type: "secret_request",
-        label,
-        reason,
-        ...(url === undefined ? {} : { url }),
-        ...(placeholder === undefined ? {} : { placeholder }),
-        ...(delivery === undefined ? {} : { delivery }),
-        ...(referenceDelivery === undefined ? {} : { referenceDelivery }),
-        ...(fields === undefined ? {} : { fields }),
-        secretStatus: command.secretStatus,
-        ...(answerGeneration === undefined ? {} : { answerGeneration }),
-      };
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: command.runId,
-        nodeId,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: turnItem,
-      });
-    },
-  );
 
   // A waiting run has ended its turn, so its task waits only on the work it left.
   const progressAfterTurn = (child: Parameters<typeof delegatedTaskProgress>[0]) =>
@@ -688,7 +562,6 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     dispatchRemoteDelegatedTaskComplete,
     dispatchRemoteDelegatedTaskStop,
     dispatchDelegatedTaskWakePolicy,
-    dispatchSecretRequestRecord,
     offerPausedTaskWake,
     parentStopIsStoppingChild,
     progressAfterTurn,
