@@ -1,45 +1,37 @@
-import type {
-  WireFilesystemBrowseResult,
-  WireProjectCloneSnapshot,
-  WireSourceControlCloneProtocol,
-  WireSourceControlLookupRepositoryResult,
-} from "@hobotnica/contracts/cockpitWireTypes";
-import { isPathLikeInput, newProjectFolderName } from "@hobotnica/shared/path";
-import {
-  AlertTriangle,
-  ArrowLeft,
-  ChevronRight,
-  Folder,
-  FolderGit2,
-  FolderOpen,
-  FolderPlus,
-  Search,
-  X,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import type { WireProjectCloneSnapshot } from "@hobotnica/contracts/cockpitWireTypes";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import "../styles/kbd.css";
-import { getT, useT, type Translator } from "../i18n/index.ts";
-import { isUnclaimedEscape } from "../state/escapeLayers.ts";
-import { renderWithSlot, renderWithTwoSlots } from "../i18n/renderSlots.ts";
-import { newClientId } from "../state/cockpitHelpers.ts";
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { isUnclaimedEscape } from "../state/escapeLayers.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
-import { GitHubLogoIcon, GitLogoIcon } from "./GitIcons.tsx";
 import { ModalShell } from "./ModalShell.tsx";
-import { shortenHomePath } from "./ProjectSwitcher.tsx";
+import {
+  AddProjectBackgroundCloneBanner,
+  AddProjectCloneStep,
+  INITIAL_CLONE_DRAFT,
+  prefillCloneDraft,
+  type CloneDraft,
+} from "./addProject/AddProjectCloneStep.tsx";
+import {
+  AddProjectLocalBrowserStep,
+  INITIAL_LOCAL_BROWSER_DRAFT,
+  type LocalBrowserDraft,
+} from "./addProject/AddProjectLocalBrowserStep.tsx";
+import { AddProjectNewStep, type NewProjectDraft } from "./addProject/AddProjectNewStep.tsx";
+import { AddProjectSourcesStep } from "./addProject/AddProjectSourcesStep.tsx";
+import {
+  buildFooterHints,
+  detectAddProjectInput as detectAddProjectInputHelper,
+  joinPathDisplay,
+  stripTrailingSlashes,
+  type ModalView,
+  type NewProjectWarning,
+} from "./addProject/addProjectHelpers.ts";
+
+export const detectAddProjectInput = detectAddProjectInputHelper;
 
 export interface AddProjectModalProps {
   readonly open: boolean;
@@ -47,437 +39,18 @@ export interface AddProjectModalProps {
   readonly onProjectCreated?: (projectId: string) => void;
 }
 
-type ModalView = "sources" | "new" | "local" | "git-url" | "github";
-
-type SmartSourceMatch =
-  | { readonly view: "local"; readonly value: string; readonly label: string }
-  | { readonly view: "git-url"; readonly value: string; readonly label: string }
-  | { readonly view: "github"; readonly value: string; readonly label: string };
-
-interface SourceOption {
-  readonly id: Exclude<ModalView, "sources">;
-  readonly title: string;
-  readonly description: string;
-  readonly keywords: string;
-  readonly icon: ReactNode;
-}
-
-const GITHUB_SHORTHAND_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+(?:\.git)?$/u;
-const GIT_URL_PATTERN = /^(?:https?:\/\/|ssh:\/\/|git:\/\/|git@[^\s:]+:)/i;
-const HOME_ROOT_PATTERN = /^(\/(?:home|Users)\/[^/]+)(?:\/(.*))?$/u;
-
-const CLONE_PROTOCOL_OPTIONS: ReadonlyArray<{
-  readonly id: WireSourceControlCloneProtocol;
-  readonly label: string;
-}> = [
-  { id: "auto", label: "Auto" },
-  { id: "ssh", label: "SSH" },
-  { id: "https", label: "HTTPS" },
-];
-
-export function detectAddProjectInput(
-  raw: string,
-  t: Translator = getT("projects"),
-): SmartSourceMatch | null {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
-  if (isPathLikeInput(trimmed)) {
-    return { view: "local", value: trimmed, label: t("Local folder") };
-  }
-  if (GIT_URL_PATTERN.test(trimmed)) {
-    return { view: "git-url", value: trimmed, label: "Git URL" };
-  }
-  if (GITHUB_SHORTHAND_PATTERN.test(trimmed)) {
-    return { view: "github", value: trimmed, label: t("GitHub repository") };
-  }
-  return null;
-}
-
-function ensureTrailingSlash(dirPath: string): string {
-  const trimmed = dirPath.trim();
-  if (trimmed.length === 0 || trimmed === "~") return "~/";
-  if (trimmed.endsWith("/") || trimmed.endsWith("\\")) return trimmed;
-  return `${trimmed}/`;
-}
-
-function stripTrailingSlashes(dirPath: string): string {
-  const trimmed = dirPath.trim();
-  if (trimmed === "/" || trimmed === "\\" || trimmed === "~") return trimmed;
-  if (/^[A-Za-z]:[\\/]$/u.test(trimmed)) return trimmed;
-  return trimmed.replace(/[\\/]+$/u, "");
-}
-
-function inferFolderBasename(dirPath: string): string {
-  const cleaned = stripTrailingSlashes(dirPath);
-  if (cleaned.length === 0 || cleaned === "/" || cleaned === "~") return "Project";
-  const segments = cleaned.split(/[\\/]/u).filter(Boolean);
-  return segments.at(-1) ?? "Project";
-}
-
-function basenameStartsWithDot(pathValue: string): boolean {
-  const trimmed = pathValue.trim();
-  if (trimmed.endsWith("/") || trimmed.endsWith("\\")) return false;
-  const lastSep = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  const segment = lastSep === -1 ? trimmed : trimmed.slice(lastSep + 1);
-  return segment.startsWith(".");
-}
-
-function getParentDirectory(dirPath: string): string | null {
-  const cleaned = stripTrailingSlashes(dirPath);
-  if (
-    cleaned.length === 0 ||
-    cleaned === "/" ||
-    cleaned === "~" ||
-    /^[A-Za-z]:[\\/]?$/u.test(cleaned)
-  ) {
-    return null;
-  }
-  const lastSep = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
-  if (lastSep <= 0) {
-    return cleaned.startsWith("/") ? "/" : null;
-  }
-  const parent = cleaned.slice(0, lastSep);
-  if (/^[A-Za-z]:$/u.test(parent)) {
-    return `${parent}\\`;
-  }
-  return parent.length > 0 ? parent : "/";
-}
-
-interface PathBreadcrumbSegment {
-  readonly label: string;
-  readonly path: string;
-}
-
-function buildPathBreadcrumbs(dirPath: string): ReadonlyArray<PathBreadcrumbSegment> {
-  const cleaned = stripTrailingSlashes(dirPath);
-  if (cleaned.length === 0 || cleaned === "~") {
-    return [{ label: "~", path: "~" }];
-  }
-  if (cleaned === "/") {
-    return [{ label: "/", path: "/" }];
-  }
-  const homeMatch = HOME_ROOT_PATTERN.exec(cleaned);
-  if (homeMatch && homeMatch[1]) {
-    const homeRoot = homeMatch[1];
-    const segments: PathBreadcrumbSegment[] = [{ label: "~", path: homeRoot }];
-    const tail = homeMatch[2] ?? "";
-    let acc = homeRoot;
-    for (const part of tail.split("/").filter(Boolean)) {
-      acc = `${acc}/${part}`;
-      segments.push({ label: part, path: acc });
-    }
-    return segments;
-  }
-  if (cleaned.startsWith("~/")) {
-    const segments: PathBreadcrumbSegment[] = [{ label: "~", path: "~" }];
-    let acc = "~";
-    for (const part of cleaned.slice(2).split("/").filter(Boolean)) {
-      acc = `${acc}/${part}`;
-      segments.push({ label: part, path: acc });
-    }
-    return segments;
-  }
-  if (cleaned.startsWith("/")) {
-    const segments: PathBreadcrumbSegment[] = [{ label: "/", path: "/" }];
-    let acc = "";
-    for (const part of cleaned.slice(1).split("/").filter(Boolean)) {
-      acc = `${acc}/${part}`;
-      segments.push({ label: part, path: acc });
-    }
-    return segments;
-  }
-  const parts = cleaned.split(/[\\/]/u).filter(Boolean);
-  const sep = cleaned.includes("\\") ? "\\" : "/";
-  const segments: PathBreadcrumbSegment[] = [];
-  let acc = "";
-  for (const part of parts) {
-    acc = acc.length === 0 ? part : `${acc}${sep}${part}`;
-    segments.push({ label: part, path: acc });
-  }
-  return segments;
-}
-
-function joinPathDisplay(parent: string, child: string): string {
-  const base = stripTrailingSlashes(parent);
-  if (base.length === 0) return child;
-  if (base === "/") return `/${child}`;
-  return `${base}/${child}`;
-}
-
-function inferRepoNameFromRemote(remote: string): string {
-  const trimmed = remote.trim().replace(/[\\/]+$/u, "");
-  if (trimmed.length === 0) return "";
-  const scpMatch = /^[^\s@]+@[^\s:]+:(.+)$/u.exec(trimmed);
-  const rawPath = scpMatch?.[1] ?? trimmed;
-  const withoutQuery = rawPath.split(/[?#]/u)[0] ?? rawPath;
-  const lastSegment = withoutQuery.split(/[\\/]/u).filter(Boolean).at(-1) ?? "";
-  return lastSegment.replace(/\.git$/i, "");
-}
-
-function cloneStageLabel(stage: WireProjectCloneSnapshot["stage"], t: Translator): string {
-  switch (stage) {
-    case "connecting":
-      return t("Connecting");
-    case "counting":
-      return t("Counting objects");
-    case "receiving":
-      return t("Receiving objects");
-    case "resolving":
-      return t("Resolving deltas");
-    case "checkout":
-      return t("Checking out files");
-  }
-}
-
-function clonePhaseLabel(phase: WireProjectCloneSnapshot["phase"], t: Translator): string {
-  switch (phase) {
-    case "running":
-      return t("running");
-    case "done":
-      return t("done");
-    case "failed":
-      return t("failed");
-    case "cancelled":
-      return t("cancelled");
-  }
-}
-
-function clonePhaseBadgeClass(phase: WireProjectCloneSnapshot["phase"]): string {
-  if (phase === "running") {
-    return "bg-[var(--status-working-surface)] text-[var(--status-working)]";
-  }
-  if (phase === "done") {
-    return "bg-[var(--status-success-surface)] text-[var(--status-success)]";
-  }
-  if (phase === "failed") {
-    return "bg-[var(--status-failed-surface)] text-[var(--status-failed)]";
-  }
-  return "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
-}
-
-function buildSourceOptions(t: Translator): ReadonlyArray<SourceOption> {
-  return [
-    {
-      id: "new",
-      title: t("New project"),
-      description: t("Start a new Git repository from a name"),
-      keywords: "create init git repo blank нови пројекат репозиторијум направи",
-      icon: <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />,
-    },
-    {
-      id: "local",
-      title: t("Local folder"),
-      description: t("Browse a folder on disk"),
-      keywords:
-        "open directory disk filesystem browse path локална фасцикла директоријум диск путања",
-      icon: <Folder className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />,
-    },
-    {
-      id: "git-url",
-      title: "Git URL",
-      description: t("Clone from a remote URL"),
-      keywords: "clone remote ssh https url клонирај удаљени",
-      icon: <GitLogoIcon size={16} />,
-    },
-    {
-      id: "github",
-      title: t("GitHub repository"),
-      description: t("Clone owner/repo from GitHub"),
-      keywords: "gh github clone repository owner репозиторијум клонирај",
-      icon: <GitHubLogoIcon size={16} colored />,
-    },
-  ];
-}
-
-type CloneErrorState =
-  | { readonly kind: "missing-dest" }
-  | { readonly kind: "missing-url" }
-  | { readonly kind: "external"; readonly message: string };
-
 interface AddProjectModalDialogProps {
   readonly onClose: () => void;
   readonly onProjectCreated?: ((projectId: string) => void) | undefined;
-}
-
-interface ScopedBrowseState {
-  readonly browseKey: string;
-  readonly targetDir: string;
-  readonly isDirectPath: boolean;
-  readonly result: WireFilesystemBrowseResult;
-}
-
-interface ResolvedGithubRepo {
-  readonly forInput: string;
-  readonly repo: WireSourceControlLookupRepositoryResult;
-}
-
-const STEP_CTA_CLASS =
-  "cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40";
-
-function CloseAddProjectButton({
-  onClose,
-  shrink = false,
-}: {
-  readonly onClose: () => void;
-  readonly shrink?: boolean;
-}) {
-  const t = useT("projects");
-  return (
-    <button
-      type="button"
-      onClick={onClose}
-      aria-label={t("Close add project dialog")}
-      className={`${shrink ? "shrink-0 " : ""}cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]`}
-    >
-      <X className="h-4 w-4" />
-    </button>
-  );
-}
-
-/** Header of a step reached from the sources list: a way back, the step title, and close. */
-function AddProjectStepHeader({
-  onBack,
-  onClose,
-  children,
-}: {
-  readonly onBack: () => void;
-  readonly onClose: () => void;
-  readonly children: ReactNode;
-}) {
-  const t = useT("projects");
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label={t("Back to sources")}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>{t("Sources")}</span>
-        </button>
-        <span className="text-[var(--ink-muted)]">/</span>
-        {children}
-      </div>
-      <CloseAddProjectButton onClose={onClose} />
-    </div>
-  );
-}
-
-function AddProjectStepActions({
-  onBack,
-  children,
-}: {
-  readonly onBack: () => void;
-  readonly children: ReactNode;
-}) {
-  const t = useT("projects");
-  return (
-    <div className="flex justify-end gap-2 pt-1">
-      <button
-        type="button"
-        onClick={onBack}
-        className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-      >
-        {t("Back")}
-      </button>
-      {children}
-    </div>
-  );
-}
-
-function AddProjectStepError({ message }: { readonly message: string | null }) {
-  if (!message) return null;
-  return (
-    <p
-      role="alert"
-      className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-    >
-      {message}
-    </p>
-  );
-}
-
-/** A labelled text input of a step form; children sit to the right of the input. */
-function AddProjectField({
-  id,
-  label,
-  value,
-  onChange,
-  placeholder,
-  inputRef,
-  mono = true,
-  children,
-}: {
-  readonly id: string;
-  readonly label: string;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-  readonly placeholder: string;
-  readonly inputRef?: RefObject<HTMLInputElement | null>;
-  readonly mono?: boolean;
-  readonly children?: ReactNode;
-}) {
-  return (
-    <div className="space-y-1">
-      <label
-        htmlFor={id}
-        className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-      >
-        {label}
-      </label>
-      <div className="flex items-center gap-2">
-        <input
-          id={id}
-          ref={inputRef}
-          type="text"
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
-          className={`${mono ? "font-mono " : ""}min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none`}
-        />
-        {children}
-      </div>
-    </div>
-  );
-}
-
-/** Ctrl/Cmd+Enter submits a step; Backspace outside a control goes back. */
-function handleStepKeyDown(
-  event: KeyboardEvent<HTMLDivElement>,
-  onSubmit: () => void,
-  onBack: () => void,
-): void {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-    event.preventDefault();
-    onSubmit();
-    return;
-  }
-  if (
-    event.key === "Backspace" &&
-    event.target instanceof HTMLElement &&
-    !event.target.closest("button, a, input, textarea, select")
-  ) {
-    event.preventDefault();
-    onBack();
-  }
 }
 
 function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDialogProps) {
   const t = useT("projects");
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
   const settings = useCockpitStore((state) => state.settings);
-  const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const projectClonesById = useCockpitStore((state) => state.projectClonesById);
-  const browseDirectories = useCockpitStore((state) => state.browseDirectories);
-  const createNewProject = useCockpitStore((state) => state.createNewProject);
-  const mutateProject = useCockpitStore((state) => state.mutateProject);
-  const openInEditor = useCockpitStore((state) => state.openInEditor);
-  const lookupRepository = useCockpitStore((state) => state.lookupRepository);
   const subscribeProjectClones = useCockpitStore((state) => state.subscribeProjectClones);
   const unsubscribeProjectClones = useCockpitStore((state) => state.unsubscribeProjectClones);
-  const startProjectClone = useCockpitStore((state) => state.startProjectClone);
   const cancelProjectClone = useCockpitStore((state) => state.cancelProjectClone);
 
   const defaultNewParent = serverConfig?.newProjectsRoot?.trim() ?? "";
@@ -488,68 +61,36 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const canOpenFileManager = serverConfig?.availableEditors?.includes("file-manager") ?? false;
 
   const [view, setView] = useState<ModalView>("sources");
-
   const [sourcesQuery, setSourcesQuery] = useState("");
   const [sourceIndex, setSourceIndex] = useState(0);
-
-  const [newProjectName, setNewProjectName] = useState("");
-  const [newProjectParent, setNewProjectParent] = useState(defaultNewParent);
-  const [creatingNew, setCreatingNew] = useState(false);
-  const [newProjectError, setNewProjectError] = useState<string | null>(null);
-  const [newProjectWarning, setNewProjectWarning] = useState<{
-    readonly projectId: string;
-    readonly workspaceRoot: string;
-    readonly commitError: string;
-  } | null>(null);
-
-  const [browseTargetDir, setBrowseTargetDir] = useState<string | null>(null);
-  const effectiveBrowseTargetDir = browseTargetDir ?? defaultLocalStart;
-  const [localFilterText, setLocalFilterText] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
-  const [browseState, setBrowseState] = useState<ScopedBrowseState | null>(null);
-  const [truncatedForDir, setTruncatedForDir] = useState<string | null>(null);
-  const [settledBrowseKey, setSettledBrowseKey] = useState<string | null>(null);
-  const [browseFetchError, setBrowseFetchError] = useState<{
-    readonly key: string;
-    readonly message: string;
-  } | null>(null);
-  const [localActionError, setLocalActionError] = useState<string | null>(null);
-  const [localSelectedIndex, setLocalSelectedIndex] = useState(0);
-  const [addingLocal, setAddingLocal] = useState(false);
-
-  const [remoteUrlInput, setRemoteUrlInput] = useState("");
-  const [githubRepoInput, setGithubRepoInput] = useState("");
-  const [resolvedRepo, setResolvedRepo] = useState<ResolvedGithubRepo | null>(null);
-  const [lookingUpRepo, setLookingUpRepo] = useState(false);
-  const [cloneDestInput, setCloneDestInput] = useState("");
-  const [cloneDestEdited, setCloneDestEdited] = useState(false);
-  const [cloneProtocol, setCloneProtocol] = useState<WireSourceControlCloneProtocol>("auto");
-  const [startingClone, setStartingClone] = useState(false);
+  const [newProjectDraft, setNewProjectDraft] = useState<NewProjectDraft>(() => ({
+    name: "",
+    parent: defaultNewParent,
+  }));
+  const [newProjectWarning, setNewProjectWarning] = useState<NewProjectWarning | null>(null);
+  const [localBrowserDraft, setLocalBrowserDraft] = useState<LocalBrowserDraft>(
+    INITIAL_LOCAL_BROWSER_DRAFT,
+  );
+  const [cloneDraft, setCloneDraft] = useState<CloneDraft>(INITIAL_CLONE_DRAFT);
+  const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
   const [cancellingCloneId, setCancellingCloneId] = useState<string | null>(null);
   const [cancelCloneErrorById, setCancelCloneErrorById] = useState<
     Readonly<Record<string, string>>
   >({});
-  const [cloneError, setCloneError] = useState<CloneErrorState | null>(null);
-  const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const sourcesInputRef = useRef<HTMLInputElement | null>(null);
-  const newNameInputRef = useRef<HTMLInputElement | null>(null);
-  const newWarningDoneBtnRef = useRef<HTMLButtonElement | null>(null);
-  const localFilterInputRef = useRef<HTMLInputElement | null>(null);
-  const gitUrlInputRef = useRef<HTMLInputElement | null>(null);
-  const githubInputRef = useRef<HTMLInputElement | null>(null);
-  const sourceOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const localOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mountedRef = useRef(true);
   const stepActionSeqRef = useRef(0);
-  const requestSeqRef = useRef(0);
-  const lookupSeqRef = useRef(0);
-  const latestGithubInputRef = useRef("");
   const completedCloneHandledRef = useRef<string | null>(null);
   const finishedWarningProjectIdRef = useRef<string | null>(null);
 
   useRestoreFocus(true, sourcesInputRef);
+
+  const handleNewProjectWarningChange = useCallback((warning: NewProjectWarning | null) => {
+    finishedWarningProjectIdRef.current = null;
+    setNewProjectWarning(warning);
+  }, []);
 
   const finishNewProjectWarning = useCallback(() => {
     if (newProjectWarning === null) return;
@@ -576,13 +117,16 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     });
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifecycle across async RPCs and invalidates in-flight step actions and GitHub lookups on unmount
+  const resetCompletedCloneHandled = useCallback(() => {
+    completedCloneHandledRef.current = null;
+  }, []);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifecycle across async RPCs and invalidates in-flight step actions on unmount
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       stepActionSeqRef.current += 1;
-      lookupSeqRef.current += 1;
     };
   }, []);
 
@@ -610,93 +154,10 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     return () => unsubscribeProjectClones();
   }, [subscribeProjectClones, unsubscribeProjectClones]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses primary control whenever modal switches views or shows the initial-commit warning
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores focus to the sources filter input after returning from a step
   useEffect(() => {
     if (view === "sources") sourcesInputRef.current?.focus();
-    else if (view === "new") {
-      if (newProjectWarning !== null) newWarningDoneBtnRef.current?.focus();
-      else newNameInputRef.current?.focus();
-    } else if (view === "local") localFilterInputRef.current?.focus();
-    else if (view === "git-url") gitUrlInputRef.current?.focus();
-    else if (view === "github") githubInputRef.current?.focus();
-  }, [newProjectWarning, view]);
-
-  const existingWorkspaceRoots = useMemo(() => {
-    const roots = new Set<string>();
-    for (const project of Object.values(projectsById)) {
-      if (project.archivedAt != null) continue;
-      roots.add(stripTrailingSlashes(project.workspaceRoot));
-    }
-    return roots;
-  }, [projectsById]);
-
-  const trimmedLocalFilter = localFilterText.trim();
-  const localFilterIsDirectPath = isPathLikeInput(trimmedLocalFilter);
-  const effectiveShowHidden =
-    showHidden ||
-    trimmedLocalFilter.startsWith(".") ||
-    (localFilterIsDirectPath && basenameStartsWithDot(trimmedLocalFilter));
-
-  const browseQuery = useMemo(() => {
-    if (localFilterIsDirectPath) return trimmedLocalFilter;
-    if (trimmedLocalFilter.length > 0 && truncatedForDir === effectiveBrowseTargetDir) {
-      return `${ensureTrailingSlash(effectiveBrowseTargetDir)}${trimmedLocalFilter}`;
-    }
-    return ensureTrailingSlash(effectiveBrowseTargetDir);
-  }, [effectiveBrowseTargetDir, localFilterIsDirectPath, trimmedLocalFilter, truncatedForDir]);
-
-  const activeBrowseKey =
-    view === "local" ? `${browseQuery}\0${effectiveShowHidden ? "1" : "0"}` : null;
-  const browseLoading = activeBrowseKey !== null && settledBrowseKey !== activeBrowseKey;
-  const browseError =
-    localActionError ??
-    (activeBrowseKey !== null && browseFetchError?.key === activeBrowseKey
-      ? browseFetchError.message
-      : null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches directory listing for local folder browser with monotonic stale-response guard
-  useEffect(() => {
-    if (view !== "local" || activeBrowseKey === null) return;
-    const seq = ++requestSeqRef.current;
-    const isUnfilteredDirQuery =
-      !localFilterIsDirectPath && browseQuery === ensureTrailingSlash(effectiveBrowseTargetDir);
-    void browseDirectories(browseQuery, { showHidden: effectiveShowHidden })
-      .then((result) => {
-        if (requestSeqRef.current !== seq) return;
-        setBrowseState({
-          browseKey: activeBrowseKey,
-          targetDir: effectiveBrowseTargetDir,
-          isDirectPath: localFilterIsDirectPath,
-          result,
-        });
-        if (isUnfilteredDirQuery) {
-          setTruncatedForDir(result.truncated === true ? effectiveBrowseTargetDir : null);
-        }
-        setBrowseFetchError(null);
-        setSettledBrowseKey(activeBrowseKey);
-      })
-      .catch((error: unknown) => {
-        if (requestSeqRef.current !== seq) return;
-        setBrowseState((current) =>
-          current !== null && (localFilterIsDirectPath || current.browseKey === activeBrowseKey)
-            ? null
-            : current,
-        );
-        setBrowseFetchError({ key: activeBrowseKey, message: errorMessageOf(error) });
-        setSettledBrowseKey(activeBrowseKey);
-      });
-    return () => {
-      requestSeqRef.current += 1;
-    };
-  }, [
-    activeBrowseKey,
-    browseDirectories,
-    browseQuery,
-    effectiveBrowseTargetDir,
-    effectiveShowHidden,
-    localFilterIsDirectPath,
-    view,
-  ]);
+  }, [view]);
 
   const activeCloneSnapshot: WireProjectCloneSnapshot | null =
     activeCloneId !== null ? (projectClonesById[activeCloneId] ?? null) : null;
@@ -718,511 +179,70 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const deriveDestinationForRepo = useCallback(
     (repoName: string): string => {
       const cleaned = repoName.trim();
-      if (cleaned.length === 0) return "";
-      return joinPathDisplay(defaultCloneBase, cleaned);
+      return cleaned.length === 0 ? "" : joinPathDisplay(defaultCloneBase, cleaned);
     },
     [defaultCloneBase],
   );
 
   const leaveCurrentStep = useCallback((nextView: ModalView = "sources") => {
     stepActionSeqRef.current += 1;
-    lookupSeqRef.current += 1;
-    setCreatingNew(false);
-    setAddingLocal(false);
-    setStartingClone(false);
     setActiveCloneId(null);
     setView(nextView);
   }, []);
 
   const navigateToView = useCallback(
-    (nextView: ModalView, prefill?: string) => {
+    (nextView: Exclude<ModalView, "sources">, prefill?: string) => {
       stepActionSeqRef.current += 1;
-      lookupSeqRef.current += 1;
-      setCreatingNew(false);
-      setAddingLocal(false);
-      setStartingClone(false);
       setView(nextView);
       if (nextView === "new") {
         finishedWarningProjectIdRef.current = null;
-        setNewProjectError(null);
         setNewProjectWarning(null);
-        if (newProjectParent.length === 0 && defaultNewParent.length > 0) {
-          setNewProjectParent(defaultNewParent);
-        }
+        setNewProjectDraft((prev) =>
+          prev.parent.length === 0 && defaultNewParent.length > 0
+            ? { ...prev, parent: defaultNewParent }
+            : prev,
+        );
         return;
       }
       if (nextView === "local") {
-        setLocalActionError(null);
-        setLocalSelectedIndex(0);
         if (prefill) {
-          setBrowseTargetDir(stripTrailingSlashes(prefill) || "~");
-          setLocalFilterText("");
+          setLocalBrowserDraft((prev) => ({
+            ...prev,
+            browseTargetDir: stripTrailingSlashes(prefill) || "~",
+            filterText: "",
+          }));
         }
         return;
       }
-      if (nextView === "git-url") {
-        setCloneError(null);
-        setActiveCloneId(null);
-        if (prefill) {
-          setRemoteUrlInput(prefill);
-          const inferred = inferRepoNameFromRemote(prefill);
-          if (inferred.length > 0) {
-            setCloneDestInput(deriveDestinationForRepo(inferred));
-            setCloneDestEdited(false);
-          }
+      setActiveCloneId(null);
+      setCloneDraft((prev) => prefillCloneDraft(prev, nextView, prefill, deriveDestinationForRepo));
+    },
+    [defaultNewParent, deriveDestinationForRepo],
+  );
+
+  const handleCancelClone = useCallback(
+    async (cloneIdOverride?: string) => {
+      const targetCloneId = cloneIdOverride ?? activeCloneId;
+      if (targetCloneId === null || cancellingCloneId !== null) return;
+      setCancellingCloneId(targetCloneId);
+      clearCancelCloneError(targetCloneId);
+      try {
+        await cancelProjectClone(targetCloneId);
+      } catch (error: unknown) {
+        const message = errorMessageOf(error);
+        if (!mountedRef.current) {
+          useCockpitStore.getState().setLastError(message);
+          return;
         }
-        return;
-      }
-      if (nextView === "github") {
-        setCloneError(null);
-        setActiveCloneId(null);
-        setResolvedRepo(null);
-        setLookingUpRepo(false);
-        if (prefill) {
-          latestGithubInputRef.current = prefill;
-          setGithubRepoInput(prefill);
-          const inferred = inferRepoNameFromRemote(prefill);
-          if (inferred.length > 0) {
-            setCloneDestInput(deriveDestinationForRepo(inferred));
-            setCloneDestEdited(false);
-          }
+        setCancelCloneErrorById((prev) => ({ ...prev, [targetCloneId]: message }));
+      } finally {
+        if (mountedRef.current) {
+          setCancellingCloneId((current) => (current === targetCloneId ? null : current));
         }
       }
     },
-    [defaultNewParent, deriveDestinationForRepo, newProjectParent.length],
+    [activeCloneId, cancelProjectClone, cancellingCloneId, clearCancelCloneError],
   );
-
-  const sourceOptions = useMemo(() => buildSourceOptions(t), [t]);
-  const smartMatch = useMemo(() => detectAddProjectInput(sourcesQuery, t), [sourcesQuery, t]);
-
-  const filteredSources = useMemo(() => {
-    const lower = sourcesQuery.trim().toLowerCase();
-    if (lower.length === 0 || smartMatch !== null) return sourceOptions;
-    return sourceOptions.filter(
-      (option) =>
-        option.title.toLowerCase().includes(lower) ||
-        option.description.toLowerCase().includes(lower) ||
-        option.keywords.includes(lower),
-    );
-  }, [smartMatch, sourceOptions, sourcesQuery]);
-
-  const clampedSourceIndex =
-    filteredSources.length === 0 ? 0 : Math.min(sourceIndex, filteredSources.length - 1);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls keyboard-selected source option into view inside listbox
-  useEffect(() => {
-    if (view !== "sources") return;
-    sourceOptionRefs.current[clampedSourceIndex]?.scrollIntoView?.({ block: "nearest" });
-  }, [clampedSourceIndex, view]);
-
-  const handleSourcesPaste = (event: ClipboardEvent<HTMLInputElement>) => {
-    const pasted = event.clipboardData?.getData("text") ?? "";
-    const detected = detectAddProjectInput(pasted);
-    if (detected !== null) {
-      event.preventDefault();
-      navigateToView(detected.view, detected.value);
-    }
-  };
-
-  const handleSourcesKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const targetEl = event.target instanceof HTMLElement ? event.target : null;
-    const isInteractiveTarget = targetEl !== null && targetEl.closest("button, a") !== null;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (filteredSources.length > 0) {
-        setSourceIndex((prev) => (prev + 1) % filteredSources.length);
-      }
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      if (filteredSources.length > 0) {
-        setSourceIndex((prev) => (prev - 1 + filteredSources.length) % filteredSources.length);
-      }
-      return;
-    }
-    if (event.key === "Enter") {
-      if (isInteractiveTarget) {
-        return;
-      }
-      event.preventDefault();
-      if (smartMatch !== null) {
-        navigateToView(smartMatch.view, smartMatch.value);
-        return;
-      }
-      const chosen = filteredSources[clampedSourceIndex];
-      if (chosen) {
-        navigateToView(chosen.id);
-      }
-    }
-  };
-
-  const newProjectSlug = newProjectFolderName(newProjectName.trim() || "my-new-app");
-  const effectiveNewParentPreview = shortenHomePath(
-    newProjectParent.trim() || defaultNewParent || "~/Projects",
-  );
-  const newProjectDestPreview = joinPathDisplay(effectiveNewParentPreview, newProjectSlug);
-
-  const submitNewProject = async () => {
-    const trimmedName = newProjectName.trim();
-    if (trimmedName.length === 0 || creatingNew || newProjectWarning !== null) return;
-    const seq = stepActionSeqRef.current;
-    setCreatingNew(true);
-    setNewProjectError(null);
-    setNewProjectWarning(null);
-    const trimmedParent = newProjectParent.trim();
-    const customParent =
-      trimmedParent.length > 0 && trimmedParent !== defaultNewParent ? trimmedParent : undefined;
-    try {
-      const result = await createNewProject({
-        name: trimmedName,
-        ...(customParent ? { parentPath: customParent } : {}),
-      });
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
-        if (result.commitError) {
-          useCockpitStore.getState().setLastError(
-            `${t("Project created at {path}, but the initial Git commit failed.", {
-              path: shortenHomePath(result.workspaceRoot),
-            })} ${result.commitError}`,
-          );
-        }
-        return;
-      }
-      if (result.commitError) {
-        finishedWarningProjectIdRef.current = null;
-        setNewProjectWarning({
-          projectId: result.projectId,
-          workspaceRoot: result.workspaceRoot,
-          commitError: result.commitError,
-        });
-      } else {
-        onProjectCreated?.(result.projectId);
-        onClose();
-      }
-    } catch (error: unknown) {
-      const message = errorMessageOf(error);
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
-        useCockpitStore.getState().setLastError(message);
-        return;
-      }
-      setNewProjectError(message);
-    } finally {
-      if (mountedRef.current && stepActionSeqRef.current === seq) {
-        setCreatingNew(false);
-      }
-    }
-  };
-
-  const handleNewProjectSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    void submitNewProject();
-  };
-
-  const matchingBrowseResult =
-    browseState !== null &&
-    browseFetchError?.key !== activeBrowseKey &&
-    (localFilterIsDirectPath
-      ? browseState.isDirectPath && browseState.browseKey === activeBrowseKey
-      : !browseState.isDirectPath && browseState.targetDir === effectiveBrowseTargetDir)
-      ? browseState.result
-      : null;
-
-  const activeDir =
-    !localFilterIsDirectPath && matchingBrowseResult !== null
-      ? matchingBrowseResult.parentPath
-      : effectiveBrowseTargetDir;
-  const breadcrumbs = useMemo(() => buildPathBreadcrumbs(activeDir), [activeDir]);
-
-  const visibleEntries = useMemo(() => {
-    const entries = matchingBrowseResult?.entries ?? [];
-    const lowerFilter = localFilterIsDirectPath ? "" : trimmedLocalFilter.toLowerCase();
-    return entries.filter((entry) => {
-      if (!effectiveShowHidden && entry.name.startsWith(".")) return false;
-      if (lowerFilter.length > 0 && !entry.name.toLowerCase().includes(lowerFilter)) {
-        return false;
-      }
-      return true;
-    });
-  }, [effectiveShowHidden, localFilterIsDirectPath, matchingBrowseResult, trimmedLocalFilter]);
-
-  const clampedLocalIndex =
-    visibleEntries.length === 0 ? 0 : Math.min(localSelectedIndex, visibleEntries.length - 1);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls keyboard-selected folder entry into view inside overflow listbox
-  useEffect(() => {
-    if (view !== "local") return;
-    localOptionRefs.current[clampedLocalIndex]?.scrollIntoView?.({ block: "nearest" });
-  }, [clampedLocalIndex, view]);
-
-  const addTargetDir = localFilterIsDirectPath
-    ? stripTrailingSlashes(trimmedLocalFilter) || activeDir
-    : activeDir;
-
-  const navigateLocalDir = (nextDir: string) => {
-    setBrowseTargetDir(stripTrailingSlashes(nextDir) || "/");
-    setLocalFilterText("");
-    setLocalSelectedIndex(0);
-    localFilterInputRef.current?.focus();
-  };
-
-  const handleAddLocalDirectory = async () => {
-    if (addingLocal || addTargetDir.trim().length === 0) return;
-    const seq = stepActionSeqRef.current;
-    setAddingLocal(true);
-    setLocalActionError(null);
-    try {
-      const created = await mutateProject({
-        type: "project.create",
-        commandId: newClientId("cmd"),
-        projectId: newClientId("proj"),
-        title: inferFolderBasename(addTargetDir),
-        workspaceRoot: addTargetDir,
-      });
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) return;
-      onProjectCreated?.(created.id);
-      onClose();
-    } catch (error: unknown) {
-      const message = errorMessageOf(error);
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
-        useCockpitStore.getState().setLastError(message);
-        return;
-      }
-      setLocalActionError(message);
-    } finally {
-      if (mountedRef.current && stepActionSeqRef.current === seq) {
-        setAddingLocal(false);
-      }
-    }
-  };
-
-  const handleOpenInFiles = () => {
-    setLocalActionError(null);
-    const seq = stepActionSeqRef.current;
-    void openInEditor({ editor: "file-manager", cwd: activeDir }).catch((error: unknown) => {
-      const message = errorMessageOf(error);
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
-        useCockpitStore.getState().setLastError(message);
-        return;
-      }
-      setLocalActionError(message);
-    });
-  };
-
-  const handleLocalKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const targetEl = event.target instanceof HTMLElement ? event.target : null;
-    const isInteractiveTarget = targetEl !== null && targetEl.closest("button, a") !== null;
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-      event.preventDefault();
-      void handleAddLocalDirectory();
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (visibleEntries.length > 0) {
-        setLocalSelectedIndex((prev) => (prev + 1) % visibleEntries.length);
-      }
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      if (visibleEntries.length > 0) {
-        setLocalSelectedIndex((prev) => (prev - 1 + visibleEntries.length) % visibleEntries.length);
-      }
-      return;
-    }
-    if (event.key === "Enter") {
-      if (isInteractiveTarget) {
-        return;
-      }
-      event.preventDefault();
-      if (localFilterIsDirectPath) {
-        navigateLocalDir(trimmedLocalFilter);
-        return;
-      }
-      const chosen = visibleEntries[clampedLocalIndex];
-      if (chosen) {
-        navigateLocalDir(chosen.fullPath);
-      }
-      return;
-    }
-    if (event.key === "Backspace") {
-      if (isInteractiveTarget) {
-        return;
-      }
-      const isFilterInput = targetEl === localFilterInputRef.current;
-      const isDialogContainer = targetEl === dialogRef.current || targetEl === event.currentTarget;
-      if (!((isFilterInput && localFilterText.length === 0) || isDialogContainer)) {
-        return;
-      }
-      event.preventDefault();
-      const parent = getParentDirectory(activeDir);
-      if (parent !== null && parent !== activeDir) {
-        navigateLocalDir(parent);
-      } else {
-        leaveCurrentStep("sources");
-      }
-    }
-  };
-
-  const inferCloneDest = (source: string) => {
-    if (cloneDestEdited) return;
-    const inferred = inferRepoNameFromRemote(source);
-    setCloneDestInput(inferred.length > 0 ? deriveDestinationForRepo(inferred) : "");
-  };
-
-  const leaveCloneStep = () => {
-    leaveCurrentStep("sources");
-  };
-
-  const trimmedGithubInput = githubRepoInput.trim();
-  const activeResolvedRepo =
-    resolvedRepo !== null && resolvedRepo.forInput === trimmedGithubInput
-      ? resolvedRepo.repo
-      : null;
-  // A GitHub shorthand must resolve before it can be cloned; a raw URL needs no lookup.
-  const cloneSourceReady = view === "git-url" || activeResolvedRepo !== null;
-
-  const handleLookupGithub = async () => {
-    const trimmedRepo = githubRepoInput.trim();
-    if (trimmedRepo.length === 0 || lookingUpRepo) return;
-    const seq = ++lookupSeqRef.current;
-    latestGithubInputRef.current = githubRepoInput;
-    setLookingUpRepo(true);
-    setCloneError(null);
-    try {
-      const info = await lookupRepository({
-        provider: "github",
-        repository: trimmedRepo,
-      });
-      if (
-        !mountedRef.current ||
-        lookupSeqRef.current !== seq ||
-        latestGithubInputRef.current.trim() !== trimmedRepo
-      ) {
-        return;
-      }
-      setResolvedRepo({ forInput: trimmedRepo, repo: info });
-      if (!cloneDestEdited) {
-        const inferred = inferRepoNameFromRemote(info.nameWithOwner);
-        if (inferred.length > 0) {
-          setCloneDestInput(deriveDestinationForRepo(inferred));
-        }
-      }
-    } catch (error: unknown) {
-      if (
-        !mountedRef.current ||
-        lookupSeqRef.current !== seq ||
-        latestGithubInputRef.current.trim() !== trimmedRepo
-      ) {
-        return;
-      }
-      setResolvedRepo(null);
-      setCloneError({ kind: "external", message: errorMessageOf(error) });
-    } finally {
-      if (mountedRef.current && lookupSeqRef.current === seq) {
-        setLookingUpRepo(false);
-      }
-    }
-  };
-
-  const handleStartClone = async (mode: "git-url" | "github") => {
-    if (startingClone) return;
-    const trimmedDest = cloneDestInput.trim();
-    if (trimmedDest.length === 0) {
-      setCloneError({ kind: "missing-dest" });
-      return;
-    }
-    if (mode === "git-url" && remoteUrlInput.trim().length === 0) {
-      setCloneError({ kind: "missing-url" });
-      return;
-    }
-    if (mode === "github" && activeResolvedRepo === null) {
-      await handleLookupGithub();
-      return;
-    }
-
-    const seq = stepActionSeqRef.current;
-    setStartingClone(true);
-    setCloneError(null);
-    completedCloneHandledRef.current = null;
-
-    const projectId = newClientId("proj");
-    const createdAt = new Date().toISOString();
-
-    try {
-      const result =
-        mode === "github" && activeResolvedRepo !== null
-          ? await startProjectClone({
-              projectId,
-              title:
-                inferRepoNameFromRemote(activeResolvedRepo.nameWithOwner) ||
-                inferFolderBasename(trimmedDest),
-              createdAt,
-              provider: "github",
-              repository: activeResolvedRepo.nameWithOwner,
-              destinationPath: trimmedDest,
-              protocol: cloneProtocol,
-            })
-          : await startProjectClone({
-              projectId,
-              title:
-                inferRepoNameFromRemote(remoteUrlInput.trim()) || inferFolderBasename(trimmedDest),
-              createdAt,
-              remoteUrl: remoteUrlInput.trim(),
-              destinationPath: trimmedDest,
-              protocol: cloneProtocol,
-            });
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) return;
-      setActiveCloneId(result.projectId);
-    } catch (error: unknown) {
-      const message = errorMessageOf(error);
-      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
-        useCockpitStore.getState().setLastError(message);
-        return;
-      }
-      setCloneError({ kind: "external", message });
-    } finally {
-      if (mountedRef.current && stepActionSeqRef.current === seq) {
-        setStartingClone(false);
-      }
-    }
-  };
-
-  const submitCloneStep = (mode: "git-url" | "github") => {
-    void (mode === "github" && activeResolvedRepo === null
-      ? handleLookupGithub()
-      : handleStartClone(mode));
-  };
-
-  const handleCancelClone = async (cloneIdOverride?: string) => {
-    const targetCloneId = cloneIdOverride ?? activeCloneId;
-    if (targetCloneId === null || cancellingCloneId !== null) return;
-    setCancellingCloneId(targetCloneId);
-    clearCancelCloneError(targetCloneId);
-    try {
-      await cancelProjectClone(targetCloneId);
-    } catch (error: unknown) {
-      const message = errorMessageOf(error);
-      if (!mountedRef.current) {
-        useCockpitStore.getState().setLastError(message);
-        return;
-      }
-      setCancelCloneErrorById((prev) => ({ ...prev, [targetCloneId]: message }));
-    } finally {
-      if (mountedRef.current) {
-        setCancellingCloneId((current) => (current === targetCloneId ? null : current));
-      }
-    }
-  };
-
-  const cloneErrorMessage =
-    cloneError === null
-      ? null
-      : cloneError.kind === "missing-dest"
-        ? t("Choose a destination directory.")
-        : cloneError.kind === "missing-url"
-          ? t("Enter a Git remote URL.")
-          : cloneError.message;
 
   const backgroundRunningClone = useMemo(() => {
     if (activeCloneSnapshot?.phase === "running") return null;
@@ -1231,195 +251,17 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     );
   }, [activeCloneSnapshot, projectClonesById]);
 
-  const handleRetryClone = () => {
-    if (activeCloneId !== null) {
-      clearCancelCloneError(activeCloneId);
-    }
-    setActiveCloneId(null);
-    setCloneError(null);
-    if (view === "git-url" || view === "github") {
-      void handleStartClone(view);
-    }
-  };
+  const hasResolvedGithubRepo =
+    cloneDraft.resolvedRepo !== null &&
+    cloneDraft.resolvedRepo.forInput === cloneDraft.githubRepoInput.trim();
 
-  const renderCloneRetryActions = () => (
-    <div className="flex items-center justify-end gap-2">
-      <button
-        type="button"
-        onClick={() => setActiveCloneId(null)}
-        className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-      >
-        {t("Edit")}
-      </button>
-      <button
-        type="button"
-        onClick={handleRetryClone}
-        className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
-      >
-        {t("Retry")}
-      </button>
-    </div>
-  );
-
-  const renderCloneProgress = (snapshot: WireProjectCloneSnapshot) => {
-    const isRunning = snapshot.phase === "running";
-    const isFailed = snapshot.phase === "failed";
-    const isCancelled = snapshot.phase === "cancelled";
-    const percent = snapshot.percent;
-    const stageText = `${cloneStageLabel(snapshot.stage, t)}${
-      snapshot.stalled ? ` · ${t("Stalled")}` : snapshot.detail ? ` · ${snapshot.detail}` : ""
-    }`;
-
-    return (
-      <div className="scrollbar-gutter-both min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4">
-        <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-0.5">
-              <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-                {snapshot.repository?.nameWithOwner ?? snapshot.remoteUrl}
-              </p>
-              <p className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                {shortenHomePath(snapshot.destinationPath)}
-              </p>
-            </div>
-            <span
-              className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-2xs font-medium ${clonePhaseBadgeClass(snapshot.phase)}`}
-            >
-              {clonePhaseLabel(snapshot.phase, t)}
-            </span>
-          </div>
-
-          {isRunning ? (
-            <div className="mt-3 space-y-2">
-              <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-                <span>{stageText}</span>
-                {percent !== null ? (
-                  <span className="tabular-nums font-mono text-2xs text-[var(--ink-primary)]">
-                    {percent}%
-                  </span>
-                ) : (
-                  <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-                    {t("In progress")}
-                  </span>
-                )}
-              </div>
-              {percent !== null ? (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-chip)]">
-                  <div
-                    className="h-full rounded-full bg-[var(--accent-primary)]"
-                    style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
-                  />
-                </div>
-              ) : (
-                <div
-                  aria-label={t("Clone in progress")}
-                  className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-chip)]"
-                >
-                  <div className="mx-auto h-full w-1/3 rounded-full bg-[var(--hairline-strong)]" />
-                </div>
-              )}
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-2xs text-[var(--ink-muted)]">
-                  {t("Closing keeps this clone running in the background.")}
-                </span>
-                <button
-                  type="button"
-                  disabled={cancellingCloneId !== null}
-                  onClick={() => void handleCancelClone(snapshot.projectId)}
-                  className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                >
-                  {t("Cancel")}
-                </button>
-              </div>
-              <AddProjectStepError message={cancelCloneErrorById[snapshot.projectId] ?? null} />
-            </div>
-          ) : null}
-
-          {isFailed ? (
-            <div className="mt-3 space-y-2.5">
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{snapshot.error || t("Clone failed.")}</span>
-              </div>
-              {renderCloneRetryActions()}
-            </div>
-          ) : null}
-
-          {isCancelled ? (
-            <div className="mt-3 flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-              <span>{t("Clone cancelled.")}</span>
-              {renderCloneRetryActions()}
-            </div>
-          ) : null}
-        </div>
-      </div>
-    );
-  };
-
-  const renderProtocolToggle = () => (
-    <div className="space-y-1">
-      <span className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-        {t("Protocol")}
-      </span>
-      <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5">
-        {CLONE_PROTOCOL_OPTIONS.map((option) => {
-          const active = cloneProtocol === option.id;
-          return (
-            <button
-              key={option.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => setCloneProtocol(option.id)}
-              className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
-                active
-                  ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              {option.id === "auto" ? t("Auto") : option.label}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-
-  const footerHints: ReadonlyArray<{ readonly keycap: string; readonly label: string }> =
-    view === "sources"
-      ? [
-          { keycap: "↑↓", label: t("Navigate") },
-          { keycap: "Enter", label: t("Select") },
-          { keycap: "Esc", label: t("Close") },
-        ]
-      : view === "local"
-        ? [
-            { keycap: "↑↓", label: t("Navigate") },
-            { keycap: "Enter", label: t("Open") },
-            { keycap: "Backspace", label: t("Up") },
-            { keycap: "Ctrl+Enter", label: t("Add") },
-            { keycap: "Esc", label: t("Close") },
-          ]
-        : view === "new"
-          ? newProjectWarning !== null
-            ? [{ keycap: "Enter / Esc", label: t("Done") }]
-            : [
-                { keycap: "Ctrl+Enter", label: t("Create") },
-                { keycap: "Esc", label: t("Close") },
-              ]
-          : activeCloneSnapshot !== null
-            ? [{ keycap: "Esc", label: t("Close") }]
-            : view === "github" && activeResolvedRepo === null
-              ? [
-                  { keycap: "Enter", label: t("Look up") },
-                  { keycap: "Esc", label: t("Close") },
-                ]
-              : [
-                  { keycap: "Ctrl+Enter", label: t("Clone") },
-                  { keycap: "Esc", label: t("Close") },
-                ];
+  const footerHints = buildFooterHints({
+    view,
+    hasNewProjectWarning: newProjectWarning !== null,
+    hasActiveClone: activeCloneSnapshot !== null,
+    hasResolvedGithubRepo,
+    t,
+  });
 
   return (
     <ModalShell
@@ -1430,547 +272,78 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden"
     >
       {backgroundRunningClone !== null ? (
-        <div className="shrink-0 space-y-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]">
-          <div role="status" className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate">
-              {renderWithSlot(
-                t("Cloning {repo} ({stage})", {
-                  repo: "\0",
-                  stage: `${cloneStageLabel(backgroundRunningClone.stage, t)}${
-                    backgroundRunningClone.percent !== null
-                      ? ` · ${backgroundRunningClone.percent}%`
-                      : ""
-                  }`,
-                }),
-                <span className="font-mono text-[var(--ink-primary)]">
-                  {backgroundRunningClone.repository?.nameWithOwner ??
-                    backgroundRunningClone.remoteUrl}
-                </span>,
-              )}
-            </span>
-            <button
-              type="button"
-              disabled={cancellingCloneId !== null}
-              onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
-              className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-            >
-              {t("Cancel")}
-            </button>
-          </div>
-          <AddProjectStepError
-            message={cancelCloneErrorById[backgroundRunningClone.projectId] ?? null}
-          />
-        </div>
+        <AddProjectBackgroundCloneBanner
+          snapshot={backgroundRunningClone}
+          cancelling={cancellingCloneId !== null}
+          cancelError={cancelCloneErrorById[backgroundRunningClone.projectId] ?? null}
+          onCancel={handleCancelClone}
+        />
       ) : null}
+
       {view === "sources" ? (
-        <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleSourcesKeyDown}>
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-            <div className="flex items-center gap-2">
-              <FolderPlus className="h-4 w-4 text-[var(--ink-secondary)]" />
-              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {t("Add project")}
-              </h2>
-            </div>
-            <CloseAddProjectButton onClose={onClose} />
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
-            <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
-            <input
-              ref={sourcesInputRef}
-              type="text"
-              value={sourcesQuery}
-              onChange={(event) => {
-                setSourcesQuery(event.target.value);
-                setSourceIndex(0);
-              }}
-              onPaste={handleSourcesPaste}
-              placeholder={t("Filter sources or paste path / URL / owner/repo...")}
-              aria-label={t("Filter sources or paste path, URL, or owner/repo")}
-              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-            />
-          </div>
-
-          {smartMatch !== null ? (
-            <div className="shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2">
-              <button
-                type="button"
-                onClick={() => navigateToView(smartMatch.view, smartMatch.value)}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-primary)]"
-              >
-                <span className="truncate">
-                  {renderWithTwoSlots(
-                    t("Open {value} in {source}", { value: "\u0001", source: "\u0002" }),
-                    <span className="font-mono">{smartMatch.value}</span>,
-                    <span className="font-medium">{smartMatch.label}</span>,
-                  )}
-                </span>
-                <kbd className="cockpit-kbd shrink-0">Enter</kbd>
-              </button>
-            </div>
-          ) : null}
-
-          <div
-            role="listbox"
-            aria-label={t("Project sources")}
-            className="min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto p-2"
-          >
-            {filteredSources.length === 0 ? (
-              <p className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
-                {t("No matching sources.")}
-              </p>
-            ) : (
-              filteredSources.map((option, index) => {
-                const isActive = index === clampedSourceIndex;
-                return (
-                  <button
-                    key={option.id}
-                    ref={(el) => {
-                      sourceOptionRefs.current[index] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={isActive}
-                    onMouseEnter={() => setSourceIndex(index)}
-                    onClick={() => navigateToView(option.id)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-card)] px-3 py-2.5 text-left transition-colors ${
-                      isActive
-                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-3">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]">
-                        {option.icon}
-                      </span>
-                      <span className="flex min-w-0 flex-col">
-                        <span className="text-xs font-medium text-[var(--ink-primary)]">
-                          {option.title}
-                        </span>
-                        <span className="truncate text-2xs text-[var(--ink-muted)]">
-                          {option.description}
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
+        <AddProjectSourcesStep
+          query={sourcesQuery}
+          onQueryChange={setSourcesQuery}
+          sourceIndex={sourceIndex}
+          onSourceIndexChange={setSourceIndex}
+          inputRef={sourcesInputRef}
+          detectInput={detectAddProjectInput}
+          onSelectView={navigateToView}
+          onClose={onClose}
+        />
       ) : null}
 
       {view === "new" ? (
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          onKeyDown={(event) => {
-            if (newProjectWarning !== null) {
-              if (event.key === "Enter" && !event.altKey && !event.shiftKey) {
-                event.preventDefault();
-                finishNewProjectWarning();
-                return;
-              }
-              handleStepKeyDown(event, finishNewProjectWarning, finishNewProjectWarning);
-              return;
-            }
-            handleStepKeyDown(
-              event,
-              () => void submitNewProject(),
-              () => leaveCurrentStep("sources"),
-            );
-          }}
-        >
-          <AddProjectStepHeader
-            onBack={() =>
-              newProjectWarning !== null ? finishNewProjectWarning() : leaveCurrentStep("sources")
-            }
-            onClose={dismissModal}
-          >
-            <span className="text-sm font-semibold text-[var(--ink-primary)]">
-              {t("New project")}
-            </span>
-          </AddProjectStepHeader>
-
-          {newProjectWarning !== null ? (
-            <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4">
-              <div
-                role="status"
-                className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3 text-xs"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-needs-you)]" />
-                <div className="min-w-0 space-y-1">
-                  <p className="font-medium text-[var(--ink-primary)]">
-                    {renderWithSlot(
-                      t("Project created at {path}, but the initial Git commit failed.", {
-                        path: "\0",
-                      }),
-                      <span className="font-mono">
-                        {shortenHomePath(newProjectWarning.workspaceRoot)}
-                      </span>,
-                    )}
-                  </p>
-                  <p className="text-2xs text-[var(--ink-secondary)]">
-                    {newProjectWarning.commitError}
-                  </p>
-                </div>
-              </div>
-              <div className="flex justify-end">
-                <button
-                  ref={newWarningDoneBtnRef}
-                  type="button"
-                  onClick={finishNewProjectWarning}
-                  className={STEP_CTA_CLASS}
-                >
-                  {t("Done")}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <form
-              onSubmit={handleNewProjectSubmit}
-              className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
-            >
-              <AddProjectField
-                id="add-project-new-name"
-                label={t("Project name")}
-                inputRef={newNameInputRef}
-                mono={false}
-                value={newProjectName}
-                onChange={setNewProjectName}
-                placeholder="my-new-app"
-              />
-              <AddProjectField
-                id="add-project-new-parent"
-                label={t("Parent directory")}
-                value={newProjectParent}
-                onChange={setNewProjectParent}
-                placeholder={defaultNewParent || "~/Projects"}
-              />
-
-              <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-2xs text-[var(--ink-secondary)]">
-                {renderWithSlot(
-                  t("Creates {path} with README & initial Git commit", { path: "\0" }),
-                  <span className="font-mono text-[var(--ink-primary)]">
-                    {newProjectDestPreview}
-                  </span>,
-                )}
-              </p>
-
-              <AddProjectStepError message={newProjectError} />
-
-              <AddProjectStepActions onBack={() => leaveCurrentStep("sources")}>
-                <button
-                  type="submit"
-                  disabled={newProjectName.trim().length === 0 || creatingNew}
-                  className={STEP_CTA_CLASS}
-                >
-                  {creatingNew ? t("Creating...") : t("Create project")}
-                </button>
-              </AddProjectStepActions>
-            </form>
-          )}
-        </div>
+        <AddProjectNewStep
+          draft={newProjectDraft}
+          onDraftChange={setNewProjectDraft}
+          defaultNewParent={defaultNewParent}
+          warning={newProjectWarning}
+          onWarningChange={handleNewProjectWarningChange}
+          onFinishWarning={finishNewProjectWarning}
+          onBack={() => leaveCurrentStep("sources")}
+          onClose={dismissModal}
+          onProjectCreated={onProjectCreated}
+          mountedRef={mountedRef}
+          stepActionSeqRef={stepActionSeqRef}
+        />
       ) : null}
 
       {view === "local" ? (
-        <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleLocalKeyDown}>
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-2.5">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => leaveCurrentStep("sources")}
-                aria-label={t("Back to sources")}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                <span>{t("Back")}</span>
-              </button>
-              <nav
-                aria-label={t("Current directory path")}
-                className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden font-mono text-2xs"
-              >
-                {breadcrumbs.map((segment, index) => {
-                  const isLast = index === breadcrumbs.length - 1;
-                  return (
-                    <span key={segment.path} className="inline-flex shrink-0 items-center gap-0.5">
-                      {index > 0 ? <span className="text-[var(--ink-muted)]">/</span> : null}
-                      <button
-                        type="button"
-                        onClick={() => navigateLocalDir(segment.path)}
-                        className={`cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 transition-colors hover:bg-[var(--surface-hover)] ${
-                          isLast
-                            ? "font-semibold text-[var(--ink-primary)]"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        {segment.label}
-                      </button>
-                    </span>
-                  );
-                })}
-              </nav>
-            </div>
-
-            <CloseAddProjectButton onClose={onClose} shrink />
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 transition-colors focus-within:border-[var(--ring-focus)]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-            <input
-              ref={localFilterInputRef}
-              type="text"
-              value={localFilterText}
-              onChange={(event) => {
-                setLocalFilterText(event.target.value);
-                setLocalSelectedIndex(0);
-              }}
-              placeholder={t("Filter folders or paste path...")}
-              aria-label={t("Filter folders or paste path")}
-              className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:outline-none"
-            />
-            <button
-              type="button"
-              aria-pressed={showHidden}
-              onClick={() => {
-                setShowHidden((prev) => !prev);
-                setLocalSelectedIndex(0);
-              }}
-              className={`shrink-0 cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-2xs font-medium transition-colors ${
-                showHidden
-                  ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                  : "bg-[var(--surface-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
-              }`}
-            >
-              {t(".hidden")}
-            </button>
-          </div>
-
-          {browseError ? (
-            <div
-              role="alert"
-              className="shrink-0 border-b border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
-            >
-              {browseError}
-            </div>
-          ) : null}
-
-          <div
-            role="listbox"
-            aria-label={t("Folders")}
-            className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto p-1.5"
-          >
-            {browseLoading && visibleEntries.length === 0 ? (
-              <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-                {t("Loading folders...")}
-              </p>
-            ) : visibleEntries.length === 0 ? (
-              <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-                {trimmedLocalFilter.length > 0
-                  ? t("No matching folders.")
-                  : t("No subfolders in this directory.")}
-              </p>
-            ) : (
-              visibleEntries.map((entry, index) => {
-                const isSelected = index === clampedLocalIndex;
-                const alreadyAdded = existingWorkspaceRoots.has(
-                  stripTrailingSlashes(entry.fullPath),
-                );
-                return (
-                  <button
-                    key={entry.fullPath}
-                    ref={(el) => {
-                      localOptionRefs.current[index] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    onMouseEnter={() => setLocalSelectedIndex(index)}
-                    onClick={() => navigateLocalDir(entry.fullPath)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition-colors ${
-                      isSelected
-                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
-                      <span className="truncate font-medium">{entry.name}</span>
-                      {alreadyAdded ? (
-                        <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${
-                            isSelected
-                              ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
-                              : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
-                          }`}
-                        >
-                          {t("Already added")}
-                        </span>
-                      ) : null}
-                    </span>
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {matchingBrowseResult?.truncated === true ? (
-            <div className="shrink-0 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-2xs text-[var(--ink-muted)]">
-              {t("Showing first 500 folders. Type to filter.")}
-            </div>
-          ) : null}
-
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              {canOpenFileManager ? (
-                <button
-                  type="button"
-                  onClick={handleOpenInFiles}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>{t("Open in Files")}</span>
-                </button>
-              ) : null}
-              <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                {shortenHomePath(addTargetDir)}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={addingLocal || addTargetDir.trim().length === 0}
-              onClick={() => void handleAddLocalDirectory()}
-              className="inline-flex shrink-0 cursor-pointer items-center rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-            >
-              {addingLocal ? t("Adding...") : t("Add")}
-            </button>
-          </div>
-        </div>
+        <AddProjectLocalBrowserStep
+          draft={localBrowserDraft}
+          onDraftChange={setLocalBrowserDraft}
+          defaultLocalStart={defaultLocalStart}
+          canOpenFileManager={canOpenFileManager}
+          dialogRef={dialogRef}
+          onBack={() => leaveCurrentStep("sources")}
+          onClose={onClose}
+          onProjectCreated={onProjectCreated}
+          mountedRef={mountedRef}
+          stepActionSeqRef={stepActionSeqRef}
+        />
       ) : null}
 
       {view === "git-url" || view === "github" ? (
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          onKeyDown={(event) => {
-            const submit = () => {
-              if (activeCloneSnapshot === null) submitCloneStep(view);
-            };
-            handleStepKeyDown(event, submit, leaveCloneStep);
-          }}
-        >
-          <AddProjectStepHeader onBack={leaveCloneStep} onClose={onClose}>
-            {view === "github" ? <GitHubLogoIcon size={14} colored /> : <GitLogoIcon size={14} />}
-            <span className="text-sm font-semibold text-[var(--ink-primary)]">
-              {view === "github" ? t("GitHub repository") : "Git URL"}
-            </span>
-          </AddProjectStepHeader>
-
-          {activeCloneSnapshot !== null ? (
-            renderCloneProgress(activeCloneSnapshot)
-          ) : (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                submitCloneStep(view);
-              }}
-              className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
-            >
-              {view === "github" ? (
-                <AddProjectField
-                  id="add-project-github-repo"
-                  label={t("Repository")}
-                  inputRef={githubInputRef}
-                  value={githubRepoInput}
-                  onChange={(nextRepo) => {
-                    latestGithubInputRef.current = nextRepo;
-                    lookupSeqRef.current += 1;
-                    setGithubRepoInput(nextRepo);
-                    setResolvedRepo(null);
-                    setLookingUpRepo(false);
-                    setCloneError(null);
-                    inferCloneDest(nextRepo);
-                  }}
-                  placeholder="owner/repo"
-                >
-                  <button
-                    type="button"
-                    disabled={lookingUpRepo || trimmedGithubInput.length === 0}
-                    onClick={() => void handleLookupGithub()}
-                    className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
-                  >
-                    {lookingUpRepo ? t("Looking up...") : t("Look up")}
-                  </button>
-                </AddProjectField>
-              ) : (
-                <AddProjectField
-                  id="add-project-git-url"
-                  label={t("Remote URL")}
-                  inputRef={gitUrlInputRef}
-                  value={remoteUrlInput}
-                  onChange={(nextUrl) => {
-                    setRemoteUrlInput(nextUrl);
-                    inferCloneDest(nextUrl);
-                  }}
-                  placeholder={t("https://github.com/org/repo.git or git@github.com:org/repo.git")}
-                />
-              )}
-
-              {view === "github" && activeResolvedRepo !== null ? (
-                <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs shadow-[var(--edge-light)]">
-                  <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
-                    <GitHubLogoIcon size={14} colored />
-                    <span>{activeResolvedRepo.nameWithOwner}</span>
-                  </div>
-                  <dl className="mt-2 space-y-1 font-mono text-2xs text-[var(--ink-secondary)]">
-                    <div className="flex items-center gap-2">
-                      <dt className="w-11 shrink-0 text-[var(--ink-muted)]">HTTPS</dt>
-                      <dd className="min-w-0 truncate">{activeResolvedRepo.url}</dd>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <dt className="w-11 shrink-0 text-[var(--ink-muted)]">SSH</dt>
-                      <dd className="min-w-0 truncate">{activeResolvedRepo.sshUrl}</dd>
-                    </div>
-                  </dl>
-                </div>
-              ) : null}
-
-              {cloneSourceReady ? (
-                <>
-                  <AddProjectField
-                    id={view === "github" ? "add-project-github-dest" : "add-project-git-dest"}
-                    label={t("Destination directory")}
-                    value={cloneDestInput}
-                    onChange={(nextDest) => {
-                      setCloneDestInput(nextDest);
-                      setCloneDestEdited(true);
-                    }}
-                    placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                  />
-                  {renderProtocolToggle()}
-                </>
-              ) : null}
-
-              <AddProjectStepError message={cloneErrorMessage} />
-
-              <AddProjectStepActions onBack={leaveCloneStep}>
-                {cloneSourceReady ? (
-                  <button
-                    type="submit"
-                    disabled={
-                      startingClone ||
-                      cloneDestInput.trim().length === 0 ||
-                      (view === "git-url" && remoteUrlInput.trim().length === 0)
-                    }
-                    className={STEP_CTA_CLASS}
-                  >
-                    {startingClone ? t("Starting clone...") : t("Clone")}
-                  </button>
-                ) : null}
-              </AddProjectStepActions>
-            </form>
-          )}
-        </div>
+        <AddProjectCloneStep
+          mode={view}
+          draft={cloneDraft}
+          onDraftChange={setCloneDraft}
+          defaultCloneBase={defaultCloneBase}
+          deriveDestinationForRepo={deriveDestinationForRepo}
+          activeCloneId={activeCloneId}
+          activeCloneSnapshot={activeCloneSnapshot}
+          onActiveCloneIdChange={setActiveCloneId}
+          onResetCompletedCloneHandled={resetCompletedCloneHandled}
+          cancellingCloneId={cancellingCloneId}
+          cancelCloneErrorById={cancelCloneErrorById}
+          onCancelClone={handleCancelClone}
+          onClearCancelCloneError={clearCancelCloneError}
+          onBack={() => leaveCurrentStep("sources")}
+          onClose={onClose}
+          mountedRef={mountedRef}
+          stepActionSeqRef={stepActionSeqRef}
+        />
       ) : null}
 
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2 text-2xs text-[var(--ink-muted)]">
