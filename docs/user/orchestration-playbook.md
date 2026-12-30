@@ -1,41 +1,50 @@
 # Orchestration playbook
 
-Practical patterns for running reliable multi-agent tasks and waves through Hobotnica's orchestration tools (`orchestrator_capabilities`, `delegate_task`, `delegate_wave`, `task_status`, `task_resume`, and `task_cancel`). See [Subagents and Fleet Rail](./subagents.md) for the Cockpit panels and [Constellation and Neural Grid](./constellation-and-grid.md) for live fleet monitoring.
+Tool contracts and patterns for running multi-agent tasks and waves through `orchestrator_capabilities`, `delegate_task`, `delegate_wave`, `task_status`, `task_resume`, and `task_cancel`. See [Subagents and Fleet Rail](./subagents.md) for rosters, guidance, and the Cockpit panels.
 
-## Target inheritance and worktree setup
+## Targets and worktree setup
 
-- Call `orchestrator_capabilities` once per thread before delegating (and again only on errors or when switching providers). Inspect available instances, models, options, and `worktreeSetup`.
-- Omitted target fields inherit from the parent thread, while permission mode is always capped at the parent's runtime mode ceiling. Specify `target.options` explicitly when a seat needs a specific reasoning level or provider option.
-- For concurrent edits, set `isolation: "worktree"` so each writing seat gets its own checkout. Check `orchestrator_capabilities.worktreeSetup` before writing a brief: when setup runs (`blocking` or `parallel`), omit duplicate dependency-install steps from the child prompt. Remember that worktree children may have their file tools confined to their own worktree, so pass worktree-relative paths or inline excerpts.
-- Keep `sharedContext` in `delegate_wave` to facts every seat needs, and put per-seat goals, edit scope, paths, and verification commands in `tasks` or roster `seatBriefs`.
+- Call `orchestrator_capabilities` once per thread before delegating, and again only on errors or when switching providers. It lists instances, models, options, and `worktreeSetup`.
+- Omitted target fields inherit from the parent thread. Permission mode is always capped at the parent's. Set `target.options` when a seat needs a specific reasoning level or provider option.
+- For concurrent edits, set `isolation: "worktree"` so each writing seat gets its own checkout.
+- `worktreeSetup` names the project's [setup script](./hobotnica-json.md) and says whether it runs alongside the child (`parallel`), must succeed first (`blocking`), or is `skipped` under the caller's permissions. When it runs, leave install steps out of the brief. Services marked `stopOnSettle` are not included.
+- Some providers confine a worktree child's file tools to its own worktree, so pass worktree-relative paths or inline excerpts.
 
 ## Wake semantics
 
-- **Grouped wakes reduce churn.** Pass the same `wakeGroup` across separate `delegate_task` calls, or choose a wave `wakePolicy`:
-  - `all_settled` (default when a roster sets none): wakes the parent once every seat settles.
-  - `first_failure_or_all`: wakes once on the first seat that fails, cancels, or stops without completing, and again once the rest settle.
-  - `each` (up to 20 seats): wakes after every seat settles.
-- **Follow `next` instead of polling.** When a delegation is running, follow the returned `next` instruction and end your turn to wait for the server's wake instead of polling `task_status` in a loop.
-- **Wave notice budget.** Wave completion notices are capped at 16,000 UTF-8 bytes. When truncated, the notice lists verdict counts, prioritizes blockers and failure reasons, and explains how to fetch individual seats.
+- **Waves** take a `wakePolicy`. Without one the roster's policy applies, otherwise `all_settled`.
+  - `all_settled`: wakes the parent once every seat settles.
+  - `first_failure_or_all`: also wakes once at the first seat that does not complete, so you can inspect or replace it while the rest run.
+  - `each` (up to 20 seats): wakes after every seat.
+- **Separate `delegate_task` calls** can share a `wakeGroup` to wake the parent once, after the whole group settles.
+- A seat that asks a question, or pauses without an automatic continuation, reports that separately.
+- **Follow `next` instead of polling.** End your turn and let the server wake you.
+- **Wave notices** are capped at 16,000 UTF-8 bytes. When space is tight, the notice lists verdict counts, puts blockers and failure reasons first, and explains how to fetch individual seats.
+- A failed task result carries `failure` with the provider's failure class, code, and whether it is retryable. It does not recommend a next step.
 
-## `task_status` vs. `hobotnica_thread_read`
+## Reading results and acknowledging them
 
-- Use `task_status({ taskId })` to inspect and **acknowledge** an individual delegated completion.
-- Use `task_status({ waveId, seatIndexes: [...] })` (up to 8 seats) or `task_status({ taskIds })` (up to 20 tasks) for batch comparison. Batch and wave reads return compact rows (add `detail: true` for more fields, follow `nextCursor` across 30,000-byte pages) and **leave individual completion notifications pending**.
-- Use `task_status({ waveId, seatIndex })` to fetch one seat's full result (including structured outputs over 1,500 bytes that wave pages summarize as handles).
-- Use `hobotnica_thread_read` when you need the underlying thread transcript or searched excerpts (`query` + `afterPosition`); reading a thread never acknowledges delegated task delivery.
+| Call                                              | Returns                                                                  | Acknowledges the completion?                                                  |
+| ------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `task_status({ taskId })`                         | One full result                                                          | Yes                                                                           |
+| `task_status({ waveId, seatIndex })`              | One seat's full result, regardless of size                               | No                                                                            |
+| `task_status({ waveId, seatIndexes: [5, 0, 3] })` | Up to eight seats, in that order; omit `seatIndexes` to page through all | No                                                                            |
+| `task_status({ taskIds })`                        | Up to 20 tasks                                                           | No                                                                            |
+| `hobotnica_thread_read`                           | Transcript pages                                                         | Only when a page without `query` shows a direct child's complete final result |
+
+- Seat indexes start at zero, and counts always cover the whole wave.
+- Batch and wave reads return compact rows; add `detail: true` for more fields. Pages fit 30,000 bytes. When `nextCursor` has a value, repeat the same call with `cursor: nextCursor`.
+- Wave pages replace a structured result over 1,500 bytes with a handle that names the source run and, for reviews, the verdict and finding counts. Fetch the seat for the rest.
+- `hobotnica_thread_read` with `query` returns excerpts and never acknowledges. Neither does a page that truncates the final result.
 
 ## Pauses and `task_resume`
 
-- A delegated child that hits its provider's per-turn request limit continues automatically once by default (`0` disables automatic continuation).
-- When a child pauses without an automatic continuation (for example after exhausting its automatic budget or hitting an execution timeout), inspect the pause payload and resume eligible pauses with `task_resume`, passing:
-  - `taskId`,
-  - `expectedSourceRunId` set to `pause.sourceRunId`, and
-  - a fresh `clientRequestId`.
-- If a child is no longer needed or is being replaced, call `task_cancel` (never `hobotnica_thread_interrupt`). For a new review pass or re-check, launch a fresh `delegate_task` rather than messaging an old review child with `hobotnica_thread_send`.
+- A child that hits its provider's per-turn request limit continues once by default when its session can resume (`maxAutoContinuations: 0` turns this off).
+- When a child stays paused, inspect the pause and resume an eligible one with `task_resume`, passing `taskId`, `expectedSourceRunId` set to `pause.sourceRunId`, and a fresh `clientRequestId`.
+- To drop or replace a child, call `task_cancel`, not `hobotnica_thread_interrupt`. For a new review pass, launch a fresh `delegate_task` instead of messaging the old child.
 
 ## Structured outputs (16 KB cap)
 
-- Pass `outputSchema` (JSON Schema) on `delegate_task` or `delegate_wave` when the parent needs machine-readable output. Seats with `role: "review"` request a verdict schema by default unless `outputSchema: false` is set.
-- The child submits its result via `hobotnica_submit_output` with compact JSON text capped at **16,000 UTF-8 bytes**. Read-only and plan-mode children can still call `hobotnica_submit_output`.
-- If a submission fails schema validation or exceeds 16,000 bytes, the tool returns the exact mismatch so the child can fix and resubmit in the same turn.
+- Pass `outputSchema` (JSON Schema) when the parent needs machine-readable output. Seats with `role: "review"` request a verdict schema unless `outputSchema: false` is set.
+- The child submits through `hobotnica_submit_output`, capped at **16,000 UTF-8 bytes** of compact JSON. Read-only and plan-mode children can submit too.
+- A rejected submission returns the exact mismatch so the child can fix it in the same turn.

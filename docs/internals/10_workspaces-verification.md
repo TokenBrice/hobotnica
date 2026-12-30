@@ -9,7 +9,8 @@ gates and multi-repo layouts. Who may call what, and why, is in [SECURITY.md](..
 
 - **A task folder is the unit of checkout.** [`TaskFolders.ts`](../../apps/server/src/workspace/TaskFolders.ts)
   creates one worktree of the project's repository and records it in
-  [`TaskFolderStore.ts`](../../apps/server/src/workspace/TaskFolderStore.ts).
+  [`TaskFolderStore.ts`](../../apps/server/src/workspace/TaskFolderStore.ts). Only a launch that
+  reserved its path gets one; other worktree launches create a plain worktree.
 - **Older multi-repo task folders still tear down.** Folders created before multi-repo layouts were
   removed keep their `repositories` and links in the store. Removal and merged cleanup still prove
   and remove each of them, and restore recreates their worktrees, but no new folder gets more than
@@ -25,9 +26,9 @@ gates and multi-repo layouts. Who may call what, and why, is in [SECURITY.md](..
 [`workspaceLease.ts`](../../apps/server/src/workspace/workspaceLease.ts) is the single place that
 serializes work on a checkout:
 
-- **Leases** (`withWorkspaceLease`, `tryWorkspaceLeases`) are non-reentrant per-directory permits. A
-  multi-root lease takes directories in sorted order to avoid lock-order inversions, and a busy root
-  fails fast with `WorkspaceBusyError`.
+- **Leases** are non-reentrant per-directory permits. `withWorkspaceLease` waits for its directory.
+  `tryWorkspaceLeases` takes several in sorted order, to avoid lock-order inversions, and fails fast
+  with `WorkspaceBusyError` when any is busy.
 - **Reservations** (`cleanup`, `layout`, `turn-start`) exclude each other across overlapping
   roots, including symlink aliases, parents, and children (`workspaceRootsOverlap`). They are kept
   apart from leases because cleanup calls Git work that itself leases the project root. Two
@@ -65,8 +66,9 @@ serializes work on a checkout:
 
 [`ProjectFileLoader.ts`](../../apps/server/src/project/ProjectFileLoader.ts) reads
 `PROJECT_FILE_NAMES` in order ([`projectFile.ts`](../../packages/contracts/src/projectFile.ts)):
-`hobotnica.json`, then `t3.json`. It never fails: a missing, unreadable, or invalid file yields no
-project file and a logged warning. Unknown keys, including the removed `verifyGates` and `worktreeLayout`, are dropped
+`hobotnica.json`, then `t3.json`. It never fails: a missing file is skipped
+silently, and an unreadable or invalid one logs a warning. An invalid file does not fall through to
+the next name. Unknown keys, including the removed `verifyGates` and `worktreeLayout`, are dropped
 so older files keep their scripts ([`ProjectFileLoader.test.ts`](../../apps/server/src/project/ProjectFileLoader.test.ts)).
 Only the project folder's file is read, never one in a nested repository.
 

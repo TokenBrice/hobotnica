@@ -39,14 +39,14 @@ export const makeReadSupport = (ctx: Deps) => {
     );
   }
 
-  // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
+  // SQLite uses orchestration_v2_projection_turn_items_conversation_idx only for this predicate.
   const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
     `(${DEFERRED_WORK_ITEM_TYPES.map((type) => `'${type}'`).join(", ")})`,
   );
 
   // Other node indexes also start with thread_id. Without this hint SQLite reads a thread's live
   // nodes through one of them and fetches every node of the thread to check its status. The
-  // query must filter on the same status list as the index of migration 060.
+  // query must filter on the same status list as that index.
   const LIVE_NODES_INDEX = sql.literal("INDEXED BY orchestration_v2_projection_nodes_live_idx");
 
   // Start from the few owned provider threads; a thread can have a large settled node history.

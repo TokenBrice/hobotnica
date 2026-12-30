@@ -1310,7 +1310,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const measureAdmission: typeof withCommandMetrics = (effect, command) =>
     withCommandMetrics(effectOutbox.withAdmission(effect), command);
 
-  /** `sideChatIds` are the live side chats a delete, archive, or unarchive cascades to, read under their locks. */
+  /** `sideChatIds` are the live side chats a delete cascades to, read under their locks. */
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
     command: OrchestratorDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId> = [],

@@ -63,7 +63,7 @@ export const ComposerContextKind = TrimmedNonEmptyString.check(
 );
 export type ComposerContextKind = typeof ComposerContextKind.Type;
 
-// Duplicates the private ChatAttachmentId rules to avoid an orchestration.ts import cycle.
+// Same rules as ChatAttachmentId, without its brand.
 const ContextAttachmentId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(CONTEXT_ID_MAX_CHARS),
   Schema.isPattern(CONTEXT_ID_PATTERN),

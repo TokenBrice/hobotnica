@@ -30,28 +30,34 @@ copying another declaration's fields ([`McpToolAccess.test.ts`](../../apps/serve
 "refuses a declaration or handlers layer that only wears another's fields"). Pick the narrowest
 declaration:
 
-| Declaration                       | Use for                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------ |
-| `reads`, `readsAsCaller`          | Reads; `AsCaller` requires a thread caller.                              |
-| `actsAsCaller`, `reportsAsCaller` | Changes to the calling thread itself.                                    |
-| `writes`, `writesWithCapability`  | Changes owned by no thread, optionally gated by a handler capability.    |
-| `writesThreads`, `startsThreads`  | Changes to or creation of other threads within the caller's modes.       |
-| `writesEnvironment`               | Changes to the checkout or environment (worktrees, gates, repositories). |
-| `either`                          | One tool with two rules per call.                                        |
+| Declaration                       | Use for                                                               |
+| --------------------------------- | --------------------------------------------------------------------- |
+| `reads`, `readsAsCaller`          | Reads; `AsCaller` requires a thread caller.                           |
+| `readsHistory`                    | Reads that scan thread history, two at a time across all callers.     |
+| `actsAsCaller`, `reportsAsCaller` | Changes to the calling thread itself.                                 |
+| `writes`, `writesWithCapability`  | Changes owned by no thread, optionally gated by a handler capability. |
+| `writesThreads`, `startsThreads`  | Changes to or creation of other threads within the caller's modes.    |
+| `writesEnvironment`               | Changes to the checkout or environment (worktrees, repositories).     |
+| `either`                          | One tool with two rules per call.                                     |
 
+- **`readsHistory` protects the Cockpit.** A burst of history reads could occupy every SQLite reader,
+  so they share two permits.
 - **Read-only runs and clients cannot write.** Write declarations refuse a run whose
   `workspaceAccess` is `"read_only"` and an outside client approved for read-only access.
   `reportsAsCaller` alone skips the workspace check, because reporting on the caller's own thread
-  does not touch the checkout.
+  does not touch the checkout. `Tool.Readonly` does not change this: an `actsAsCaller` tool that is
+  annotated read-only is still hidden from and refused to read-only runs.
 - **Discovery follows the declarations.** Each HTTP server collects the discovery rules while
   building its handlers. Listing and search apply them to the current request before deferred
   activation. A mixed tool stays visible when either branch is available. Discovery can use the
   caller's modes and link fence, but liveness, target, and argument checks belong to invocation.
 - **`writesEnvironment` rechecks after waits.** The handler receives the check effect and must run
   it again after any wait, since the caller's modes can change meanwhile.
-- **Visibility is an annotation, not a check.** `McpSchema.EnabledWhen` with `hiddenFromSubagents`,
-  `hiddenFromOutsideClients`, or capability predicates controls listing only; the declaration still
-  enforces access on every call. Building a handlers layer fails when a thread-bound tool would be
+- **Visibility does not replace access.** `McpSchema.EnabledWhen` with `hiddenFromSubagents`,
+  `hiddenFromOutsideClients`, or capability predicates
+  ([`McpInvocationContext.ts`](../../apps/server/src/mcp/McpInvocationContext.ts)) hides a tool from
+  `tools/list` and answers `tools/call` with not found. The declaration still enforces access on
+  every call. Building a handlers layer fails when a thread-bound tool would be
   offered to outside clients ("refuses to build a thread-bound tool that outside clients would be
   offered").
 
@@ -140,7 +146,8 @@ unset or default fields, while outside clients keep every field.
 - [`AgentContextBudget.test.ts`](../../apps/server/src/provider/AgentContextBudget.test.ts) measures
   each provider's injected instructions and the advertised tool list against ceilings in
   [`agentContextBudget.json`](../../apps/server/src/provider/agentContextBudget.json), including
-  per-caller lists (full, subagent, and the deferred first list). `check:changed` always runs it.
+  per-caller lists (full, subagent, and the deferred first list). `check:changed` runs it when
+  server code is affected.
 - When a change exceeds a ceiling, shorten descriptions or schemas first. Raise a ceiling only for a
   deliberate addition, in the same change, and say why in the PR.
 - [`AgentInstructionsSmoke.test.ts`](../../apps/server/src/provider/AgentInstructionsSmoke.test.ts)

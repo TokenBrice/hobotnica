@@ -22,10 +22,8 @@ Hobotnica is built for developers orchestrating parallel local coding agents ([s
 
 Hobotnica is an independent, unofficial open-source fork of T3 Code, engineered with strict hard-fail runtime isolation from stock `~/.t3` so both tools can coexist safely on the same machine.
 
-| Platform            | Support Level | Details                                                                                                                                                                                                                                                                                       |
-| ------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Linux / Wayland** | First-class   | Opt-in `systemd --user` background service, thin native Wayland Tauri v2 desktop shell ([`apps/desktop`](./apps/desktop) / `hobotnica-desktop`) with isolated Chromium `--app` fallback, XDG desktop entry, Hyprland Lua window rules with focus dispatch, and provider CLI update detection. |
-| **macOS & Windows** | Best-effort   | Local loopback Node server (`127.0.0.1:3873`) opened in your regular browser. The desktop shell, OS packaging, and provider maintenance (detecting how a provider CLI was installed and offering its update) are supported only on Linux.                                                     |
+- **Linux / Wayland (first-class):** `systemd --user` service, native Tauri v2 desktop shell with Chromium fallback, Hyprland integration, and provider CLI update detection.
+- **macOS and Windows (best-effort):** the loopback server (`127.0.0.1:3873`) in your regular browser. The desktop shell, OS packaging, and provider maintenance are Linux-only.
 
 > **Source-built locally:** Hobotnica is built from source on your machine and ships no prebuilt remote binary downloads (`scripts/install.sh` intentionally refuses remote downloads to uphold the zero phone-home guarantee).
 
@@ -86,14 +84,7 @@ Open the single-use `#nonce=` launch URL printed in the terminal.
 
 ### 2. Install the Linux user service & desktop shell
 
-For daily use on Linux (including the native Wayland Tauri v2 shell, isolated Chrome fallback, Hyprland Lua rules, and optional ClaudeVille coexistence), see [`packaging/linux/README.md`](./packaging/linux/README.md):
-
-```bash
-vp run --filter hobotnica build
-vp run desktop:build   # optional: builds apps/desktop/target/release/hobotnica-desktop
-./packaging/linux/install-user-service.sh --dry-run
-./packaging/linux/install-user-service.sh
-```
+For daily use on Linux, preview with `./packaging/linux/install-user-service.sh --dry-run`, then run it without the flag. [Install Hobotnica](./docs/user/install.md#linux-user-service-desktop-shell-and-wayland-launcher) has the steps and [Linux packaging](./packaging/linux/README.md) the details.
 
 ### 3. Verify the production artifact
 
@@ -105,13 +96,11 @@ This packs `apps/server/dist/bin.mjs` with the static cockpit under `apps/server
 
 ## Architecture & Security Invariants
 
-| Path                                   | Role                                                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`apps/server`](./apps/server)         | Event-sourced Node HTTP/WebSocket server (`hobotnica` CLI), orchestration engine, provider drivers (`BUILT_IN_DRIVERS`), local auth & loopback guard, MCP server, and optional ClaudeVille/Hyprland bridge.                                                                                                                                                                                             |
-| [`apps/cockpit`](./apps/cockpit)       | Lightweight, zero-Effect React + Tailwind + Zustand cockpit UI bundled into `apps/server/dist/client/` for production serving.                                                                                                                                                                                                                                                                          |
-| [`apps/desktop`](./apps/desktop)       | Thin Linux/Wayland Tauri v2 desktop shell (`hobotnica-desktop`) loading the local loopback server with isolated WebKitGTK storage, native zoom controls, single-instance focus, and zero JS→Rust IPC.                                                                                                                                                                                                   |
-| [`packages/*`](./packages)             | Shared workspace packages: wire schemas & type-only cockpit contracts (`contracts`), shared utilities (`shared`), provider/ACP runtimes (`provider-core`, `provider-acp`, `provider-acp-registry`, `provider-grok`, `provider-deepseek`, `effect-acp`, `effect-codex-app-server`), test harnesses (`provider-testing`, `source-control-testing`), and source control integrations (`source-control-*`). |
-| [`packaging/linux`](./packaging/linux) | Opt-in `systemd --user` service template, desktop/Chrome launcher (`hobotnica-open.sh`), `install-user-service.sh`, XDG `.desktop` entry, and Hyprland Lua window rules.                                                                                                                                                                                                                                |
+- [`apps/server`](./apps/server): event-sourced HTTP/WebSocket server and `hobotnica` CLI, with orchestration, provider drivers, local auth, and MCP.
+- [`apps/cockpit`](./apps/cockpit): zero-Effect React + Tailwind + Zustand UI, served from `apps/server/dist/client/`.
+- [`apps/desktop`](./apps/desktop): thin Linux/Wayland Tauri v2 shell with isolated WebKitGTK storage and zero JS→Rust IPC.
+- [`packages/*`](./packages): wire contracts, shared utilities, provider and ACP runtimes, source control, and test harnesses.
+- [`packaging/linux`](./packaging/linux): service template, installer, launcher, desktop entry, and Hyprland rules.
 
 Key engineering and security invariants enforced by tests and build gates:
 
@@ -121,7 +110,7 @@ Key engineering and security invariants enforced by tests and build gates:
 ## Configuration
 
 - **Repository configuration (`hobotnica.json`):** Place a `hobotnica.json` at the root of any repository to configure its icon (`iconPath`), worktree defaults, setup/cleanup scripts, ignored nested repositories, and team rosters (see [`./hobotnica.json`](./hobotnica.json) and [Project configuration](./docs/user/hobotnica-json.md)). Existing `t3.json` files remain supported as an automatic fallback.
-- **Environment variables (`.env.example`):** All server, logging, OTLP, desktop/launcher, provider, Hyprland, and ClaudeVille bridge options are optional and documented in [`./.env.example`](./.env.example).
+- **Environment variables (`.env.example`):** Common server, logging, OTLP, desktop/launcher, provider, Hyprland, and ClaudeVille bridge options are documented in [`./.env.example`](./.env.example).
 
 ## Documentation
 

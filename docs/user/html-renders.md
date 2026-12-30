@@ -23,7 +23,9 @@ normal behavior.
 
 Custom boards can call `window.hobotnicaBoard.setSelection({ items })` with up to 64 items.
 Each item has an `id`, `label`, `state` (`pick`, `reject`, `like`, or `note`), and optional
-`note`. Keep IDs within 64 characters, labels within 120, and notes within 240.
+`note`. Every `id` must be unique. Keep IDs within 64 characters, labels within 120, notes within 240, and
+the whole `items` array within 16,384 bytes as UTF-8 JSON. The Cockpit ignores a selection that
+breaks these limits.
 `window.hobotnicaBoard.getSelection()` returns the current `{ items }`. Listen for
 `hobotnica:board-sync` on `window` to apply a restored selection. Its `detail.items` contain
 only IDs and states.

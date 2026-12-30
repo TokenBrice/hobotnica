@@ -3,8 +3,7 @@ import {
   type McpToolExposureMode,
   parseMcpToolExposureMode,
 } from "@hobotnica/shared/mcpApp";
-// Relay JSON-RPC verbatim; schema decoding would reject foreign payloads.
-// @effect-diagnostics globalJsonInEffect:off
+// @effect-diagnostics globalJsonInEffect:off -- Relays JSON-RPC verbatim; schema decoding would reject foreign payloads.
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

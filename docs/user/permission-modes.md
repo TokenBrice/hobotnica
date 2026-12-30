@@ -24,10 +24,12 @@ Below **Full access**, Hobotnica's built-in pull request tool needs your approva
 
 Providers enforce permissions differently, and some read-only actions proceed even in **Supervised**:
 
-- **Auto mode**: Supported by Codex, Claude, and Antigravity (account-dependent; falls back to Supervised if unavailable). Providers without an equivalent fall back to asking.
+- **Auto mode**: Supported by Codex, Claude, Grok, and Antigravity (account-dependent; falls back to Supervised if unavailable). Providers without an equivalent fall back to asking, except ACP agents (below).
 - **Claude**: In **Auto**, asks about actions its review leaves open (unavailable if disabled in Claude settings or by the model). In **Full access**, Claude's own settings can still require approval or block dangerous removals. When denying an approval, you can supply decline feedback directly to that agent or subagent.
 - **Codex**: In **Full access**, skips dangerous-command prompts, though managed network restrictions can still prompt unless commands were allowed for the session.
 - **Antigravity**: May still send native approval prompts in **Full access**.
-- **ACP providers**: Hobotnica answers their approval requests according to the selected mode; see [ACP permissions](./providers-acp.md#permissions-and-terminals).
+- **Grok**: Supports **Supervised**, **Auto**, and **Full access**. **Auto-accept edits** runs as **Supervised**.
+- **DeepSeek**: Supports **Supervised** and **Full access**. Other modes run as **Supervised**.
+- **ACP providers**: Hobotnica answers their approval requests according to the selected mode, and **Auto** approves them all like **Full access**; see [ACP permissions](./providers-acp.md#permissions-and-terminals).
 
 See the [provider guides](./install.md#providers) for provider-specific setup and limits.

@@ -51,7 +51,8 @@ anchoring. Core store, bundle budgets, CSS rules, and Escape arbitration live in
 ## Council Compare: view-only semantics, multi-round deltas, and cache isolation
 
 - **Negation-guarded verdict and prose-blocker parsing.**
-  [`councilCompareHelpers.ts`](../../apps/cockpit/src/state/councilCompareHelpers.ts) and
+  [`councilReport.ts`](../../apps/cockpit/src/state/councilReport.ts) (verdicts and blocker denials),
+  [`councilCompareHelpers.ts`](../../apps/cockpit/src/state/councilCompareHelpers.ts), and
   [`councilMatrix.ts`](../../apps/cockpit/src/state/councilMatrix.ts) strip negated phrases (such as
   `"no blockers"`, `"non-blocking"`, `"does not fail"`) before classifying verdicts or severities,
   and parse prose paragraphs under severity headings so prose-only blockers are never missed
@@ -67,10 +68,12 @@ anchoring. Core store, bundle budgets, CSS rules, and Escape arbitration live in
 - **Multi-round `R1 -> R2` delta tracking.** When a thread has multiple council waves,
   [`CouncilCompare.tsx`](../../apps/cockpit/src/components/CouncilCompare.tsx) computes
   `computeCouncilRoundDelta` against the preceding round's cached reports and telemetry to classify
-  topics as `resolved`, `persistent`, or `new` across waves without mutating prior rounds.
-- **Scope-keyed LRU report caches.** [`councilSessionCache.ts`](../../apps/cockpit/src/state/councilSessionCache.ts)
-  bounds memory (96 reports, 2M chars, 32 scopes) keyed by explicit `scopeKey` (wave or exact
-  pinned seat set) so switching waves never bleeds topic, seat coordinate, columns, or scroll state;
+  topics as `resolved`, `persistent`, or `new` across waves without mutating prior rounds. Every view,
+  Raw Columns included, queues the preceding round's missing reports after the current ones.
+- **Two LRU caches.** [`councilSessionCache.ts`](../../apps/cockpit/src/state/councilSessionCache.ts)
+  bounds memory (96 reports, 2M chars, 32 scopes). Reports are keyed by thread and subagent and
+  dropped when their result changes. View state is keyed by `scopeKey` (wave or exact pinned seat
+  set) so switching waves never bleeds topic, seat coordinate, columns, or scroll state;
   auth reset purges all scopes ([`councilSessionCache.test.ts`](../../apps/cockpit/src/state/councilSessionCache.test.ts)).
 
 ## Attention Triage: request-identity binding

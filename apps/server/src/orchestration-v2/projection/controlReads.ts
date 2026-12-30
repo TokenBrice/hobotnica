@@ -459,7 +459,7 @@ export const makeControlReads = (ctx: Deps) => {
               turnItemStatuses: ["pending"],
             },
           );
-          // Spells migration 84's order and predicate so the window walks that index.
+          // Spells runs_last_executed_idx's order and predicate so the window walks that index.
           const windowRows = yield* sql<PayloadRow & { readonly completed_at: string | null }>`
               SELECT payload_json, completed_at FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId}

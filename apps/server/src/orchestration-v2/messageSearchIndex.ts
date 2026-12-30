@@ -102,17 +102,15 @@ export const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "message
   sql.literal(foldApostrophes(readableText(row)));
 
 /**
- * A message's stored text with apostrophes folded, what the index held before
- * migration 81. Migration 69's backfill uses it. `payload` is the message's
- * JSON column.
+ * A message's stored text with apostrophes folded, for databases without the
+ * `search_text` column. `payload` is the message's JSON column.
  */
 const indexedMessageText = (sql: SqlClient.SqlClient, payload: string) =>
   sql.literal(foldApostrophes(`json_extract(${payload}, '$.text')`));
 
 // What the index stores: a message's readable text with apostrophes folded.
-// Migrations 69 and 74 create the triggers before migration 81 adds
-// search_text, and `t3 doctor` can rebuild a database that has not migrated,
-// so those fall back to the stored text.
+// `hobotnica doctor` can rebuild an old database copy without `search_text`, so
+// that falls back to the stored text.
 const indexedText = Effect.fn("MessageSearchIndex.indexedText")(function* (
   sql: SqlClient.SqlClient,
 ) {
@@ -140,7 +138,7 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
     `;
     // Streaming deltas rewrite the row many times a second; skip them until the
     // message settles. Upserts rewrite every column, so re-index only when what
-    // the index stores changed; migration 81's backfill writes only search_text.
+    // the index stores changed; a backfill may write only search_text.
     // Deleting a rowid the index never held is a no-op.
     yield* sql`
       CREATE TRIGGER orchestration_v2_message_search_update
@@ -175,8 +173,8 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
 /**
  * Refills the search index from the messages table. The index is keyed by
  * message rowid, so anything that may renumber or copy rows (VACUUM, a dev
- * database copy) rebuilds it instead of trusting it. Databases from before
- * migration 69, or on an SQLite without FTS5 trigrams, have no index.
+ * database copy) rebuilds it instead of trusting it. A database without the
+ * index, or on an SQLite without FTS5 trigrams, is left alone.
  */
 export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(function* (
   sql: SqlClient.SqlClient,

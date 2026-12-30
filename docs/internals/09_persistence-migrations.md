@@ -36,10 +36,10 @@ Returning to a build that expects the retired schema requires restoring a pre-up
    Never renumber, rename, reorder, or edit a migration that has shipped.
 2. Keep each migration self-contained SQL. Migrations `001`, `005`, and `011` import shared helpers
    (`createMessageSearchTriggers` from [`messageSearchIndex.ts`](../../apps/server/src/orchestration-v2/messageSearchIndex.ts),
-   `DEFERRED_COMMAND_MESSAGE_CONDITION` from [`001_HobotnicaInitial.ts`](../../apps/server/src/persistence/Migrations/001_HobotnicaInitial.ts),
-   `upsertRunLedger` from [`005_RunLedger.ts`](../../apps/server/src/persistence/Migrations/005_RunLedger.ts),
+   `DEFERRED_COMMAND_MESSAGE_CONDITION` from [`deferredCommandMessage.ts`](../../apps/server/src/orchestration-v2/deferredCommandMessage.ts),
+   `upsertRunLedger` from [`RunLedger.ts`](../../apps/server/src/orchestration-v2/RunLedger.ts),
    and `extendedSearchSources` from [`extendedSearchIndex.ts`](../../apps/server/src/orchestration-v2/extendedSearchIndex.ts)),
-   so those table, column, and index names are frozen schema: changing them needs a new migration.
+   so the schema those editable modules name is frozen: changing it needs a new migration.
 3. Avoid backfilling large tables at startup. Seed rows for a background backfill instead, as
    migration `011` does ("upgrades seeded migration 010 rows without indexing them at startup").
 4. Update the golden schema expectations in
@@ -85,7 +85,9 @@ deadlock rules live in
   while holding the server ownership lock and the database exclusively: it prunes superseded events,
   switches to incremental `auto_vacuum`, marks extended search dirty, runs `VACUUM`, rebuilds both
   search families, and truncates the WAL.
-- `hobotnica doctor` runs compaction, and a reclaim request left by an earlier version runs once the
+- `hobotnica doctor` offers compaction and runs it only when you select it, or with `--fix` when it is
+  recommended (incremental vacuum off or enough reclaimable space).
+- a reclaim request left by an earlier version runs once the
   server has closed its SQLite handle ([07_server-updates.md](./07_server-updates.md#server-ownership-and-database-maintenance)).
 
 ## Dev database copies

@@ -235,7 +235,8 @@ export const runRequestedReclaim = Effect.fn("DatabaseMaintenance.runRequestedRe
     const fs = yield* FileSystem.FileSystem;
     const files = reclaimFiles(yield* Path.Path, databasePath);
     if (!(yield* fs.exists(files.request))) return;
-    // One attempt per request, so a repair killed midway (it rolls back) cannot delay later exits.
+    // One attempt per request, so a repair killed midway cannot delay later exits. Pruned
+    // events stay pruned; only an unfinished VACUUM rolls back.
     yield* fs.remove(files.request, { force: true });
     yield* Effect.logInfo("Reclaiming database space before the restart. This can take minutes.");
     const maintenance = yield* DatabaseMaintenance;

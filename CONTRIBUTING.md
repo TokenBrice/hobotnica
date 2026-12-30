@@ -14,7 +14,7 @@ vp i
 vp run dev
 ```
 
-`vp run dev` runs the server on `13873` and the cockpit dev server on `5833` in single-origin proxy mode, storing dev state in `.hobotnica/dev` inside the repository. See [`docs/operations/00_development.md`](./docs/operations/00_development.md) for full setup details.
+`vp run dev` runs the server on `13873` and the cockpit dev server on `5833` in single-origin proxy mode (linked worktrees add a per-worktree offset; `vp run dev --dry-run` prints the ports), storing dev state in `.hobotnica/dev` inside the repository. See [`docs/operations/00_development.md`](./docs/operations/00_development.md) for full setup details.
 
 3. **Optional (`apps/desktop`):** If you are changing the Linux/Wayland Tauri v2 desktop shell, also install Rust with `rustup` (it picks up the toolchain pinned in [`rust-toolchain.toml`](./rust-toolchain.toml)) and the Linux GTK/WebKit2GTK development packages (`pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`).
 
@@ -32,7 +32,7 @@ Before opening or updating a PR, run the branch checks:
 vp run check:changed
 ```
 
-When touching server bundling, cockpit UI, styles, or auth routes, also build and run the staged artifact smoke gate:
+When touching server bundling, cockpit assets, CSS, or auth routes, also build and run the staged artifact smoke gate:
 
 ```bash
 vp run build

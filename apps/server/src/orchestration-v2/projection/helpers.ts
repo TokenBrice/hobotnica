@@ -344,10 +344,7 @@ export interface ShellSnapshotOptions {
   readonly location?: "active" | "archive";
   readonly projectId?: ProjectId;
   readonly unsettledOnly?: boolean;
-  /**
-   * Only the threads sharing this thread's `lineage.rootThreadId`: the root, its forks, and their
-   * subagent trees. The thread may be deleted: forks keep a deleted source's root.
-   */
+  /** Only the threads using this worktree, compared as normalized paths. */
   readonly worktreePath?: string;
   readonly threadIds?: ReadonlyArray<ThreadId>;
 }
@@ -2033,7 +2030,7 @@ export function shellFromState(input: {
 
 // Dynamic tool output the client renders inline (HTML, MCP apps, viewed images, delegated
 // tasks, messages sent to the user), so its work group never defers. Mirrors the LIKE backfill
-// in migration 095, where a tool name counts anywhere after the first toolName. Searching from
+// that stamped older rows, where a tool name counts anywhere after the first toolName. Searching from
 // that first one once avoids rescanning the payload for every nested toolName.
 const INLINE_WORK_OUTPUT = new RegExp(
   `htmlRender|${MCP_APP_OUTPUT_KEY}|"viewedImagePath"|sentMessage`,

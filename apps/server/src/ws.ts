@@ -889,7 +889,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       );
 
     const stream = yield* Effect.gen(function* () {
-      // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
+      // The live tail reads stored events from the cursor the replay ends at, so nothing published in between is lost.
       if (input.afterSequence !== undefined) {
         const highWater = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
           Effect.mapError(

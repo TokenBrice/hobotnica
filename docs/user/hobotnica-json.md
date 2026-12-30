@@ -13,6 +13,8 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 3. **`hobotnica.json`** (or fallback `t3.json`) in the repository root
 4. **Built-in default**
 
+`defaultInteractionMode` is the exception: the value in `hobotnica.json` beats the server default.
+
 ## Schema reference
 
 ```json
@@ -54,7 +56,7 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 | `defaultThreadEnvMode`       | `"local"` or `"worktree"` — default workspace mode for new threads.                                                                                                                                                                                                                            |
 | `worktreeSubmodules`         | `"recursive"` (default), `"top-level"`, or `"none"`.                                                                                                                                                                                                                                           |
 | `worktreeSparsePatternsPath` | Repo-relative path to a Git sparse-checkout pattern file (non-cone syntax; Git 2.35+).                                                                                                                                                                                                         |
-| `ignoreRepositories`         | Repo-relative paths of nested repositories Hobotnica leaves out of reviews and checkpoints.                                                                                                                                                                                                    |
+| `ignoreRepositories`         | Repo-relative paths of nested repositories Hobotnica leaves out of reviews.                                                                                                                                                                                                                    |
 | `scripts`                    | Up to 50 project actions (see below).                                                                                                                                                                                                                                                          |
 | `$schema`                    | Optional JSON Schema URL for editor validation, typically `https://hobotnica.local/schema/hobotnica.json`. Hobotnica does not fetch it.                                                                                                                                                        |
 | `voiceDictionary`            | Up to 100 spelling hints for dictation. Each entry has a `term` and up to 8 optional spoken `aliases`, each up to 128 characters. Project spellings take precedence over personal entries. Example entry `{"term":"Effect.fn","aliases":["effect dot fn"]}`.                                   |

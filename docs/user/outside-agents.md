@@ -10,7 +10,8 @@ The server exposes a Streamable HTTP MCP endpoint on loopback (`http://127.0.0.1
   ```text
   Authorization: Bearer <base64url-owner-token>
   ```
-- **Security boundary**: `/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before checking bearer credentials, and binds to loopback unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1` is set.
+- **Security boundary**: `/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before checking bearer credentials. It answers loopback clients only, even when `HOBOTNICA_ALLOW_NON_LOOPBACK=1` opens the rest of the server.
+- **Full authority**: The owner token acts as you across every project and thread, not just one. Give it only to clients you trust, and never commit or paste it into a prompt.
 
 ## Available tools by toolkit
 

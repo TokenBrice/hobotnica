@@ -754,7 +754,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
             WHERE ${
               filter?.omitSettledLeafNodes === true
                 ? // Seeks the kept nodes. One filter over the thread reads every settled leaf to
-                  // drop it. The first predicate must match migration 083's index expression. A
+                  // drop it. The first predicate must match nodes_settled_leaf_idx. A
                   // node's run is always a run of its own thread, and an active run is recent.
                   sql`node.rowid IN (
                     SELECT rowid FROM orchestration_v2_projection_nodes
@@ -1200,7 +1200,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
             (filter.messageRoles.includes("user") && filter.messageRoles.includes("assistant")))
             ? undefined
             : messages.map((message) => message.id);
-        // Migration 94 indexes exactly this expression, type list and json_valid term: changing
+        // message_ordinal_idx indexes exactly this expression, type list and json_valid term: changing
         // any, even the IN order, silently drops the index. ProjectionStore.test.ts asserts the plan.
         const rows = yield* sql<{ message_id: string; ordinal: number }>`
             SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal

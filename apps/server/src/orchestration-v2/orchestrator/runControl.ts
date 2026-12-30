@@ -2136,7 +2136,6 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       ),
   );
 
-  /** Puts a queued command first and, given a target, stops the run in its way. */
   /** A failed interrupt may have written part of its events, so they are merged only on success. */
   const interruptRunIsolated = Effect.fnUntraced(function* (
     command: Parameters<typeof dispatchRunInterrupt>[0],
@@ -2157,6 +2156,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     return interrupted;
   });
 
+  /** Puts a queued command first and, given a target, stops the run in its way. */
   const stopRunForQueuedCommand = Effect.fn("Orchestrator.stopRunForQueuedCommand")(
     function* (input: {
       readonly command: Extract<

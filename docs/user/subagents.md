@@ -1,49 +1,33 @@
 # Subagents and Fleet Rail
 
-Hobotnica is built for parallel multi-agent orchestration—both subagents delegated through Hobotnica's orchestration tools (`delegate_task`) and provider-native subagents spawned internally by the provider (for example Claude, Codex, or Antigravity).
+Hobotnica runs two kinds of subagents:
 
-## Two kinds of subagents
+- **Delegated children** start when a parent calls `delegate_task` or `delegate_wave`. They can use another provider, model, or worktree. You can inspect, steer, and message them.
+- **Provider-native subagents** are spawned internally by the provider (for example Claude, Codex, or Antigravity). They are read-only: message the parent thread instead.
 
-| Type                          | How it starts                                                                                | Interactive?                                | Where approvals go                                           |
-| ----------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------ |
-| **Hobotnica-delegated child** | Parent calls `delegate_task` (can target another provider/model or an isolated Git worktree) | Yes—inspectable and steer/messageable       | Surfaces in the parent's **Needs You** tray (`Ctrl+Shift+G`) |
-| **Provider-native subagent**  | Spawned internally by Claude, Codex, or Antigravity                                          | Read-only—message the parent thread instead | Bubbles up to the parent's **Needs You** tray with its badge |
+Approvals from both appear in the parent's **Needs You** tray (`Ctrl+Shift+G`).
 
-- **Permissions ceiling**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
-- **Read-only delegates** can inspect threads and report findings with `send_to_user` or, when requested, `hobotnica_submit_output`. Tool lists and search omit write-only tools, including delegation and cancellation. Tools with both read and write actions still allow reads. `orchestrator_capabilities` reports what the caller can do, so a read-only delegate can see the model catalog with `canRunChildTask` set to `false`.
-- **Stopping**: Stopping a parent run also stops its active delegated subagents.
-- **PR watching**: Subagents cannot watch pull requests—the parent thread owns PR watches.
-- **Failed tasks**: A failed task result carries `failure` with the provider's failure class, code and whether it is retryable, read from the run that produced the result; it does not recommend a next step.
-- **Request limits**: A delegated child that stops at its provider's per-turn request limit continues once automatically when its session can resume.
+- **Permission ceiling**: A delegated child never exceeds its parent's [permission mode](./permission-modes.md).
+- **Read-only children** can inspect threads and report findings, but cannot delegate or cancel. Their tool lists omit write-only tools, and `orchestrator_capabilities` shows them models with `canRunChildTask` set to `false`.
+- **Stopping** a parent run also stops its active delegated children.
+- **PR watching** belongs to the parent thread. Subagents cannot watch pull requests.
 
-## Waves and team rosters
+## Waves
 
-An agent can delegate several tasks at once as a **wave** with `delegate_wave`. Each **seat** in a wave is one child run with its own provider, model, effort, permission mode, and isolation (shared checkout or its own worktree). A wave holds up to 100 seats. `wakePolicy` decides when the parent hears back: `all_settled` wakes once every seat settles; `first_failure_or_all` also wakes once at the first seat that does not complete, so a failed seat can be replaced or inspected while the rest run; `each` wakes after each seat (up to 20 seats). Without `wakePolicy` a roster's own policy applies, otherwise `all_settled`. A seat that asks a question, or pauses without an automatic continuation, reports that separately while the wave runs; a seat that hits its per-turn request limit continues once on its own by default. Separate `delegate_task` calls can share a `wakeGroup` and wake the parent once, after every task in the group settles. The call returns each seat's index, label and status.
+A **wave** is a group of up to 100 tasks started together with `delegate_wave`. Each **seat** is one child run with its own provider, model, effort, permission mode, and isolation (shared checkout or its own worktree). The parent wakes when the wave settles, or earlier if it asked to. The [Orchestration playbook](./orchestration-playbook.md) covers wake policies, reading and acknowledging results, resuming paused tasks, and structured outputs.
 
-The parent receives a wave notice of up to 16,000 UTF-8 bytes. When space is tight, the notice identifies each seat by wave ID and seat index, lists verdict counts and the seats behind them, and prioritizes blocking findings and failure reasons. A notice that omits detail explains how to retrieve individual seats or a selection of up to eight.
-
-Before writing a worktree brief, check `orchestrator_capabilities.worktreeSetup`. It names the project's [setup script](./hobotnica-json.md) and reports whether it runs alongside the child (`parallel`), must succeed first (`blocking`), or is `skipped` under the caller's permissions. Omit duplicate installation steps when setup runs. Long-running services marked `stopOnSettle` are excluded from this guidance. Some providers confine a worktree child's file tools to its own worktree, so pass file contents or in-worktree paths.
-
-### Reading delegated results
-
-A parent can use `task_status({ waveId, seatIndexes: [5, 0, 3] })` to compare up to eight distinct, zero-based seats in the requested order. Counts cover the whole wave. Omit `seatIndexes` to page through all seats, or use `task_status({ taskIds })` for up to 20 task IDs.
-
-Batch and wave reads leave completion notifications pending. They return compact rows by default. Add `detail: true` for more fields. Each page fits 30,000 bytes including the text copy. If `nextCursor` has a value, repeat the same selection, order and detail with `cursor: nextCursor`.
-
-Wave pages show a handle for accepted structured results over 1,500 bytes. It includes the source run and, for reviews, the verdict and available finding counts. A task too large for a batch page also gets an excerpt. `task_status({ waveId, seatIndex: 5 })` returns that seat's full result, the same as `task_status({ taskId })`, regardless of size. Only `task_status({ taskId })` acknowledges an individual completion.
-
-### Team rosters
+## Team rosters
 
 A **team roster** is a saved wave layout. Create rosters in **Settings → Teams & Rosters**, or check them into [`hobotnica.json`](./hobotnica-json.md) under `teamRosters` to share them with everyone using the repository. Each roster has a name, a list of `keywords`, and its seats. When a message mentions one of the keywords, the orchestrating agent can delegate across that roster's seats. A repository roster appears under its project in the tab; **Override locally** saves your own copy under the same ID.
 
-### Delegation guidance
+## Delegation guidance
 
-Delegation guidance is free text the orchestrating agent reads before it delegates. Two independent texts exist:
+Delegation guidance is free text, up to 1,000 characters, that the orchestrating agent reads before it delegates:
 
-- **Operator guidance** (`operatorGuidance`): set in **Settings → Teams & Rosters** under **Delegation guidance**, up to 1,000 characters, saved with **Save guidance**. It applies to every project on the machine.
-- **Project guidance** (`projectGuidance`): set by the repository as `delegationGuidance` in [`hobotnica.json`](./hobotnica-json.md), up to 1,000 characters. It is read from the project's main checkout and carries the same trust as `AGENTS.md`.
+- **Operator guidance**: set in **Settings → Teams & Rosters** under **Delegation guidance**. It applies to every project on the machine.
+- **Project guidance**: set by the repository as `delegationGuidance` in [`hobotnica.json`](./hobotnica-json.md). It is read from the project's main checkout and carries the same trust as `AGENTS.md`.
 
-`orchestrator_capabilities` returns both, each absent when unset. On a conflict the operator guidance wins. Both are advisory: nothing is enforced and no warning is emitted. The texts are read on every call, so an edit reaches a thread on its next call to `orchestrator_capabilities`.
+`orchestrator_capabilities` returns them as `operatorGuidance` and `projectGuidance`. Operator guidance wins a conflict. Both are advisory, and an edit reaches a thread on its next call.
 
 For a single task, include the following guidance in the parent request. You can also reuse it as project guidance.
 
@@ -53,44 +37,33 @@ For a single task, include the following guidance in the parent request. You can
 >
 > Follow `next` and grouped wakes. Fetch missing or truncated evidence before claiming a pass. Resume an eligible pause with `task_resume` using `taskId`, `expectedSourceRunId` from `pause.sourceRunId` and a new `clientRequestId`. Use a fresh `delegate_task` for independent review. Fix small issues yourself. Rerun affected checks and final gates on the integrated tree.
 
-> See the [Orchestration playbook](./orchestration-playbook.md) for concise delegation patterns (`wakeGroup`/`wakePolicy`, `task_status` vs. `hobotnica_thread_read`, `task_resume`, and the 16 KB structured output cap), and [Constellation and Neural Grid](./constellation-and-grid.md) for the fleet star map (`Ctrl+1`) and provider capacity planner (`Ctrl+5`).
-
 ## Fleet Rail, Live Child Inspector, and Council Compare
 
-The execution stage distinguishes the selected wave from the total fleet for the thread. With no seat selected, its wave report shows activity or results, outstanding decisions and changed paths. Select a seat to inspect it. Close the inspector to return to the same wave. In a split workspace, open Fleet to see the stage and pin it beside the chats when space permits.
+- **Wave cards** in the timeline count each agent once and show requests and failures first. On wide panes, bars align start and end times, and a dashed segment is time spent waiting for you. Move with `j` and `k` or the arrow keys, and press Enter to inspect. To see the underlying tool calls, enable **Show raw delegation tool calls in timeline** in **Settings → General → Interface**.
+- **Fleet Rail (`Ctrl+D`)** lists every subagent in the thread by wave, with model, effort, current activity, tokens, and status. It remembers each thread's filter, expanded waves, and scroll position.
+- **Live Child Inspector (`Ctrl+Backquote`)** streams a subagent's timeline beside your main thread. On narrow layouts, `Ctrl+Shift+T` switches between Orchestrate and Inspect.
+- **Council Compare (`Ctrl+3`)** opens reports side by side. Press `Ctrl+Shift+B` in the Inspector to pin or unpin a seat.
 
-The numbered marks use each seat’s recorded index, including zero. An older seat with no number keeps its title. A blocking review, a failed run and an approval request have different symbols and labels. Use **First blocker** or **Next blocker** to reach an exception even when only part of the wave is visible. In Focus, expand the routine steps when you need their details.
+With no seat selected, the stage shows the wave's activity or results, outstanding decisions, and changed paths. Select a seat to inspect it, and close the inspector to return. Numbered marks use each seat's recorded index, including zero. **First blocker** and **Next blocker** jump to exceptions even when only part of the wave is visible. In a split workspace, open Fleet to see the stage and pin it beside the chats when space permits.
 
-Use **Compare** for the displayed wave or **Compare pinned** for your chosen seats. The verdict matrix summarizes reviews. Switch to columns to examine individual reports. A comparison digest goes into the owning conversation’s draft.
-
-Cockpit provides dedicated spatial panels for steering parallel agent waves:
-
-- **Delegation Wave Cards**: Each agent counts once. Expand the summary to see requests and failures first. On wide panes the bars align start and end times across agents. A dashed segment shows time waiting for your decision. Move between assignments with `j` and `k` or the arrow keys, then press Enter to inspect one. The card stays open while a row has focus. Enable **Show raw delegation tool calls in timeline** in **Settings → General → Interface** if you also want the underlying tool call rows.
-- **Fleet Rail (`Ctrl+D`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. When every agent uses the same model and effort, Fleet shows them once in the wave header. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
-- **Live Child Inspector (`Ctrl+Backquote`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Ctrl+Shift+T` to toggle between Orchestrate and Inspect views.
-- **Council Compare (`Ctrl+3`)** opens subagent reports side by side. Press `Ctrl+Shift+B` in the Inspector to pin or unpin a seat for comparison.
+For the whole fleet, see [Constellation and Neural Grid](./constellation-and-grid.md).
 
 ### Comparing reviews
 
-Select a topic and open the evidence for a seat. Use **Add to Synthesis** to choose findings. During this session, Council remembers your topic, position, open columns and choices for the wave or exact set of compared seats. When you open a report in the Inspector or visit Triage, press `Ctrl+Shift+S` to return. Council flags changed or missing reports and drops choices tied to outdated evidence.
+Use **Compare** for the displayed wave or **Compare pinned** for chosen seats. The verdict matrix summarizes reviews, and columns show individual reports. Blocking reviews open first, and findings are sorted by severity with the file, line, and proposed fix when supplied. **Split verdicts** flags an approval alongside a block or a request for changes.
 
-Compare opens blocking reviews first when choosing its initial columns. Open any seat to load its full review. Findings appear in severity order, with blockers first, followed by major and minor issues. Each row includes the file, line and proposed fix when supplied. **Split verdicts** flags an approval alongside a block or a request for changes. The original reports stay available in their columns.
+Select a topic, open a seat's evidence, and use **Add to Synthesis** to collect findings. Council remembers your place and choices for this session; press `Ctrl+Shift+S` to return from the Inspector or Triage. It flags changed or missing reports and drops choices tied to outdated evidence.
 
-**Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. When a large review table would crowd out the evidence, the digest switches to verdict totals and priority excerpts. **Insert Digest** opens a preview. Check the destination and source before confirming. You can also preview just the chosen findings or a remediation request from the synthesis buffer. If the contents change during review, check the updated draft first. Confirmation appends Markdown to the existing draft without sending it.
+**Copy Digest** and **Insert Digest** cover the whole selected round, including seats outside the visible columns, and name the seat and verdict on each finding. Open a seat first to include its detailed findings. The digest labels summary-only, unavailable, and truncated reports, and shortens large review tables to verdict totals and priority excerpts. **Insert Digest** previews the text and its destination. Confirming appends it to the draft without sending. You can also insert only the chosen findings or a remediation request.
 
-Review tasks request structured results by default. If a custom schema supplies only a verdict, Compare still counts the full Markdown report when available and marks the structured findings unavailable. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
+Reviews without structured findings still count. Compare falls back to the report's Markdown or a short excerpt and says so.
 
 ### Reviewing and stopping agents
 
-Wave counts show each agent once, even if it has several requests. **Attention** shows agents waiting for you, paused tasks, and failures. Large waves initially show up to 16 agents, prioritizing the inspected agent and those needing attention. Choose **Show more** to see the rest.
+**Attention** shows agents waiting for you, paused tasks, and failures. Large waves first show up to 16 agents; choose **Show more** for the rest. Click **Review** or press `r` on a focused agent to open its **Needs You** item, and `Ctrl+Shift+S` to return.
 
-Click **Review** or press `r` on a focused agent to open its **Needs You** item. Press `Ctrl+Shift+S` to return. Use `j` and `k` to move between visible agents.
+**Stop** on one agent takes effect immediately. **Stop Wave** first confirms how many agents it affects, including paused agents and those hidden by the current filter. Completed agents are unaffected.
 
-**Stop** on an individual agent takes effect immediately. **Stop Wave** asks you to confirm the number of agents affected, including paused agents and those hidden by the current filter. Completed agents are unaffected.
+## ClaudeVille telemetry
 
-## ClaudeVille loopback telemetry bridge
-
-When running alongside ClaudeVille on Linux, Hobotnica streams live app-owned subagent telemetry (`hobotnica-telemetry.v1`) over loopback (`127.0.0.1:4000`, authenticated with `<hobotnica-home>/userdata/secrets/claudeville-bridge-token`).
-
-- Provider-native child sessions are excluded from the bridge count; only app-owned orchestrated subagents are bridged.
-- Check bridge status and test Hyprland window focus from **Settings → General → Integrations** (see [Linux background service & Hyprland](./background-service.md#claudeville-bridge-and-t3-isolation)).
+When the [ClaudeVille bridge](./background-service.md#claudeville-bridge-and-t3-isolation) is on, Hobotnica streams delegated subagents to it over loopback. Provider-native subagents are excluded from its count.

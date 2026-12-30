@@ -3,13 +3,16 @@
 Owns the engineering invariants of interactive browser previews:
 [`PreviewManager`](../../apps/server/src/preview/Manager.ts),
 [`ServerBrowser`](../../apps/server/src/preview/ServerBrowser.ts),
+[`ServerBrowserContexts`](../../apps/server/src/preview/ServerBrowserContexts.ts),
 [`ServerBrowserPage`](../../apps/server/src/preview/ServerBrowserPage.ts),
+[`PreviewUpload`](../../apps/server/src/preview/PreviewUpload.ts),
+[`PdfDocumentNavigation`](../../apps/server/src/preview/PdfDocumentNavigation.ts),
 [`SessionControl`](../../apps/server/src/preview/SessionControl.ts),
 [`PreviewAutomationBroker`](../../apps/server/src/mcp/PreviewAutomationBroker.ts), and the
 [`preview` MCP toolkit](../../apps/server/src/mcp/toolkits/preview/handlers.ts).
 Single-use headless HTML renders (`html_preview`/`html_render`) are separate and live in
 [01_architecture.md](./01_architecture.md#server-html-previews) and
-[SECURITY.md](../../SECURITY.md#interactive-html-boards).
+[SECURITY.md](../../SECURITY.md#headless-html-capture).
 
 ## Two-runtime model and broker routing
 
@@ -23,7 +26,7 @@ Single-use headless HTML renders (`html_preview`/`html_render`) are separate and
   ([`Manager.test.ts`](../../apps/server/src/preview/Manager.test.ts),
   [`ServerBrowser.test.ts`](../../apps/server/src/preview/ServerBrowser.test.ts)).
 - **Thread-isolated host leases.** [`PreviewAutomationBroker.ts`](../../apps/server/src/mcp/PreviewAutomationBroker.ts)
-  keys assignments by `(environmentId, providerSessionId, threadId)` (Codex/OpenCode share sessions
+  keys assignments by `(environmentId, providerSessionId, threadId)` (Codex shares sessions
   across threads) and binds each lease to `(connectionId, queue)`. Replacing a host invalidates its
   leases and fails pending requests immediately.
 - **Shared server host is never evicted.** Action waits add `HOST_RESPONSE_GRACE_MS` (1s) so host

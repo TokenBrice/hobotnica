@@ -9,7 +9,8 @@ high-level flow (commands, events, projections, outbox) is in
 ## Decisions and commits
 
 - **Decisions do no I/O.** [`Orchestrator.ts`](../../apps/server/src/orchestration-v2/Orchestrator.ts)
-  serializes commands and decides events from projection reads only. Provider calls, Git, and file
+  serializes commands and decides events from projection reads, plus read-only in-memory probes of
+  live provider sessions (such as whether one still has background work). Provider calls, Git, and file
   work become outbox effects run by [`EffectWorker.ts`](../../apps/server/src/orchestration-v2/EffectWorker.ts)
   after [`EventSink.ts`](../../apps/server/src/orchestration-v2/EventSink.ts) commits events,
   projections, receipts, and outbox rows in one transaction.
@@ -18,6 +19,11 @@ high-level flow (commands, events, projections, outbox) is in
   (`Orchestrator.control-reads.test.ts`).
 - **Stored payloads outlive releases.** Replays must decode events written by earlier builds,
   including legacy `historyOrigin: "v1_import"` metadata (`ProjectionStore.test.ts`).
+
+- **Projection readers split by purpose.** Under
+  [`projection/`](../../apps/server/src/orchestration-v2/projection), `canonicalRecords` loads
+  thread records, `controlReads` serves decisions, `recoveryReads` serves startup and sweeps, and
+  the window, timeline, and shell readers serve clients. `ProjectionWriter` is the only writer.
 
 ## SQLite readers and the writer
 
@@ -43,8 +49,10 @@ high-level flow (commands, events, projections, outbox) is in
   wave ID and seat index (`waveSeatCommandId` in
   [`WaveCoordinator.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.ts)) so replayed
   launches deduplicate (`WaveCoordinator.test.ts`).
-- **Wake groups share the seat cap.** [`WakeGroups.ts`](../../apps/server/src/orchestration-v2/WakeGroups.ts)
-  caps members at `MAX_WAVE_SEATS` and refuses admission to closed groups. A group moves from `open`
+- **Wake groups share the seat cap.** The delegation decision
+  ([`orchestrator/delegatedTasks.ts`](../../apps/server/src/orchestration-v2/orchestrator/delegatedTasks.ts))
+  runs under the parent lock and refuses a closed group or one already at `MAX_WAVE_SEATS` members;
+  [`WakeGroups.ts`](../../apps/server/src/orchestration-v2/WakeGroups.ts) stores the state. A group moves from `open`
   to `settled_notice_owed` and then `settled_delivered` or `disposed`, owing its settled notice
   once; the only transition back is an accepted notice dropped unread, re-owed under the same ID.
 - **`fork_latest_stable` pins history once.** `contextMode`
@@ -126,6 +134,8 @@ with no chain) legacy `fallbackModelSelection`. Older `settings.json` fields (`q
   ([`015_RetireTurnCheckpoints.ts`](../../apps/server/src/persistence/Migrations/015_RetireTurnCheckpoints.ts))
   settles prior captures/operations, cancels their outbox effects, and schedules a queue recheck
   (`Migrations.test.ts`).
+- **Checkpoint scopes are still live.** `checkpointScopes`, read through `getCheckpointContext`,
+  remain the authority for each run's `cwd`.
 - **A rewind past the provider call resets the native session.** Migration 015 clears
   `nativeThreadRef` when a rewind may have truncated provider history; turn start treats a cleared
   ref with delivered turns as a failed resume and recovers the transcript into a fresh native

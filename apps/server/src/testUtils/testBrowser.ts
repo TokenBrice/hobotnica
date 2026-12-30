@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Browser tests resolve their Chromium on disk before any Effect runtime exists.
+// @effect-diagnostics nodeBuiltinImport:off -- Browser tests resolve their Chromium on disk before any Effect runtime exists.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

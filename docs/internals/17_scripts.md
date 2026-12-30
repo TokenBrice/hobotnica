@@ -70,6 +70,8 @@ Thin bootstrap and packaging shell scripts that run before dependencies exist (s
 [`scripts/install.sh`](../../scripts/install.sh) and
 [`packaging/linux/install-user-service.sh`](../../packaging/linux/install-user-service.sh)), the
 installed-bundle verifier [`scripts/smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts)
-(plain Node, but it needs installed dependencies such as `typescript-legacy`), and Node startup
-profiling utilities ([`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)) do not use
-`effect/cli`.
+(plain Node, but it needs installed dependencies such as `typescript-legacy`), the server's dev watch
+launcher ([`apps/server/scripts/dev.ts`](../../apps/server/scripts/dev.ts)), the shard weight updater
+([`update-test-shard-weights.ts`](../../apps/server/scripts/update-test-shard-weights.ts)), and Node
+startup profiling utilities ([`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)) do
+not use `effect/cli`.

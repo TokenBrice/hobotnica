@@ -40,7 +40,7 @@ auth lives in [SECURITY.md](../../SECURITY.md). Wire payload budgets live in
   threads, and a resync that shifts the older-settled cutoff resets per-project pagination.
   Enforced by [`shellReducer.test.ts`](../../apps/cockpit/src/state/shellReducer.test.ts).
 - **`StoreRuntime.epoch` fences async continuations.** The store's shared `StoreRuntime.epoch`
-  goes up on reset. Every async action captures the epoch before awaiting and drops its result
+  goes up on reset and when the session becomes unauthenticated. Every async action captures the epoch before awaiting and drops its result
   when the epoch moved, so a reply from a previous session (provider auth writes, draft uploads,
   launches, session bootstrap) cannot land in the next one. New async store actions must follow the
   same pattern. Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
@@ -82,7 +82,8 @@ The per-window layout stores IDs and requested width in panes. Draft content rem
 - **The entry stops at the auth gate.** `main.tsx` loads the workspace (`App.tsx`) only after
   `AuthGate` sees a signed-in session.
 - **Heavy surfaces load on demand.** [`App.tsx`](../../apps/cockpit/src/App.tsx) loads the stream
-  column, settings, palettes, compare views, and diff modals through `retryableLazy`
+  column, settings, palettes, compare views, and spatial lenses through `mountLazy`, which publishes a
+  resolved module without a Suspense delay; `retryableLazy` serves nested panels
   ([`PanelErrorBoundary.tsx`](../../apps/cockpit/src/components/PanelErrorBoundary.tsx)). Markdown
   loads `@pierre/words` through [`wordsBridge.ts`](../../apps/cockpit/src/markdown/wordsBridge.ts) and
   syntax highlighting through [`highlightBridge.ts`](../../apps/cockpit/src/markdown/highlightBridge.ts).

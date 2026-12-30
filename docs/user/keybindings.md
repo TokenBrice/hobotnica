@@ -46,7 +46,7 @@ The Model Picker has priority over view shortcuts. Close it with `Escape` to use
 ## Keyboard focus behavior
 
 - Opening Settings (`Ctrl+S`), Add Project, or the Command Palette (`Ctrl+E`) traps `Tab` focus inside the modal and restores focus to your previous element on close.
-- Inside Settings, use `ArrowUp` / `ArrowDown` (or `Home` / `End`) on the section tablist to switch tabs (`Providers & Auth`, `General`, `Teams & Rosters`, `Keybindings`).
+- Inside Settings, use `ArrowUp` / `ArrowDown` (or `Home` / `End`) on the section tablist to switch tabs (`Providers & Auth`, `General`, `Teams & Rosters`, `Voice`, `Keybindings`).
 - `Escape` inside an editable input/textarea does not dismiss background panels until you close any active modal or overlay first.
 
 ## Linux desktop shell shortcuts (`hobotnica-desktop`)

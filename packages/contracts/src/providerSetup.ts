@@ -73,7 +73,7 @@ export const ProviderAuthResponse = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("terminal"),
     data: Schema.String.check(Schema.isMaxLength(4_096)),
-    // `data` holds one byte per UTF-16 code unit, as in `TerminalWriteInput`.
+    // `data` holds one byte per UTF-16 code unit.
     binary: Schema.optionalKey(Schema.Boolean),
     size: Schema.optionalKey(
       Schema.Struct({

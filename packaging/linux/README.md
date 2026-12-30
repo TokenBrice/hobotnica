@@ -9,7 +9,7 @@ vp run --filter hobotnica build
 vp run desktop:build
 ```
 
-The first command creates `apps/server/dist/bin.mjs` and bundles the cockpit UI under `apps/server/dist/client/`. The second builds the native Linux/Wayland Tauri v2 shell and the headless `hobotnica-focus-peer` helper under `apps/desktop/target/release/`. The launcher falls back to Chrome `--app` when the shell is unavailable.
+The second command is optional. It builds the native shell and the headless `hobotnica-focus-peer` helper under `apps/desktop/target/release/`. The launcher falls back to Chrome `--app` without it.
 
 For native tray support, install `libayatana-appindicator` or `libappindicator-gtk3`
 on Arch, or `libayatana-appindicator3-1` on Debian. The installer warns if
@@ -39,7 +39,7 @@ This installs:
 - `~/.local/bin/hobotnica-open`
 - `~/.local/bin/hobotnica-desktop` and `~/.local/bin/hobotnica-focus-peer` (when built)
 
-The service and desktop entries follow `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Both icons follow `XDG_DATA_HOME`. If the hicolor cache already exists and `gtk-update-icon-cache` is available, the installer refreshes it. Pass `--no-enable` to install files without reloading or restarting the service.
+The service follows `XDG_CONFIG_HOME`; the desktop entry and icons follow `XDG_DATA_HOME`. Pass `--no-enable` to install files without reloading or restarting the service.
 
 ## 4. Enable and start via `systemd --user`
 
@@ -49,15 +49,11 @@ systemctl --user status hobotnica.service
 journalctl --user -u hobotnica.service -f
 ```
 
-Launch the Hobotnica cockpit window:
+The unit sets `HOBOTNICA_SERVICE_MANAGED=1`, so startup logs show the address without a launch nonce.
 
-```bash
-~/.local/bin/hobotnica-open
-```
+Launch the Cockpit window with `~/.local/bin/hobotnica-open`. It honors `HOBOTNICA_LAUNCHER` (`auto`, `desktop`, or `chrome`; default `auto`):
 
-`hobotnica-open` honors `HOBOTNICA_LAUNCHER` (`auto`, `desktop`, or `chrome`; default `auto`):
-
-- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting over the verified `local-control.sock`. The shell only opens a loopback `http://` server (`HOBOTNICA_URL`, or `HOBOTNICA_HOST` and `HOBOTNICA_PORT`). It validates `--thread`, `hobotnica://thread/...` links, and `--needs-you` itself, so this path does not need Node.js.
+- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`, or `HOBOTNICA_WEBVIEW_DATA_DIR`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting over the verified `local-control.sock`. The shell only opens a loopback `http://` server (`HOBOTNICA_URL`, or `HOBOTNICA_HOST` and `HOBOTNICA_PORT`). It validates `--thread`, `hobotnica://thread/...` links, and `--needs-you` itself, so this path does not need Node.js.
 - **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`. The portless class `chrome-127.0.0.1__-Hobotnica` can apply to app windows on any loopback port. The launcher also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in). This fallback still uses Node.js to mint that URL, decode thread links, and add the thread to the launch fragment.
 
 `hobotnica-open --thread <id>` opens a specific thread. `hobotnica focus <id>`
@@ -73,9 +69,8 @@ links. Encode the complete ID as one path segment, up to 512 decoded characters.
 These links work with both the native shell and the Chromium fallback.
 
 The tray offers **Show Hobotnica**, **Open oldest Needs You**, and **Quit**.
-The tray, desktop entry and `hobotnica-open --needs-you` send the same one-time request
-to the Cockpit. After authentication and synchronization, the Cockpit jumps to
-the oldest outstanding item, even when Wayland presence is disabled.
+The tray, desktop entry and `hobotnica-open --needs-you` all jump to the oldest outstanding
+item once the Cockpit is signed in and synchronized.
 With Wayland presence enabled, the tray badge and window title show the Needs You
 state. Closing the native window hides it while the tray is initialized and a
 D-Bus status notifier watcher is present. Closing quits the shell when there is
@@ -83,15 +78,13 @@ no watcher. Re-running `hobotnica-open` always restores a hidden window.
 The shell saves its normal window size and maximized state in the private WebKitGTK
 profile and restores them on the next launch.
 
-### Wayland / Ozone platform selection for Chrome fallback (`HOBOTNICA_OZONE_PLATFORM`)
+### Chrome fallback on Wayland (`HOBOTNICA_OZONE_PLATFORM`)
 
-When using the Chrome fallback, `hobotnica-open` honors `HOBOTNICA_OZONE_PLATFORM` (`auto`, `wayland`, or `x11`; default `auto`):
+- `auto` (default): native Wayland when `WAYLAND_DISPLAY` is set, overriding any `--ozone-platform=x11` in `~/.config/chrome-flags.conf`.
+- `wayland`: always native Wayland.
+- `x11`: XWayland/X11.
 
-- `auto` (default): when `WAYLAND_DISPLAY` is set, appends `--ozone-platform=wayland --disable-features=Vulkan` after wrapper flags so native Wayland overrides any `~/.config/chrome-flags.conf` forcing `--ozone-platform=x11`.
-- `wayland`: always appends `--ozone-platform=wayland --disable-features=Vulkan`.
-- `x11`: forces XWayland/X11 with `--ozone-platform=x11`.
-
-**Upgrading from an earlier XWayland window:** if an older Hobotnica Chromium window is still open under XWayland, close that stale XWayland window once before relaunching `hobotnica-open` so Chromium starts a fresh native Wayland process with `--profile-directory=Hobotnica` instead of delegating to the running XWayland process.
+If an older Hobotnica window is still open under XWayland, close it once before relaunching. Otherwise Chromium delegates to that process.
 
 ## Upgrading Hobotnica
 
@@ -108,12 +101,18 @@ Threads and unexpired browser sessions persist across restarts when the service 
 `hobotnica update` keeps built releases under `<HOBOTNICA_HOME>/releases/<sha>` and points `releases/current` at the selected one, so the service no longer runs from a checkout you are editing:
 
 ```bash
-hobotnica update stage                 # build HEAD of the current checkout
-hobotnica update stage --from <ref>    # or another ref or checkout
-./packaging/linux/install-user-service.sh --staged
-hobotnica update activate <sha>
-hobotnica update rollback              # back to the previous release and database
+hobotnica update stage                 # HEAD of the current checkout, or --from <ref-or-checkout>
+./packaging/linux/install-user-service.sh --staged   # first time only
+hobotnica update activate <sha>        # the SHA that stage printed
 ```
+
+Rollback is a separate recovery step, not part of an upgrade. Use it only when an activated release misbehaves:
+
+```bash
+hobotnica update rollback
+```
+
+If the update ran no migrations, rollback keeps the current database. If it did, rollback restores the pre-migration backup and everything written since the update is lost.
 
 `--staged` renders the unit against `releases/current/dist/bin.mjs`; the installer also picks staged mode when `releases/current` exists and `HOBOTNICA_BIN` is not set. `stage` and the installer print the selected commit, the commit the bundle was built from, and the `hobotnica update activate <sha>` command while a staged release is not yet active. `activate` stops the service, backs up `statev2.sqlite` when the release adds migrations, and restores the previous release and database if the new one does not become ready. [Restarts and crash recovery](../../docs/internals/07_server-updates.md) covers the readiness and rollback rules.
 
@@ -135,7 +134,7 @@ After launching Hobotnica once, verify the window class:
 hyprctl clients | grep -i hobotnica
 ```
 
-By default, `POST /api/cockpit/focus` matches the native shell, Chrome or Chromium app classes that include the server's loopback port, and portless classes such as `chrome-127.0.0.1__-Hobotnica`. A portless class can match windows from other Hobotnica instances on loopback. When `HOBOTNICA_HYPRLAND_FOCUS=1`, the server uses Lua dispatch on Hyprland 0.57 and newer and legacy `focuswindow` dispatch on older releases. To override the target window class, set a systemd override.
+With `HOBOTNICA_HYPRLAND_FOCUS=1`, `POST /api/cockpit/focus` matches the native shell, Chrome or Chromium classes with the server's loopback port, and portless classes. A portless class can match other Hobotnica instances on loopback. The server uses Lua dispatch on Hyprland 0.57 and newer and legacy `focuswindow` dispatch on older releases. To override the window class, use a systemd override:
 
 ```bash
 systemctl --user edit hobotnica.service
@@ -148,23 +147,14 @@ Environment="HOBOTNICA_HYPRLAND_WINDOW_CLASS=Hobotnica"
 
 ## 6. ClaudeVille coexistence and bridge token
 
-The service leaves the loopback-only ClaudeVille bridge off by default (`HOBOTNICA_CLAUDEVILLE_BRIDGE=0`, `HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000`). To opt in, enable it via `systemctl --user edit hobotnica.service` (`Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=1"`). On first start with the bridge enabled, Hobotnica creates a `0600` shared bearer token at:
+The bridge is off by default. To opt in, run `systemctl --user edit hobotnica.service` and add `Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=1"` under `[Service]`. `HOBOTNICA_CLAUDEVILLE_URL` defaults to `http://127.0.0.1:4000`. On first start with the bridge on, Hobotnica creates a shared bearer token (mode `0600`) at `<HOBOTNICA_HOME>/userdata/secrets/claudeville-bridge-token`.
 
-```text
-~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token
-```
-
-If you install with a custom `HOBOTNICA_HOME`, `install-user-service.sh` writes that same `HOBOTNICA_HOME` into both `hobotnica.service` and `~/.local/bin/hobotnica-open`. Make sure ClaudeVille is pointed at the matching token path (`<HOBOTNICA_HOME>/userdata/secrets/claudeville-bridge-token`, or set `HOBOTNICA_CLAUDEVILLE_TOKEN_PATH` identically in both services). Verify permissions:
-
-```bash
-ls -la ~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token
-```
+The installer writes a custom `HOBOTNICA_HOME` into both the unit and `hobotnica-open`. Point ClaudeVille at the matching token path, or set `HOBOTNICA_CLAUDEVILLE_TOKEN_PATH` identically in both services.
 
 ## 7. Isolation from stock `~/.t3`
 
-- State, SQLite DB, logs, secrets, WebKitGTK desktop profile (`desktop-webview`), and Chrome fallback profile all live under `HOBOTNICA_HOME=~/.local/share/hobotnica` with `UMask=0077` and `NoNewPrivileges=yes`.
-- `install-user-service.sh`, `hobotnica-open`, `hobotnica-desktop`, and the server runtime all reject any `HOBOTNICA_HOME` (or installer XDG target) resolving into `~/.t3`.
-- Provider CLI directories from `~/.t3` are excluded from the rendered service `PATH`.
+- State, database, logs, secrets, and both window profiles live under `HOBOTNICA_HOME` with `UMask=0077` and `NoNewPrivileges=yes`.
+- The installer, launcher, desktop shell, and server reject any `HOBOTNICA_HOME` (or installer XDG target) resolving into `~/.t3`. The rendered service `PATH` excludes `~/.t3` directories.
 
 ## Workstation integrations
 

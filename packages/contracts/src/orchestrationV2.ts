@@ -140,7 +140,7 @@ export type OrchestrationV2LinkOrigin = typeof OrchestrationV2LinkOrigin.Type;
 /**
  * Work from a link paired below full access may change only work from the same
  * link. A full-access link's agents already run as this environment's user,
- * so fencing T3's own tools would stop nothing they could not do anyway. An
+ * so fencing Hobotnica's own tools would stop nothing they could not do anyway. An
  * origin stamped before access was recorded stays fenced.
  */
 export const linkOriginIsFenced = (origin: OrchestrationV2LinkOrigin) =>
@@ -619,7 +619,7 @@ export const isDelegatedAppThread = (
   // MCP-launched threads store `delegatedFrom: null` at runtime, so check both absent shapes.
   thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null;
 
-/** Provider-native children cannot receive messages; T3 delegate_task children can. */
+/** Provider-native children cannot receive messages; `delegate_task` children can. */
 export function isProviderNativeSubagentThread(thread: {
   readonly lineage: Pick<OrchestrationV2AppThread["lineage"], "relationshipToParent">;
   readonly creationSource: OrchestrationV2AppThread["creationSource"];
@@ -1875,7 +1875,6 @@ export type OrchestrationV2UserMessageInputIntent =
 /** Notices without a level predate it and are warnings. */
 const OrchestrationV2SystemNoticeLevel = Schema.Literals(["info", "warning", "error"]);
 
-/** A notice about an MCP server that a sign-in from the thread would fix. */
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
   from: ModelSelection,
@@ -2016,7 +2015,7 @@ const OrchestrationV2LinkRequestFields = {
 } as const;
 
 /**
- * A report the user asked the agent to send to the T3 team, shown for approval. Send stores and
+ * A report the user asked the agent to send to the maintainers, shown for approval. Send stores and
  * sends exactly `preview`, with `conversationTrace` as its trace if the user included the
  * conversation. Once answered, the card keeps only what was sent.
  */
@@ -3553,7 +3552,6 @@ const ProviderSwitchCommand = Schema.Struct({
   modelSelection: ModelSelection,
 });
 
-/** Browser-callable command allowlist accepted by `orchestration.dispatchCommand` over WS. */
 const DelegatedTaskResumeCommand = Schema.Struct({
   type: Schema.Literal("thread.delegatedTask.resume"),
   commandId: CommandId,
@@ -3563,6 +3561,7 @@ const DelegatedTaskResumeCommand = Schema.Struct({
   prompt: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120_000))),
 });
 
+/** Browser-callable command allowlist accepted by `orchestration.dispatchCommand` over WS. */
 export const PublicOrchestrationV2Command = Schema.Union([
   DelegatedTaskResumeCommand,
   ThreadCreateCommand,

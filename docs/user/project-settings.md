@@ -44,6 +44,8 @@ Server settings that a repository can also declare in [`hobotnica.json`](./hobot
 3. **`hobotnica.json`** (or fallback `t3.json`) in the repository root
 4. **Built-in default**
 
+`defaultInteractionMode` is the exception: the value in `hobotnica.json` beats the server default.
+
 ## Worktree settings
 
 Server-level and project-level worktree options live in `userdata/settings.json` and `hobotnica.json`:
@@ -53,9 +55,9 @@ Server-level and project-level worktree options live in `userdata/settings.json`
 - **Submodules**: `"recursive"` (default), `"top-level"`, or `"none"` (`worktreeSubmodules`).
 - **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `hobotnica.json` to a repo-relative Git sparse-checkout pattern file (non-cone syntax; Git 2.35+).
 - **Worktree location**: Set `"worktreesDirectory"` in `userdata/settings.json` to store new worktrees in a custom absolute path (default `<hobotnica-home>/worktrees`).
-- **Automatic cleanup**: Configure worktree retention rules in `userdata/settings.json` (inactive days, days after settlement, merged PRs, and local-change protection). Active sessions and shared worktrees are never auto-deleted.
+- **Automatic cleanup**: Configure worktree retention rules in `userdata/settings.json` (inactive days, days after settlement, merged PRs, and local-change protection). Worktrees with active sessions are never auto-deleted. A worktree shared by several threads is kept too, unless they are one thread and its own subagents or side chats and all of them are idle.
 - On Linux, Hobotnica can remove **installed packages** after seven idle days by default. It removes only Git-ignored `node_modules` folders from managed worktrees and keeps the checkout and local changes. It skips installs below 50 MiB, recent installs, locked worktrees and worktrees in use. If you configure worktree removal rules, package cleanup applies when those rules are due but local changes keep the checkout. Set `"worktreeCleanup": { "mode": "off" }` to disable both. Run your package manager’s install command when you return to a pruned worktree.
 
 ## Keep the default branch current
 
-When `"autoPull": true` is enabled for a project, Hobotnica fast-forwards clean default-branch checkouts from their configured upstream while skipping checkouts with local edits, untracked files, local commits, other branches, or no upstream.
+When `defaultAutoPull` is `true` for a project (`projectSettingsOverrides["<projectId>"].defaultAutoPull` in `userdata/settings.json`), Hobotnica fast-forwards clean default-branch checkouts from their configured upstream while skipping checkouts with local edits, untracked files, local commits, other branches, or no upstream.

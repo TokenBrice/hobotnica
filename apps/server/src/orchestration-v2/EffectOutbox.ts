@@ -284,7 +284,7 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     messageId: MessageId,
   ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
-  /** True while a steering delivery for this thread is still pending or running on the outbox lane. */
+  /** True while the run's wave or workspace preparation is still pending or running in the outbox. */
   readonly ownsWavePreparation: (
     threadId: ThreadId,
     runId: RunId,

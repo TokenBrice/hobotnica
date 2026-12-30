@@ -24,13 +24,14 @@ effect worker (`OrchestrationEffectWorkerV2.drain`) or await the specific persis
 
 ## Test lint rules
 
-Seven custom rules in [`oxlint-plugin-hobotnica/rules`](../../oxlint-plugin-hobotnica/rules/) fail
+Eight custom rules in [`oxlint-plugin-hobotnica/rules`](../../oxlint-plugin-hobotnica/rules/) fail
 lint on test anti-patterns. Each rule's sibling test shows what it accepts.
 
 | Rule                                           | Rejects                                                                                                  |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `hobotnica/no-dom-test-environment`            | Per-file Vitest environments and DOM emulator imports under `apps/*/src` and `packages/*/src`.           |
 | `hobotnica/no-manual-effect-runtime-in-tests`  | Creating or running Effect runtimes by hand in tests; use `@effect/vitest` `it.effect` with test layers. |
+| `hobotnica/no-mock-soup-in-tests`              | Effect service doubles made only of placeholders (`Effect.void`, `Effect.die`, empty results).           |
 | `hobotnica/no-polling-loop-in-tests`           | Loops that sleep or yield until a condition holds.                                                       |
 | `hobotnica/no-real-time-wait-in-tests`         | Real-time waits (`setTimeout` promises, wall-clock `Effect.sleep`) in tests.                             |
 | `hobotnica/no-test-in-loop`                    | `it` or `test` called inside a `for` loop; use `it.each(cases)`.                                         |
@@ -78,10 +79,12 @@ under `apps/server/src/testUtils/`. `parallel` runs only files in `parallelServe
 `isolate: false`, so each worker reuses one module graph across files; files with module-level
 `vi.mock` or `vi.stubEnv`, or that import a testkit which registers hooks at import, must stay out of
 it (enforced statically by `serverCiJobs.test.ts`). Only files in `serialServerTests.json` (each
-with a reason) run in the sequential `serial` project; every other ordinary file runs in `isolated`.
+with a reason) run in the sequential `serial` project; the list is
+empty today. Every other ordinary file runs in `isolated`.
 The cockpit defaults to `cockpit-shared` (`isolate: false`, with singleton resets and a timer/listener
 leak guard in `testSharedSetup.ts`), keeping only listed module-mocking/singleton-hook files and
-`*.isolated.test.{ts,tsx}` suites in `cockpit-isolated`. Root packages split the same way between
+`*.isolated.test.{ts,tsx}` suites in `cockpit-isolated`. `cockpit-node` runs the
+static audits in `NODE_COCKPIT_TESTS` without jsdom. Root packages split the same way between
 `root` (`isolate: false`) and `root-isolated` (`isolate: true`).
 Pass `--maxWorkers=1` to roll CI back to sequential execution. Shard costs use each project's
 resolved worker count, so the rollback restores full per-file costs.
@@ -98,6 +101,8 @@ resolved worker count, so the rollback restores full per-file costs.
   test families for changed server code, the audit tests, and the docs parity tests.
 - Installed-bundle smoke: `vp run build && TMPDIR=/tmp vp run smoke:artifact` verifies
   `apps/server/dist/bin.mjs` and the bundled cockpit assets.
+- Root `.ignore` hides golden snapshots and replay transcripts (`*.golden.json`,
+  `*_transcript.ndjson`) from `rg`; search them with `rg --no-ignore`.
 - Wire fixtures: regenerate `orchestrationV2.golden.json` with
   `UPDATE_GOLDEN=1 vp test run packages/contracts/src/cockpitWireFixtures.test.ts` instead of
   editing it.

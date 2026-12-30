@@ -17,7 +17,8 @@ through the user unit's startup hooks.
 - Startup readiness allows 90 seconds normally and 10 minutes when activation saved a migration
   backup. The staged unit allows 630 seconds for startup. Failed managed starts can roll back
   before the readiness deadline.
-- A handoff is ready once the selected release serves its loopback readiness endpoint. The next
+- A handoff is ready once `server-runtime.json` names a live process running the selected release's
+  entrypoint and artifact, and that process serves its loopback readiness endpoint. The next
   handoff or startup check can clear a marker left by a crash after readiness was recorded.
 
 ## Server ownership and database maintenance

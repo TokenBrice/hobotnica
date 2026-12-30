@@ -21,7 +21,7 @@ Add a second Claude instance under `providerInstances` in `<hobotnica-home>/user
 
 - **Auto-compact threshold**: Configure auto-compact token thresholds (`100000`–`1000000`) in the Claude instance config in `userdata/settings.json` to trigger summarization earlier without changing the model's context window.
 - **Manual compaction**: Send `/compact` in chat.
-- **Idle compaction (>200k tokens)**: Configure idle compaction behavior in `userdata/settings.json` (when you return, before the prompt cache expires, or disabled).
+- **Idle compaction (at least 200,000 tokens)**: Configure idle compaction behavior in `userdata/settings.json` (when you return, before the prompt cache expires, or disabled).
 
 ## Steering, usage limits, and tasks
 

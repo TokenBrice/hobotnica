@@ -35,9 +35,10 @@ Wire changes start in `packages/contracts` so the server and cockpit stay aligne
 ```sh
 vp run check:cockpit-wire-types
 vp test run packages/contracts/src/cockpitWireFixtures.test.ts packages/contracts/src/cockpitWireTypes.test.ts apps/server/src/ws.mountedRpcs.test.ts
-vp test run apps/server/integration/transferBudgetV2.integration.test.ts
 vp run check:changed
-vp run build && TMPDIR=/tmp vp run smoke:artifact
 ```
 
-Run the budget test for step 6 changes and the build smoke when cockpit code changed.
+Only when they apply:
+
+- Step 6 changes: `vp test run apps/server/integration/transferBudgetV2.integration.test.ts`.
+- Server bundling, cockpit assets, CSS, or auth routes: `vp run build && TMPDIR=/tmp vp run smoke:artifact`.

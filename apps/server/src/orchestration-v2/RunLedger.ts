@@ -25,6 +25,7 @@ export const RUN_TOOL_ITEM_TYPES = [
   "subagent",
 ] as const;
 
+// Frozen schema: migration 005 backfills with this query, so it may only read columns that exist there.
 export const upsertRunLedger = (sql: Sql, runId?: RunId) => sql`
   WITH candidates AS (
     SELECT run.*, ${json(sql, "run.payload_json", "$.startedAt")} AS started_at

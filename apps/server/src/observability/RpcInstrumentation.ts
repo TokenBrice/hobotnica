@@ -77,7 +77,7 @@ const DEFAULT_RPC_SPAN_ATTRIBUTES = {
 } as const;
 const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set();
 
-/** Add after RpcScopeAuthorization to wrap authorization and record rejected calls. */
+/** Wraps every WebSocket RPC to record its metrics and spans, including rejected calls. */
 export class RpcInstrumentation extends RpcMiddleware.Service<RpcInstrumentation>()(
   "t3/server/RpcInstrumentation",
 ) {}

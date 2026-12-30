@@ -384,7 +384,7 @@ const undeliveredCancelledSearchMessage = (
   runs.status = 'cancelled'
   AND NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_turn_items AS items
-    -- Seeks migration 94's message index. Unary + drops the column affinity.
+    -- Seeks orchestration_v2_projection_turn_items_message_ordinal_idx. Unary + drops the column affinity.
     WHERE items.thread_id = ${sql(message)}.thread_id
       AND items.type IN ('user_message', 'assistant_message')
       AND json_valid(items.payload_json)

@@ -8,5 +8,6 @@ const whitespace = `'${JAVASCRIPT_TRIM_WHITESPACE}'`;
 /**
  * A user message that may be a slash command, whose turns defer context to the next one. The
  * partial index on it is only used when the read spells this text the same way.
+ * Frozen: migration 001 builds that index from this text, so changing it needs a new migration.
  */
 export const DEFERRED_COMMAND_MESSAGE_CONDITION = `role = 'user' AND trim(${text}, ${whitespace}) GLOB '/*'`;

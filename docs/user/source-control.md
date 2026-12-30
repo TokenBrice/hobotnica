@@ -8,7 +8,9 @@ Install Git and authenticate on the machine running your Hobotnica server:
 
 1. **GitHub CLI (recommended)**: Install [GitHub CLI](https://cli.github.com/) 2.81.0+ and run `gh auth login` (use `--hostname` for GitHub Enterprise).
 2. **Environment variable**: Set `GH_TOKEN` (or `GH_ENTERPRISE_TOKEN` + `GH_HOST` for Enterprise) in the server environment (or systemd unit drop-in).
-3. **Server settings**: Save a GitHub token under `sourceControlHosts.github` in `userdata/settings.json`.
+3. **Server settings**: Save a token per host under `sourceControlHosts.github.tokens` in `userdata/settings.json`, for example `{"github.com": "<token>"}`. Open the file from **Settings → General → System**. A saved token takes precedence over every other credential.
+
+Messages may still mention a **Hobotnica for GitHub** app sign-in or a **Source control & issues** settings page. This version has no screen for either, so use one of the methods above.
 
 > Note: Git `push` and `clone` still require Git SSH or HTTPS credentials on the host, separate from GitHub API tokens.
 
@@ -40,7 +42,7 @@ Agents running inside a thread can read, open, update, comment on, review, and m
 
 ## Troubleshooting
 
-- **Not authenticated**: The message names the credential GitHub refused. Replace a saved token or sign in to the GitHub App again in **Settings → Source control & issues**. For an environment token, check `GH_TOKEN` in your systemd unit and restart the server. For a `gh` login, run `gh auth status` in the same shell environment as the server, then refresh.
+- **Not authenticated**: The message names the credential GitHub refused. Replace a saved token in `userdata/settings.json` (**Settings → General → System**). If it names an app sign-in, run `gh auth login` or save a token instead. For an environment token, check `GH_TOKEN` in your systemd unit and restart the server. For a `gh` login, run `gh auth status` in the same shell environment as the server, then refresh.
 - **GitHub verification fails**: Upgrade `gh` to 2.81.0+ or configure a token in `userdata/settings.json`.
 - **Push fails**: Check Git SSH/HTTPS credentials separately from GitHub API auth.
 - **Fork PR badge missing**: Set upstream with `git branch --set-upstream-to=<remote>/<branch>`.

@@ -26,7 +26,7 @@ Use `<id>` for the driver kind (for example `grok`).
 - [ ] Register the provider client's secret fields in [settingsSecrets.ts](../../../apps/server/src/settingsSecrets.ts).
 - [ ] Add the driver and its env type to `BUILT_IN_DRIVERS` in [builtInDrivers.ts](../../../apps/server/src/provider/builtInDrivers.ts).
 - [ ] Add the kind to `BUILT_IN_DRIVER_ORDER` in [providerStatusCache.ts](../../../apps/server/src/provider/providerStatusCache.ts).
-- [ ] If the server owns the model list, add `currentModels.<id>` and `providers.<id>` to [model-manifest.json](../../../apps/server/src/provider/model-manifest.json).
+- [ ] If the server owns the model list, add `providers.<id>` to [model-manifest.json](../../../apps/server/src/provider/model-manifest.json).
 - [ ] Add the provider's env prefixes to [providerEnv.ts](../../../packages/shared/src/testing/providerEnv.ts) so tests never inherit host credentials.
 
 ## Cockpit
@@ -35,18 +35,19 @@ Use `<id>` for the driver kind (for example `grok`).
 - [ ] Provider color token `--provider-<id>` in [tokens.css](../../../apps/cockpit/src/styles/tokens.css).
 - [ ] Canonical key, color, login command and driver aliases in [providerOptions.ts](../../../apps/cockpit/src/state/providerOptions.ts).
 - [ ] Settings card in `CANONICAL_SETTINGS_PROVIDERS` in [settings/shared.tsx](../../../apps/cockpit/src/components/settings/shared.tsx).
+- [ ] Serbian entries under [i18n/sr](../../../apps/cockpit/src/i18n/sr/) for new card copy.
 - [ ] Rail position in `CANONICAL_RAIL_ORDER` in [ModelPickerPopover.tsx](../../../apps/cockpit/src/components/ModelPickerPopover.tsx).
 
 ## Bridge
 
 - [ ] Map `--provider-<id>` to a live theme color in [ThemeSyncService.ts](../../../apps/server/src/bridge/ThemeSyncService.ts).
-- [ ] Map the driver kind and its aliases in [claudeVilleProtocol.ts](../../../apps/server/src/bridge/claudeVilleProtocol.ts).
+- [ ] Only when the kind has aliases or a different ClaudeVille name, map it in `normalizeClaudeVilleProvider` in [claudeVilleProtocol.ts](../../../apps/server/src/bridge/claudeVilleProtocol.ts). Other kinds pass through unchanged.
 
 ## Docs
 
 - [ ] Trust boundary, credentials and process isolation in [SECURITY.md](../../../SECURITY.md).
 - [ ] Driver notes in [03_providers.md](../../../docs/internals/03_providers.md).
-- [ ] User guide `docs/user/providers-<id>.md` (see [providers-grok.md](../../../docs/user/providers-grok.md)), indexed in [docs/user/README.md](../../../docs/user/README.md) and [docs/README.md](../../../docs/README.md).
+- [ ] User guide `docs/user/providers-<id>.md` (see [providers-grok.md](../../../docs/user/providers-grok.md)), indexed in [docs/user/README.md](../../../docs/user/README.md).
 - [ ] Entry under **Unreleased** in [CHANGELOG.md](../../../CHANGELOG.md).
 
 ## Tests
