@@ -11,9 +11,7 @@ let rawRemoveWindowListener: Window["removeEventListener"] | null = null;
 // Non-owned legacy test files that still call createCockpitStore() directly without .reset().
 // Remove each entry once migrated to createTestCockpitStore() from cockpitStoreHarness.ts.
 const LEGACY_UNRESET_STORE_TEST_SUFFIXES = [
-  "/src/components/CouncilCompare.test.tsx",
   "/src/components/PanelErrorBoundary.test.tsx",
-  "/src/components/SettingsModal.test.tsx",
   "/src/state/chunkReloadGuard.test.ts",
   "/src/state/store/draftsSlice.test.ts",
 ] as const;

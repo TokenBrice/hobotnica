@@ -10,14 +10,15 @@ import { PanelErrorBoundary, mountLazy } from "./components/PanelErrorBoundary.t
 import { ReplacePaneDialog } from "./components/PaneSwitcher.tsx";
 import { useT } from "./i18n/index.ts";
 import {
+  hasBlockingModal,
   resolvePreferredEditor,
-  type ForwardedShortcutEvent,
   type LightboxImage,
 } from "./state/cockpitHelpers.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
 import { closeContextMenu, useContextMenuState } from "./state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { isCouncilInspection } from "./state/store/attentionSlice.ts";
+import type { SpatialLayoutState } from "./state/workspaceLayout.ts";
 
 const NAV_RAIL_FALLBACK = (
   <div
@@ -58,98 +59,69 @@ const SettingsModal = mountLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
 );
 
+/** Returns false when the inspection belonged to a council, which restores its own panels. */
+function leaveInspector(): boolean {
+  const state = useCockpitStore.getState();
+  if (isCouncilInspection(state)) {
+    state.returnToInterruptedWork();
+    return false;
+  }
+  state.inspectSubagent(null);
+  if (state.halfTileMode === "inspect") state.setHalfTileMode("orchestrate");
+  return true;
+}
+
 export interface LightboxState {
   readonly openId: number;
   readonly images: ReadonlyArray<LightboxImage>;
-  readonly index: number;
+  readonly initialIndex: number;
 }
 
 export interface WorkspaceOverlaysProps {
-  readonly activeThreadId: string | null;
   readonly workspace: ComponentProps<typeof ReplacePaneDialog>["workspace"];
-  readonly split: boolean;
-  readonly focusing: boolean;
-  readonly fleetVisible: boolean;
-  readonly isHalfTile: boolean;
-  readonly showNavOverlay: boolean;
-  readonly showFleetOverlay: boolean;
-  readonly showInspectorOverlay: boolean;
-  readonly isModalOverlayOpen: boolean;
-  readonly adding: boolean;
+  readonly layout: SpatialLayoutState;
+  readonly panel: "fleet" | "inspector" | null;
   readonly stage: ReactNode;
-  readonly addProjectModalOpen: boolean;
-  readonly settingsModalOpen: boolean;
-  readonly savingRoster: boolean;
-  readonly commandPaletteOpen: boolean;
+  readonly palette: Required<ComponentProps<typeof CommandPalette>>;
+  readonly navRail: ComponentProps<typeof NavRail>;
+  readonly inspector: Pick<
+    ComponentProps<typeof LiveChildInspector>,
+    "inspectorRef" | "backLabel" | "onOpenNav" | "onOpenImage" | "onForwardedShortcut"
+  >;
   readonly lightbox: LightboxState | null;
-  readonly navSearchRef: RefObject<HTMLInputElement | null>;
   readonly fleetRailRef: RefObject<HTMLElement | null>;
-  readonly inspectorRef: RefObject<HTMLElement | null>;
-  readonly disarmPaletteRef: RefObject<(() => void) | null>;
-  readonly workspaceActions: ComponentProps<typeof CommandPalette>["workspaceActions"];
-  readonly onWorkspaceContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
-  readonly onOpenNav: () => void;
-  readonly onCloseNav: () => void;
-  readonly onOpenBeside: (id: string | null) => void;
-  readonly onPickPane: (id: string | null) => void;
-  readonly onStartDraft: (projectId?: string | null) => void;
-  readonly onSelectDraftProject: (projectId: string | null) => void;
-  readonly onOpenModelPicker: () => void;
-  readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
+  readonly onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
   readonly onCloseLightbox: () => void;
-  readonly onForwardedShortcut: (shortcut: ForwardedShortcutEvent) => void;
-  readonly onFocusComposerAfterRender: (threadId: string | null) => void;
 }
 
 export function WorkspaceOverlays({
-  activeThreadId,
   workspace,
-  split,
-  focusing,
-  fleetVisible,
-  isHalfTile,
-  showNavOverlay,
-  showFleetOverlay,
-  showInspectorOverlay,
-  isModalOverlayOpen,
-  adding,
+  layout,
+  panel,
   stage,
-  addProjectModalOpen,
-  settingsModalOpen,
-  savingRoster,
-  commandPaletteOpen,
+  palette,
+  navRail,
+  inspector,
   lightbox,
-  navSearchRef,
   fleetRailRef,
-  inspectorRef,
-  disarmPaletteRef,
-  workspaceActions,
-  onWorkspaceContextMenu,
-  onOpenNav,
-  onCloseNav,
-  onOpenBeside,
-  onPickPane,
-  onStartDraft,
-  onSelectDraftProject,
-  onOpenModelPicker,
-  onOpenImage,
+  onContextMenu,
   onCloseLightbox,
-  onForwardedShortcut,
-  onFocusComposerAfterRender,
 }: WorkspaceOverlaysProps) {
   const t = useT("shell");
   const contextMenu = useContextMenuState();
-  const fleetOverlayDialogRef = useRef<HTMLDivElement | null>(null);
-  const inspectorOverlayDialogRef = useRef<HTMLDivElement | null>(null);
+  const rightDialogRef = useRef<HTMLDivElement | null>(null);
 
-  useRestoreFocus(showFleetOverlay, fleetOverlayDialogRef);
-  useRestoreFocus(showInspectorOverlay, inspectorOverlayDialogRef);
+  // One hook per panel keeps the restore target when Fleet and the inspector swap in place.
+  useRestoreFocus(panel === "fleet", rightDialogRef);
+  useRestoreFocus(panel === "inspector", rightDialogRef);
 
-  const councilInspection = useCockpitStore(isCouncilInspection);
+  const isModalOverlayOpen = useCockpitStore(hasBlockingModal) || lightbox !== null;
+  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
+  const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
+  const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
+  const savingRoster = useCockpitStore((state) => state.saveRosterTarget !== null);
+  const commandPaletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
-  const selectThread = useCockpitStore((state) => state.selectThread);
-  const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
-  const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
   const closeAddProjectModal = useCockpitStore((state) => state.closeAddProjectModal);
   const closeSettingsModal = useCockpitStore((state) => state.closeSettingsModal);
   const setSettingsModalTab = useCockpitStore((state) => state.setSettingsModalTab);
@@ -158,143 +130,70 @@ export function WorkspaceOverlays({
     <>
       {workspace.replacement ? <ReplacePaneDialog workspace={workspace} /> : null}
 
-      {showNavOverlay ? (
+      {layout.showNavOverlay ? (
         <div
           inert={isModalOverlayOpen}
           aria-hidden={isModalOverlayOpen || undefined}
-          onContextMenu={onWorkspaceContextMenu}
+          onContextMenu={onContextMenu}
         >
           <PanelErrorBoundary
             panelName={t("Navigation")}
             placement="left-rail"
             overlay={true}
-            onDismiss={() => setNavOverlayOpen(false)}
+            onDismiss={navRail.onCloseOverlay}
           >
-            <NavRail
-              onOpenBeside={adding ? onPickPane : onOpenBeside}
-              choosingPane={adding}
-              searchInputRef={navSearchRef}
-              onStartDraft={
-                adding
-                  ? (projectId) => {
-                      if (!workspace.order.includes(null)) {
-                        onSelectDraftProject(projectId ?? null);
-                      }
-                      onPickPane(null);
-                    }
-                  : onStartDraft
-              }
-              isOverlay={true}
-              onCloseOverlay={onCloseNav}
-            />
+            <NavRail {...navRail} isOverlay={true} />
           </PanelErrorBoundary>
         </div>
       ) : null}
 
-      {showFleetOverlay && activeThreadId ? (
+      {panel && activeThreadId ? (
         <div
-          data-right-panel-overlay="fleet"
+          key={panel}
+          data-right-panel-overlay={panel}
           inert={isModalOverlayOpen}
           aria-hidden={isModalOverlayOpen || undefined}
-          onContextMenu={onWorkspaceContextMenu}
+          onContextMenu={onContextMenu}
           className="fixed inset-0 z-[var(--z-drawer)] flex justify-end bg-[var(--surface-scrim)]"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
+            if (event.target !== event.currentTarget) return;
+            if (panel === "fleet" || (leaveInspector() && layout.isHalfTile))
               useCockpitStore.getState().setFleetRailOpen(activeThreadId, false);
-            }
           }}
           onKeyDown={(event) => {
-            handleModalFocusTrap(event, fleetOverlayDialogRef.current);
+            handleModalFocusTrap(event, rightDialogRef.current);
           }}
         >
           <div
-            ref={fleetOverlayDialogRef}
+            ref={rightDialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label={t("Fleet rail")}
-            style={split ? { width: "min(94vw, 600px)" } : undefined}
+            aria-label={panel === "fleet" ? t("Fleet rail") : t("Live child inspector")}
+            style={stage ? { width: "min(94vw, 600px)" } : undefined}
             tabIndex={-1}
             className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
           >
-            {stage ?? (
+            {panel === "inspector" ? (
               <PanelErrorBoundary
-                panelName={t("Fleet Rail")}
+                panelName={t("Live Child Inspector")}
                 placement="rail"
-                onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
+                onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
               >
-                <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
+                <LiveChildInspector {...inspector} showNavToggle={false} onBack={leaveInspector} />
               </PanelErrorBoundary>
-            )}
-          </div>
-        </div>
-      ) : null}
-
-      {showInspectorOverlay ? (
-        <div
-          data-right-panel-overlay="inspector"
-          inert={isModalOverlayOpen}
-          aria-hidden={isModalOverlayOpen || undefined}
-          onContextMenu={onWorkspaceContextMenu}
-          className="fixed inset-0 z-[var(--z-drawer)] flex justify-end bg-[var(--surface-scrim)]"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              const state = useCockpitStore.getState();
-              if (isCouncilInspection(state)) return state.returnToInterruptedWork();
-              state.inspectSubagent(null);
-              if (state.halfTileMode === "inspect") {
-                state.setHalfTileMode("orchestrate");
-              }
-              if (isHalfTile && activeThreadId) {
-                state.setFleetRailOpen(activeThreadId, false);
-              }
-            }
-          }}
-          onKeyDown={(event) => {
-            handleModalFocusTrap(event, inspectorOverlayDialogRef.current);
-          }}
-        >
-          <div
-            ref={inspectorOverlayDialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("Live child inspector")}
-            tabIndex={-1}
-            className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
-          >
-            <PanelErrorBoundary
-              panelName={t("Live Child Inspector")}
-              placement="rail"
-              onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
-            >
-              <LiveChildInspector
-                inspectorRef={inspectorRef}
-                showNavToggle={false}
-                onOpenNav={onOpenNav}
-                backLabel={
-                  councilInspection
-                    ? t("Council")
-                    : (
-                          focusing
-                            ? workspace.focusFleetOpen
-                            : split
-                              ? workspace.fleetDrawer
-                              : fleetVisible
-                        )
-                      ? t("Fleet")
-                      : t("Chat")
-                }
-                onBack={() => {
-                  const state = useCockpitStore.getState();
-                  if (isCouncilInspection(state)) return state.returnToInterruptedWork();
-                  state.inspectSubagent(null);
-                  if (state.halfTileMode === "inspect") {
-                    state.setHalfTileMode("orchestrate");
+            ) : (
+              (stage ?? (
+                <PanelErrorBoundary
+                  panelName={t("Fleet Rail")}
+                  placement="rail"
+                  onDismiss={() =>
+                    useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)
                   }
-                }}
-                onOpenImage={onOpenImage}
-                onForwardedShortcut={onForwardedShortcut}
-              />
-            </PanelErrorBoundary>
+                >
+                  <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
+                </PanelErrorBoundary>
+              ))
+            )}
           </div>
         </div>
       ) : null}
@@ -309,10 +208,8 @@ export function WorkspaceOverlays({
             open={addProjectModalOpen}
             onClose={closeAddProjectModal}
             onProjectCreated={(projectId) => {
-              setSelectedProjectFilterId(projectId);
-              onSelectDraftProject(projectId);
-              selectThread(null);
-              onFocusComposerAfterRender(null);
+              useCockpitStore.getState().setSelectedProjectFilterId(projectId);
+              palette.onStartDraft(projectId);
             }}
           />
         </PanelErrorBoundary>
@@ -345,12 +242,7 @@ export function WorkspaceOverlays({
           overlay={true}
           onDismiss={() => useCockpitStore.getState().setCommandPaletteOpen(false)}
         >
-          <CommandPalette
-            disarmRef={disarmPaletteRef}
-            workspaceActions={workspaceActions}
-            onStartDraft={onStartDraft}
-            onOpenModelPicker={onOpenModelPicker}
-          />
+          <CommandPalette {...palette} />
         </PanelErrorBoundary>
       ) : null}
 
@@ -363,7 +255,7 @@ export function WorkspaceOverlays({
           <ImageLightbox
             key={lightbox.openId}
             images={lightbox.images}
-            initialIndex={lightbox.index}
+            initialIndex={lightbox.initialIndex}
             onClose={onCloseLightbox}
             onOpenInEditor={(sourcePath) => {
               const state = useCockpitStore.getState();

@@ -36,6 +36,7 @@ const NODE_COCKPIT_TESTS = [
   "src/styles/cssAudit.test.ts",
   "src/i18n/catalog.test.ts",
   "src/components/SettingsModal.docs.test.ts",
+  "src/components/timeline/timelineRows.test.ts",
 ];
 
 const baseSetupFiles = [...sharedTestDefaults.setupFiles, "./src/testSetup.ts"];
