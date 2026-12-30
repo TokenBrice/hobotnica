@@ -47,8 +47,8 @@ Single-use headless HTML renders (`html_preview`/`html_render`) are separate and
 
 ## Ref lifetime and invalidation
 
-- [`ServerBrowserPage.ts`](../../apps/server/src/preview/ServerBrowserPage.ts) keeps refs in a
-  per-page `WeakMap` and emits `<generation>-<nativeRef>` tokens accepted only via
+- [`serverBrowserSnapshot.ts`](../../apps/server/src/preview/serverBrowserSnapshot.ts) keeps refs in
+  a per-page `WeakMap` and emits `<generation>-<nativeRef>` tokens accepted only via
   `locator="aria-ref=<ref>"` on that page.
 - Refs revoke on every new snapshot, `framenavigated`, `framedetached`, and any
   `SessionControl.generation` change (even when the DOM is unchanged). Stale or cross-tab refs fail
@@ -76,9 +76,9 @@ Single-use headless HTML renders (`html_preview`/`html_render`) are separate and
   `visibleText` when scoped (`locator`/`selector`) and `actionTimeline` on `sinceLastSnapshot: true`
   (overridable via `sections`). Without `includeImage`/`save`, `pixelsRequired: false` skips pixel
   capture; `save: true` sets `fullScreenshot: true` to keep full resolution.
-- **No blind retries.** The broker never replays timed-out calls. `ServerBrowserPage.ts` brackets
-  tree capture with value reads, retrying transient capture failures only before the deadline and
-  before a newer snapshot supersedes refs (never retrying post-timeout parse errors). Timed-out
+- **No blind retries.** The broker never replays timed-out calls. `serverBrowserSnapshot.ts`
+  brackets tree capture with value reads, retrying transient capture failures only before the
+  deadline and before a newer snapshot supersedes refs (never retrying post-timeout parse errors). Timed-out
   clicks probe whether the target still matches and report uncertainty before any retry
   ([`ServerBrowserPage.test.ts`](../../apps/server/src/preview/ServerBrowserPage.test.ts),
   [`ServerBrowserPage.browser.test.ts`](../../apps/server/src/preview/ServerBrowserPage.browser.test.ts),

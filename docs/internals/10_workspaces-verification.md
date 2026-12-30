@@ -44,7 +44,9 @@ serializes work on a checkout:
   ([08_mcp-tools.md](./08_mcp-tools.md#access-declarations)) and is hidden from subagents and
   outside clients ([`toolkits/worktree/tools.ts`](../../apps/server/src/mcp/toolkits/worktree/tools.ts)).
 - Cleanup ([`WorktreeMcpService.ts`](../../apps/server/src/mcp/WorktreeMcpService.ts),
-  `cleanupMerged` in `TaskFolders.ts`) proves each checkout before removing it and keeps the checkout
+  `cleanupMerged` in
+  [`taskFolderCleanupMerged.ts`](../../apps/server/src/workspace/taskFolderCleanupMerged.ts)) proves
+  each checkout before removing it and keeps the checkout
   whenever a proof is unavailable. Landed work is proven by ancestry, or by patch combined with an
   exact `git merge-tree --write-tree` no-op check against the target tip (with `.gitattributes`
   neutralized) so whitespace-only deltas and reverted squash/cherry-pick landings still refuse.

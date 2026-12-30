@@ -57,15 +57,10 @@ import {
   ThreadPullRequestLink,
 } from "./threadPullRequest.ts";
 import {
-  ContextForkSource,
-  LenientThreadOpens,
   OrchestrationV2Actor,
   OrchestrationV2AppThreadLineage,
-  OrchestrationV2CreationFields,
   type OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
-  OrchestrationV2ForkSource,
-  OrchestrationV2LastTitleRegeneration,
   OrchestrationV2LimitRecovery,
   OrchestrationV2LinkOrigin,
   OrchestrationV2LinkedSender,
@@ -77,6 +72,18 @@ import {
   OrchestrationV2WorkspaceAccess,
   WorktreeCleanupState,
 } from "./orchestrationV2Core.ts";
+import {
+  ContextForkSource,
+  DedupedBodyMarker,
+  LenientThreadOpens,
+  OrchestrationV2CreationFields,
+  OrchestrationV2ForkSource,
+  OrchestrationV2LastTitleRegeneration,
+  OrchestrationV2NotificationOutcome,
+  PullRequestWakeSection,
+  QuotaRecoveryChain,
+  TruncatedBodyMarker,
+} from "./orchestrationV2Internal.ts";
 
 export const OrchestrationV2AppThread = Schema.Struct({
   /** The delegate binding new agent-driven runs take; cleared when a person messages the thread. */
@@ -425,13 +432,6 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
-export const QuotaRecoveryChain = Schema.Struct({
-  originalFailedRunId: RunId,
-  visitedSelections: Schema.Array(ModelSelection),
-  visitedBuckets: Schema.Array(Schema.String),
-  nextEligibleSwitchAt: Schema.Number,
-});
-
 export const OrchestrationV2Run = Schema.Struct({
   rolledBackAt: Schema.optional(Schema.DateTimeUtc),
   id: RunId,
@@ -624,20 +624,6 @@ export const OrchestrationV2SubagentWorkflow = Schema.Struct({
   durationMs: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWorkflow.Type;
-
-/**
- * Wire-only, for clients that opted in with `acceptDedupedBodies` or `dedupeBodies=1`: the field
- * was blanked because an earlier record on the same response or stream holds the same value.
- * Restore with `@hobotnica/shared/orchestrationV2DedupedBodies`; never store or forward a marked
- * value. Clients restore only these fields, so blanking another field needs a new opt-in.
- */
-export const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
-
-/**
- * Wire-only: `result` is a prefix cut at the transport cap. `orchestration.getTurnItem` returns
- * more of it, still marked when it exceeds that larger cap too. Travels with a deduped body.
- */
-export const TruncatedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
 /**
  * Where an app-owned task runs when it runs in a linked environment instead
@@ -1163,19 +1149,6 @@ const SubagentNotificationSource = Schema.Struct({
   childThreadId: Schema.optional(ThreadId),
 });
 const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
-const OrchestrationV2NotificationOutcome = Schema.Literals([
-  "completed",
-  "failed",
-  "cancelled",
-  "updated",
-  "unknown",
-]);
-/** One pull request's part of a wake, which stands alone once the others are outdated. */
-export const PullRequestWakeSection = Schema.Struct({
-  text: Schema.String,
-  outcome: OrchestrationV2NotificationOutcome,
-  summary: TrimmedNonEmptyString,
-});
 const MonitorPullRequestStamp = Schema.Struct({
   ...ThreadPullRequestKey.fields,
   watchStartedAt: IsoDateTime,

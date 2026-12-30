@@ -49,7 +49,6 @@ import {
 } from "./threadPullRequest.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import {
-  OrchestrationV2CreationFields,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2LimitRecoveryUpdate,
   OrchestrationV2LinkOrigin,
@@ -60,6 +59,11 @@ import {
   WorktreeCleanupState,
 } from "./orchestrationV2Core.ts";
 import {
+  OrchestrationV2CreationFields,
+  PullRequestWakeSection,
+  QuotaRecoveryChain,
+} from "./orchestrationV2Internal.ts";
+import {
   DelegatedWakeGroup,
   MaxAutoContinuations,
   OrchestrationV2ConversationMessage,
@@ -67,8 +71,6 @@ import {
   OrchestrationV2Notification,
   OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  PullRequestWakeSection,
-  QuotaRecoveryChain,
 } from "./orchestrationV2Entities.ts";
 import {
   OrchestrationV2ProviderFailure,

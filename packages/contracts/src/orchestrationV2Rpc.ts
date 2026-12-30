@@ -35,13 +35,11 @@ import {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "./orchestrationV2Entities.ts";
-import {
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2TurnItem,
-  projectedTurnItemArray,
-} from "./orchestrationV2TurnItems.ts";
+import { projectedTurnItemArray } from "./orchestrationV2Internal.ts";
 import {
   OrchestrationV2DomainEvent,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2TurnItem,
   isKnownOrchestrationV2EventType,
 } from "./orchestrationV2Events.ts";
 import {

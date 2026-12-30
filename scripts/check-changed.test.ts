@@ -779,8 +779,8 @@ describe("planChecks test selection", () => {
         `${serverSrc}/persistence/GoldenSchema`,
       ],
     },
-    {
-      source: `${orchestration}/orchestrator/messageRunStart.ts`,
+    ...["messageRunStart.ts", "threadMutationTypes.ts"].map((name) => ({
+      source: `${orchestration}/orchestrator/${name}`,
       stems: orchestrationStems(
         "Orchestrator",
         "DelegatedCompletionDelivery",
@@ -788,7 +788,7 @@ describe("planChecks test selection", () => {
         "ThreadStop",
         "WaveCoordinator",
       ),
-    },
+    })),
     {
       source: `${serverSrc}/mcp/orchestrator/taskStatus.ts`,
       stems: [
@@ -911,6 +911,94 @@ describe("planChecks test selection", () => {
         assert.isTrue(NodeFS.existsSync(NodePath.join(repoRoot, file)), file);
       }
       assert.includeMembers(vitestArgs(yield* planFor([source])), expectedPaths);
+    }),
+  );
+
+  it.effect.each([
+    {
+      source: `${orchestration}/EffectExecutor.ts`,
+      expected: [`${orchestration}/EffectWorker.test.ts`],
+    },
+    ...["runTerminalWriter.ts", "providerEventRouting.ts"].map((name) => ({
+      source: `${orchestration}/${name}`,
+      expected: [`${orchestration}/RunExecutionService.test.ts`],
+    })),
+    ...["subagentTelemetryReducer.ts", "subagentTelemetryThrottle.ts"].map((name) => ({
+      source: `${orchestration}/${name}`,
+      expected: [`${orchestration}/SubagentActivityHub.test.ts`],
+    })),
+    {
+      source: `${orchestration}/workspaceProvisioning.ts`,
+      expected: [`${orchestration}/ThreadLaunchService.test.ts`],
+    },
+    {
+      source: `${orchestration}/pullRequestWatchHelpers.ts`,
+      expected: [
+        `${orchestration}/Orchestrator.control-reads.test.ts`,
+        `${orchestration}/pullRequestWatch.test.ts`,
+        `${orchestration}/PullRequestWatchReactor.test.ts`,
+        `${orchestration}/runtimeLayer.pr-watches.test.ts`,
+      ],
+    },
+    ...["taskFolderCleanupMerged.ts", "workspaceProcesses.ts"].map((name) => ({
+      source: `${serverSrc}/workspace/${name}`,
+      expected: [
+        `${serverSrc}/workspace/TaskFolders.test.ts`,
+        `${serverSrc}/workspace/pruneWorktreePackages.test.ts`,
+      ],
+    })),
+    ...["serverBrowserDownloads.ts", "serverBrowserSnapshot.ts"].map((name) => ({
+      source: `${serverSrc}/preview/${name}`,
+      expected: [
+        `${serverSrc}/preview/ServerBrowser.test.ts`,
+        `${serverSrc}/preview/ServerBrowser.browser.test.ts`,
+        `${serverSrc}/preview/ServerBrowserPage.test.ts`,
+        `${serverSrc}/preview/ServerBrowserPage.browser.test.ts`,
+      ],
+    })),
+    ...["providerSnapshotMerge.ts", "providerWorkspaceSnapshots.ts"].map((name) => ({
+      source: `${serverSrc}/provider/${name}`,
+      expected: [
+        `${serverSrc}/provider/ProviderRegistry.claudeStatus.test.ts`,
+        `${serverSrc}/provider/ProviderRegistry.codexStatus.test.ts`,
+        `${serverSrc}/provider/ProviderRegistry.lifecycle.test.ts`,
+        `${serverSrc}/provider/ProviderRegistry.snapshotMerge.test.ts`,
+      ],
+    })),
+    ...[
+      "AntigravityChildIdentity.ts",
+      "AntigravityProtobuf.ts",
+      "AntigravityTranscriptProjection.ts",
+    ].map((name) => ({
+      source: `${serverSrc}/provider/acp/${name}`,
+      expected: [`${serverSrc}/provider/acp/AntigravityChildWork.test.ts`],
+    })),
+    {
+      source: `${serverSrc}/mcp/threadLaunch.ts`,
+      expected: [
+        `${serverSrc}/mcp/McpHttpServer.test.ts`,
+        `${serverSrc}/mcp/toolkits/project/handlers.test.ts`,
+      ],
+    },
+    {
+      source: `${serverSrc}/mcp/pullRequests/shortenStatusComment.ts`,
+      expected: [
+        `${serverSrc}/mcp/toolkits/pullRequests/handlers.test.ts`,
+        `${serverSrc}/mcp/toolkits/pullRequests/shortenStatusComment.test.ts`,
+        `${serverSrc}/mcp/McpHttpServer.test.ts`,
+      ],
+    },
+  ])("selects non-audit owner suites for extracted server module $source", ({ source, expected }) =>
+    Effect.gen(function* () {
+      for (const file of [source, ...expected]) {
+        assert.isTrue(NodeFS.existsSync(NodePath.join(repoRoot, file)), file);
+      }
+      const auditSet = new Set(SERVER_AUDITS);
+      for (const file of expected) {
+        assert.isFalse(auditSet.has(file), file);
+      }
+      const selected = vitestArgs(yield* planFor([source]));
+      assert.includeMembers(selected, expected);
     }),
   );
 
@@ -1088,15 +1176,24 @@ describe("planChecks test selection", () => {
   it.effect.each([
     ...[
       "PullRequestMcpService.ts",
+      "pullRequests/shortenStatusComment.ts",
       "toolkits/pullRequests/tools.ts",
       "previewSnapshotBounds.ts",
     ].map((name) => ({
       file: `apps/server/src/mcp/${name}`,
       tests: [
         "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
+        "apps/server/src/mcp/toolkits/pullRequests/shortenStatusComment.test.ts",
         "apps/server/src/mcp/McpHttpServer.test.ts",
       ],
     })),
+    {
+      file: "apps/server/src/mcp/threadLaunch.ts",
+      tests: [
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/mcp/toolkits/project/handlers.test.ts",
+      ],
+    },
     {
       file: "apps/server/scripts/acp-mock-agent.ts",
       tests: ["apps/server/src/testUtils/bundledAcpAgents.test.ts"],

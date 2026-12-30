@@ -117,12 +117,20 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     /^apps\/server\/src\/mcp\/(?:PullRequestMcpService\.ts|pullRequests\/[^/]+\.ts|toolkits\/pullRequests\/tools\.ts|previewSnapshotBounds\.ts)$/,
     [
       "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
+      "apps/server/src/mcp/toolkits/pullRequests/shortenStatusComment.test.ts",
       "apps/server/src/mcp/McpHttpServer.test.ts",
     ],
   ],
   [
-    /^apps\/server\/src\/mcp\/(?:mcpAuthMiddleware|mcpArgumentGuard|threadLaunch)\.ts$/,
+    /^apps\/server\/src\/mcp\/(?:mcpAuthMiddleware|mcpArgumentGuard)\.ts$/,
     ["apps/server/src/mcp/McpHttpServer.test.ts"],
+  ],
+  [
+    /^apps\/server\/src\/mcp\/threadLaunch\.ts$/,
+    [
+      "apps/server/src/mcp/McpHttpServer.test.ts",
+      "apps/server/src/mcp/toolkits/project/handlers.test.ts",
+    ],
   ],
   [
     /^apps\/server\/src\/ws\/[^/]+\.ts$/,
@@ -163,6 +171,51 @@ const PROJECTION_SOURCE = /^apps\/server\/src\/orchestration-v2\/projection\//;
 const RELATED_TEST_STEMS: ReadonlyArray<
   readonly [source: RegExp, directory: string, stems: ReadonlyArray<string>]
 > = [
+  [
+    /^apps\/server\/src\/orchestration-v2\/EffectExecutor\.ts$/,
+    ORCHESTRATION_DIR,
+    ["EffectWorker"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/(?:runTerminalWriter|providerEventRouting)\.ts$/,
+    ORCHESTRATION_DIR,
+    ["RunExecutionService"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/subagentTelemetry(?:Reducer|Throttle)\.ts$/,
+    ORCHESTRATION_DIR,
+    ["SubagentActivityHub"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/workspaceProvisioning\.ts$/,
+    ORCHESTRATION_DIR,
+    ["ThreadLaunchService"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/pullRequestWatchHelpers\.ts$/,
+    ORCHESTRATION_DIR,
+    ["Orchestrator", "pullRequestWatch", "PullRequestWatchReactor", "runtimeLayer.pr-watches"],
+  ],
+  [
+    /^apps\/server\/src\/workspace\/(?:taskFolderCleanupMerged|workspaceProcesses)\.ts$/,
+    "apps/server/src/workspace",
+    ["TaskFolders", "pruneWorktreePackages"],
+  ],
+  [
+    /^apps\/server\/src\/preview\/serverBrowser(?:Downloads|Snapshot)\.ts$/,
+    "apps/server/src/preview",
+    ["ServerBrowser", "ServerBrowserPage"],
+  ],
+  [
+    /^apps\/server\/src\/provider\/provider(?:SnapshotMerge|WorkspaceSnapshots)\.ts$/,
+    "apps/server/src/provider",
+    ["ProviderRegistry"],
+  ],
+  [
+    /^apps\/server\/src\/provider\/acp\/Antigravity(?:ChildIdentity|Protobuf|TranscriptProjection)\.ts$/,
+    "apps/server/src/provider/acp",
+    ["AntigravityChildWork"],
+  ],
   [
     /^packages\/provider-acp\/src\/server\//,
     ADAPTERS_DIR,

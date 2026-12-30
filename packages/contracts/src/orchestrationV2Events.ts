@@ -12,6 +12,7 @@ import {
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
+  TurnItemId,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -20,12 +21,17 @@ import { MAX_WAVE_MEMBERS, WaveSynthesisStartPolicy, WaveWakePolicy } from "./se
 import { DelegatedExecutionTimeoutMs } from "./subagentTelemetry.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import {
-  ContextForkSource,
   OrchestrationV2ContextTransfer,
-  OrchestrationV2LastTitleRegeneration,
   OrchestrationV2WorkspaceAccess,
   WorktreeCleanupState,
 } from "./orchestrationV2Core.ts";
+import {
+  ContextForkSource,
+  DedupedBodyMarker,
+  OrchestrationV2LastTitleRegeneration,
+  TruncatedBodyMarker,
+  type TurnItemDateTimeSchema,
+} from "./orchestrationV2Internal.ts";
 import {
   ChildWorkspaceArtifact,
   DelegatedWakeGroup,
@@ -49,11 +55,28 @@ import {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ThreadVisit,
 } from "./orchestrationV2Entities.ts";
-import {
-  OrchestrationV2TurnItem,
-  type TurnItemDateTimeSchema,
-  makeOrchestrationV2TurnItem,
-} from "./orchestrationV2TurnItems.ts";
+import { makeOrchestrationV2TurnItem } from "./orchestrationV2TurnItemInternal.ts";
+
+export const OrchestrationV2TurnItem = makeOrchestrationV2TurnItem(Schema.DateTimeUtc, {
+  /** Same as the text of message `messageId`. */
+  message: { textOmitted: DedupedBodyMarker },
+  /** Same as the prompt and result of subagent `subagentId`. */
+  subagent: {
+    promptOmitted: DedupedBodyMarker,
+    resultOmitted: DedupedBodyMarker,
+    resultTruncated: TruncatedBodyMarker,
+  },
+});
+export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
+
+export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
+  position: NonNegativeInt,
+  visibility: Schema.Literals(["local", "inherited", "synthetic"]),
+  sourceThreadId: ThreadId,
+  sourceItemId: TurnItemId,
+  item: OrchestrationV2TurnItem,
+});
+export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
 
 // Turn checkpoints and rewind were removed; these shapes only decode historical events.
 const TurnCheckpointSummary = Schema.Struct({

@@ -8,19 +8,15 @@ import {
   ContextTransferId,
   EnvironmentId,
   IsoDateTime,
-  NodeId,
   NonNegativeInt,
   PositiveInt,
   ProviderSessionId,
-  ProviderThreadId,
-  ProviderTurnId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
-import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -36,11 +32,6 @@ export type OrchestrationV2CreationSource = typeof OrchestrationV2CreationSource
 
 export const OrchestrationV2ThreadHistoryOrigin = Schema.Literals(["native", "v1_import"]);
 export type OrchestrationV2ThreadHistoryOrigin = typeof OrchestrationV2ThreadHistoryOrigin.Type;
-
-export const OrchestrationV2CreationFields = {
-  createdBy: OrchestrationV2Actor,
-  creationSource: OrchestrationV2CreationSource,
-} as const;
 
 /**
  * The linked environment whose agent started this work here: the MCP client
@@ -331,20 +322,6 @@ export const OrchestrationV2ThreadOpens = Schema.Struct({
 });
 export type OrchestrationV2ThreadOpens = typeof OrchestrationV2ThreadOpens.Type;
 
-// Open stats only rank search results, so a value this build cannot read (an
-// older or newer shape) becomes null instead of failing the whole thread.
-export const LenientThreadOpens = Schema.NullOr(OrchestrationV2ThreadOpens).pipe(
-  Schema.catchDecoding(() => Effect.succeedSome(null)),
-);
-
-export const OrchestrationV2LastTitleRegeneration = Schema.Struct({
-  ...ThreadTitleRegenerationOutcome.fields,
-  requestId: CommandId,
-  completedAt: Schema.DateTimeUtc,
-});
-
-export const ContextForkSource = Schema.Struct({ threadId: ThreadId, runId: RunId });
-
 export const WorktreeCleanupOutcome = Schema.Struct({
   path: Schema.String,
   status: Schema.Literals(["removed", "already_removed", "kept"]),
@@ -366,13 +343,3 @@ export type WorktreeCleanupState = typeof WorktreeCleanupState.Type;
 /** A delegated run that only reads its workspace, so workspace writes refuse it. */
 export const OrchestrationV2WorkspaceAccess = Schema.Literal("read_only");
 export type OrchestrationV2WorkspaceAccess = typeof OrchestrationV2WorkspaceAccess.Type;
-
-export const OrchestrationV2ForkSource = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("run"), threadId: ThreadId, runId: RunId }),
-  Schema.Struct({ type: Schema.Literal("node"), nodeId: NodeId }),
-  Schema.Struct({
-    type: Schema.Literal("provider_thread"),
-    providerThreadId: ProviderThreadId,
-    providerTurnId: Schema.optional(ProviderTurnId),
-  }),
-]);
