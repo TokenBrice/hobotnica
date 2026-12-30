@@ -1,5 +1,6 @@
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { it } from "@effect/vitest";
@@ -16,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -150,8 +152,8 @@ function makeContext(onClose?: (context: BrowserContext) => void) {
     goto: vi.fn(async (next: string, _options?: { timeout?: number; waitUntil?: string }) => {
       const pending = initialNavigation;
       initialNavigation = null;
-      await pending?.();
-      url = next;
+      const redirected = await pending?.();
+      url = typeof redirected === "string" ? redirected : next;
       events.emit("load");
     }),
     reload: vi.fn(async () => {}),
@@ -209,6 +211,52 @@ function makeContext(onClose?: (context: BrowserContext) => void) {
   const context = {
     page,
     sessions,
+    routes: [] as Array<{
+      readonly matcher: string | RegExp | ((url: URL) => boolean);
+      readonly handler: (route: {
+        readonly request: () => { readonly url: () => string };
+        readonly abort: (errorCode?: string) => Promise<void>;
+        readonly continue: () => Promise<void>;
+      }) => Promise<void> | void;
+    }>,
+    route: vi.fn(
+      async (
+        matcher: string | RegExp | ((url: URL) => boolean),
+        handler: (route: {
+          readonly request: () => { readonly url: () => string };
+          readonly abort: (errorCode?: string) => Promise<void>;
+          readonly continue: () => Promise<void>;
+        }) => Promise<void> | void,
+      ) => {
+        context.routes.push({ matcher, handler });
+      },
+    ),
+    dispatchRoute: async (targetUrl: string) => {
+      const parsed = new URL(targetUrl);
+      for (let i = context.routes.length - 1; i >= 0; i -= 1) {
+        const { matcher, handler } = context.routes[i]!;
+        const matched =
+          typeof matcher === "function"
+            ? matcher(parsed)
+            : matcher instanceof RegExp
+              ? matcher.test(targetUrl)
+              : matcher === targetUrl;
+        if (!matched) continue;
+        let aborted: string | undefined;
+        let continued = false;
+        await handler({
+          request: () => ({ url: () => targetUrl }),
+          abort: async (errorCode = "failed") => {
+            aborted = errorCode;
+          },
+          continue: async () => {
+            continued = true;
+          },
+        });
+        return { matched: true, aborted, continued };
+      }
+      return { matched: false, aborted: undefined, continued: false };
+    },
     newPage: async () => page as unknown as Page,
     grantPermissions: vi.fn(async () => {}),
     newCDPSession: async () => {
@@ -233,7 +281,7 @@ const contextRequests: Array<{ profileId: string; isolated: boolean }> = [];
 let contextGate: PromiseWithResolvers<void> | null = null;
 let contextFailure: Error | null = null;
 let pageSetupFailure: Error | null = null;
-let initialNavigation: (() => Promise<void>) | null = null;
+let initialNavigation: (() => Promise<string | void>) | null = null;
 const testThread = {
   threadId: ThreadId.make("browser-test-thread"),
   providerSessionId: "agent-a",
@@ -3041,8 +3089,9 @@ it.effect(
         expect((yield* getDownloads(asSession("agent-b"), tabB)).map((d) => d.fileName)).toEqual([
           "b1.bin",
         ]);
+        expect((yield* getDownloads(scope, tabA)).map((d) => d.fileName)).toEqual(["a2.bin"]);
 
-        // Adding 40 bytes on tab B (45 + 30 + 40 = 115 > 100) evicts next oldest b1.bin (remaining 70 <= 100).
+        // Adding 40 bytes on tab B (45 + 30 + 40 = 115 > 100) evicts LRU b1.bin (remaining 70 <= 100).
         yield* emitDownload(pageB, "b2.bin", 40);
         expect(yield* fs.exists(b1Path)).toBe(false);
         expect(yield* fs.exists(a2Path)).toBe(true);
@@ -3059,6 +3108,256 @@ it.effect(
           "a2.bin",
           "a3.bin",
         ]);
+      }),
+    ).pipe(Effect.provide(cappedLayer));
+  },
+);
+
+it.effect(
+  "keeps failed download removals charged against quota, retries them later, and refuses cap breaches",
+  () => {
+    const warnings: Array<string> = [];
+    const captureLogger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") warnings.push(String(message));
+    });
+    const loggerLayer = Logger.layer([captureLogger], { mergeWithExisting: false });
+    const cappedLayer = ServerBrowser.makeLayerForTest({ maxTotalDownloadBytes: 100 }).pipe(
+      Layer.provideMerge(dependencies),
+      Layer.provideMerge(loggerLayer),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const manager = yield* Manager.PreviewManager;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* Effect.yieldNow;
+
+        const openA = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const openB = yield* broker.invoke<PreviewAutomationStatus>({
+          scope: asSession("agent-b"),
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const openC = yield* broker.invoke<PreviewAutomationStatus>({
+          scope: asSession("agent-c"),
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const tabA = PreviewTabId.make(openA.tabId!);
+        const tabB = PreviewTabId.make(openB.tabId!);
+        const tabC = PreviewTabId.make(openC.tabId!);
+        const pageA = contexts[0]!.page;
+        const pageB = contexts[1]!.page;
+        const pageC = contexts[2]!.page;
+        const stagingDir = yield* fs.makeTempDirectoryScoped();
+        const downloadsRoot = NodePath.join(config.stateDir, "server-browser", "downloads");
+        let downloadSequence = 0;
+
+        const emitDownload = (
+          page: ReturnType<typeof makeContext>["page"],
+          fileName: string,
+          sizeBytes: number,
+        ) =>
+          Effect.gen(function* () {
+            const original = `${stagingDir}/${++downloadSequence}-${fileName}`;
+            yield* fs.writeFileString(original, "x".repeat(sizeBytes));
+            const deleted = Promise.withResolvers<void>();
+            page.emit("download", {
+              failure: async () => null,
+              path: async () => original,
+              delete: async () => {
+                await NodeFSP.rm(original, { force: true });
+                deleted.resolve();
+              },
+              saveAs: (dest: string) => NodeFSP.copyFile(original, dest),
+              suggestedFilename: () => fileName,
+              url: () => `https://example.test/${fileName}`,
+            });
+            yield* Effect.promise(() => deleted.promise);
+          });
+
+        const getDownloads = (session: typeof scope, tabId: PreviewTabId) =>
+          broker
+            .invoke<PreviewAutomationStatus>({
+              scope: session,
+              tabId,
+              operation: "status",
+              input: {},
+            })
+            .pipe(Effect.map((status) => status.downloads ?? []));
+
+        const diskBytesUnder = async (root: string): Promise<number> => {
+          const entries = await NodeFSP.readdir(root, { withFileTypes: true }).catch(() => []);
+          let total = 0;
+          for (const entry of entries) {
+            const full = NodePath.join(root, entry.name);
+            if (entry.isDirectory()) total += await diskBytesUnder(full);
+            else if (entry.isFile()) total += (await NodeFSP.stat(full)).size;
+          }
+          return total;
+        };
+
+        yield* emitDownload(pageA, "a.bin", 45);
+        yield* emitDownload(pageB, "b.bin", 45);
+        const aPath = (yield* getDownloads(scope, tabA))[0]!.path;
+        const bPath = (yield* getDownloads(asSession("agent-b"), tabB))[0]!.path;
+        const dirA = NodePath.dirname(aPath);
+        const dirB = NodePath.dirname(bPath);
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.chmod(dirA, 0o700).catch(() => undefined)),
+        );
+
+        // Make A's directory read-only so eviction of A fails with EACCES.
+        yield* Effect.promise(() => NodeFSP.chmod(dirA, 0o500));
+
+        // Saving C (30 B): A fails removal (stays charged and indexed), B is evicted (45 B freed), C fits (75 B <= 100 B).
+        yield* emitDownload(pageC, "c.bin", 30);
+        expect(warnings.some((message) => /eviction failed/i.test(message))).toBe(true);
+        expect(yield* fs.exists(aPath)).toBe(true);
+        expect(yield* fs.exists(bPath)).toBe(false);
+        expect(yield* fs.exists(dirB)).toBe(false);
+        const aDownloads = yield* getDownloads(scope, tabA);
+        const bDownloads = yield* getDownloads(asSession("agent-b"), tabB);
+        const cDownloads = yield* getDownloads(asSession("agent-c"), tabC);
+        expect(aDownloads.map((item) => item.fileName)).toEqual(["a.bin"]);
+        expect(bDownloads).toEqual([]);
+        expect(cDownloads.map((item) => item.fileName)).toEqual(["c.bin"]);
+        expect(yield* Effect.promise(() => diskBytesUnder(downloadsRoot))).toBe(75);
+
+        // Saving D (60 B) while A (45 B) cannot be removed would breach the 100 B cap (45 + 60 > 100):
+        // D is rejected cleanly without evicting C, and disk + index stay at 75 B.
+        yield* emitDownload(pageC, "d.bin", 60);
+        expect(
+          warnings.some((message) => /rejected because disk quota cleanup/i.test(message)),
+        ).toBe(true);
+        expect(
+          (yield* getDownloads(asSession("agent-c"), tabC)).map((item) => item.fileName),
+        ).toEqual(["c.bin"]);
+        expect(yield* Effect.promise(() => diskBytesUnder(downloadsRoot))).toBe(75);
+
+        // Closing tab A while dirA is read-only keeps A's 45 B charged until deletion succeeds.
+        yield* manager.close({ threadId: scope.thread.threadId, tabId: tabA });
+        yield* Effect.yieldNow;
+        yield* emitDownload(pageC, "d-while-locked.bin", 60);
+        expect(warnings.some((message) => /cleanup failed on tab close/i.test(message))).toBe(true);
+        expect(yield* fs.exists(aPath)).toBe(true);
+        expect(
+          (yield* getDownloads(asSession("agent-c"), tabC)).map((item) => item.fileName),
+        ).toEqual(["c.bin"]);
+        expect(yield* Effect.promise(() => diskBytesUnder(downloadsRoot))).toBe(75);
+
+        // Once dirA becomes writable again, the next save retries and deletes A (and its empty dir),
+        // freeing the 45 B so D (60 B) fits alongside C (30 B) at 90 B <= 100 B.
+        yield* Effect.promise(() => NodeFSP.chmod(dirA, 0o700));
+        yield* emitDownload(pageC, "d-after-unlock.bin", 60);
+        expect(yield* fs.exists(aPath)).toBe(false);
+        expect(yield* fs.exists(dirA)).toBe(false);
+        expect(
+          (yield* getDownloads(asSession("agent-c"), tabC)).map((item) => item.fileName),
+        ).toEqual(["c.bin", "d-after-unlock.bin"]);
+        expect(yield* Effect.promise(() => diskBytesUnder(downloadsRoot))).toBe(90);
+      }),
+    ).pipe(Effect.provide(cappedLayer));
+  },
+);
+
+it.effect(
+  "refreshes LRU recency on observable download retrieval and cleans up evicted empty directories",
+  () => {
+    const cappedLayer = ServerBrowser.makeLayerForTest({ maxTotalDownloadBytes: 100 }).pipe(
+      Layer.provideMerge(dependencies),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const fs = yield* FileSystem.FileSystem;
+        yield* Effect.yieldNow;
+
+        const openA = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const openB = yield* broker.invoke<PreviewAutomationStatus>({
+          scope: asSession("agent-b"),
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const openC = yield* broker.invoke<PreviewAutomationStatus>({
+          scope: asSession("agent-c"),
+          operation: "open",
+          input: { reuseExistingTab: false, show: false },
+        });
+        const tabA = PreviewTabId.make(openA.tabId!);
+        const tabB = PreviewTabId.make(openB.tabId!);
+        const tabC = PreviewTabId.make(openC.tabId!);
+        const pageA = contexts[0]!.page;
+        const pageB = contexts[1]!.page;
+        const pageC = contexts[2]!.page;
+        const stagingDir = yield* fs.makeTempDirectoryScoped();
+        let downloadSequence = 0;
+
+        const emitDownload = (
+          page: ReturnType<typeof makeContext>["page"],
+          fileName: string,
+          sizeBytes: number,
+        ) =>
+          Effect.gen(function* () {
+            const original = `${stagingDir}/${++downloadSequence}-${fileName}`;
+            yield* fs.writeFileString(original, "x".repeat(sizeBytes));
+            const deleted = Promise.withResolvers<void>();
+            page.emit("download", {
+              failure: async () => null,
+              path: async () => original,
+              delete: async () => {
+                await NodeFSP.rm(original, { force: true });
+                deleted.resolve();
+              },
+              saveAs: (dest: string) => NodeFSP.copyFile(original, dest),
+              suggestedFilename: () => fileName,
+              url: () => `https://example.test/${fileName}`,
+            });
+            yield* Effect.promise(() => deleted.promise);
+          });
+
+        const getDownloads = (session: typeof scope, tabId: PreviewTabId) =>
+          broker
+            .invoke<PreviewAutomationStatus>({
+              scope: session,
+              tabId,
+              operation: "status",
+              input: {},
+            })
+            .pipe(Effect.map((status) => status.downloads ?? []));
+
+        // Save A (45 B), then B (45 B).
+        yield* emitDownload(pageA, "a.bin", 45);
+        yield* emitDownload(pageB, "b.bin", 45);
+        const bPath = (yield* getDownloads(asSession("agent-b"), tabB))[0]!.path;
+        const dirB = NodePath.dirname(bPath);
+
+        // Observe/access A after B via preview_status, making A more recently used than B.
+        const aPath = (yield* getDownloads(scope, tabA))[0]!.path;
+        expect(yield* fs.exists(aPath)).toBe(true);
+        expect(yield* fs.exists(bPath)).toBe(true);
+
+        // Save C (30 B): true LRU evicts B (not A) and removes B's newly empty directory.
+        yield* emitDownload(pageC, "c.bin", 30);
+        expect(yield* fs.exists(bPath)).toBe(false);
+        expect(yield* fs.exists(dirB)).toBe(false);
+        expect(yield* fs.exists(aPath)).toBe(true);
+        expect(
+          (yield* getDownloads(asSession("agent-b"), tabB)).map((item) => item.fileName),
+        ).toEqual([]);
+        expect((yield* getDownloads(scope, tabA)).map((item) => item.fileName)).toEqual(["a.bin"]);
+        const cDownloads = yield* getDownloads(asSession("agent-c"), tabC);
+        expect(cDownloads.map((item) => item.fileName)).toEqual(["c.bin"]);
+        expect(yield* fs.exists(cDownloads[0]!.path)).toBe(true);
       }),
     ).pipe(Effect.provide(cappedLayer));
   },
@@ -3158,4 +3457,103 @@ it.effect("still allows loopback and non-link-local URLs after metadata IP block
       }
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "blocks link-local metadata IP subresources and redirects at context route and navigation levels",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker, tabId } = yield* ready;
+        const ctx = contexts[0]!;
+
+        // Route-level guard aborts link-local metadata subresources/requests with blockedbyclient.
+        for (const blockedUrl of [
+          "http://169.254.169.254/latest/meta-data/",
+          "https://169.254.170.2/v2/credentials",
+          "http://[fe80::1]/",
+          "http://[::ffff:169.254.169.254]/",
+        ]) {
+          const outcome = yield* Effect.promise(() => ctx.dispatchRoute(blockedUrl));
+          expect(outcome).toEqual({ matched: true, aborted: "blockedbyclient", continued: false });
+        }
+
+        // Loopback and ordinary origins bypass the link-local route guard.
+        for (const allowedUrl of ["http://127.0.0.1:5173/api", "https://example.test/app.js"]) {
+          const outcome = yield* Effect.promise(() => ctx.dispatchRoute(allowedUrl));
+          expect(outcome.matched).toBe(false);
+        }
+
+        // Route-aborted redirect during navigate surfaces ERR_BLOCKED_BY_CLIENT.
+        ctx.page.goto.mockImplementationOnce(async () => {
+          const outcome = await ctx.dispatchRoute("http://169.254.169.254/latest/meta-data/");
+          if (outcome.aborted === "blockedbyclient") {
+            throw new Error("page.goto: net::ERR_BLOCKED_BY_CLIENT at http://169.254.169.254/");
+          }
+        });
+        const routeBlockedError = yield* broker
+          .invoke<PreviewAutomationStatus>({
+            scope,
+            tabId,
+            operation: "navigate",
+            input: { url: "https://example.test/redirect-route" },
+          })
+          .pipe(Effect.flip);
+        expect(routeBlockedError._tag).toBe("PreviewAutomationExecutionError");
+        expect(routeBlockedError.message).toMatch(/ERR_BLOCKED_BY_CLIENT/);
+
+        // Server-side 302 redirect committing a link-local URL is stopped, cleared to about:blank, and rejected.
+        ctx.page.goto.mockImplementationOnce(async () => {
+          const redirectedRequest = {
+            url: () => "http://169.254.169.254/latest/meta-data/",
+            isNavigationRequest: () => true,
+            frame: () => ctx.page,
+            redirectedFrom: () => ({ url: () => "https://example.test/redirect-302" }),
+          };
+          ctx.page.emit("request", redirectedRequest);
+          ctx.page.commit("http://169.254.169.254/latest/meta-data/");
+          ctx.page.emit("load");
+        });
+        const redirectError = yield* broker
+          .invoke<PreviewAutomationStatus>({
+            scope,
+            tabId,
+            operation: "navigate",
+            input: { url: "https://example.test/redirect-302" },
+          })
+          .pipe(Effect.flip);
+        expect(redirectError._tag).toBe("PreviewAutomationExecutionError");
+        expect(redirectError.message).toMatch(/ERR_BLOCKED_BY_CLIENT/);
+        expect(redirectError.message).toMatch(/link-local metadata/i);
+        expect(ctx.sessions[0]!.send).toHaveBeenCalledWith("Page.stopLoading");
+        expect(ctx.page.url()).toBe("about:blank");
+
+        // Redirect to IPv6 link-local [fe80::1] during preview_open is also blocked and closes the tab.
+        initialNavigation = async () => "http://[fe80::1]/";
+        const openRedirectError = yield* broker
+          .invoke<PreviewAutomationStatus>({
+            scope,
+            operation: "open",
+            input: {
+              url: "https://example.test/redirect-ipv6",
+              reuseExistingTab: false,
+              show: false,
+            },
+          })
+          .pipe(Effect.flip);
+        expect(openRedirectError._tag).toBe("PreviewAutomationExecutionError");
+        expect(openRedirectError.message).toMatch(/link-local metadata/i);
+        expect(contexts[1]!.page.isClosed()).toBe(true);
+
+        // Subsequent navigation to an allowed URL recovers cleanly.
+        const recovered = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "navigate",
+          input: { url: "https://example.test/safe" },
+        });
+        expect(recovered.url).toBe("https://example.test/safe");
+        expect(recovered.loadError).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(layer)),
 );

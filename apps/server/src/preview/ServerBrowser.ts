@@ -467,10 +467,33 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
       });
   };
 
+  const blockLinkLocalNavigation = (tab: ServerTab, rawUrl: string): PreviewAutomationLoadError => {
+    const blockedUrl = ServerBrowserPage.withoutDataPayload(rawUrl).slice(0, 2048);
+    const failure: PreviewAutomationLoadError = {
+      url: blockedUrl,
+      code: -20,
+      description: "ERR_BLOCKED_BY_CLIENT",
+    };
+    tab.loading = false;
+    tab.loadError = failure;
+    report(tab, { _tag: "LoadFailed", title: "", ...failure });
+    runFork(
+      Effect.logWarning("blocked server preview navigation to link-local metadata address", {
+        url: blockedUrl,
+      }),
+    );
+    return failure;
+  };
+
   const reportLoaded = async (tab: ServerTab) => {
     const url = tab.page.url();
     // Chromium's error page loads after `requestfailed` and must not clear LoadFailed.
     if (url === "about:blank" || url.startsWith("chrome-error://")) return;
+    if (isBlockedLinkLocalUrl(url)) {
+      blockLinkLocalNavigation(tab, url);
+      void tab.page.goto("about:blank").catch(constVoid);
+      return;
+    }
     // A navigation that starts and fails during the title read leaves the URL unchanged.
     const generation = tab.navigationGeneration;
     const loadError = tab.loadError;
@@ -777,6 +800,15 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     }) => appLinkUrl(request.url()) === null && isMainFrameNavigation(request);
     const navigationGenerations = new WeakMap<object, number>();
     page.on("request", (request) => {
+      if (isBlockedLinkLocalUrl(request.url())) {
+        if (isMainFrameNavigation(request)) {
+          navigationGenerations.set(request, ++tab.navigationGeneration);
+          downloads.clearAbortedNavigation(tab);
+          blockLinkLocalNavigation(tab, request.url());
+          void tab.cdp.send("Page.stopLoading").catch(constVoid);
+        }
+        return;
+      }
       if (appLinkUrl(request.url()) !== null && isMainFrameNavigation(request)) {
         // A redirect into an app link ends the navigation that led there.
         const redirectedFrom = request.redirectedFrom();
@@ -803,8 +835,15 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     });
     page.on("framenavigated", (frame) => {
       downloads.refreshFileChooserOnNavigation(tab);
-      // Same-document navigations (SPA routes) fire no load event.
-      if (frame === page.mainFrame() && !tab.loading) void reportLoaded(tab);
+      if (frame === page.mainFrame()) {
+        if (isBlockedLinkLocalUrl(frame.url())) {
+          blockLinkLocalNavigation(tab, frame.url());
+          void page.goto("about:blank").catch(constVoid);
+          return;
+        }
+        // Same-document navigations (SPA routes) fire no load event.
+        if (!tab.loading) void reportLoaded(tab);
+      }
     });
     page.on("requestfailed", (request) => {
       const errorText = request.failure()?.errorText ?? "";
@@ -925,17 +964,7 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
       (!adopted || isPdfAssetUrl(snapshot.navStatus.url))
     ) {
       if (isBlockedLinkLocalUrl(snapshot.navStatus.url)) {
-        const blockedUrl = ServerBrowserPage.withoutDataPayload(snapshot.navStatus.url).slice(
-          0,
-          2048,
-        );
-        const failure = {
-          url: blockedUrl,
-          code: -20,
-          description: "ERR_BLOCKED_BY_CLIENT",
-        };
-        tab.loadError = failure;
-        report(tab, { _tag: "LoadFailed", title: "", ...failure });
+        blockLinkLocalNavigation(tab, snapshot.navStatus.url);
       } else {
         tab.loading = true;
         const timeout = navigationTimeoutMs(pendingTabs.get(key)?.deadlineMs);
@@ -960,6 +989,17 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     if (preparedContexts.has(context)) return;
     preparedContexts.add(context);
     await context.grantPermissions(["clipboard-write"]);
+    await context.route(
+      (url) => isBlockedLinkLocalUrl(url.href),
+      async (route) => {
+        runFork(
+          Effect.logWarning("blocked server preview request to link-local metadata address", {
+            url: ServerBrowserPage.withoutDataPayload(route.request().url()).slice(0, 2048),
+          }),
+        );
+        await route.abort("blockedbyclient").catch(constVoid);
+      },
+    );
   };
 
   const adoptPopup = async (opener: ServerTab, popup: Page) => {
@@ -1240,11 +1280,29 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
 
   const loadErrorOf = (tab: ServerTab): PreviewAutomationLoadError | undefined => {
     if (tab.crash) return tab.crash;
-    if (!tab.page.url().startsWith("chrome-error://")) return undefined;
-    return tab.loadError;
+    const url = tab.page.url();
+    if (url.startsWith("chrome-error://")) return tab.loadError;
+    if (
+      url === "about:blank" &&
+      tab.loadError?.code === -20 &&
+      isBlockedLinkLocalUrl(tab.loadError.url)
+    ) {
+      return tab.loadError;
+    }
+    return undefined;
   };
 
   const assertNavigationSucceeded = (tab: ServerTab) => {
+    const currentUrl = tab.page.url();
+    if (isBlockedLinkLocalUrl(currentUrl)) {
+      const failure = blockLinkLocalNavigation(tab, currentUrl);
+      void tab.page.goto("about:blank").catch(constVoid);
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `Blocked navigation to link-local metadata address: ${failure.url}.`,
+        detail: failure,
+      });
+    }
     const failure = loadErrorOf(tab);
     if (failure) {
       const diagnosticUrl = URL.parse(failure.url);
@@ -1257,10 +1315,13 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
       const url = diagnosticUrl
         ? ServerBrowserPage.withoutDataPayload(diagnosticUrl.href)
         : "the requested page";
+      const isBlockedMetadata = failure.code === -20 && isBlockedLinkLocalUrl(failure.url);
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationExecutionError",
         // The code leads: the broker cuts error text at 500 characters, and URLs run long.
-        message: `${failure.description}: navigation to ${url} failed.`,
+        message: isBlockedMetadata
+          ? `${failure.description}: blocked navigation to link-local metadata address ${url}.`
+          : `${failure.description}: navigation to ${url} failed.`,
         detail: { ...failure, url },
       });
     }
@@ -1370,6 +1431,9 @@ const make = Effect.fn("ServerBrowser.make")(function* (options: ServerBrowserOp
     timeout: number,
   ) => {
     assertAllowedServerBrowserUrl(url);
+    if (tab.loadError?.code === -20 && isBlockedLinkLocalUrl(tab.loadError.url)) {
+      tab.loadError = undefined;
+    }
     const startedAt = performance.now();
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
     await leaveBusyPage(tab, tab.cdp, timeout / 2);

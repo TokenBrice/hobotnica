@@ -240,11 +240,28 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
   interface TrackedDownload {
     readonly tab: TTab;
     readonly entry: ServerDownload;
+    readonly dir: string;
+    retryEviction: boolean;
   }
 
-  // Insertion order tracks completed download age for global LRU quota eviction.
-  const trackedDownloads = new Set<TrackedDownload>();
+  interface PendingRemoval {
+    readonly path: string;
+    readonly dir: string;
+    readonly sizeBytes: number;
+  }
+
+  // Insertion/re-insertion order tracks last observable use for global LRU quota eviction.
+  const trackedDownloads = new Map<string, TrackedDownload>();
+  // Files whose removal failed stay charged against totalDownloadBytes until deletion succeeds.
+  const pendingRemovals = new Map<string, PendingRemoval>();
   let totalDownloadBytes = 0;
+  let quotaQueue: Promise<unknown> = Promise.resolve();
+
+  const withQuotaLock = <A>(run: () => Promise<A>): Promise<A> => {
+    const next = quotaQueue.then(run, run);
+    quotaQueue = next.then(constVoid, constVoid);
+    return next;
+  };
 
   // Tab ids are opaque server strings; hashing keeps them out of the path.
   const downloadDir = (tab: TTab) =>
@@ -252,6 +269,181 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
       deps.downloadsRoot,
       NodeCrypto.createHash("sha256").update(tabDownloadKey(tab.threadId, tab.tabId)).digest("hex"),
     );
+
+  const hasRemainingEntriesInDir = (dir: string) => {
+    for (const tracked of trackedDownloads.values()) {
+      if (tracked.dir === dir) return true;
+    }
+    for (const pending of pendingRemovals.values()) {
+      if (pending.dir === dir) return true;
+    }
+    return false;
+  };
+
+  const removeEmptyDirIfSafe = async (dir: string) => {
+    if (hasRemainingEntriesInDir(dir)) return;
+    try {
+      await NodeFSP.rmdir(dir);
+    } catch (cause) {
+      const code =
+        typeof cause === "object" && cause !== null && "code" in cause
+          ? (cause as { readonly code?: unknown }).code
+          : undefined;
+      if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST") return;
+      deps.logWarning("server preview could not remove empty download directory", { dir, cause });
+    }
+  };
+
+  const touchDownload = (path: string) => {
+    const tracked = trackedDownloads.get(path);
+    if (tracked === undefined || tracked.retryEviction) return;
+    trackedDownloads.delete(path);
+    trackedDownloads.set(path, tracked);
+  };
+
+  const attemptRemovePending = async (pending: PendingRemoval, warningMessage: string) => {
+    try {
+      await NodeFSP.rm(pending.path, { force: true });
+      if (pendingRemovals.delete(pending.path)) {
+        totalDownloadBytes -= pending.sizeBytes;
+      }
+      await removeEmptyDirIfSafe(pending.dir);
+      return true;
+    } catch (cause) {
+      deps.logWarning(warningMessage, {
+        path: pending.path,
+        sizeBytes: pending.sizeBytes,
+        cause,
+      });
+      return false;
+    }
+  };
+
+  const attemptEvictTracked = async (candidate: TrackedDownload) => {
+    try {
+      await NodeFSP.rm(candidate.entry.path, { force: true });
+      if (trackedDownloads.delete(candidate.entry.path)) {
+        totalDownloadBytes -= candidate.entry.sizeBytes;
+      }
+      const index = candidate.tab.downloads.indexOf(candidate.entry);
+      if (index !== -1) candidate.tab.downloads.splice(index, 1);
+      await removeEmptyDirIfSafe(candidate.dir);
+      return true;
+    } catch (cause) {
+      candidate.retryEviction = true;
+      deps.logWarning("server preview download eviction failed", {
+        path: candidate.entry.path,
+        sizeBytes: candidate.entry.sizeBytes,
+        cause,
+      });
+      return false;
+    }
+  };
+
+  const retryFailedRemovals = async (failedInPass: Set<string>) => {
+    for (const pending of Array.from(pendingRemovals.values())) {
+      await attemptRemovePending(pending, "server preview download cleanup failed");
+    }
+    for (const candidate of Array.from(trackedDownloads.values())) {
+      if (!candidate.retryEviction || failedInPass.has(candidate.entry.path)) continue;
+      if (!(await attemptEvictTracked(candidate))) {
+        failedInPass.add(candidate.entry.path);
+      }
+    }
+  };
+
+  const unremovableBytesForPass = (failedInPass: ReadonlySet<string>) => {
+    let stuck = 0;
+    for (const pending of pendingRemovals.values()) stuck += pending.sizeBytes;
+    for (const path of failedInPass) {
+      const tracked = trackedDownloads.get(path);
+      if (tracked !== undefined) stuck += tracked.entry.sizeBytes;
+    }
+    return stuck;
+  };
+
+  const pickNextEvictionCandidate = (
+    failedInPass: ReadonlySet<string>,
+  ): TrackedDownload | undefined => {
+    // Evict previously failed records first, then oldest-used inactive tabs, then any oldest-used artifact.
+    for (const candidate of trackedDownloads.values()) {
+      if (candidate.retryEviction && !failedInPass.has(candidate.entry.path)) return candidate;
+    }
+    for (const candidate of trackedDownloads.values()) {
+      if (failedInPass.has(candidate.entry.path)) continue;
+      if ((candidate.tab.activeRequests ?? 0) === 0 && (candidate.tab.working ?? 0) === 0) {
+        return candidate;
+      }
+    }
+    for (const candidate of trackedDownloads.values()) {
+      if (!failedInPass.has(candidate.entry.path)) return candidate;
+    }
+    return undefined;
+  };
+
+  const exceedsGlobalQuota = (incomingBytes: number) =>
+    totalDownloadBytes + incomingBytes > maxTotalBytes;
+
+  const ensureCapacityFor = async (
+    tab: TTab,
+    incomingBytes: number,
+    failedInPass: Set<string>,
+  ): Promise<boolean> => {
+    while (tab.downloads.length >= DOWNLOAD_LIMIT) {
+      const oldest = tab.downloads.find((entry) => !failedInPass.has(entry.path));
+      if (oldest === undefined) break;
+      const candidate = trackedDownloads.get(oldest.path);
+      if (candidate === undefined) {
+        try {
+          await NodeFSP.rm(oldest.path, { force: true });
+          const index = tab.downloads.indexOf(oldest);
+          if (index !== -1) tab.downloads.splice(index, 1);
+          await removeEmptyDirIfSafe(downloadDir(tab));
+        } catch (cause) {
+          failedInPass.add(oldest.path);
+          deps.logWarning("server preview download eviction failed", {
+            path: oldest.path,
+            sizeBytes: oldest.sizeBytes,
+            cause,
+          });
+        }
+        continue;
+      }
+      if (!(await attemptEvictTracked(candidate))) {
+        failedInPass.add(candidate.entry.path);
+      }
+    }
+
+    while (exceedsGlobalQuota(incomingBytes)) {
+      if (unremovableBytesForPass(failedInPass) + incomingBytes > maxTotalBytes) {
+        return false;
+      }
+      const candidate = pickNextEvictionCandidate(failedInPass);
+      if (candidate === undefined) return false;
+      if (!(await attemptEvictTracked(candidate))) {
+        failedInPass.add(candidate.entry.path);
+      }
+    }
+
+    return tab.downloads.length < DOWNLOAD_LIMIT && !exceedsGlobalQuota(incomingBytes);
+  };
+
+  const removeRejectedFile = async (path: string, dir: string, sizeBytes: number) => {
+    try {
+      await NodeFSP.rm(path, { force: true });
+      await removeEmptyDirIfSafe(dir);
+    } catch (cause) {
+      if (sizeBytes > 0 && !pendingRemovals.has(path)) {
+        pendingRemovals.set(path, { path, dir, sizeBytes });
+        totalDownloadBytes += sizeBytes;
+      }
+      deps.logWarning("server preview download rollback cleanup failed", {
+        path,
+        sizeBytes,
+        cause,
+      });
+    }
+  };
 
   const clearAbortedNavigation = (tab: TTab) => {
     if (tab.abortedNavigation !== null) clearTimeout(tab.abortedNavigation.timer);
@@ -299,8 +491,9 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
     // Clients infer the viewer from the path. Keep only a short extension from the page.
     const suggested = download.suggestedFilename();
     const extension = NodePath.extname(suggested).toLowerCase();
+    const dir = downloadDir(tab);
     const path = NodePath.join(
-      downloadDir(tab),
+      dir,
       /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
     );
     const rawDownloadUrl = download.url();
@@ -327,82 +520,86 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
         }
         return;
       }
-      await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
-      // mkdir leaves the mode of a folder that already exists, such as one an older build made.
-      await NodeFSP.chmod(downloadDir(tab), 0o700);
-      await download.saveAs(path);
-      // saveAs copies with the process umask; a download should stay readable by its owner only.
-      await NodeFSP.chmod(path, 0o600);
-      const { size } = await NodeFSP.stat(path);
-      if (tab.closing || size > maxSingleBytes) {
-        await NodeFSP.rm(path, { force: true });
-        if (!tab.closing && size > maxSingleBytes) {
-          deps.logWarning("server preview download exceeded disk quota", {
+      await withQuotaLock(async () => {
+        if (tab.closing) return;
+        const failedInPass = new Set<string>();
+        await retryFailedRemovals(failedInPass);
+        if (!(await ensureCapacityFor(tab, artifactSize, failedInPass))) {
+          deps.logWarning(
+            "server preview download rejected because disk quota cleanup could not free enough space",
+            {
+              sizeBytes: artifactSize,
+              totalDownloadBytes,
+              maxTotalBytes,
+            },
+          );
+          return;
+        }
+        let savedPathWritten = false;
+        let writtenBytes = 0;
+        try {
+          await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+          // mkdir leaves the mode of a folder that already exists, such as one an older build made.
+          await NodeFSP.chmod(dir, 0o700);
+          await download.saveAs(path);
+          savedPathWritten = true;
+          // saveAs copies with the process umask; a download should stay readable by its owner only.
+          await NodeFSP.chmod(path, 0o600);
+          const { size } = await NodeFSP.stat(path);
+          writtenBytes = size;
+          if (tab.closing || size > maxSingleBytes) {
+            await removeRejectedFile(path, dir, size);
+            if (!tab.closing && size > maxSingleBytes) {
+              deps.logWarning("server preview download exceeded disk quota", {
+                sizeBytes: size,
+                maxSingleBytes,
+              });
+            }
+            return;
+          }
+          if (
+            totalDownloadBytes + size > maxTotalBytes &&
+            !(await ensureCapacityFor(tab, size, failedInPass))
+          ) {
+            await removeRejectedFile(path, dir, size);
+            deps.logWarning(
+              "server preview download rejected because disk quota cleanup could not free enough space",
+              {
+                sizeBytes: size,
+                totalDownloadBytes,
+                maxTotalBytes,
+              },
+            );
+            return;
+          }
+          const saved: ServerDownload = {
+            fileName: suggested.slice(0, 255) || "download",
+            path,
             sizeBytes: size,
-            maxSingleBytes,
-          });
-        }
-        return;
-      }
-      const saved: ServerDownload = {
-        fileName: suggested.slice(0, 255) || "download",
-        path,
-        sizeBytes: size,
-        url: ServerBrowserPage.withoutDataPayload(rawDownloadUrl).slice(0, 2048),
-        completedAt: new Date().toISOString(),
-      };
-      const evictedPaths: Array<string> = [];
-      const tracked: TrackedDownload = { tab, entry: saved };
-      tab.downloads.push(saved);
-      trackedDownloads.add(tracked);
-      totalDownloadBytes += saved.sizeBytes;
-
-      const evictTracked = (candidate: TrackedDownload) => {
-        if (!trackedDownloads.delete(candidate)) return;
-        totalDownloadBytes -= candidate.entry.sizeBytes;
-        const index = candidate.tab.downloads.indexOf(candidate.entry);
-        if (index !== -1) candidate.tab.downloads.splice(index, 1);
-        evictedPaths.push(candidate.entry.path);
-      };
-
-      while (tab.downloads.length > DOWNLOAD_LIMIT) {
-        const oldest = tab.downloads[0]!;
-        let removed = false;
-        for (const candidate of trackedDownloads) {
-          if (candidate.entry === oldest) {
-            evictTracked(candidate);
-            removed = true;
-            break;
+            url: ServerBrowserPage.withoutDataPayload(rawDownloadUrl).slice(0, 2048),
+            completedAt: new Date().toISOString(),
+          };
+          const tracked: TrackedDownload = { tab, entry: saved, dir, retryEviction: false };
+          tab.downloads.push(saved);
+          trackedDownloads.set(saved.path, tracked);
+          totalDownloadBytes += saved.sizeBytes;
+          offered = { id, fileName: saved.fileName };
+        } catch (cause) {
+          let leftoverSize = writtenBytes;
+          if (!savedPathWritten) {
+            const stat = await NodeFSP.stat(path).catch(() => null);
+            leftoverSize = stat?.size ?? 0;
           }
-        }
-        if (!removed) {
-          tab.downloads.shift();
-          evictedPaths.push(oldest.path);
-        }
-      }
-
-      if (totalDownloadBytes > maxTotalBytes) {
-        // Evict oldest completed artifacts from inactive tabs first, then any oldest completed artifact.
-        for (const candidate of trackedDownloads) {
-          if (totalDownloadBytes <= maxTotalBytes) break;
-          if (candidate === tracked) continue;
-          if ((candidate.tab.activeRequests ?? 0) === 0 && (candidate.tab.working ?? 0) === 0) {
-            evictTracked(candidate);
+          if (savedPathWritten || leftoverSize > 0) {
+            await removeRejectedFile(path, dir, leftoverSize);
+          } else {
+            await NodeFSP.rm(path, { force: true }).catch(constVoid);
+            await removeEmptyDirIfSafe(dir);
           }
+          throw cause;
         }
-        for (const candidate of trackedDownloads) {
-          if (totalDownloadBytes <= maxTotalBytes) break;
-          if (candidate === tracked) continue;
-          evictTracked(candidate);
-        }
-      }
-
-      for (const evictedPath of evictedPaths) {
-        await NodeFSP.rm(evictedPath, { force: true }).catch(constVoid);
-      }
-      offered = { id, fileName: saved.fileName };
+      });
     } catch (cause) {
-      await NodeFSP.rm(path, { force: true }).catch(constVoid);
       deps.logWarning("server preview download failed", cause);
     } finally {
       if (navigation !== null && !tab.closing) {
@@ -447,6 +644,7 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
     const open = tab.fileChooser;
     const generation = tab.control.generation;
     const files = await deps.readUploads(tab.threadId, paths);
+    for (const path of paths) touchDownload(path);
     if (generation !== tab.control.generation) throw new BrowserControlInterrupted();
     if (performance.now() >= deadlineMs)
       throw new DOMException("Upload expired while reading files.", "TimeoutError");
@@ -470,14 +668,31 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
   };
 
   const cleanupTabDownloads = (tab: TTab) => {
-    for (const candidate of trackedDownloads) {
-      if (candidate.tab === tab) {
-        trackedDownloads.delete(candidate);
-        totalDownloadBytes -= candidate.entry.sizeBytes;
-      }
+    const dir = downloadDir(tab);
+    const toRemove: Array<PendingRemoval> = [];
+    for (const candidate of Array.from(trackedDownloads.values())) {
+      if (candidate.tab !== tab) continue;
+      trackedDownloads.delete(candidate.entry.path);
+      const pending: PendingRemoval = {
+        path: candidate.entry.path,
+        dir: candidate.dir,
+        sizeBytes: candidate.entry.sizeBytes,
+      };
+      pendingRemovals.set(pending.path, pending);
+      toRemove.push(pending);
     }
     tab.downloads.length = 0;
-    void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
+    void withQuotaLock(async () => {
+      for (const pending of toRemove) {
+        if (pendingRemovals.get(pending.path) === pending) {
+          await attemptRemovePending(
+            pending,
+            "server preview download cleanup failed on tab close",
+          );
+        }
+      }
+      await removeEmptyDirIfSafe(dir);
+    });
   };
 
   const fileChooserStatus = (tab: TTab) =>
@@ -486,13 +701,16 @@ export const createServerBrowserDownloads = <TTab extends ServerDownloadTab>(dep
       : null;
 
   const downloadsStatus = (tab: TTab) =>
-    tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-      fileName,
-      path,
-      sizeBytes,
-      url,
-      completedAt,
-    }));
+    tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => {
+      touchDownload(path);
+      return {
+        fileName,
+        path,
+        sizeBytes,
+        url,
+        completedAt,
+      };
+    });
 
   return {
     clearAbortedNavigation,
