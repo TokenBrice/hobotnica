@@ -1426,11 +1426,10 @@ describe("pull request detail decoding", () => {
 describe("review thread decoding", () => {
   const threadsJson = (
     nodes: ReadonlyArray<Record<string, unknown>>,
-    totalCount = nodes.length,
-    pageInfo: Record<string, unknown> = { hasNextPage: false, endCursor: null },
+    pullRequest: Record<string, unknown> = {},
   ): string =>
     JSON.stringify({
-      data: { repository: { pullRequest: { reviewThreads: { totalCount, pageInfo, nodes } } } },
+      data: { repository: { pullRequest: { reviewThreads: { nodes }, ...pullRequest } } },
     });
 
   const reviewJson = (input: {
@@ -1652,6 +1651,106 @@ describe("review thread decoding", () => {
     expect(decoded.hiddenCount).toBe(1);
     expect(decoded.nextCursor).toBeNull();
   });
+
+  it("carries what the reader may do with the pull request, off the conversation read", () => {
+    expect(
+      expectSuccess(
+        decodeReviewThreadsJson(
+          threadsJson([], { viewerCanUpdate: false, viewerDidAuthor: false }),
+        ),
+      ).viewer,
+    ).toEqual({ canUpdate: false, didAuthor: false });
+    expect(expectSuccess(decodeReviewThreadsJson(threadsJson([]))).viewer).toEqual({
+      canUpdate: true,
+      didAuthor: false,
+    });
+  });
+
+  const comment = (id: string, body: string) => ({
+    id,
+    author: { login: "bilal", avatarUrl: "https://avatars/b.png" },
+    body,
+    createdAt: "2026-07-01T00:00:00Z",
+    url: `https://github.com/acme/web/pull/1#discussion_r${id}`,
+  });
+
+  it("anchors a thread to its line and side, keeping the whole conversation", () => {
+    const reviewThreads = expectSuccess(
+      decodeReviewThreadsJson(
+        threadsJson([
+          {
+            id: "PRRT_1",
+            isResolved: false,
+            isOutdated: false,
+            path: "src/a.ts",
+            line: 42,
+            diffSide: "LEFT",
+            comments: {
+              totalCount: 2,
+              nodes: [
+                { ...comment("c1", "first"), lastEditedAt: "2026-07-02T00:00:00Z" },
+                comment("c2", "second"),
+              ],
+            },
+          },
+        ]),
+      ),
+    );
+    expect(reviewThreads.threads.map((entry) => entry.thread)).toEqual([
+      {
+        id: "PRRT_1",
+        path: "src/a.ts",
+        line: 42,
+        side: "left",
+        isResolved: false,
+        isOutdated: false,
+        comments: [
+          {
+            id: "c1",
+            author: { login: "bilal", name: null, avatarUrl: "https://avatars/b.png" },
+            body: "first",
+            createdAt: "2026-07-01T00:00:00Z",
+            editedAt: "2026-07-02T00:00:00Z",
+            url: "https://github.com/acme/web/pull/1#discussion_rc1",
+          },
+          {
+            id: "c2",
+            author: { login: "bilal", name: null, avatarUrl: "https://avatars/b.png" },
+            body: "second",
+            createdAt: "2026-07-01T00:00:00Z",
+            editedAt: null,
+            url: "https://github.com/acme/web/pull/1#discussion_rc2",
+          },
+        ],
+      },
+    ]);
+    expect(
+      reviewThreadConversation(reviewThreads.threads.map((entry) => entry.thread))[0]?.editedAt,
+    ).toBe("2026-07-02T00:00:00Z");
+  });
+
+  it("leaves an outdated thread without a line rather than pinning it to a stale one", () => {
+    const reviewThreads = expectSuccess(
+      decodeReviewThreadsJson(
+        threadsJson([
+          {
+            id: "PRRT_2",
+            isResolved: true,
+            isOutdated: true,
+            path: "src/a.ts",
+            line: null,
+            diffSide: "RIGHT",
+            comments: { totalCount: 1, nodes: [comment("c3", "stale")] },
+          },
+        ]),
+      ),
+    );
+    expect(reviewThreads.threads[0]?.thread).toMatchObject({
+      line: null,
+      isOutdated: true,
+      isResolved: true,
+    });
+  });
 });
 
 describe("repository access decoding", () => {
@@ -1754,127 +1853,6 @@ describe("viewer permission decoding", () => {
       canUpdate: true,
       didAuthor: false,
       canDeleteBranch: false,
-    });
-  });
-});
-
-describe("review thread decoding", () => {
-  const threadsJson = (
-    nodes: ReadonlyArray<Record<string, unknown>>,
-    pullRequest: Record<string, unknown> = {},
-  ) =>
-    JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: {
-            reviewThreads: { totalCount: nodes.length, nodes },
-            author: null,
-            comments: { nodes: [] },
-            reviewRequests: { nodes: [] },
-            latestReviews: { nodes: [] },
-            ...pullRequest,
-          },
-        },
-      },
-    });
-
-  it("carries what the reader may do with the pull request, off the conversation read", () => {
-    expect(
-      expectSuccess(
-        decodeReviewThreadsJson(
-          threadsJson([], { viewerCanUpdate: false, viewerDidAuthor: false }),
-        ),
-      ).viewer,
-    ).toEqual({ canUpdate: false, didAuthor: false });
-    expect(expectSuccess(decodeReviewThreadsJson(threadsJson([]))).viewer).toEqual({
-      canUpdate: true,
-      didAuthor: false,
-    });
-  });
-
-  const comment = (id: string, body: string) => ({
-    id,
-    author: { login: "bilal", avatarUrl: "https://avatars/b.png" },
-    body,
-    createdAt: "2026-07-01T00:00:00Z",
-    url: `https://github.com/acme/web/pull/1#discussion_r${id}`,
-  });
-
-  it("anchors a thread to its line and side, keeping the whole conversation", () => {
-    const reviewThreads = expectSuccess(
-      decodeReviewThreadsJson(
-        threadsJson([
-          {
-            id: "PRRT_1",
-            isResolved: false,
-            isOutdated: false,
-            path: "src/a.ts",
-            line: 42,
-            diffSide: "LEFT",
-            comments: {
-              totalCount: 2,
-              nodes: [
-                { ...comment("c1", "first"), lastEditedAt: "2026-07-02T00:00:00Z" },
-                comment("c2", "second"),
-              ],
-            },
-          },
-        ]),
-      ),
-    );
-    expect(reviewThreads.threads.map((entry) => entry.thread)).toEqual([
-      {
-        id: "PRRT_1",
-        path: "src/a.ts",
-        line: 42,
-        side: "left",
-        isResolved: false,
-        isOutdated: false,
-        comments: [
-          {
-            id: "c1",
-            author: { login: "bilal", name: null, avatarUrl: "https://avatars/b.png" },
-            body: "first",
-            createdAt: "2026-07-01T00:00:00Z",
-            editedAt: "2026-07-02T00:00:00Z",
-            url: "https://github.com/acme/web/pull/1#discussion_rc1",
-          },
-          {
-            id: "c2",
-            author: { login: "bilal", name: null, avatarUrl: "https://avatars/b.png" },
-            body: "second",
-            createdAt: "2026-07-01T00:00:00Z",
-            editedAt: null,
-            url: "https://github.com/acme/web/pull/1#discussion_rc2",
-          },
-        ],
-      },
-    ]);
-    expect(
-      reviewThreadConversation(reviewThreads.threads.map((entry) => entry.thread))[0]?.editedAt,
-    ).toBe("2026-07-02T00:00:00Z");
-  });
-
-  it("leaves an outdated thread without a line rather than pinning it to a stale one", () => {
-    const reviewThreads = expectSuccess(
-      decodeReviewThreadsJson(
-        threadsJson([
-          {
-            id: "PRRT_2",
-            isResolved: true,
-            isOutdated: true,
-            path: "src/a.ts",
-            line: null,
-            diffSide: "RIGHT",
-            comments: { totalCount: 1, nodes: [comment("c3", "stale")] },
-          },
-        ]),
-      ),
-    );
-    expect(reviewThreads.threads[0]?.thread).toMatchObject({
-      line: null,
-      isOutdated: true,
-      isResolved: true,
     });
   });
 });
