@@ -537,7 +537,6 @@ if [[ "$HOBOTNICA_WORKDIR" == *'\' ]]; then
 fi
 
 SD_NODE_BIN="$(escape_systemd_quoted "$NODE_BIN")"
-SD_EXEC_NODE_BIN="$(escape_systemd_exec_arg "$NODE_BIN")"
 SD_EXEC_HOBOTNICA_BIN="$(escape_systemd_exec_arg "$HOBOTNICA_BIN")"
 SD_WORKDIR="$(escape_systemd_unquoted_path "$HOBOTNICA_WORKDIR")"
 RELEASE_HOOKS=""
@@ -554,7 +553,8 @@ fi
 SD_EXTRA_PATH="$(escape_systemd_quoted "$EXTRA_PATH")"
 SD_CUSTOM_HOME="$(escape_systemd_quoted "$RESOLVED_HOBOTNICA_HOME")"
 
-RENDERED_SERVICE="${SERVICE_TEMPLATE//"@NODE_BIN@"/$SD_EXEC_NODE_BIN}"
+# systemd does not expand $VAR or unescape $$ in the ExecStart executable path.
+RENDERED_SERVICE="${SERVICE_TEMPLATE//"@NODE_BIN@"/$SD_NODE_BIN}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_BIN@"/$SD_EXEC_HOBOTNICA_BIN}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_RELEASE_HOOKS@"/$RELEASE_HOOKS}"
 RENDERED_SERVICE="${RENDERED_SERVICE//"@HOBOTNICA_WORKDIR@"/$SD_WORKDIR}"

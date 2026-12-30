@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1185,9 +1186,13 @@ describe("Linux production cutover packaging", () => {
         const goodBin = NodePath.join(root, "bin.mjs");
         NodeFS.writeFileSync(goodBin, "console.log('ok');\n", "utf8");
         const goodDesktop = NodePath.join(root, "desktop");
-        NodeFS.writeFileSync(goodDesktop, '#!/bin/sh\nprintf "ok:%s\\n" "$HOBOTNICA_HOME"\n', {
-          mode: 0o755,
-        });
+        NodeFS.writeFileSync(
+          goodDesktop,
+          '#!/bin/sh\nprintf "ok:%s|%s\\n" "${HOME-__UNSET__}" "${HOBOTNICA_HOME-__UNSET__}"\n',
+          {
+            mode: 0o755,
+          },
+        );
         const goodBrowser = NodePath.join(root, "browser");
         NodeFS.writeFileSync(goodBrowser, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 
@@ -1243,6 +1248,7 @@ describe("Linux production cutover packaging", () => {
         expect(cliNoHome.status, cliNoHome.stderr).toBe(0);
         expect(cliNoHome.stdout.trim()).toBe("ok");
 
+        const accountHome = NodeOS.userInfo().homedir;
         const openNoHome = runScript(OPEN_SCRIPT, [], {
           PATH: "/usr/bin:/bin",
           HOBOTNICA_HOME: data,
@@ -1250,7 +1256,27 @@ describe("Linux production cutover packaging", () => {
           HOBOTNICA_DESKTOP_BIN: goodDesktop,
         });
         expect(openNoHome.status, openNoHome.stderr).toBe(0);
-        expect(openNoHome.stdout.trim()).toBe(`ok:${data}`);
+        expect(openNoHome.stdout.trim()).toBe(`ok:${accountHome}|${data}`);
+
+        const openEmptyHome = runScript(OPEN_SCRIPT, [], {
+          HOME: "",
+          PATH: "/usr/bin:/bin",
+          HOBOTNICA_HOME: data,
+          HOBOTNICA_LAUNCHER: "desktop",
+          HOBOTNICA_DESKTOP_BIN: goodDesktop,
+        });
+        expect(openEmptyHome.status, openEmptyHome.stderr).toBe(0);
+        expect(openEmptyHome.stdout.trim()).toBe(`ok:${accountHome}|${data}`);
+
+        const openExplicitHome = runScript(OPEN_SCRIPT, [], {
+          HOME: home,
+          PATH: "/usr/bin:/bin",
+          HOBOTNICA_HOME: data,
+          HOBOTNICA_LAUNCHER: "desktop",
+          HOBOTNICA_DESKTOP_BIN: goodDesktop,
+        });
+        expect(openExplicitHome.status, openExplicitHome.stderr).toBe(0);
+        expect(openExplicitHome.stdout.trim()).toBe(`ok:${home}|${data}`);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -1387,6 +1413,70 @@ describe("Linux production cutover packaging", () => {
         );
         expect(backslashResult.status).toBe(1);
         expect(backslashResult.stderr).toContain("must not end with a backslash");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps literal single $ in ExecStart Node executable path while doubling $ in argument positions",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "hbt-dollar-node-" }),
+        );
+        const home = NodePath.join(root, "home");
+        const dollarNodeDir = NodePath.join(root, "node$HOME");
+        const tools = NodePath.join(root, "tools");
+        const dollarBinDir = NodePath.join(root, "app$USER");
+        for (const dir of [home, dollarNodeDir, tools, dollarBinDir]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+        }
+
+        // Use a real script (not a symlink) so canonical path resolution retains the literal `$`.
+        const dollarNodeBin = NodePath.join(dollarNodeDir, "node");
+        NodeFS.writeFileSync(
+          dollarNodeBin,
+          [
+            "#!/bin/sh",
+            `if [ "$1" = "-v" ]; then printf "%s\\n" ${JSON.stringify(process.version)}; exit 0; fi`,
+            'if [ "$1" = "-p" ]; then printf "%s\\n" "$0"; exit 0; fi',
+            "exit 0",
+          ].join("\n") + "\n",
+          { mode: 0o755 },
+        );
+        NodeFS.writeFileSync(NodePath.join(tools, "systemctl"), "#!/bin/sh\nexit 0\n", {
+          mode: 0o755,
+        });
+        const dollarBin = NodePath.join(dollarBinDir, "bin$USER.mjs");
+        NodeFS.writeFileSync(dollarBin, "#!/usr/bin/env node\n", "utf8");
+        const dataHome = NodePath.join(root, "data");
+        NodeFS.mkdirSync(dataHome, { recursive: true });
+
+        const install = runScript(INSTALL_SCRIPT, ["--no-enable"], {
+          HOME: home,
+          PATH: `${dollarNodeDir}:${tools}:/usr/bin:/bin`,
+          HOBOTNICA_BIN: dollarBin,
+          HOBOTNICA_HOME: dataHome,
+          HOBOTNICA_DESKTOP_BIN: NodePath.join(root, "missing-desktop"),
+        });
+        expect(install.status, install.stderr).toBe(0);
+
+        const servicePath = NodePath.join(home, ".config/systemd/user/hobotnica.service");
+        const serviceText = NodeFS.readFileSync(servicePath, "utf8");
+        const expectedExecStart = `ExecStart="${dollarNodeBin}" "${dollarBin.replaceAll("$", () => "$$")}" serve --host 127.0.0.1 --port 3873 --no-browser`;
+        expect(serviceText).toContain(expectedExecStart);
+        expect(serviceText).not.toContain(
+          `ExecStart="${dollarNodeBin.replaceAll("$", () => "$$")}"`,
+        );
+
+        const sdCheck = NodeChildProcess.spawnSync(
+          "systemd-analyze",
+          ["--user", "verify", servicePath],
+          { encoding: "utf8" },
+        );
+        if (sdCheck.error === undefined) {
+          expect(sdCheck.status, sdCheck.stderr).toBe(0);
+        }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

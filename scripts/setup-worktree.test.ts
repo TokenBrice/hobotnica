@@ -4,7 +4,14 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { hasVpInDirectory } from "./setup-worktree.ts";
+import {
+  acquireSetupMarker,
+  finalizeSetupMarker,
+  hasVpInDirectory,
+  isSetupMarkerOwned,
+  parseSetupMarker,
+  type SetupMarkerFs,
+} from "./setup-worktree.ts";
 
 const offline = "i --frozen-lockfile --offline --prefer-offline -- --yes";
 const standard = "i --frozen-lockfile -- --yes";
@@ -88,7 +95,7 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { MessageChannel } = require('node:worker_threads');
 const args = process.argv.slice(2);
-const setupPid = Number(fs.readFileSync('.hobotnica/setup-running', 'utf8'));
+const setupPid = Number.parseInt(fs.readFileSync('.hobotnica/setup-running', 'utf8'), 10);
 assert.ok(!fs.existsSync('.hobotnica/setup-done'));
 assert.ok(!fs.existsSync('.hobotnica/setup-failed'));
 fs.appendFileSync('install-calls', args.join(' ') + '\n');
@@ -459,11 +466,323 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
     process.kill(vpPid, "SIGUSR1");
     expect(await firstDone).toBe(0);
     expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-running"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-reclaim.lock"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-done"))).toBe(true);
     expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-failed"))).toBe(false);
     expect(
       NodeFS.readFileSync(NodePath.join(worktree, "install-calls"), "utf8").trimEnd().split("\n"),
     ).toEqual([offline]);
+  });
+
+  it("serializes concurrent stale marker reclamation so exactly one contender owns setup-running", async () => {
+    const createMemoryFs = (initialFiles: Record<string, { content: string; mtimeMs: number }>) => {
+      const files = new Map<string, { content: string; mtimeMs: number }>(
+        Object.entries(initialFiles),
+      );
+      const removedRunningContents: Array<string> = [];
+      let currentTime = 10_000;
+      const errno = (code: string, path: string): NodeJS.ErrnoException =>
+        Object.assign(new Error(`${code}: ${path}`), { code });
+      const fs: SetupMarkerFs = {
+        mkdirSync: () => undefined,
+        readFileSync: (path) => {
+          const entry = files.get(path);
+          if (!entry) throw errno("ENOENT", path);
+          return entry.content;
+        },
+        writeFileSync: (path, data, options) => {
+          if (options?.flag === "wx" && files.has(path)) throw errno("EEXIST", path);
+          files.set(path, { content: data, mtimeMs: currentTime });
+        },
+        linkSync: (existingPath, newPath) => {
+          const source = files.get(existingPath);
+          if (!source) throw errno("ENOENT", existingPath);
+          if (files.has(newPath)) throw errno("EEXIST", newPath);
+          files.set(newPath, { content: source.content, mtimeMs: source.mtimeMs });
+        },
+        rmSync: (path, options) => {
+          const existing = files.get(path);
+          if (!existing) {
+            if (options?.force) return;
+            throw errno("ENOENT", path);
+          }
+          if (path.endsWith("/setup-running")) removedRunningContents.push(existing.content);
+          files.delete(path);
+        },
+        statSync: (path) => {
+          const entry = files.get(path);
+          if (!entry) throw errno("ENOENT", path);
+          return { mtimeMs: entry.mtimeMs };
+        },
+      };
+      return {
+        fs,
+        files,
+        removedRunningContents,
+        now: () => currentTime,
+        advanceTime: (ms: number) => {
+          currentTime += ms;
+        },
+      };
+    };
+
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    // Schedule 1: Both contenders observe the exact same stale legacy PID marker before either reclaims.
+    const markerDir = "/worktree/.hobotnica";
+    const runningPath = `${markerDir}/setup-running`;
+    const reclaimLockPath = `${markerDir}/setup-reclaim.lock`;
+    const donePath = `${markerDir}/setup-done`;
+    const failedPath = `${markerDir}/setup-failed`;
+    const livePids = new Set<number>([1001, 1002]);
+    const mem1 = createMemoryFs({ [runningPath]: { content: "999999999\n", mtimeMs: 1_000 } });
+    const observedA = deferred();
+    const observedB = deferred();
+    const releaseA = deferred();
+    const releaseB = deferred();
+    const installs: Array<string> = [];
+
+    const contenderA = acquireSetupMarker(markerDir, {
+      fs: mem1.fs,
+      pid: 1001,
+      claimId: "claim-a",
+      isPidAlive: (pid) => livePids.has(pid),
+      now: mem1.now,
+      delay: async () => {},
+      onBeforeReclaim: async (raw) => {
+        expect(raw).toBe("999999999\n");
+        observedA.resolve();
+        await releaseA.promise;
+      },
+    });
+    const contenderB = acquireSetupMarker(markerDir, {
+      fs: mem1.fs,
+      pid: 1002,
+      claimId: "claim-b",
+      isPidAlive: (pid) => livePids.has(pid),
+      now: mem1.now,
+      delay: async () => {},
+      onBeforeReclaim: async (raw) => {
+        expect(raw).toBe("999999999\n");
+        observedB.resolve();
+        await releaseB.promise;
+      },
+    });
+
+    await Promise.all([observedA.promise, observedB.promise]);
+    releaseB.resolve();
+    const resultB = await contenderB;
+    expect(resultB.acquired).toBe(true);
+    if (resultB.acquired) installs.push(resultB.claim.claimId);
+
+    // Now release A after B has already reclaimed setup-running and released setup-reclaim.lock.
+    releaseA.resolve();
+    const resultA = await contenderA;
+    expect(resultA).toEqual({ acquired: false, reason: "already-running", existingPid: 1002 });
+    expect(installs).toEqual(["claim-b"]);
+    expect(mem1.files.get(runningPath)?.content).toBe("1002\nclaim-b\n");
+    expect(mem1.files.has(reclaimLockPath)).toBe(false);
+    // Only the initial dead marker was ever removed; B's live marker was never unlinked.
+    expect(mem1.removedRunningContents).toEqual(["999999999\n"]);
+
+    // Schedule 2: B holds setup-reclaim.lock while A attempts reclamation; A backs off and sees B's live claim.
+    const mem2 = createMemoryFs({ [runningPath]: { content: "999999999\n", mtimeMs: 1_000 } });
+    const bHoldingLock = deferred();
+    const releaseBFromLock = deferred();
+    const aObservedStale = deferred();
+    const releaseAIntoLock = deferred();
+
+    const lockWinner = acquireSetupMarker(markerDir, {
+      fs: mem2.fs,
+      pid: 1002,
+      claimId: "claim-b",
+      isPidAlive: (pid) => livePids.has(pid),
+      now: mem2.now,
+      delay: async () => {},
+      onReclaimLockAcquired: async () => {
+        bHoldingLock.resolve();
+        await releaseBFromLock.promise;
+      },
+    });
+    await bHoldingLock.promise;
+    expect(mem2.files.get(reclaimLockPath)?.content).toBe("1002\nclaim-b\n");
+
+    const lockContender = acquireSetupMarker(markerDir, {
+      fs: mem2.fs,
+      pid: 1001,
+      claimId: "claim-a",
+      isPidAlive: (pid) => livePids.has(pid),
+      now: mem2.now,
+      delay: async () => {
+        // Release B once A sees the live reclaim lock and yields.
+        releaseBFromLock.resolve();
+        await lockWinner;
+      },
+      onBeforeReclaim: async () => {
+        aObservedStale.resolve();
+        await releaseAIntoLock.promise;
+      },
+    });
+    await aObservedStale.promise;
+    releaseAIntoLock.resolve();
+
+    const [winnerResult, contenderResult] = await Promise.all([lockWinner, lockContender]);
+    expect(winnerResult.acquired).toBe(true);
+    expect(contenderResult).toEqual({
+      acquired: false,
+      reason: "already-running",
+      existingPid: 1002,
+    });
+    expect(mem2.files.get(runningPath)?.content).toBe("1002\nclaim-b\n");
+    expect(mem2.files.has(reclaimLockPath)).toBe(false);
+    expect(mem2.removedRunningContents).toEqual(["999999999\n"]);
+
+    // Schedule 3: A displaced owner never publishes terminal markers or unlinks another owner's live marker.
+    const mem3 = createMemoryFs({});
+    const firstOwner = await acquireSetupMarker(markerDir, {
+      fs: mem3.fs,
+      pid: 1001,
+      claimId: "claim-old",
+      isPidAlive: (pid) => livePids.has(pid),
+      now: mem3.now,
+      delay: async () => {},
+    });
+    expect(firstOwner.acquired).toBe(true);
+    if (!firstOwner.acquired) throw new Error("expected firstOwner to acquire");
+    expect(isSetupMarkerOwned(firstOwner.claim, mem3.fs)).toBe(true);
+
+    // Externally replace setup-running with a new live owner.
+    mem3.files.set(runningPath, { content: "1002\nclaim-new\n", mtimeMs: mem3.now() });
+    expect(isSetupMarkerOwned(firstOwner.claim, mem3.fs)).toBe(false);
+    expect(finalizeSetupMarker(firstOwner.claim, { exitCode: 0, failureDetail: "" }, mem3.fs)).toBe(
+      false,
+    );
+    expect(mem3.files.get(runningPath)?.content).toBe("1002\nclaim-new\n");
+    expect(mem3.files.has(donePath)).toBe(false);
+    expect(mem3.files.has(failedPath)).toBe(false);
+
+    // The active owner finalizes cleanly and removes its own marker.
+    expect(
+      finalizeSetupMarker(
+        { ...firstOwner.claim, pid: 1002, claimId: "claim-new", content: "1002\nclaim-new\n" },
+        { exitCode: 0, failureDetail: "" },
+        mem3.fs,
+      ),
+    ).toBe(true);
+    expect(mem3.files.has(runningPath)).toBe(false);
+    expect(mem3.files.has(donePath)).toBe(true);
+  });
+
+  it("treats fresh incomplete markers as indeterminate and recovers aged markers and dead reclaim locks", async () => {
+    expect(parseSetupMarker("")).toEqual({ kind: "incomplete" });
+    expect(parseSetupMarker("123")).toEqual({ kind: "incomplete" });
+    expect(parseSetupMarker("12345\n\n")).toEqual({ kind: "incomplete" });
+    expect(parseSetupMarker("12345\n")).toEqual({ kind: "complete", pid: 12345 });
+    expect(parseSetupMarker("12345\nclaim-xyz\n")).toEqual({
+      kind: "complete",
+      pid: 12345,
+      claimId: "claim-xyz",
+    });
+
+    const markerDir = "/worktree/.hobotnica";
+    const runningPath = `${markerDir}/setup-running`;
+    const reclaimLockPath = `${markerDir}/setup-reclaim.lock`;
+    let currentTime = 5_000;
+    const files = new Map<string, { content: string; mtimeMs: number }>();
+    const errno = (code: string, path: string): NodeJS.ErrnoException =>
+      Object.assign(new Error(`${code}: ${path}`), { code });
+    const memFs: SetupMarkerFs = {
+      mkdirSync: () => undefined,
+      readFileSync: (path) => {
+        const entry = files.get(path);
+        if (!entry) throw errno("ENOENT", path);
+        return entry.content;
+      },
+      writeFileSync: (path, data, options) => {
+        if (options?.flag === "wx" && files.has(path)) throw errno("EEXIST", path);
+        files.set(path, { content: data, mtimeMs: currentTime });
+      },
+      linkSync: (existingPath, newPath) => {
+        const source = files.get(existingPath);
+        if (!source) throw errno("ENOENT", existingPath);
+        if (files.has(newPath)) throw errno("EEXIST", newPath);
+        files.set(newPath, { content: source.content, mtimeMs: source.mtimeMs });
+      },
+      rmSync: (path, options) => {
+        if (!files.has(path) && !options?.force) throw errno("ENOENT", path);
+        files.delete(path);
+      },
+      statSync: (path) => {
+        const entry = files.get(path);
+        if (!entry) throw errno("ENOENT", path);
+        return { mtimeMs: entry.mtimeMs };
+      },
+    };
+
+    // Fresh empty marker must NOT be unlinked as dead; once writer finishes, live PID is observed.
+    files.set(runningPath, { content: "", mtimeMs: currentTime });
+    let retryCount = 0;
+    const observedAfterWrite = await acquireSetupMarker(markerDir, {
+      fs: memFs,
+      pid: 2002,
+      claimId: "claim-2",
+      isPidAlive: (pid) => pid === 2001 || pid === 2002,
+      now: () => currentTime,
+      maxAttempts: 4,
+      incompleteGraceMs: 5_000,
+      delay: async () => {
+        retryCount++;
+        if (retryCount === 1) {
+          files.set(runningPath, { content: "2001\nclaim-1\n", mtimeMs: currentTime });
+        }
+      },
+    });
+    expect(observedAfterWrite).toEqual({
+      acquired: false,
+      reason: "already-running",
+      existingPid: 2001,
+    });
+    expect(files.get(runningPath)?.content).toBe("2001\nclaim-1\n");
+
+    // Fresh partial marker that never finishes fails closed without unlinking.
+    files.set(runningPath, { content: "200", mtimeMs: currentTime });
+    const stayedPartial = await acquireSetupMarker(markerDir, {
+      fs: memFs,
+      pid: 2002,
+      claimId: "claim-2",
+      isPidAlive: (pid) => pid === 2002,
+      now: () => currentTime,
+      maxAttempts: 3,
+      incompleteGraceMs: 5_000,
+      delay: async () => {
+        currentTime += 10;
+      },
+    });
+    expect(stayedPartial).toEqual({ acquired: false, reason: "initializing" });
+    expect(files.get(runningPath)?.content).toBe("200");
+
+    // Once aged past incompleteGraceMs (and even with a dead setup-reclaim.lock), it is safely reclaimed.
+    files.set(reclaimLockPath, { content: "888888888\ndead-reclaim\n", mtimeMs: currentTime });
+    currentTime += 6_000;
+    const reclaimed = await acquireSetupMarker(markerDir, {
+      fs: memFs,
+      pid: 2002,
+      claimId: "claim-2",
+      isPidAlive: (pid) => pid === 2002,
+      now: () => currentTime,
+      maxAttempts: 5,
+      incompleteGraceMs: 5_000,
+      delay: async () => {},
+    });
+    expect(reclaimed.acquired).toBe(true);
+    expect(files.get(runningPath)?.content).toBe("2002\nclaim-2\n");
+    expect(files.has(reclaimLockPath)).toBe(false);
   });
 
   it("completes with setup-done when post-install .modules.yaml is missing", () => {

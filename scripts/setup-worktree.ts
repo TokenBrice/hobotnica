@@ -5,6 +5,58 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 const ENV_FILES = [".env", ".env.local"];
+const DEFAULT_INCOMPLETE_MARKER_GRACE_MS = 5_000;
+const DEFAULT_RETRY_DELAY_MS = 25;
+const DEFAULT_MAX_CLAIM_ATTEMPTS = 20;
+
+export interface SetupMarkerFs {
+  readonly mkdirSync: (path: string, options?: { readonly recursive?: boolean }) => unknown;
+  readonly readFileSync: (path: string, encoding: "utf8") => string;
+  readonly writeFileSync: (
+    path: string,
+    data: string,
+    options?: { readonly flag?: string },
+  ) => void;
+  readonly linkSync: (existingPath: string, newPath: string) => void;
+  readonly rmSync: (path: string, options?: { readonly force?: boolean }) => void;
+  readonly statSync: (path: string) => { readonly mtimeMs: number };
+}
+
+export type ParsedSetupMarker =
+  | { readonly kind: "complete"; readonly pid: number; readonly claimId?: string }
+  | { readonly kind: "incomplete" };
+
+export interface SetupMarkerClaim {
+  readonly markerDir: string;
+  readonly runningMarker: string;
+  readonly doneMarker: string;
+  readonly failedMarker: string;
+  readonly pid: number;
+  readonly claimId: string;
+  readonly content: string;
+}
+
+export type AcquireSetupMarkerResult =
+  | { readonly acquired: true; readonly claim: SetupMarkerClaim }
+  | {
+      readonly acquired: false;
+      readonly reason: "already-running" | "initializing" | "reclaim-in-progress";
+      readonly existingPid?: number;
+    };
+
+export interface AcquireSetupMarkerOptions {
+  readonly fs?: SetupMarkerFs;
+  readonly pid?: number;
+  readonly claimId?: string;
+  readonly isPidAlive?: (pid: number) => boolean;
+  readonly now?: () => number;
+  readonly delay?: (ms: number) => Promise<void>;
+  readonly retryDelayMs?: number;
+  readonly maxAttempts?: number;
+  readonly incompleteGraceMs?: number;
+  readonly onBeforeReclaim?: (observedRaw: string) => Promise<void> | void;
+  readonly onReclaimLockAcquired?: () => Promise<void> | void;
+}
 
 export function hasVpInDirectory(
   directory: string,
@@ -35,60 +87,310 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+export function parseSetupMarker(raw: string): ParsedSetupMarker {
+  if (!raw.endsWith("\n")) return { kind: "incomplete" };
+  const body = raw.endsWith("\r\n") ? raw.slice(0, -2) : raw.slice(0, -1);
+  if (body.length === 0) return { kind: "incomplete" };
+  const lines = body.split(/\r?\n/);
+  if (lines.length > 2) return { kind: "incomplete" };
+  const pidLine = lines[0]?.trim() ?? "";
+  if (!/^[1-9]\d*$/.test(pidLine)) return { kind: "incomplete" };
+  const pid = Number.parseInt(pidLine, 10);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { kind: "incomplete" };
+  if (lines.length === 1) return { kind: "complete", pid };
+  const claimId = lines[1]?.trim() ?? "";
+  if (claimId.length === 0) return { kind: "incomplete" };
+  return { kind: "complete", pid, claimId };
+}
+
+function readFileIfExists(
+  fs: Pick<SetupMarkerFs, "readFileSync">,
+  path: string,
+): string | undefined {
+  try {
+    return fs.readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function statIfExists(
+  fs: Pick<SetupMarkerFs, "statSync">,
+  path: string,
+): { readonly mtimeMs: number } | undefined {
+  try {
+    return fs.statSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+// Publish the full claim atomically via hardlink so readers never observe a zero-byte
+// entry between O_CREAT and write(); fall back to O_EXCL write where hardlinks fail.
+function createExclusiveFile(
+  fs: Pick<SetupMarkerFs, "writeFileSync" | "linkSync" | "rmSync">,
+  targetPath: string,
+  content: string,
+  tempSuffix: string,
+): boolean {
+  const tempPath = `${targetPath}.${tempSuffix}.tmp`;
+  fs.writeFileSync(tempPath, content, { flag: "wx" });
+  try {
+    fs.linkSync(tempPath, targetPath);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") return false;
+    if (
+      code !== "EPERM" &&
+      code !== "EXDEV" &&
+      code !== "ENOSYS" &&
+      code !== "ENOTSUP" &&
+      code !== "EOPNOTSUPP"
+    ) {
+      throw error;
+    }
+    try {
+      fs.writeFileSync(targetPath, content, { flag: "wx" });
+      return true;
+    } catch (fallbackError) {
+      if ((fallbackError as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw fallbackError;
+    }
+  } finally {
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // Best-effort temp cleanup.
+    }
+  }
+}
+
+type MarkerInspection =
+  | { readonly state: "missing" }
+  | { readonly state: "live"; readonly pid: number; readonly raw: string }
+  | { readonly state: "indeterminate"; readonly raw: string }
+  | { readonly state: "stale"; readonly raw: string; readonly pid?: number };
+
+function inspectMarker(
+  fs: Pick<SetupMarkerFs, "readFileSync" | "statSync">,
+  path: string,
+  checkPidAlive: (pid: number) => boolean,
+  now: () => number,
+  incompleteGraceMs: number,
+): MarkerInspection {
+  const raw = readFileIfExists(fs, path);
+  if (raw === undefined) return { state: "missing" };
+  const parsed = parseSetupMarker(raw);
+  if (parsed.kind === "complete") {
+    return checkPidAlive(parsed.pid)
+      ? { state: "live", pid: parsed.pid, raw }
+      : { state: "stale", pid: parsed.pid, raw };
+  }
+  const stat = statIfExists(fs, path);
+  if (!stat) return { state: "missing" };
+  return now() - stat.mtimeMs >= incompleteGraceMs
+    ? { state: "stale", raw }
+    : { state: "indeterminate", raw };
+}
+
+export function isSetupMarkerOwned(
+  claim: SetupMarkerClaim,
+  fs: Pick<SetupMarkerFs, "readFileSync"> = NodeFS,
+): boolean {
+  return readFileIfExists(fs, claim.runningMarker) === claim.content;
+}
+
+export function finalizeSetupMarker(
+  claim: SetupMarkerClaim,
+  outcome: { readonly exitCode: number; readonly failureDetail: string },
+  fs: Pick<SetupMarkerFs, "readFileSync" | "writeFileSync" | "rmSync"> = NodeFS,
+): boolean {
+  if (!isSetupMarkerOwned(claim, fs)) return false;
+  if (outcome.exitCode === 0) {
+    fs.rmSync(claim.failedMarker, { force: true });
+    fs.writeFileSync(claim.doneMarker, "");
+  } else {
+    fs.rmSync(claim.doneMarker, { force: true });
+    fs.writeFileSync(
+      claim.failedMarker,
+      `Setup exited with code ${outcome.exitCode}.\n${outcome.failureDetail}\n`,
+    );
+  }
+  if (isSetupMarkerOwned(claim, fs)) {
+    fs.rmSync(claim.runningMarker, { force: true });
+  }
+  return true;
+}
+
+export async function acquireSetupMarker(
+  markerDir: string,
+  options: AcquireSetupMarkerOptions = {},
+): Promise<AcquireSetupMarkerResult> {
+  const fs = options.fs ?? NodeFS;
+  const pid = options.pid ?? process.pid;
+  const claimId = options.claimId ?? NodeCrypto.randomUUID();
+  const checkPidAlive = options.isPidAlive ?? isPidAlive;
+  const now = options.now ?? Date.now;
+  const delay =
+    options.delay ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        // @effect-diagnostics-next-line globalTimers:off -- Runs before `vp i`, so Effect timers do not exist.
+        setTimeout(resolve, ms);
+      }));
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const maxAttempts = options.maxAttempts ?? DEFAULT_MAX_CLAIM_ATTEMPTS;
+  const incompleteGraceMs = options.incompleteGraceMs ?? DEFAULT_INCOMPLETE_MARKER_GRACE_MS;
+
+  const runningMarker = NodePath.join(markerDir, "setup-running");
+  const reclaimLock = NodePath.join(markerDir, "setup-reclaim.lock");
+  const doneMarker = NodePath.join(markerDir, "setup-done");
+  const failedMarker = NodePath.join(markerDir, "setup-failed");
+  const content = `${pid}\n${claimId}\n`;
+  const claim: SetupMarkerClaim = {
+    markerDir,
+    runningMarker,
+    doneMarker,
+    failedMarker,
+    pid,
+    claimId,
+    content,
+  };
+
+  fs.mkdirSync(markerDir, { recursive: true });
+
+  let lastFailure: {
+    readonly reason: "already-running" | "initializing" | "reclaim-in-progress";
+    readonly existingPid?: number;
+  } = { reason: "initializing" };
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (createExclusiveFile(fs, runningMarker, content, `${claimId}-run-${attempt}`)) {
+      return { acquired: true, claim };
+    }
+
+    const observed = inspectMarker(fs, runningMarker, checkPidAlive, now, incompleteGraceMs);
+    if (observed.state === "missing") continue;
+    if (observed.state === "live") {
+      return { acquired: false, reason: "already-running", existingPid: observed.pid };
+    }
+    if (observed.state === "indeterminate") {
+      lastFailure = { reason: "initializing" };
+      if (attempt + 1 < maxAttempts) await delay(retryDelayMs);
+      continue;
+    }
+
+    if (options.onBeforeReclaim) {
+      await options.onBeforeReclaim(observed.raw);
+    }
+
+    const acquiredReclaimLock = createExclusiveFile(
+      fs,
+      reclaimLock,
+      content,
+      `${claimId}-reclaim-${attempt}`,
+    );
+    if (!acquiredReclaimLock) {
+      const lockState = inspectMarker(fs, reclaimLock, checkPidAlive, now, incompleteGraceMs);
+      if (lockState.state === "missing") continue;
+      if (lockState.state === "stale") {
+        if (readFileIfExists(fs, reclaimLock) === lockState.raw) {
+          try {
+            fs.rmSync(reclaimLock, { force: true });
+          } catch {
+            // Already removed or replaced.
+          }
+        }
+        continue;
+      }
+      lastFailure =
+        lockState.state === "live"
+          ? { reason: "reclaim-in-progress", existingPid: lockState.pid }
+          : { reason: "reclaim-in-progress" };
+      if (attempt + 1 < maxAttempts) await delay(retryDelayMs);
+      continue;
+    }
+
+    let shouldDelay = false;
+    try {
+      if (options.onReclaimLockAcquired) {
+        await options.onReclaimLockAcquired();
+      }
+      const rechecked = inspectMarker(fs, runningMarker, checkPidAlive, now, incompleteGraceMs);
+      if (rechecked.state === "live") {
+        return { acquired: false, reason: "already-running", existingPid: rechecked.pid };
+      }
+      if (rechecked.state === "indeterminate") {
+        lastFailure = { reason: "initializing" };
+        shouldDelay = true;
+      } else if (rechecked.state === "missing") {
+        if (createExclusiveFile(fs, runningMarker, content, `${claimId}-claim-${attempt}`)) {
+          return { acquired: true, claim };
+        }
+      } else if (rechecked.raw === observed.raw && readFileIfExists(fs, reclaimLock) === content) {
+        fs.rmSync(runningMarker, { force: true });
+        if (createExclusiveFile(fs, runningMarker, content, `${claimId}-claim-${attempt}`)) {
+          return { acquired: true, claim };
+        }
+      }
+    } finally {
+      if (readFileIfExists(fs, reclaimLock) === content) {
+        try {
+          fs.rmSync(reclaimLock, { force: true });
+        } catch {
+          // Best-effort reclaim lock cleanup.
+        }
+      }
+    }
+
+    if (shouldDelay && attempt + 1 < maxAttempts) {
+      await delay(retryDelayMs);
+    }
+  }
+
+  return { acquired: false, ...lastFailure };
+}
+
 async function runSetupWorktree(): Promise<void> {
   const worktree = NodePath.dirname(import.meta.dirname);
 
   // Hobotnica runs setup in the background, so agents can start before it ends.
-  // `setup-running` holds this PID until setup ends with `setup-done` or
-  // `setup-failed`, so agents wait instead of racing it with their own `vp i`.
+  // `setup-running` holds this PID and claim token until setup ends with `setup-done`
+  // or `setup-failed`, so agents wait instead of racing it with their own `vp i`.
   const markerDir = NodePath.join(worktree, ".hobotnica");
   const runningMarker = NodePath.join(markerDir, "setup-running");
   const doneMarker = NodePath.join(markerDir, "setup-done");
   const failedMarker = NodePath.join(markerDir, "setup-failed");
-  NodeFS.mkdirSync(markerDir, { recursive: true });
 
-  let ownsRunningLock = false;
-  const claimRunningMarker = () => {
-    NodeFS.writeFileSync(runningMarker, `${process.pid}\n`, { flag: "wx" });
-    ownsRunningLock = true;
-  };
-  try {
-    claimRunningMarker();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    let existingPid = Number.NaN;
-    try {
-      existingPid = Number.parseInt(NodeFS.readFileSync(runningMarker, "utf8").trim(), 10);
-    } catch {
-      existingPid = Number.NaN;
-    }
-    if (isPidAlive(existingPid)) {
-      process.stderr.write(
-        `Worktree setup is already running (pid ${existingPid} holds ${runningMarker}).\n`,
-      );
-      process.exit(1);
-    }
-    NodeFS.rmSync(runningMarker, { force: true });
-    claimRunningMarker();
+  const acquisition = await acquireSetupMarker(markerDir);
+  if (!acquisition.acquired) {
+    const detail =
+      acquisition.reason === "reclaim-in-progress"
+        ? acquisition.existingPid !== undefined
+          ? `pid ${acquisition.existingPid} is reclaiming ${runningMarker}`
+          : `${runningMarker} is being reclaimed`
+        : acquisition.existingPid !== undefined
+          ? `pid ${acquisition.existingPid} holds ${runningMarker}`
+          : `${runningMarker} is being initialized`;
+    process.stderr.write(`Worktree setup is already running (${detail}).\n`);
+    process.exit(1);
   }
+  const claim = acquisition.claim;
 
-  NodeFS.rmSync(doneMarker, { force: true });
-  NodeFS.rmSync(failedMarker, { force: true });
+  if (isSetupMarkerOwned(claim)) {
+    NodeFS.rmSync(doneMarker, { force: true });
+    NodeFS.rmSync(failedMarker, { force: true });
+  }
 
   let failureDetail = "";
   process.on("uncaughtExceptionMonitor", (error) => {
     failureDetail = error.stack ?? String(error);
   });
   process.on("exit", (code) => {
-    if (!ownsRunningLock) return;
-    if (code === 0) {
-      NodeFS.rmSync(failedMarker, { force: true });
-      NodeFS.writeFileSync(doneMarker, "");
-    } else {
-      NodeFS.rmSync(doneMarker, { force: true });
-      NodeFS.writeFileSync(failedMarker, `Setup exited with code ${code}.\n${failureDetail}\n`);
-    }
-    NodeFS.rmSync(runningMarker, { force: true });
+    finalizeSetupMarker(claim, { exitCode: code, failureDetail });
   });
   // A cancelled setup must still leave a marker, or agents would wait forever.
   // During install, the signal goes on to the installer and setup exits when the

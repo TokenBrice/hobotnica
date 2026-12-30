@@ -318,6 +318,9 @@ if [[ -n "$DESKTOP_BIN" ]]; then
   if [[ -n "$TARGET_URL" ]]; then
     export HOBOTNICA_URL="$TARGET_URL"
   fi
+  if [[ -z "${HOME:-}" ]]; then
+    export HOME="$_effective_home"
+  fi
   export HOBOTNICA_HOME HOBOTNICA_HOST HOBOTNICA_PORT
   exec "$DESKTOP_BIN" "${TARGET_ARGS[@]}" "$@"
 fi
