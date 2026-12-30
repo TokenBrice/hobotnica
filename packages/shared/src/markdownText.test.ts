@@ -24,43 +24,40 @@ import {
 import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
 
 const GOLDEN_FIXTURE_URL = new URL("./__fixtures__/markdownText.golden.json", import.meta.url);
-const SKILLS = [{ name: "test-t3-app", displayName: "T3 App Testing" }] as never;
 
-/** A variant output is recorded only where it differs from its base output. */
+/** A variant output is recorded only where it differs from its base/default output. */
 function variant<T>(key: string, value: T, base: T) {
   return JSON.stringify(value) === JSON.stringify(base) ? {} : { [key]: value };
 }
 
 function corpusOutputs(text: string, cwd: string | undefined) {
-  const user = searchableMessageSegments({ role: "user", text, streaming: false }, cwd, SKILLS);
-  const assistant = searchableMessageSegments(
-    { role: "assistant", text, streaming: false },
-    cwd,
-    SKILLS,
-  );
+  const user = searchableMessageSegments({ role: "user", text, streaming: false }, cwd);
+  const assistant = searchableMessageSegments({ role: "assistant", text, streaming: false }, cwd);
   return {
-    imageSources: chatMarkdownImageSources(text),
-    stripLinks: stripMarkdownLinkTargets(text),
+    ...variant("imageSources", chatMarkdownImageSources(text), []),
+    ...variant("stripLinks", stripMarkdownLinkTargets(text), text),
     user,
     ...variant(
       "userContext",
       searchableMessageSegments(
         { role: "user", text, streaming: false, context: { version: 1, records: [] } },
         cwd,
-        SKILLS,
       ),
       user,
     ),
-    assistant,
+    ...variant("assistant", assistant, user),
+    ...variant("plan", searchablePlanSegments(text, cwd), ["Proposed plan", ...(assistant ?? [])]),
     ...variant(
-      "assistantDark",
-      searchableMessageSegments({ role: "assistant", text, streaming: false }, cwd, SKILLS, "dark"),
-      assistant,
+      "generated",
+      appendGeneratedImageEmbeds(text, ["/tmp/shot.png", "/tmp/new.png"]),
+      text,
     ),
-    plan: searchablePlanSegments(text, cwd),
-    generated: appendGeneratedImageEmbeds(text, ["/tmp/shot.png", "/tmp/new.png"]),
-    contextRefs: collectComposerContextReferences(text).map(({ start, end }) => [start, end]),
-    inlineDirectives: renderCodexInlineDirectivesAsMarkdownForTest(text),
+    ...variant(
+      "contextRefs",
+      collectComposerContextReferences(text).map(({ start, end }) => [start, end]),
+      [],
+    ),
+    ...variant("inlineDirectives", renderCodexInlineDirectivesAsMarkdownForTest(text), text),
   };
 }
 
@@ -79,8 +76,6 @@ function findElement(node: MarkdownNode, tagName: string): MarkdownNode | undefi
   return undefined;
 }
 
-// The corpus outputs were first captured from the unified/remark/rehype pipeline this module
-// replaced; every case matched it except the two intentional divergences pinned below.
 describe("markdown corpus golden", () => {
   it("matches the committed markdownText.golden.json", async () => {
     const generated = buildGolden();
@@ -140,7 +135,6 @@ describe("chatMarkdownImageSources", () => {
   });
 
   it("ignores an authored data-local-src and keeps the sanitized src", () => {
-    // The replaced pipeline returned "/tmp/secret.png"; only a Windows drive src sets the local src.
     expect(chatMarkdownImageSources('<img src="x.png" data-local-src="/tmp/secret.png">')).toEqual([
       "x.png",
     ]);
@@ -167,7 +161,7 @@ describe("chatMarkdownImageSources", () => {
 
 describe("searchable text", () => {
   const assistant = (text: string) =>
-    searchableMessageSegments({ role: "assistant", text, streaming: false }, undefined, SKILLS);
+    searchableMessageSegments({ role: "assistant", text, streaming: false });
 
   it("leaves inert template content out", () => {
     expect(assistant("shown <template>hidden words</template> after")?.join("")).toBe(
@@ -182,6 +176,13 @@ describe("searchable text", () => {
     expect(assistant("&constructor; &toString; &nosuch;")?.join("")).toBe(
       "&constructor; &toString; &nosuch;",
     );
+  });
+
+  it("includes referenced footnote bodies without synthetic backref chrome", () => {
+    const segments = assistant("Body[^1].\n\n[^1]: Footnote body.");
+    expect(segments).toEqual(["Body1.", "Footnote body."]);
+    expect(segments?.join("\n")).not.toContain("↩");
+    expect(segments?.join("\n")).not.toContain("Footnotes");
   });
 });
 
@@ -223,7 +224,7 @@ describe("adversarial inline input", () => {
     expect(findElement(dots, "a")?.properties?.href).toBe(`http://a.b/${".".repeat(n)}x`);
   });
 
-  it("handles pathological HTML tokens, link definitions, headings, escapes, resources, leads, insights, and deep nesting", () => {
+  it("handles pathological HTML tokens, link definitions, headings, escapes, resources, and deep nesting", () => {
     expect(plainText(markdownTree(`<div>\n${"<a".repeat(4_000)}`, { html: true }))).toContain("<a");
     expect(plainText(markdownTree(`<div>\n${"<a ".repeat(2_000)}">`, { html: true }))).toContain(
       "<a ",
@@ -233,11 +234,6 @@ describe("adversarial inline input", () => {
     const escapedWord = `${"a".repeat(10_000)}${"\\.".repeat(5_000)}`;
     expect(plainText(markdownTree(escapedWord))).toBe(`${"a".repeat(10_000)}${".".repeat(5_000)}`);
     expect(plainText(markdownTree("[a](".repeat(10_000)))).toBe("[a](".repeat(10_000));
-    expect(plainText(markdownTree("  a\n".repeat(10_000), { leadingWhitespace: true }))).toContain(
-      "  a",
-    );
-    const insights = `★ Insight ───\n${"```\nx\n```\n".repeat(2_500)}───`;
-    expect(plainText(markdownTree(insights, { insights: true }))).toContain("x\n");
     expect(plainText(markdownTree("a<!--".repeat(10_000), { html: true }))).toContain("a");
     expect(plainText(markdownTree("a<?".repeat(10_000), { html: true }))).toContain("a");
     expect(plainText(markdownTree("a<!A".repeat(10_000), { html: true }))).toContain("a");
@@ -246,44 +242,20 @@ describe("adversarial inline input", () => {
     expect(plainText(markdownTree(`${"<div>".repeat(3_000)}hi`, { html: true }))).toContain("hi");
   });
 
-  it("handles 64 KB repeated unclosed directives and Insight paragraphs in linear time", () => {
-    const repeatedDirective = ":codex-followup[".repeat(4_096);
+  it("handles 64 KB repeated unclosed citation directives in linear time", () => {
+    const repeatedDirective = ":codex-file-citation[".repeat(4_096);
     expect(plainText(markdownTree(repeatedDirective))).toBe(repeatedDirective);
     expect(renderCodexInlineDirectivesAsMarkdownForTest(repeatedDirective)).toBe(repeatedDirective);
 
-    const trailingCloseDirective = `${":codex-followup[".repeat(4_096)}]`;
+    const trailingCloseDirective = `${":codex-file-citation[".repeat(4_096)}]`;
     expect(plainText(markdownTree(trailingCloseDirective))).toBe(trailingCloseDirective);
     expect(renderCodexInlineDirectivesAsMarkdownForTest(trailingCloseDirective)).toBe(
       trailingCloseDirective,
-    );
-
-    const insightLine = "★ Insight ─────\n";
-    const openCount = Math.ceil(65_536 / insightLine.length);
-    const repeatedInsightOpen = insightLine.repeat(openCount);
-    expect(plainText(markdownTree(repeatedInsightOpen))).toBe(repeatedInsightOpen.slice(0, -1));
-    expect(plainText(markdownTree(repeatedInsightOpen, { insights: true }))).toBe(
-      `\n${insightLine.repeat(openCount - 1)}`,
-    );
-
-    const insightBlock = "★ Insight ─────\nx\n─────\n";
-    const blockCount = Math.ceil(65_536 / insightBlock.length);
-    const repeatedInsightBlock = insightBlock.repeat(blockCount);
-    expect(plainText(markdownTree(repeatedInsightBlock))).toBe(repeatedInsightBlock.slice(0, -1));
-    expect(plainText(markdownTree(repeatedInsightBlock, { insights: true }))).toBe(
-      Array.from({ length: blockCount }, () => "\nx\n").join("\n"),
     );
   });
 });
 
 describe("markdown parser correctness", () => {
-  it("keeps a valid follow-up directive after an earlier unclosed directive bracket", () => {
-    const markdown = ':codex-followup[ prefix :codex-followup[Next step]{prompt="Do it"}';
-    expect(renderCodexInlineDirectivesAsMarkdownForTest(markdown)).toBe(
-      ":codex-followup[ prefix Next step",
-    );
-    expect(plainText(markdownTree(markdown))).toBe(":codex-followup[ prefix Next step");
-  });
-
   it("handles trailing spaces and tabs before line breaks", () => {
     expect(findElement(markdownTree("a  \nb"), "br")).toBeDefined();
     expect(findElement(markdownTree("a   \nb"), "br")).toBeDefined();
@@ -307,16 +279,6 @@ describe("markdown parser correctness", () => {
     expect(empty ? plainText(empty) : undefined).toBe("");
   });
 
-  it("preserves typed line indentation after a multiline inline code span", () => {
-    expect(
-      searchableMessageSegments({
-        role: "user",
-        text: "`a\nb`\n   indented",
-        streaming: false,
-      }),
-    ).toEqual(["a b", "    indented"]);
-  });
-
   it("still links bare file paths after self-closing or commented anchors", () => {
     const collectHrefs = (node: MarkdownNode): string[] => [
       ...(node.tagName === "a" && typeof node.properties?.href === "string"
@@ -330,7 +292,7 @@ describe("markdown parser correctness", () => {
     }
   });
 
-  it("respects exact backtick run lengths and paragraph boundaries in Codex directives", () => {
+  it("respects exact backtick run lengths and paragraph boundaries in Codex citations", () => {
     const codeSpan = '`a ``` :codex-file-citation{path="foo.ts"} b`';
     expect(renderCodexInlineDirectivesAsMarkdownForTest(codeSpan)).toBe(codeSpan);
     const acrossParagraphs =
@@ -358,8 +320,6 @@ describe("markdown blocks", () => {
 });
 
 const FILE_CITATION = ':codex-file-citation{path="outputs/report.xlsx" purpose="output"}';
-const FOLLOW_UP =
-  ':codex-followup[Prepare print version]{prompt="Prepare the document for printing."}';
 const ARTIFACT_TEMPLATE =
   '::artifact-template{skill_name="artifact-template-hello-world" skill_directory="/Users/test/.codex/skills/artifact-template-hello-world" display_name="Hello World" artifact_kind="document"}';
 
@@ -386,21 +346,10 @@ describe("codex directives", () => {
     "Meeting at 10:30",
     ":::note\ncontent\n:::",
     ':codex-file-citation-extra{path="outputs/report.xlsx"}',
-    ':codex-followup-extra[Label]{prompt="Prompt"}',
     ':codex-file-citation{purpose="output"}',
-    ":codex-followup[Prepare print version]",
-    ':codex-followup[ ]{prompt="Prepare the document for printing."}',
   ])("keeps unrelated and malformed colon syntax literal: %s", (markdown) => {
     expect(renderCodexInlineDirectivesAsMarkdownForTest(markdown)).toBe(markdown);
     expect(findElement(markdownTree(markdown), "a")).toBeUndefined();
-  });
-
-  it("renders follow-up suggestions as their label Markdown", () => {
-    expect(
-      renderCodexInlineDirectivesAsMarkdownForTest(
-        `- ${FOLLOW_UP}\n- :codex-followup[Review **document**]{prompt="Review it."}`,
-      ),
-    ).toBe("- Prepare print version\n- Review **document**");
   });
 
   it.each([
@@ -411,20 +360,6 @@ describe("codex directives", () => {
     `    ${FILE_CITATION}`,
   ])("does not render excluded citation syntax: %s", (markdown) => {
     expect(renderCodexInlineDirectivesAsMarkdownForTest(markdown)).toBe(markdown);
-  });
-
-  it("renders a directive between and after code blocks", () => {
-    const fence = `\`\`\`\n${FILE_CITATION}\n\`\`\``;
-    const rendered = renderCodexInlineDirectivesAsMarkdownForTest(
-      `${fence}\n\n${FOLLOW_UP}\n\n${fence}\n\n${FOLLOW_UP}`,
-    );
-    expect(rendered).toBe(`${fence}\n\nPrepare print version\n\n${fence}\n\nPrepare print version`);
-  });
-
-  it("leaves a directive inside a multi-line code span as written", () => {
-    // The replaced pipeline rendered the follow-up label inside this code span.
-    const markdown = '```\n:codex-followup[z]{prompt="w"}\n```';
-    expect(renderCodexInlineDirectivesAsMarkdownForTest(`and ${markdown}`)).toBe(`and ${markdown}`);
   });
 
   // regression: #12243 copied Codex citations keep their backslashes

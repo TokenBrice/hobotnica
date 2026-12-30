@@ -2,7 +2,7 @@ import {
   OrchestrationV2TurnItemJson,
   type OrchestrationV2ProjectedTurnItem,
   type MessageId,
-  OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2TurnItem,
   ThreadId,
@@ -120,16 +120,9 @@ class TextKey extends Data.Class<{
   streaming: boolean;
   hasContext: boolean;
   cwd: string | undefined;
-  skills: NonNullable<OrchestrationV2SearchThreadInput["skills"]>;
-  theme: OrchestrationV2SearchThreadInput["theme"];
 }> {}
 
-function textKey(
-  item: OrchestrationV2TurnItem,
-  cwd: string | undefined,
-  skills: TextKey["skills"],
-  theme: TextKey["theme"],
-) {
+function textKey(item: OrchestrationV2TurnItem, cwd: string | undefined) {
   return new TextKey({
     text:
       item.type === "proposed_plan"
@@ -142,14 +135,12 @@ function textKey(
     streaming: item.type === "assistant_message" && item.streaming,
     hasContext: item.type === "user_message" && item.context !== undefined,
     cwd,
-    skills,
-    theme,
   });
 }
 
 function parseText(key: TextKey): readonly string[] {
   return key.role === "plan"
-    ? searchablePlanSegments(key.text, key.cwd, key.theme)
+    ? searchablePlanSegments(key.text, key.cwd)
     : (searchableMessageSegments(
         {
           role: key.role,
@@ -158,8 +149,6 @@ function parseText(key: TextKey): readonly string[] {
           context: key.hasContext ? { version: 1, records: [] } : undefined,
         },
         key.cwd,
-        key.skills,
-        key.theme,
       ) ?? []);
 }
 
@@ -182,31 +171,10 @@ function countSegments(segments: readonly string[], query: string) {
   return segments.reduce((sum, text) => sum + countThreadSearchOccurrences(text, query), 0);
 }
 
-function selectMatch(
-  documents: readonly FindDocument[],
-  input: Pick<OrchestrationV2SearchThreadInput, "index" | "start" | "offset">,
-) {
+function selectMatch(documents: readonly FindDocument[]) {
   const totalMatches = documents.reduce((sum, doc) => sum + doc.count, 0);
-  let requestedIndex = input.index ?? 0;
-  if (input.index === undefined && input.start) {
-    const startIndex = documents.findIndex((doc) => doc.entryId === input.start?.entryId);
-    if (startIndex >= 0) {
-      requestedIndex =
-        documents.slice(0, startIndex).reduce((sum, doc) => sum + doc.count, 0) +
-        Math.min(input.start.occurrence, documents[startIndex]!.count);
-      if (requestedIndex >= totalMatches) requestedIndex = 0;
-    }
-  }
-  const activeIndex =
-    input.index === undefined && totalMatches > 0
-      ? (((requestedIndex + (input.offset ?? 0)) % totalMatches) + totalMatches) % totalMatches
-      : Math.min(requestedIndex, Math.max(0, totalMatches - 1));
-  let occurrence = activeIndex;
-  for (const document of documents) {
-    if (occurrence < document.count) return { totalMatches, activeIndex, document, occurrence };
-    occurrence -= document.count;
-  }
-  return { totalMatches, activeIndex, document: null, occurrence: 0 };
+  const document = documents.find((doc) => doc.count > 0) ?? null;
+  return { totalMatches, activeIndex: 0, document, occurrence: 0 };
 }
 
 function resultForSelection(
@@ -352,8 +320,6 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         threadId: ThreadId,
         cwd: Schema.optional(Schema.String),
         query: Schema.optional(Schema.String),
-        skills: OrchestrationV2SearchThreadInput.fields.skills,
-        theme: OrchestrationV2SearchThreadInput.fields.theme,
         includeMessageTools: Schema.optional(Schema.Literal(true)),
       }),
     ),
@@ -471,7 +437,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   });
   const snapshot = Effect.fn("ThreadFind.snapshot")(
     function* (input: ThreadFindInput, scans: CompletedScans, renderedSnapshot: RenderedSnapshot) {
-      const { threadId, theme } = input;
+      const { threadId } = input;
       const active = yield* sql<{ cwd: string | null }>`
       SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd
       FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
@@ -483,9 +449,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         threadId,
         cwd,
         query: input.query,
-        skills: input.skills ?? [],
         ...(input.includeMessageTools ? { includeMessageTools: true as const } : {}),
-        ...(theme === undefined ? {} : { theme }),
       });
       const cached = scans.get(cacheKey);
       if (
@@ -493,7 +457,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         cached &&
         cached.sequence === (yield* readRevision(cached.sourceThreadIds))
       ) {
-        const selected = selectMatch(cached.documents, input);
+        const selected = selectMatch(cached.documents);
         scans.delete(cacheKey);
         scans.set(cacheKey, cached);
         return { result: resultForSelection(selected, cached.documents, cached.sequence) };
@@ -501,9 +465,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       const documentKey = yield* encodeCacheKey({
         threadId,
         cwd,
-        skills: input.skills ?? [],
         ...(input.includeMessageTools ? { includeMessageTools: true as const } : {}),
-        ...(theme === undefined ? {} : { theme }),
       });
       const rendered = renderedSnapshot.current;
       if (
@@ -645,7 +607,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             rendered = row;
           } else {
             const decoded = yield* decode(row);
-            const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
+            const key = textKey(decoded.item, cwd);
             const segments =
               row.toolText !== undefined
                 ? [row.toolText]
@@ -700,30 +662,18 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             const oldest = scans.keys().next().value;
             if (oldest !== undefined) scans.delete(oldest);
           }
-          return resultForSelection(selectMatch(ordered, input), ordered, sequence);
+          return resultForSelection(selectMatch(ordered), ordered, sequence);
         });
-        if (input.page || input.index !== undefined || (input.offset ?? 0) !== 0)
-          return Stream.fromEffect(finish);
-        const anchor = Math.max(
-          0,
-          rows.findIndex((row) => row.entryId === input.start?.entryId),
-        );
-        for (let step = 0; step <= rows.length; step++) {
-          const index = (anchor + step) % rows.length;
-          const row = rows[index];
-          if (!row) break;
+        if (input.page) return Stream.fromEffect(finish);
+        for (const row of rows) {
           const document = yield* count(row);
-          const occurrence =
-            step === 0 && row.entryId === input.start?.entryId
-              ? Math.min(input.start.occurrence, document.count)
-              : 0;
-          if (occurrence >= document.count) continue;
+          if (document.count === 0) continue;
           const first: OrchestrationV2SearchThreadResult = {
             complete: false,
             snapshotSequence: sequence,
             totalMatches: 1,
             activeIndex: 0,
-            match: { entryId: document.entryId, runId: document.runId, occurrence },
+            match: { entryId: document.entryId, runId: document.runId, occurrence: 0 },
           };
           return Stream.concat(Stream.succeed(first), Stream.fromEffect(finish));
         }

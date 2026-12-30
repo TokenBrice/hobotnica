@@ -597,15 +597,14 @@ describe("V2 thread find", () => {
       const updated = yield* projection.searchThread({
         threadId,
         query: "needle",
-        start: { entryId: "selected", occurrence: 0 },
       });
       assert.equal(updated.totalMatches, 3);
-      assert.equal(updated.activeIndex, 1);
-      assert.equal(updated.match?.entryId, "selected");
+      assert.equal(updated.activeIndex, 0);
+      assert.equal(updated.match?.entryId, "inserted");
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("returns bounded navigation counts around the selection, including wraparound", () =>
+  it.effect("returns bounded navigation counts around the first match, including wraparound", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
       yield* putItems(
@@ -613,30 +612,21 @@ describe("V2 thread find", () => {
           item(`message:${i}`, i, "needle ".repeat((i % 3) + 1)),
         ),
       );
-      const current = yield* projection.searchThread({
-        threadId,
-        query: "needle",
-        start: { entryId: "message:14", occurrence: 1 },
-      });
-      assert.equal(current.totalMatches, 60);
-      assert.equal(current.activeIndex, 28);
-      assert.equal(current.navigation?.length, 17);
-      assert.deepEqual(
-        current.navigation?.map((entry) => entry.entryId),
-        Array.from({ length: 17 }, (_, i) => `message:${i + 6}`),
-      );
-      assert.deepEqual(
-        current.navigation?.find((entry) => entry.entryId === "message:14"),
-        {
-          entryId: "message:14",
-          runId,
-          startIndex: 27,
-          count: 3,
-        },
-      );
       const first = yield* projection.searchThread({ threadId, query: "needle" });
+      assert.equal(first.totalMatches, 60);
+      assert.equal(first.activeIndex, 0);
+      assert.equal(first.match?.entryId, "message:0");
       assert.equal(first.navigation?.length, 17);
       assert.include(first.navigation?.map((entry) => entry.entryId) ?? [], "message:29");
+      assert.deepEqual(
+        first.navigation?.find((entry) => entry.entryId === "message:0"),
+        {
+          entryId: "message:0",
+          runId,
+          startIndex: 0,
+          count: 1,
+        },
+      );
       const empty = yield* projection.searchThread({ threadId, query: "absent" });
       assert.deepEqual(empty.navigation, []);
     }).pipe(Effect.provide(layerTest)),
@@ -663,64 +653,11 @@ describe("V2 thread find", () => {
     Effect.gen(function* () {
       const projection = yield* setup;
       yield* putItems([item("many", 1, "needle ".repeat(5000))]);
-      const result = yield* projection.searchThread({ threadId, query: "needle", index: 2000 });
+      const result = yield* projection.searchThread({ threadId, query: "needle" });
       assert.equal(result.totalMatches, 5000);
-      assert.equal(result.match?.occurrence, 2000);
+      assert.equal(result.match?.occurrence, 0);
       assert.deepEqual(result.navigation, [{ entryId: "many", runId, startIndex: 0, count: 5000 }]);
       assert.isBelow(JSON.stringify(result).length, 500);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("cycles relative to the current match when new matches are inserted", () =>
-    Effect.gen(function* () {
-      const projection = yield* setup;
-      yield* putItems([
-        item("first", 10, "needle"),
-        item("current", 20, "needle"),
-        item("last", 30, "needle"),
-      ]);
-      const initial = yield* projection.searchThread({ threadId, query: "needle", index: 1 });
-      assert.equal(initial.match?.entryId, "current");
-      yield* putItems([
-        item("new-before", 15, "needle"),
-        item("new-after", 25, "needle"),
-        item("new-last", 40, "needle"),
-      ]);
-      const start = { entryId: "current", occurrence: 0 };
-      const refreshed = yield* projection.searchThread({ threadId, query: "needle", start });
-      assert.equal(refreshed.totalMatches, 6);
-      assert.equal(refreshed.activeIndex, 2);
-      assert.equal(refreshed.match?.entryId, "current");
-      const next = yield* projection.searchThread({ threadId, query: "needle", start, offset: 1 });
-      assert.equal(next.match?.entryId, "new-after");
-      const previous = yield* projection.searchThread({
-        threadId,
-        query: "needle",
-        start,
-        offset: -1,
-      });
-      assert.equal(previous.match?.entryId, "new-before");
-      const end = yield* projection.searchThread({
-        threadId,
-        query: "needle",
-        start: { entryId: "last", occurrence: 0 },
-        offset: 1,
-      });
-      assert.equal(end.match?.entryId, "new-last");
-      const wrapped = yield* projection.searchThread({
-        threadId,
-        query: "needle",
-        start: { entryId: "new-last", occurrence: 0 },
-        offset: 1,
-      });
-      assert.equal(wrapped.match?.entryId, "first");
-      const backwards = yield* projection.searchThread({
-        threadId,
-        query: "needle",
-        start: { entryId: "first", occurrence: 0 },
-        offset: -1,
-      });
-      assert.equal(backwards.match?.entryId, "new-last");
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -733,29 +670,20 @@ describe("V2 thread find", () => {
         item("plan-item", 3, "# Check the build\nShip it", "proposed_plan"),
         item("url", 4, "[documentation](https://hidden.example/needle)"),
       ]);
-      const matches = [];
-      for (let index = 0; index < 4; index++) {
-        const result = yield* projection.searchThread({
-          threadId,
-          query: "CHECK THE BUILD",
-          index,
-        });
-        assert.equal(result.totalMatches, 4);
-        matches.push(result.match);
-      }
-      assert.deepEqual(matches, [
-        { entryId: "user", runId, occurrence: 0 },
-        { entryId: "assistant", runId, occurrence: 0 },
-        { entryId: "assistant", runId, occurrence: 1 },
-        { entryId: "plan-item", runId, occurrence: 0 },
+      const result = yield* projection.searchThread({
+        threadId,
+        query: "CHECK THE BUILD",
+      });
+      assert.equal(result.totalMatches, 4);
+      assert.deepEqual(result.match, { entryId: "user", runId, occurrence: 0 });
+      assert.deepEqual(result.navigation, [
+        { entryId: "user", runId, startIndex: 0, count: 1 },
+        { entryId: "assistant", runId, startIndex: 1, count: 2 },
+        { entryId: "plan-item", runId, startIndex: 3, count: 1 },
       ]);
       assert.equal(
         (yield* projection.searchThread({ threadId, query: "hidden.example" })).totalMatches,
         0,
-      );
-      assert.equal(
-        (yield* projection.searchThread({ threadId, query: "check", index: 99 })).activeIndex,
-        3,
       );
     }).pipe(Effect.provide(layerTest)),
   );
@@ -867,58 +795,25 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("searches displayed skill labels and invalidates parsed text when labels change", () =>
-    Effect.gen(function* () {
-      const projection = yield* setup;
-      yield* putItems([item("skill", 1, "Use $test-t3-app now")]);
-      const input = {
-        threadId,
-        query: "T3 App Testing",
-        skills: [{ name: "test-t3-app", displayName: "T3 App Testing" }],
-      };
-      assert.equal((yield* projection.searchThread(input)).totalMatches, 1);
-      assert.equal((yield* projection.searchThread({ ...input, skills: [] })).totalMatches, 0);
-      yield* putItems(
-        [item("skill-plan", 2, "# Verify\nUse $test-t3-app now", "proposed_plan")],
-        "plan",
-      );
-      assert.equal((yield* projection.searchThread(input)).totalMatches, 1);
-      assert.equal(
-        (yield* projection.searchThread({ ...input, query: "$test-t3-app" })).totalMatches,
-        1,
-      );
-      assert.equal((yield* projection.searchThread({ ...input, query: "App" })).totalMatches, 2);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("searches only the picture file chips visible in the viewer's theme", () =>
+  it.effect("searches literal skill tokens and picture fallback file chips", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
       yield* putItems([
-        item(
-          "picture",
-          1,
-          '<picture><source media="(prefers-color-scheme: dark)" srcset="/workspace/repo/notes.ts#L42-L64"><img src="/workspace/repo/screenshot.png" alt="notes"></picture>',
-        ),
+        item("skill", 1, "Use $test-t3-app now"),
+        item("skill-plan", 2, "# Verify\nUse $test-t3-app now", "proposed_plan"),
         item(
           "fallback",
-          2,
+          3,
           '<picture><source media="(prefers-color-scheme: dark)" srcset="/workspace/repo/dark.png"><img src="/workspace/repo/fallback.ts#L42-L64" alt="notes"></picture>',
         ),
       ]);
-      const dark = { threadId, query: "L42–64", theme: "dark" } as const;
-      const light = { ...dark, theme: "light" } as const;
-      const darkResult = yield* projection.searchThread(dark);
-      assert.equal(darkResult.totalMatches, 1);
-      assert.equal(darkResult.match?.entryId, "picture");
       assert.equal(
-        (yield* projection.searchThread({ ...light, query: "notes.ts" })).totalMatches,
-        0,
+        (yield* projection.searchThread({ threadId, query: "$test-t3-app" })).totalMatches,
+        2,
       );
-      const lightResult = yield* projection.searchThread(light);
-      assert.equal(lightResult.totalMatches, 1);
-      assert.equal(lightResult.match?.entryId, "fallback");
-      assert.equal((yield* projection.searchThread(dark)).match?.entryId, "picture");
+      const chip = yield* projection.searchThread({ threadId, query: "L42–64" });
+      assert.equal(chip.totalMatches, 1);
+      assert.equal(chip.match?.entryId, "fallback");
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -968,36 +863,6 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("starts at the reading position and wraps when no later match exists", () =>
-    Effect.gen(function* () {
-      const projection = yield* setup;
-      yield* putItems([
-        item("first", 1, "needle"),
-        item("reading", 2, "needle above, needle below"),
-        item("between", 3, "nothing"),
-        item("last", 4, "needle"),
-        item("end", 5, "nothing"),
-      ]);
-      const from = (entryId: string, occurrence = 0) =>
-        projection.searchThread({ threadId, query: "needle", start: { entryId, occurrence } });
-      assert.equal((yield* from("reading")).activeIndex, 1);
-      const below = yield* from("reading", 1);
-      assert.equal(below.activeIndex, 2);
-      assert.equal(below.match?.occurrence, 1);
-      assert.equal((yield* from("between")).match?.entryId, "last");
-      assert.equal((yield* from("reading", 2)).activeIndex, 3);
-      assert.equal((yield* from("end")).match?.entryId, "first");
-      assert.equal((yield* from("missing")).activeIndex, 0);
-      const explicit = yield* projection.searchThread({
-        threadId,
-        query: "needle",
-        start: { entryId: "last", occurrence: 0 },
-        index: 1,
-      });
-      assert.equal(explicit.match?.entryId, "reading");
-    }).pipe(Effect.provide(layerTest)),
-  );
-
   it.effect("finds matches beyond the recent history window", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
@@ -1016,10 +881,12 @@ describe("V2 thread find", () => {
       assert.equal(changed.totalMatches, 518);
       assert.equal(changed.match?.entryId, "message:0");
       assert.equal(loads.batches(), 5);
-      const last = yield* projection.searchThread({ threadId, query: "sentinel", index: 1 });
       assert.equal(first.totalMatches, 2);
       assert.equal(first.match?.entryId, "message:8");
-      assert.equal(last.match?.entryId, "message:510");
+      assert.deepEqual(
+        first.navigation?.map((entry) => entry.entryId),
+        ["message:8", "message:510"],
+      );
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -1195,9 +1062,9 @@ describe("V2 thread find", () => {
         const inherited = yield* projection.searchThread({ threadId, query: "needle" });
         assert.equal(inherited.totalMatches, 2);
         assert.equal(inherited.match?.entryId, "inherited");
-        assert.equal(
-          (yield* projection.searchThread({ threadId, query: "needle", index: 1 })).match?.entryId,
-          "local",
+        assert.deepEqual(
+          inherited.navigation?.map((entry) => entry.entryId),
+          ["inherited", "local"],
         );
         assert.equal((yield* projection.searchThread({ threadId, query: "need" })).totalMatches, 2);
         const snapshot = yield* projection.getThreadSnapshot(threadId);

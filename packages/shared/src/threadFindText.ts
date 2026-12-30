@@ -11,7 +11,6 @@ import {
   shouldRenderMarkdownImageAsFileLink,
 } from "./markdownLinks.ts";
 import { mediaKindFromPath } from "./mediaPreview.ts";
-import { SKILL_MENTION_PATTERN } from "./composerInlineTokens.ts";
 import { stripLegacyContextMarkers } from "./composerContextLegacy.ts";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -25,35 +24,6 @@ import {
   markdownTree,
   type ChatMarkdownImageProperties,
 } from "./markdownText.ts";
-import type { ServerProviderSkill } from "@hobotnica/contracts";
-
-type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName">;
-
-export function formatProviderSkillDisplayName(
-  skill: Pick<ServerProviderSkill, "name"> & { readonly displayName?: string | null | undefined },
-): string {
-  return skill.displayName?.trim() || skill.name;
-}
-
-export function* matchInlineSkills<Skill extends InlineSkill>(
-  text: string,
-  skills: readonly Skill[],
-) {
-  const byName = new Map<string, Skill | undefined>();
-  for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
-    const name = match[2] ?? "";
-    if (!byName.has(name)) {
-      byName.set(
-        name,
-        skills.find((candidate) => candidate.name === name),
-      );
-    }
-    const skill = byName.get(name);
-    if (!skill) continue;
-    const start = match.index + (match[1]?.length ?? 0);
-    yield { start, end: match.index + match[0].length, skill, rawText: `$${name}` };
-  }
-}
 
 const THREAD_FIND_BLOCK_TAGS = new Set([
   "address",
@@ -94,12 +64,6 @@ const THREAD_FIND_BLOCK_TAGS = new Set([
   "ul",
 ]);
 
-function shouldPreserveAssistantLineBreaks(text: string): boolean {
-  return /^★ Insight(?:\s|─)|(?<![^\r\n])`★ Insight[ \t]+─{3,}`[ \t]*(?![^\r\n])/mu.test(text);
-}
-
-// Inline wrappers (including Shiki token spans) must not split a search phrase.
-
 interface TextTree {
   readonly type: string;
   readonly tagName?: string;
@@ -111,10 +75,10 @@ interface TextTree {
   readonly children?: ReadonlyArray<TextTree>;
 }
 
-// Anything that could start Markdown, an autolink, a file link, an entity, a Codex directive, an
-// insight or a skill mention (`\p{Sc}`), or whose surrounding whitespace the parser trims.
+// Anything that could start Markdown, an autolink, a file link, an entity, or a Codex directive,
+// or whose surrounding whitespace the parser trims.
 const PLAIN_TEXT_DISQUALIFIER =
-  /[^\S \n]|[\u0000-\u0009\u000B-\u001F\u007F*~[\]{}<>&\\/|@★\p{Sc}]|(?:^|\n)(?: |[#>=+:-]|\d{1,9}[.)](?:[ \n]|$))| (?=\n|$)|:[A-Za-z:]|\bwww\.|\b(?:mailto|xmpp):/iu;
+  /[^\S \n]|[\u0000-\u0009\u000B-\u001F\u007F*~[\]{}<>&\\/|@]|(?:^|\n)(?: |[#>=+:-]|\d{1,9}[.)](?:[ \n]|$))| (?=\n|$)|:[A-Za-z:]|\bwww\.|\b(?:mailto|xmpp):/iu;
 
 // `_` between ASCII letters or digits cannot open or close emphasis, but GFM still autolinks
 // `www.` after it. Tested before code spans are unwrapped: "`a`_b" can open emphasis.
@@ -151,26 +115,16 @@ function markdownThreadFindText(
   {
     userMessage = false,
     cwd,
-    skills = [],
-    lineBreaks = false,
-    renderInsights = false,
-    theme,
   }: {
     userMessage?: boolean;
     cwd: string | undefined;
-    skills?: readonly InlineSkill[];
-    lineBreaks?: boolean;
-    renderInsights?: boolean;
-    theme: "dark" | "light" | undefined;
   },
 ): string[] {
-  const plain = plainTextThreadFindSegments(markdown, userMessage || lineBreaks);
+  const plain = plainTextThreadFindSegments(markdown, userMessage);
   if (plain !== null) return plain;
   const tree = markdownTree(
     markdown,
-    userMessage
-      ? { breaks: true, singleTilde: false, leadingWhitespace: true }
-      : { breaks: lineBreaks, html: true, insights: renderInsights },
+    userMessage ? { breaks: true, singleTilde: false } : { html: true },
   );
   const eligibleFileCandidate = (node: TextTree, inPre: boolean): string | null => {
     const href = node.properties?.href ?? node.properties?.src;
@@ -178,7 +132,7 @@ function markdownThreadFindText(
       return href;
     }
     if (node.tagName === "img") {
-      const source = chatMarkdownImageSource(node.properties, theme);
+      const source = chatMarkdownImageSource(node.properties);
       if (source) {
         const { authoredSrc, classifiedSrc } = source;
         if (
@@ -224,7 +178,7 @@ function markdownThreadFindText(
     if (text.trim()) segments.push(text);
     text = "";
   };
-  const visit = (node: TextTree, inPre = false, inlineSkills = false) => {
+  const visit = (node: TextTree, inPre = false) => {
     const href = node.properties?.href ?? node.properties?.src;
     if (userMessage && typeof href === "string" && parseComposerContextHref(href)) {
       flush();
@@ -242,8 +196,8 @@ function markdownThreadFindText(
       const candidate = eligibleFileCandidate(node, inPre);
       const resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
       if (candidate && resolved) {
-        const labelText = (node: TextTree): string =>
-          node.value ?? (node.children ?? []).map(labelText).join("");
+        const labelText = (current: TextTree): string =>
+          current.value ?? (current.children ?? []).map(labelText).join("");
         const label = labelText(node);
         if (node.tagName === "a" && !isMarkdownFileLinkLabel(label, candidate)) text += `${label} `;
         text += fileLinkLabel(resolved.position, parentSuffixes);
@@ -262,24 +216,10 @@ function markdownThreadFindText(
     const block = THREAD_FIND_BLOCK_TAGS.has(node.tagName ?? "");
     if (block) flush();
     if (node.type === "text" || (userMessage && node.type === "raw")) {
-      let value = node.value ?? "";
-      if (inlineSkills) {
-        let cursor = 0;
-        let rendered = "";
-        for (const { start, end, skill } of matchInlineSkills(value, skills)) {
-          rendered += value.slice(cursor, start) + formatProviderSkillDisplayName(skill);
-          cursor = end;
-        }
-        value = rendered + value.slice(cursor);
-      }
+      const value = node.value ?? "";
       text += inPre ? value : value.replace(/\r\n|\r|\n/g, " ");
     }
-    const renderSkills =
-      node.tagName === "code" || node.tagName === "a"
-        ? false
-        : inlineSkills || node.tagName === "p" || node.tagName === "li";
-    for (const child of node.children ?? [])
-      visit(child, inPre || node.tagName === "pre", renderSkills);
+    for (const child of node.children ?? []) visit(child, inPre || node.tagName === "pre");
     if (block) flush();
   };
   visit(tree);
@@ -287,36 +227,25 @@ function markdownThreadFindText(
   return segments;
 }
 
-/** Plans render `$skill` tokens literally (no skill chips), so they are indexed as written. */
-export function searchablePlanSegments(
-  markdown: string,
-  cwd?: string,
-  theme?: "dark" | "light",
-): readonly string[] {
+export function searchablePlanSegments(markdown: string, cwd?: string): readonly string[] {
   return [
     proposedPlanTitle(markdown) ?? "Proposed plan",
-    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), { cwd, theme }),
+    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), { cwd }),
   ];
 }
 
 export function searchableMessageSegments(
   message: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "streaming" | "context">,
   cwd?: string,
-  skills: readonly InlineSkill[] = [],
-  theme?: "dark" | "light",
 ): readonly string[] | null {
   if (message.role === "user") {
     // Clients hide this prompt, so find must not match text nobody can see.
     if (isAttachmentOnlyBootstrapPrompt(message.text)) return [];
     const text = message.context ? message.text : stripLegacyContextMarkers(message.text);
-    return markdownThreadFindText(text, { userMessage: true, cwd, skills, theme });
+    return markdownThreadFindText(text, { userMessage: true, cwd });
   }
   if (message.role !== "assistant") return null;
   return markdownThreadFindText(message.text || (message.streaming ? "" : "(empty response)"), {
     cwd,
-    skills,
-    lineBreaks: shouldPreserveAssistantLineBreaks(message.text),
-    renderInsights: true,
-    theme,
   });
 }

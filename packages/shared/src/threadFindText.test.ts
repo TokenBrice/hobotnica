@@ -1,13 +1,8 @@
 import { EnvironmentId, MessageId, ThreadId } from "@hobotnica/contracts";
-import { expect, it, describe } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 import { serializeAssistantCitation } from "./testing/assistantCitations.ts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "./composerContextReferences.ts";
-import {
-  searchableMessageSegments,
-  searchablePlanSegments,
-  formatProviderSkillDisplayName,
-  matchInlineSkills,
-} from "./threadFindText.ts";
+import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
 
 it("excludes review attachments rendered as context chips", () => {
   const text = [
@@ -32,23 +27,6 @@ it("indexes single tildes in user paths as typed", () => {
   expect(
     searchableMessageSegments({ role: "user", text: "Drop ~~old~~", streaming: false })?.join(""),
   ).toBe("Drop old");
-});
-
-it("indexes the spaces typed at the start of a user's lines, as the bubble shows them", () => {
-  const text = "Plan\n   Step one\n\tDetail";
-  // Each line ending reads as one space, as the text after a rendered line break does.
-  expect(searchableMessageSegments({ role: "user", text, streaming: false })).toEqual([
-    "Plan",
-    "    Step one",
-    " \tDetail",
-  ]);
-  const indexed = (text: string) =>
-    searchableMessageSegments({ role: "user", text, streaming: false });
-  // A task's checkbox does not move where its continuation lines start.
-  expect(indexed("- [ ] task\n    detail")).toEqual([" task", "   detail"]);
-  // A space or tab written as a character reference is dropped there, as without the indentation.
-  expect(indexed("a\n &#32;b")).toEqual(["a", "  b"]);
-  expect(indexed("a  \n\t&Tab;b")).toEqual(["a", " \tb"]);
 });
 
 it("excludes structured context chips without joining text across them", () => {
@@ -234,31 +212,8 @@ it("indexes a citation by its comment, not its quote or link text", () => {
   ).toEqual(["fix ", "my note thanks"]);
 });
 
-it("indexes insight bodies without hidden fences and keeps user and plan text literal", () => {
-  const text = "★ Insight ─────\nVisible body.\n─────";
-  expect(assistantSegments(text)).toEqual(["Visible body."]);
-  expect(searchableMessageSegments({ role: "user", text, streaming: false })?.join("\n")).toContain(
-    "★ Insight",
-  );
-  expect(searchablePlanSegments(text).join("\n")).toContain("★ Insight");
-  expect(assistantSegments(`\`\`\`text\n${text}\n\`\`\``)?.join("\n")).toContain("★ Insight");
-});
-
 it("does not index the hidden marker of an alert written with CR-only line endings", () => {
   expect(assistantSegments("> [!NOTE]\r> hi")).toEqual(["hi"]);
-});
-
-it("keeps insight line breaks for backticked openers on their own line, not in prose", () => {
-  expect(assistantSegments("`★ Insight ─────`\nfirst line\nsecond line\n`─────`")).toEqual([
-    "first line",
-    " second line",
-  ]);
-  expect(assistantSegments("`★ Insight ─────` opens a callout.\nfirst line\nsecond line")).toEqual([
-    "★ Insight ───── opens a callout. first line second line",
-  ]);
-  expect(
-    assistantSegments("`★ Insight ─────`\u2028opens a callout.\nfirst line\nsecond line"),
-  ).toEqual(["★ Insight ─────\u2028opens a callout. first line second line"]);
 });
 
 it("indexes image destinations rendered as file chips", () => {
@@ -382,44 +337,4 @@ it("derives file disambiguation suffixes from parsed tree links rather than code
   expect(
     assistantSegments("[one][r1] and [two][r2]\n\n[r1]: /a/index.ts\n[r2]: /b/index.ts"),
   ).toEqual(["one index.ts · a and two index.ts · b"]);
-});
-
-describe("formatProviderSkillDisplayName", () => {
-  it.each([
-    ["mca_lab_status", "mca_lab_status"],
-    ["frontend-design:frontend-design", "frontend-design:frontend-design"],
-    ["superpowers:brainstorming", "superpowers:brainstorming"],
-    ["DesignSync", "DesignSync"],
-  ])("shows %s as its skill name when the provider sets no display name", (name, label) => {
-    expect(formatProviderSkillDisplayName({ name })).toBe(label);
-  });
-
-  it("prefers the provider display name", () => {
-    expect(formatProviderSkillDisplayName({ name: "gh-fix-ci", displayName: " Fix CI " })).toBe(
-      "Fix CI",
-    );
-  });
-});
-
-describe("matchInlineSkills", () => {
-  it("preserves offsets, skill identity, first-name precedence, and unknown tokens", () => {
-    const first = { name: "design", displayName: "Design" };
-    const duplicate = { name: "design", displayName: "Other design" };
-    const namespaced = { name: "pdf:pdf" };
-    const matches = [
-      ...matchInlineSkills("Use $design then $missing and $pdf:pdf, $pdf:pdf $design", [
-        first,
-        duplicate,
-        namespaced,
-      ]),
-    ];
-    expect(matches).toEqual([
-      { start: 4, end: 11, skill: first, rawText: "$design" },
-      { start: 40, end: 48, skill: namespaced, rawText: "$pdf:pdf" },
-      { start: 49, end: 56, skill: first, rawText: "$design" },
-    ]);
-    expect(matches[0]?.skill).toBe(first);
-    expect(matches[1]?.skill).toBe(namespaced);
-    expect(matches[2]?.skill).toBe(first);
-  });
 });

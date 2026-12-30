@@ -495,21 +495,7 @@ export type OrchestrationV2GetTurnItemResult = typeof OrchestrationV2GetTurnItem
 
 export const OrchestrationV2SearchThreadInput = Schema.Struct({
   threadId: ThreadId,
-  theme: Schema.optionalKey(Schema.Literals(["dark", "light"])),
-  skills: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String.check(Schema.isMaxLength(200)),
-        displayName: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-      }),
-    ).check(Schema.isMaxLength(1_000)),
-  ),
   query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
-  index: Schema.optionalKey(NonNegativeInt),
-  offset: Schema.optionalKey(Schema.Int),
-  start: Schema.optionalKey(
-    Schema.Struct({ entryId: TrimmedNonEmptyString, occurrence: NonNegativeInt }),
-  ),
 });
 export type OrchestrationV2SearchThreadInput = typeof OrchestrationV2SearchThreadInput.Type;
 
