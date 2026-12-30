@@ -29,7 +29,6 @@ import {
   installedUnitMatches,
   io,
   pointer,
-  pruneUnstampedBaselines,
   readActivation,
   releaseDirectory,
   releaseMetadata,
@@ -58,6 +57,7 @@ import {
   databasePath,
   prepareActivation,
   prepareRestoration,
+  pruneRetained,
   restoreActivation,
   validateRestorable,
 } from "./update/databaseBackup.ts";
@@ -302,14 +302,12 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (
         if (managed) yield* systemctl("reset-failed").pipe(Effect.ignore());
         if (previous !== null)
           yield* waitForRelease(config, dir, previous, managed, activation.from ?? undefined);
+        yield* pruneRetained(config, dir);
         return yield* failure(
           `${boot.failure.message} The previous release selection and database were restored.`,
         );
       }
-      yield* io(() => {
-        writeActivation(dir, { ...activation, pending: "ready" });
-        pruneUnstampedBaselines(dir);
-      });
+      yield* io(() => writeActivation(dir, { ...activation, pending: "ready" }));
       const staged = yield* io(() => pointer(dir, "staged"));
       yield* Console.log(
         [
@@ -317,6 +315,7 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (
           ...selectionReport(sha, staged, baseDir),
         ].join("\n"),
       );
+      yield* pruneRetained(config, dir);
     }),
   );
 });
@@ -342,9 +341,7 @@ export const rollback = Effect.fn("ReleaseUpdate.rollback")(function* () {
             restorable,
           );
           restoring = true;
-          const restored = restore();
-          pruneUnstampedBaselines(dir);
-          return restored;
+          return restore();
         }),
       ).pipe(
         Effect.tapError(() =>
@@ -358,6 +355,7 @@ export const rollback = Effect.fn("ReleaseUpdate.rollback")(function* () {
         yield* waitForRelease(config, dir, previous, managed, activation.from ?? undefined);
         yield* Console.log(`Rolled back to ${previous.commitSha}.`);
       }
+      yield* pruneRetained(config, dir);
     }),
   );
 });
@@ -436,18 +434,21 @@ export const checkHandoff = Effect.fn("ReleaseUpdate.checkHandoff")(function* (r
       managed: true,
     });
     yield* withReleaseLock(() =>
-      io(() => {
-        const current = readActivation(dir);
-        if (
-          current?.pending !== "handoff" ||
-          current.to !== activation.to ||
-          current.from !== activation.from ||
-          pointer(dir, "current") !== activation.to
-        )
-          return;
-        writeActivation(dir, { ...current, pending: "ready" });
-        removeHandoffMarker(dir);
-        pruneUnstampedBaselines(dir);
+      Effect.gen(function* () {
+        const accepted = yield* io(() => {
+          const current = readActivation(dir);
+          if (
+            current?.pending !== "handoff" ||
+            current.to !== activation.to ||
+            current.from !== activation.from ||
+            pointer(dir, "current") !== activation.to
+          )
+            return false;
+          writeActivation(dir, { ...current, pending: "ready" });
+          removeHandoffMarker(dir);
+          return true;
+        });
+        if (accepted) yield* pruneRetained(config, dir);
       }),
     );
   }

@@ -10,6 +10,7 @@ Approvals from both appear in the parent's **Needs You** tray (`Ctrl+Shift+G`).
 - **Permission ceiling**: A delegated child never exceeds its parent's [permission mode](./permission-modes.md).
 - **Read-only children** can inspect threads and report findings, but cannot delegate or cancel. Their tool lists omit write-only tools, and `orchestrator_capabilities` shows them models with `canRunChildTask` set to `false`.
 - **Stopping** a parent run also stops its active delegated children.
+- **Deleting** a parent thread also stops its active local delegated children. The child threads stay readable.
 - **PR watching** belongs to the parent thread. Subagents cannot watch pull requests.
 
 ## Waves

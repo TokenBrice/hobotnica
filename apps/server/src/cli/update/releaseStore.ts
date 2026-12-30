@@ -314,6 +314,19 @@ export const validateStagedRelease = Effect.fn("ReleaseUpdate.validateStagedRele
   yield* ensureStagedUnit(dir);
 });
 
+/** Attempts every path before failing, so one stuck entry cannot block the rest on every pass. */
+export const removeEach = (paths: ReadonlyArray<string>, remove: (path: string) => void) => {
+  const failures: Array<string> = [];
+  for (const path of paths) {
+    try {
+      remove(path);
+    } catch (error) {
+      failures.push(failure(error).message);
+    }
+  }
+  if (failures.length !== 0) throw new Error(failures.join("; "));
+};
+
 const UNSTAMPED_BASELINE_PATTERN = /^baseline-[0-9a-f]{40}-unstamped$/;
 
 const referencedReleaseIds = (dir: string, extra?: string | null) => {
@@ -337,16 +350,21 @@ export const pruneUnstampedBaselines = (
 ) => {
   if (!NodeFS.existsSync(dir)) return;
   const referenced = referencedReleaseIds(dir, extraRetained);
-  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !UNSTAMPED_BASELINE_PATTERN.test(entry.name)) continue;
-    if (referenced.has(entry.name)) continue;
-    const source = releasePath(dir, entry.name);
+  const surplus = NodeFS.readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        UNSTAMPED_BASELINE_PATTERN.test(entry.name) &&
+        !referenced.has(entry.name),
+    )
+    .map((entry) => releasePath(dir, entry.name));
+  removeEach(surplus, (source) => {
     if (retired !== undefined) {
-      NodeFS.renameSync(source, safePath(retired, entry.name));
+      NodeFS.renameSync(source, safePath(retired, NodePath.basename(source)));
     } else {
       NodeFS.rmSync(source, { recursive: true, force: true });
     }
-  }
+  });
 };
 
 export const prune = (dir: string, staged: string, retired: string) => {
@@ -371,7 +389,11 @@ export const prune = (dir: string, staged: string, retired: string) => {
       NodeFS.renameSync(releasePath(dir, commitSha), safePath(retired, commitSha));
     }
   }
-  pruneUnstampedBaselines(dir, staged, retired);
+  try {
+    pruneUnstampedBaselines(dir, staged, retired);
+  } catch {
+    // The release is already staged. The next activation or rollback retries this and logs a failure.
+  }
 };
 
 export const entrypoint = (dir: string, sha: string) =>

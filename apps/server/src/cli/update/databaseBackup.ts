@@ -21,8 +21,10 @@ import {
   pointer,
   privateDirectory,
   promised,
+  pruneUnstampedBaselines,
   readActivation,
   releaseMetadata,
+  removeEach,
   removeHandoffMarker,
   safePath,
   setPointer,
@@ -70,18 +72,12 @@ const backupPath = (config: ServerConfig.ServerConfig["Service"], from: number, 
   return backup;
 };
 
-const prunePreMigrationBackups = (
-  config: ServerConfig.ServerConfig["Service"],
-  dir: string,
-  extraProtected: ReadonlySet<string> = new Set(),
-) => {
+const prunePreMigrationBackups = (config: ServerConfig.ServerConfig["Service"], dir: string) => {
   const backupsDir = safePath(assertNotStockT3HomeSync(config.baseDir), "backups");
   if (!NodeFS.existsSync(backupsDir)) return;
-  const protectedNames = new Set(extraProtected);
-  const activation = readActivation(dir);
-  if (activation?.backup !== undefined) {
-    protectedNames.add(`pre-migration-${activation.backup.from}-to-${activation.backup.to}.sqlite`);
-  }
+  const active = readActivation(dir)?.backup;
+  const protectedName =
+    active === undefined ? undefined : `pre-migration-${active.from}-to-${active.to}.sqlite`;
   const entries = NodeFS.readdirSync(backupsDir, { withFileTypes: true })
     .flatMap((entry) => {
       if (!entry.isFile()) return [];
@@ -100,53 +96,89 @@ const prunePreMigrationBackups = (
     })
     .sort(
       (left, right) =>
+        Number(right.name === protectedName) - Number(left.name === protectedName) ||
         right.mtimeMs - left.mtimeMs ||
         right.to - left.to ||
-        right.from - left.from ||
-        right.name.localeCompare(left.name),
+        right.from - left.from,
     );
-  const retained = new Set<string>();
-  for (const entry of entries) {
-    if (protectedNames.has(entry.name)) retained.add(entry.name);
-  }
-  for (const entry of entries) {
-    if (retained.size >= MAX_RETAINED_BACKUPS) break;
-    retained.add(entry.name);
-  }
-  for (const entry of entries) {
-    if (!retained.has(entry.name)) {
-      NodeFS.rmSync(entry.fullPath, { force: true });
-    }
+  removeEach(
+    entries.slice(MAX_RETAINED_BACKUPS).map(({ fullPath }) => fullPath),
+    (file) => NodeFS.rmSync(file, { force: true }),
+  );
+};
+
+const DIAGNOSTIC_MARKER = ".hobotnica-update-diagnostic";
+const databaseFiles = (dbPath: string) =>
+  ["", "-wal", "-shm", "-journal"].map((suffix) => dbPath + suffix);
+
+const createDiagnosticDirectory = (dbPath: string) => {
+  const directory = NodeFS.mkdtempSync(`${dbPath}.failed-`);
+  NodeFS.writeFileSync(
+    NodePath.join(directory, DIAGNOSTIC_MARKER),
+    NodePath.basename(directory) + "\n",
+    { mode: 0o600, flag: "wx" },
+  );
+  return directory;
+};
+
+// The marker names its own directory, so a renamed or copied diagnostic belongs to the operator,
+// as does one holding any file the updater did not write.
+const isUpdaterDiagnostic = (directory: string, dbPath: string) => {
+  try {
+    const expected = new Set([
+      DIAGNOSTIC_MARKER,
+      ...databaseFiles(dbPath).map((file) => NodePath.basename(file)),
+    ]);
+    return (
+      NodeFS.readdirSync(directory, { withFileTypes: true }).every(
+        (entry) => entry.isFile() && expected.has(entry.name),
+      ) &&
+      NodeFS.readFileSync(NodePath.join(directory, DIAGNOSTIC_MARKER), "utf8") ===
+        NodePath.basename(directory) + "\n"
+    );
+  } catch {
+    return false;
   }
 };
 
-const pruneFailedDatabaseCopies = (dbPath: string, keepName?: string) => {
-  const parentDir = assertNotStockT3HomeSync(NodePath.dirname(dbPath));
+const pruneFailedDatabaseCopies = (dbPath: string) => {
+  const parentDir = NodePath.dirname(dbPath);
   if (!NodeFS.existsSync(parentDir)) return;
   const prefix = `${NodePath.basename(dbPath)}.failed-`;
   const entries = NodeFS.readdirSync(parentDir, { withFileTypes: true })
-    .filter((entry) => !entry.isSymbolicLink() && entry.name.startsWith(prefix))
-    .map((entry) => {
-      const fullPath = safePath(parentDir, entry.name);
-      return {
-        name: entry.name,
-        fullPath,
-        mtimeMs: NodeFS.lstatSync(fullPath).mtimeMs,
-      };
-    })
-    .sort((left, right) => right.mtimeMs - left.mtimeMs || right.name.localeCompare(left.name));
-  const retained = new Set<string>();
-  if (keepName !== undefined) retained.add(keepName);
-  for (const entry of entries) {
-    if (retained.size >= MAX_RETAINED_BACKUPS) break;
-    retained.add(entry.name);
-  }
-  for (const entry of entries) {
-    if (!retained.has(entry.name)) {
-      NodeFS.rmSync(entry.fullPath, { recursive: true, force: true });
-    }
-  }
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+    .map((entry) => safePath(parentDir, entry.name))
+    .filter((directory) => isUpdaterDiagnostic(directory, dbPath))
+    .map((directory) => ({ directory, mtimeMs: NodeFS.lstatSync(directory).mtimeMs }))
+    .sort(
+      (left, right) =>
+        right.mtimeMs - left.mtimeMs || right.directory.localeCompare(left.directory),
+    );
+  removeEach(
+    entries.slice(MAX_RETAINED_BACKUPS).map(({ directory }) => directory),
+    (directory) => NodeFS.rmSync(directory, { recursive: true, force: true }),
+  );
 };
+
+/**
+ * Applies the retention limits. Call it only once the selected release is ready: until then a failed
+ * restart can reinstate an earlier activation and need its backup. Failures wait for the next update.
+ */
+export const pruneRetained = Effect.fn("ReleaseUpdate.pruneRetained")(function* (
+  config: ServerConfig.ServerConfig["Service"],
+  dir: string,
+) {
+  const steps = [
+    ["pre-migration backups", () => prunePreMigrationBackups(config, dir)],
+    ["failed database copies", () => pruneFailedDatabaseCopies(databasePath(config))],
+    ["unstamped baselines", () => pruneUnstampedBaselines(dir)],
+  ] as const;
+  for (const [label, prune] of steps) {
+    yield* io(prune).pipe(
+      Effect.catch((error) => Effect.logWarning(`Could not prune ${label}: ${error.message}`)),
+    );
+  }
+});
 
 export const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(function* (
   config: ServerConfig.ServerConfig["Service"],
@@ -210,13 +242,6 @@ export const prepareActivation = Effect.fn("ReleaseUpdate.prepareActivation")(fu
     setPointer(dir, "current", to);
     const staged = pointer(dir, "staged");
     if (staged === to || staged === from) setPointer(dir, "staged", null);
-    prunePreMigrationBackups(
-      config,
-      dir,
-      backup === undefined
-        ? new Set()
-        : new Set([`pre-migration-${backup.from}-to-${backup.to}.sqlite`]),
-    );
     return { activation, metadata };
   });
 });
@@ -339,18 +364,17 @@ export const prepareRestoration = (
   const dbPath = databasePath(config);
   const clearStaged = pointer(dir, "staged") === from;
   const restoreDatabase = backup !== undefined || (activation.noDatabase === true && forceBackup);
-  const files = ["", "-wal", "-shm", "-journal"].map((suffix) => dbPath + suffix);
+  const files = databaseFiles(dbPath);
   if (restoreDatabase) {
     const candidates = files.filter((file) => NodeFS.existsSync(file));
     if (candidates.length !== 0) {
-      const diagnostic = NodeFS.mkdtempSync(`${dbPath}.failed-`);
+      const diagnostic = createDiagnosticDirectory(dbPath);
       for (const file of candidates) {
         assertNoStockSqliteHardlinkSync(file);
         const copy = NodePath.join(diagnostic, NodePath.basename(file));
         NodeFS.copyFileSync(file, copy, NodeFS.constants.COPYFILE_EXCL);
         NodeFS.chmodSync(copy, 0o600);
       }
-      pruneFailedDatabaseCopies(dbPath, NodePath.basename(diagnostic));
     }
   } else if (previous !== null && NodeFS.existsSync(dbPath)) {
     const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });

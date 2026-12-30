@@ -40,3 +40,9 @@ These commands manage built releases of the Linux user service under `<hobotnica
 | `hobotnica update stage [--from <ref-or-checkout>]` | Build a release from a Git ref (default `HEAD`) or another checkout and stage it without stopping the running server.                                                                     |
 | `hobotnica update activate <sha>`                   | Stop the managed service, back up the database if migrations will run, switch to the staged release, and wait for it to serve. A failed start restores the previous release and database. |
 | `hobotnica update rollback`                         | Return to the previously selected release. The database is kept unless the update ran migrations; then the pre-migration backup is restored and later changes are lost.                   |
+
+Once a release is serving after an activation, restart, or rollback, the updater trims older files. A failed cleanup is logged and retried after the next one.
+
+- **Database backups** in `<hobotnica-home>/backups`: keeps three, always including the one `hobotnica update rollback` needs. Copy a backup elsewhere to keep it longer.
+- **Diagnostic copies** of the database replaced by a restore (`statev2.sqlite.failed-*`, beside the database): keeps the newest three. Only untouched directories carrying the updater's own marker file are removed. Copies made by older versions have no marker, so delete those yourself.
+- **Unstamped baselines** (`releases/baseline-*-unstamped`, captured from a checkout build that has no build stamp): removed once no active, previous, staged, or rollback release refers to them. Staging a release also removes these.

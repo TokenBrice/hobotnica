@@ -13,6 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
@@ -32,6 +33,13 @@ import {
   stageArtifact,
   stagedBuildMetadata,
 } from "./update.ts";
+import {
+  prepareActivation,
+  pruneRetained,
+  restoreActivation,
+  validateRestorable,
+} from "./update/databaseBackup.ts";
+import { prune, readActivation } from "./update/releaseStore.ts";
 
 const oldSha = "a".repeat(40);
 const newSha = "b".repeat(40);
@@ -597,30 +605,94 @@ it.effect("names the resolved, staged and active SHAs and the command that activ
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const managedBin = `
+  import { createServer } from "node:http";
+  const server = createServer((_, response) => response.end("{}"));
+  server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\n"));
+`;
+
+/** Boots real release processes for managed-service tests and answers their readiness probes. */
+const makeManagedBoot = Effect.fnUntraced(function* (releases: string, runtimeStatePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const node = yield* HostProcess.ExecutablePath;
+  const bootedPorts = new Set<number>();
+  const boot = Effect.fnUntraced(function* (sha: string) {
+    const cwd = NodePath.join(releases, sha);
+    const child = yield* nativeSpawner.spawn(
+      ChildProcess.make(node, [NodePath.join(cwd, "dist/bin.mjs")], { cwd }),
+    );
+    const port = Number(
+      Option.getOrThrow(
+        yield* child.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+      ),
+    );
+    assert.isTrue(Number.isInteger(port) && port > 0);
+    bootedPorts.add(port);
+    return fs.writeFileString(
+      runtimeStatePath,
+      JSON.stringify({
+        version: 1,
+        pid: child.pid,
+        port,
+        origin: `http://127.0.0.1:${port}`,
+        startedAt: "9999-01-01T00:00:00Z",
+      }),
+    );
+  });
+  // Avoid racing real ps/fetch OS I/O against TestClock 2s timeouts during readiness loops.
+  const deterministicProcessRunner = ProcessRunner.ProcessRunner.of({
+    run: () =>
+      Effect.succeed({
+        stdout: "Mon Jan  1 00:00:00 2024\n",
+        stderr: "",
+        code: ChildProcessSpawner.ExitCode(0),
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutInvalidUtf8: false,
+        stderrInvalidUtf8: false,
+      }),
+  });
+  const deterministicHttpClient = HttpClient.make((request) =>
+    Effect.sync(() => {
+      const parsed = new NodeURL.URL(request.url);
+      const ok =
+        parsed.hostname === "127.0.0.1" &&
+        parsed.pathname === "/.well-known/hobotnica/environment" &&
+        bootedPorts.has(Number(parsed.port));
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(ok ? "{}" : "not found", { status: ok ? 200 : 404 }),
+      );
+    }),
+  );
+  const provideReadiness = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, deterministicProcessRunner),
+      Effect.provideService(HttpClient.HttpClient, deterministicHttpClient),
+    );
+  return { boot, provideReadiness };
+});
+
 it.effect.each(["activate", "handoff", "crash"] as const)(
   "handles managed migration readiness for %s",
   (mode) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const node = yield* HostProcess.ExecutablePath;
       const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-managed-migration-" });
       const releases = NodePath.join(home, "releases");
       const current = NodePath.join(releases, "current");
-      const bin = `
-        import { createServer } from "node:http";
-        const server = createServer((_, response) => response.end("{}"));
-        server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\n"));
-      `;
       yield* Effect.gen(function* () {
         const config = yield* ServerConfig.ServerConfig;
-        seedRelease(releases, oldSha, 5, bin);
-        seedRelease(releases, newSha, 6, bin);
+        seedRelease(releases, oldSha, 5, managedBin);
+        seedRelease(releases, newSha, 6, managedBin);
         seedSchema(config.dbPath, 5);
         NodeFS.symlinkSync(mode === "handoff" ? newSha : oldSha, current);
         const waiting = "c".repeat(40);
         if (mode === "activate") {
-          seedRelease(releases, waiting, 6, bin);
+          seedRelease(releases, waiting, 6, managedBin);
           NodeFS.symlinkSync(waiting, NodePath.join(releases, "staged"));
         }
         const output: Array<string> = [];
@@ -638,56 +710,9 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
           );
           yield* fs.writeFileString(marker, "");
         }
-        const bootedPorts = new Set<number>();
-        const boot = Effect.fnUntraced(function* (sha: string) {
-          const cwd = NodePath.join(releases, sha);
-          const child = yield* nativeSpawner.spawn(
-            ChildProcess.make(node, [NodePath.join(cwd, "dist/bin.mjs")], { cwd }),
-          );
-          const port = Number(
-            Option.getOrThrow(
-              yield* child.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
-            ),
-          );
-          assert.isTrue(Number.isInteger(port) && port > 0);
-          bootedPorts.add(port);
-          return fs.writeFileString(
-            config.serverRuntimeStatePath,
-            JSON.stringify({
-              version: 1,
-              pid: child.pid,
-              port,
-              origin: `http://127.0.0.1:${port}`,
-              startedAt: "9999-01-01T00:00:00Z",
-            }),
-          );
-        });
-        // Avoid racing real ps/fetch OS I/O against TestClock 2s timeouts during readiness loops.
-        const deterministicProcessRunner = ProcessRunner.ProcessRunner.of({
-          run: () =>
-            Effect.succeed({
-              stdout: "Mon Jan  1 00:00:00 2024\n",
-              stderr: "",
-              code: ChildProcessSpawner.ExitCode(0),
-              timedOut: false,
-              stdoutTruncated: false,
-              stderrTruncated: false,
-              stdoutInvalidUtf8: false,
-              stderrInvalidUtf8: false,
-            }),
-        });
-        const deterministicHttpClient = HttpClient.make((request) =>
-          Effect.sync(() => {
-            const parsed = new NodeURL.URL(request.url);
-            const ok =
-              parsed.hostname === "127.0.0.1" &&
-              parsed.pathname === "/.well-known/hobotnica/environment" &&
-              bootedPorts.has(Number(parsed.port));
-            return HttpClientResponse.fromWeb(
-              request,
-              new Response(ok ? "{}" : "not found", { status: ok ? 200 : 404 }),
-            );
-          }),
+        const { boot, provideReadiness } = yield* makeManagedBoot(
+          releases,
+          config.serverRuntimeStatePath,
         );
         const publishPrevious = mode === "crash" ? yield* boot(oldSha) : Effect.void;
         const checked = yield* Deferred.make<void>();
@@ -723,8 +748,7 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
         });
         const wait = yield* (mode === "handoff" ? checkHandoff(false) : activate(newSha)).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(ProcessRunner.ProcessRunner, deterministicProcessRunner),
-          Effect.provideService(HttpClient.HttpClient, deterministicHttpClient),
+          provideReadiness,
           Effect.provideService(Console.Console, {
             ...globalThis.console,
             log: (...args: ReadonlyArray<unknown>) => {
@@ -1513,55 +1537,277 @@ it.effect(
           NodeFS.utimesSync(file, tsSeconds, tsSeconds);
         }
 
-        // Seed 4 older .failed-* diagnostic directories beside statev2.sqlite.
-        for (let index = 1; index <= 4; index++) {
-          const failedDir = NodePath.join(userdata, `statev2.sqlite.failed-old-${index}`);
-          NodeFS.mkdirSync(failedDir, { recursive: true });
-          NodeFS.writeFileSync(NodePath.join(failedDir, "statev2.sqlite"), `failed-${index}`);
-          const tsSeconds = 1_700_000_000 + index * 10;
-          NodeFS.utimesSync(failedDir, tsSeconds, tsSeconds);
+        // Seed operator artifacts, all older than any diagnostic the updater generates below.
+        const operatorFiles = {
+          "statev2.sqlite.failed-review-notes.txt": "notes",
+          "statev2.sqlite.failed-manual-export/summary.md": "summary",
+          // Six letters, like an mkdtemp suffix, and holding only a database.
+          "statev2.sqlite.failed-review/statev2.sqlite": "operator copy",
+          // A renamed updater diagnostic is the operator's.
+          "statev2.sqlite.failed-saved1/statev2.sqlite": "kept",
+          "statev2.sqlite.failed-saved1/.hobotnica-update-diagnostic":
+            "statev2.sqlite.failed-abc123\n",
+          // So is one the operator annotated.
+          "statev2.sqlite.failed-noted1/.hobotnica-update-diagnostic":
+            "statev2.sqlite.failed-noted1\n",
+          "statev2.sqlite.failed-noted1/summary.md": "annotated",
+        };
+        const operatorNames = new Set<string>();
+        for (const [name, content] of Object.entries(operatorFiles)) {
+          const file = NodePath.join(userdata, name);
+          NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+          NodeFS.writeFileSync(file, content);
+          operatorNames.add(name.split("/")[0]!);
         }
+        for (const name of operatorNames)
+          NodeFS.utimesSync(NodePath.join(userdata, name), 1_600_000_000, 1_600_000_000);
+        const generatedDiagnostics = () =>
+          NodeFS.readdirSync(userdata)
+            .filter((name) => name.startsWith("statev2.sqlite.failed-") && !operatorNames.has(name))
+            .toSorted();
 
         // Stage/prune: staleBaseline is unreferenced and pruned, activeRollbackBaseline stays.
         const retired = yield* fs.makeTempDirectoryScoped({
           directory: releases,
           prefix: ".retired-",
         });
-        const { prune } = yield* Effect.promise(() => import("./update/releaseStore.ts"));
-        const { prepareActivation, restoreActivation } = yield* Effect.promise(
-          () => import("./update/databaseBackup.ts"),
-        );
 
         prune(releases, newSha, retired);
         assert.isFalse(yield* fs.exists(NodePath.join(releases, staleBaseline)));
         assert.isTrue(yield* fs.exists(NodePath.join(releases, activeRollbackBaseline)));
 
-        // prepareActivation creates pre-migration-5-to-6.sqlite and prunes backups to the newest 3.
-        const { activation } = yield* prepareActivation(config, releases, newSha, "cli");
-        const retainedBackups = (yield* fs.readDirectory(backups)).toSorted();
-        assert.deepEqual(retainedBackups, [
+        // Restoring never prunes, so every round trip leaves one more diagnostic directory.
+        const generated: string[] = [];
+        for (let index = 1; index <= 5; index++) {
+          const { activation } = yield* prepareActivation(config, releases, newSha, "cli");
+          yield* restoreActivation(config, releases, activation);
+          const created = generatedDiagnostics().filter((name) => !generated.includes(name));
+          assert.equal(created.length, 1);
+          generated.push(created[0]!);
+          const tsSeconds = 1_700_000_000 + index * 10;
+          NodeFS.utimesSync(NodePath.join(userdata, created[0]!), tsSeconds, tsSeconds);
+        }
+        assert.equal((yield* fs.readDirectory(backups)).length, 5);
+
+        yield* pruneRetained(config, releases);
+        assert.deepEqual((yield* fs.readDirectory(backups)).toSorted(), [
           "pre-migration-3-to-4.sqlite",
           "pre-migration-4-to-5.sqlite",
           "pre-migration-5-to-6.sqlite",
         ]);
+        assert.deepEqual(generatedDiagnostics(), generated.slice(2).toSorted());
+        for (const [name, content] of Object.entries(operatorFiles))
+          assert.equal(yield* fs.readFileString(NodePath.join(userdata, name)), content);
 
-        // Restoring creates a 5th .failed-* directory and prunes the oldest beyond 3.
-        yield* restoreActivation(config, releases, activation);
-        const retainedFailed = (yield* fs.readDirectory(userdata))
-          .filter((name) => name.startsWith("statev2.sqlite.failed-"))
-          .toSorted();
-        assert.equal(retainedFailed.length, 3);
-        assert.isFalse(retainedFailed.includes("statev2.sqlite.failed-old-1"));
-        assert.isFalse(retainedFailed.includes("statev2.sqlite.failed-old-2"));
-        assert.isTrue(retainedFailed.includes("statev2.sqlite.failed-old-3"));
-        assert.isTrue(retainedFailed.includes("statev2.sqlite.failed-old-4"));
-
-        // Once previousRelease no longer points to activeRollbackBaseline, pruning removes it.
-        const { pruneUnstampedBaselines } = yield* Effect.promise(
-          () => import("./update/releaseStore.ts"),
-        );
-        pruneUnstampedBaselines(releases);
+        // Restoring cleared previousRelease, so nothing refers to this baseline any more.
         assert.isFalse(yield* fs.exists(NodePath.join(releases, activeRollbackBaseline)));
       }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+/** Answers the managed unit's systemctl and restart calls, recording the state-changing ones. */
+const makeManagedUnitSpawner = (options: {
+  readonly releases: string;
+  readonly actions: string[];
+  readonly restartExit?: number;
+  readonly onStart?: Effect.Effect<void, PlatformError.PlatformError>;
+}) =>
+  ChildProcessSpawner.make((command) =>
+    Effect.gen(function* () {
+      if (!ChildProcess.isStandardCommand(command)) throw new Error("Expected a standard command.");
+      const args = command.args.map(String);
+      if (command.command === "sh") {
+        options.actions.push("restart");
+        return makeHandle({
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(options.restartExit ?? 0)),
+        });
+      }
+      assert.equal(command.command, "systemctl");
+      if (args.includes("MainPID")) return makeHandle({ stdout: String(process.pid) });
+      if (args.includes("ExecStart"))
+        return makeHandle({ stdout: `${options.releases}/current/dist/bin.mjs` });
+      if (args.includes("ActiveState")) return makeHandle({ stdout: "active" });
+      const action = args[1]!;
+      options.actions.push(action);
+      if (action === "start" && options.onStart !== undefined) yield* options.onStart;
+      return makeHandle({});
+    }),
+  );
+
+const managedService = Effect.provideService(HostProcess.Environment, {
+  HOBOTNICA_SERVICE_MANAGED: "1",
+});
+
+// Restores the mode before the temporary home is removed.
+const withMode = (directory: string, mode: number) =>
+  Effect.acquireRelease(
+    Effect.sync(() => NodeFS.chmodSync(directory, mode)),
+    () => Effect.sync(() => NodeFS.chmodSync(directory, 0o700)),
+  );
+
+const captureWarnings = () => {
+  const warnings: string[] = [];
+  const logger = Logger.make((entry) => {
+    if (entry.logLevel === "Warn") warnings.push(String(entry.message));
+  });
+  return { warnings, layer: Logger.layer([logger], { mergeWithExisting: false }) };
+};
+
+it.effect("keeps the recorded rollback backup through three failed handoffs", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-failed-handoffs-" });
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const releases = NodePath.join(home, "releases");
+      const backups = NodePath.join(home, "backups");
+      seedRelease(releases, oldSha, 5);
+      seedRelease(releases, newSha, 6);
+      seedSchema(config.dbPath, 6);
+      yield* fs.makeDirectory(backups);
+      const original = NodePath.join(backups, "pre-migration-5-to-6.sqlite");
+      seedSchema(original, 5);
+      NodeFS.utimesSync(original, 1_600_000_000, 1_600_000_000);
+      NodeFS.symlinkSync(newSha, NodePath.join(releases, "current"));
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "previousRelease"));
+      const ready = {
+        from: oldSha,
+        to: newSha,
+        pending: "ready",
+        backup: { from: 5, to: 6 },
+      } as const;
+      yield* fs.writeFileString(NodePath.join(releases, "activation.json"), JSON.stringify(ready));
+      const actions: string[] = [];
+      const spawner = makeManagedUnitSpawner({ releases, actions, restartExit: 1 });
+      for (const version of [7, 8, 9]) {
+        const target = String(version).repeat(40);
+        seedRelease(releases, target, version);
+        const failure = yield* restartAfterDrain(target).pipe(
+          managedService,
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.flip,
+        );
+        assert.include(failure.message, "exited with status 1");
+        assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), newSha);
+        const restored = readActivation(releases);
+        assert.deepEqual(restored, ready);
+        const { backup } = yield* validateRestorable(config, releases, restored!);
+        assert.equal(backup, original);
+      }
+      assert.equal(actions.filter((action) => action === "restart").length, 3);
+
+      // The recorded backup outlives newer ones once retention does run.
+      yield* pruneRetained(config, releases);
+      const retained = yield* fs.readDirectory(backups);
+      assert.equal(retained.length, 3);
+      assert.include(retained, "pre-migration-5-to-6.sqlite");
+      yield* validateRestorable(config, releases, ready);
+    }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("completes a same-schema handoff when the backups directory is unreadable", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-unreadable-backups-" });
+    const { warnings, layer } = captureWarnings();
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const releases = NodePath.join(home, "releases");
+      const backups = NodePath.join(home, "backups");
+      const marker = NodePath.join(releases, "handoff.pending");
+      seedRelease(releases, oldSha, 6, managedBin);
+      seedRelease(releases, newSha, 6, managedBin);
+      seedSchema(config.dbPath, 6);
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+      yield* fs.makeDirectory(backups);
+      yield* withMode(backups, 0o000);
+      const { boot, provideReadiness } = yield* makeManagedBoot(
+        releases,
+        config.serverRuntimeStatePath,
+      );
+      const actions: string[] = [];
+      const spawner = makeManagedUnitSpawner({ releases, actions });
+      yield* restartAfterDrain(newSha).pipe(
+        managedService,
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      assert.deepEqual(actions, ["reset-failed", "restart"]);
+      assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), newSha);
+      assert.equal(readActivation(releases)?.pending, "handoff");
+      assert.isTrue(yield* fs.exists(marker));
+
+      yield* yield* boot(newSha);
+      yield* checkHandoff(false).pipe(
+        provideReadiness,
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      assert.equal(readActivation(releases)?.pending, "ready");
+      assert.isFalse(yield* fs.exists(marker));
+      assert.equal(warnings.length, 1);
+      assert.include(warnings[0], "Could not prune pre-migration backups");
+    }).pipe(Effect.provide([ServerConfig.layerTest(home, home), layer]));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("starts the restored service when a stale baseline cannot be removed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-stuck-baseline-" });
+    const { warnings, layer } = captureWarnings();
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const releases = NodePath.join(home, "releases");
+      seedRelease(releases, oldSha, 5, managedBin);
+      seedRelease(releases, newSha, 6);
+      seedSchema(config.dbPath, 6);
+      yield* fs.makeDirectory(NodePath.join(home, "backups"));
+      seedSchema(NodePath.join(home, "backups", "pre-migration-5-to-6.sqlite"), 5);
+      NodeFS.symlinkSync(newSha, NodePath.join(releases, "current"));
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "previousRelease"));
+      yield* fs.writeFileString(
+        NodePath.join(releases, "activation.json"),
+        JSON.stringify({
+          from: oldSha,
+          to: newSha,
+          pending: "ready",
+          backup: { from: 5, to: 6 },
+        }),
+      );
+      const [stuck, before, after] = ["4", "3", "5"].map((digit) =>
+        NodePath.join(releases, `baseline-${digit.repeat(40)}-unstamped`),
+      ) as [string, string, string];
+      for (const baseline of [stuck, before, after]) {
+        yield* fs.makeDirectory(baseline);
+        yield* fs.writeFileString(NodePath.join(baseline, "release.json"), "{}");
+      }
+      yield* withMode(stuck, 0o500);
+      const { boot, provideReadiness } = yield* makeManagedBoot(
+        releases,
+        config.serverRuntimeStatePath,
+      );
+      const publish = yield* boot(oldSha);
+      const actions: string[] = [];
+      yield* rollback().pipe(
+        provideReadiness,
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          makeManagedUnitSpawner({ releases, actions, onStart: publish }),
+        ),
+      );
+      assert.deepEqual(actions, ["stop", "reset-failed", "start"]);
+      assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), oldSha);
+      assert.isUndefined(readActivation(releases));
+      using db = new NodeSqlite.DatabaseSync(config.dbPath, { readOnly: true });
+      assert.equal(
+        db.prepare("SELECT migration_id FROM effect_sql_migrations").get()?.migration_id,
+        5,
+      );
+      assert.isTrue(yield* fs.exists(stuck));
+      assert.isFalse(yield* fs.exists(before));
+      assert.isFalse(yield* fs.exists(after));
+      assert.equal(warnings.length, 1);
+      assert.include(warnings[0], "Could not prune unstamped baselines");
+    }).pipe(Effect.provide([ServerConfig.layerTest(home, home), layer]));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
