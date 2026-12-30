@@ -710,6 +710,7 @@ interface GoldenFixtureWireView {
     readonly voiceState: WireCockpitUiVoiceStateCommand;
     readonly voiceStatus: WireVoiceStatusResult;
     readonly voiceCaptureEvent: WireVoiceCaptureSessionEvent;
+    readonly voicePartialEvent: WireVoiceCaptureSessionEvent;
     readonly insertDictation: WireCockpitUiInsertDictationCommand;
     readonly insertDraft: WireCockpitUiInsertDraftCommand;
     readonly commandOutputFrames: ReadonlyArray<WireCommandOutputFrame>;
@@ -819,6 +820,10 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       ...goldenFixture.auxiliary.voiceCaptureEvent,
       type: "completed",
     } satisfies WireVoiceCaptureSessionEvent;
+    const partial = {
+      ...goldenFixture.auxiliary.voicePartialEvent,
+      type: "partial",
+    } satisfies WireVoiceCaptureSessionEvent;
     const state = {
       ...goldenFixture.auxiliary.voiceState,
       type: "voiceStateChanged",
@@ -829,6 +834,9 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     expect(decodeVoiceStatusResult(status)).toEqual(goldenFixture.auxiliary.voiceStatus);
     expect(decodeVoiceCaptureSessionEvent(completed)).toEqual(
       goldenFixture.auxiliary.voiceCaptureEvent,
+    );
+    expect(decodeVoiceCaptureSessionEvent(partial)).toEqual(
+      goldenFixture.auxiliary.voicePartialEvent,
     );
   });
 
@@ -948,6 +956,7 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     expect(fixture.auxiliary.voiceState.type).toBe("voiceStateChanged");
     expect(fixture.auxiliary.voiceStatus.devices).toHaveLength(1);
     expect(fixture.auxiliary.voiceCaptureEvent.type).toBe("completed");
+    expect(fixture.auxiliary.voicePartialEvent.type).toBe("partial");
     expect(fixture.auxiliary.insertDictation.type).toBe("insertDictation");
     expect(fixture.auxiliary.insertDraft.type).toBe("insertDraft");
     expect(fixture.auxiliary.commandOutputFrames).toHaveLength(2);

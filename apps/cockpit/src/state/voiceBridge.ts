@@ -22,6 +22,7 @@ interface VoiceHooks {
 
 export interface VoicePaneTarget {
   readonly projectId: string | null;
+  readonly threadId?: string | null | undefined;
   readonly getTextarea: () => HTMLTextAreaElement | null;
 }
 

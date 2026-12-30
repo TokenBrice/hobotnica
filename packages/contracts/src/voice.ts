@@ -8,11 +8,12 @@ import {
   TrimmedString,
   NonNegativeInt,
   ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 
 export const VOICE_DEFAULT_BASE_URL = "http://127.0.0.1:8000";
-export const VOICE_DEFAULT_MODEL = "Systran/faster-whisper-small";
+export const VOICE_DEFAULT_MODEL = "mistralai/Voxtral-Mini-4B-Realtime-2602";
 export const VOICE_DEFAULT_MAX_DURATION_MS = 300_000;
 export const VOICE_MIN_DURATION_MS = 5_000;
 export const VOICE_MAX_DURATION_MS = 300_000;
@@ -227,6 +228,7 @@ export const VoiceCaptureSessionInput = Schema.Struct({
   deviceId: Schema.optionalKey(DeviceId),
   language: Schema.optionalKey(Language),
   projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   draftContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
 });
 const captureId = Schema.String;
@@ -246,6 +248,7 @@ export const VoiceCaptureSessionEvent = Schema.Union([
     peak: Level,
     elapsedMs: NonNegativeInt,
   }),
+  Schema.Struct({ type: Schema.Literal("partial"), captureId, text: Schema.String }),
   Schema.Struct({ type: Schema.Literal("transcribing"), captureId, ...timing }),
   Schema.Struct({ type: Schema.Literal("cleaning"), captureId, rawText: Schema.String }),
   Schema.Struct({

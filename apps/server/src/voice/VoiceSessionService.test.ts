@@ -33,6 +33,8 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   options: {
     voice?: VoiceSettingsPatch;
     clean?: TextGeneration["Service"]["cleanTranscript"];
+    branch?: string | null;
+    streamTranscribe?: VoiceTranscription.VoiceTranscription["Service"]["streamTranscribe"];
   } = {},
 ) {
   const recorder = yield* makeRecorder();
@@ -73,6 +75,7 @@ const setup = Effect.fn("VoiceTest.session")(function* (
                   ? ({
                       id,
                       projectId,
+                      branch: options.branch ?? null,
                       deletedAt: null,
                       archivedAt: null,
                     } as OrchestrationV2AppThread)
@@ -102,9 +105,31 @@ const setup = Effect.fn("VoiceTest.session")(function* (
                 );
               }),
           }),
-          VoiceTranscription.layer.pipe(
-            Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-          ),
+          options.streamTranscribe
+            ? Layer.mock(VoiceTranscription.VoiceTranscription)({
+                transcribe: (input) =>
+                  Effect.service(VoiceTranscription.VoiceTranscription).pipe(
+                    Effect.provide(
+                      VoiceTranscription.layer.pipe(
+                        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+                      ),
+                    ),
+                    Effect.flatMap((svc) => svc.transcribe(input)),
+                  ),
+                testEndpoint: (input) =>
+                  Effect.service(VoiceTranscription.VoiceTranscription).pipe(
+                    Effect.provide(
+                      VoiceTranscription.layer.pipe(
+                        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+                      ),
+                    ),
+                    Effect.flatMap((svc) => svc.testEndpoint(input)),
+                  ),
+                streamTranscribe: options.streamTranscribe,
+              })
+            : VoiceTranscription.layer.pipe(
+                Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+              ),
           Layer.succeed(ServerSettings.ServerSettingsService, {
             ...settings,
             subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),
@@ -387,7 +412,73 @@ it.effect(
       ]);
       const body = requests[0]!.body;
       if (body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
-      expect(body.formData.get("prompt")).toBe("Хоботница, personal");
+      expect(body.formData.get("prompt")).toBe("Хоботница, personal, test, repo");
+    }),
+);
+
+it.effect(
+  "streams live dictionary-corrected partials during recording and skips batch upload on realtime completion",
+  () =>
+    Effect.gen(function* () {
+      const capturedPrompts: Array<string | undefined> = [];
+      const done = yield* Deferred.make<void>();
+      const { session, owner, write, requests } = yield* setup(true, 200, {
+        branch: "feat/voice-live",
+        streamTranscribe: (input) => {
+          capturedPrompts.push(input.prompt);
+          return Stream.unwrap(
+            Effect.gen(function* () {
+              const firstChunk = yield* Deferred.make<void>();
+              yield* input.pcmChunks.pipe(
+                Stream.tap(() => Deferred.succeed(firstChunk, undefined)),
+                Stream.runDrain,
+                Effect.andThen(Deferred.succeed(done, undefined)),
+                Effect.forkScoped,
+              );
+              return Stream.concat(
+                Stream.fromEffect(Deferred.await(firstChunk)).pipe(
+                  Stream.as({ type: "partial" as const, text: "hello world" }),
+                ),
+                Stream.fromEffect(Deferred.await(done)).pipe(
+                  Stream.as({ type: "final" as const, text: "hello world!" }),
+                ),
+              );
+            }),
+          );
+        },
+      });
+      const events = yield* Queue.unbounded<VoiceCaptureSessionEvent>();
+      const worker = yield* Effect.forkChild(
+        Stream.runCollect(
+          session
+            .captureSession(owner, {
+              projectId: ProjectId.make("project"),
+              threadId: ThreadId.make("target"),
+            })
+            .pipe(Stream.tap((event) => Queue.offer(events, event))),
+        ),
+      );
+      const ready = yield* Queue.take(events);
+      expect(ready.type).toBe("ready");
+      yield* write(Uint8Array.of(0, 128, 0, 64));
+      const firstTwo = [yield* Queue.take(events), yield* Queue.take(events)];
+      expect(firstTwo.some((e) => e.type === "level")).toBe(true);
+      expect(firstTwo.find((e) => e.type === "partial")).toEqual({
+        type: "partial",
+        captureId: ready.captureId,
+        text: "Хоботница world",
+      });
+      yield* session.stopCapture(owner);
+      const collected = yield* Fiber.join(worker);
+      expect(collected.at(-2)?.type).toBe("transcribing");
+      expect(collected.at(-1)).toMatchObject({
+        type: "completed",
+        text: "Хоботница world!",
+        rawText: "Хоботница world!",
+        cleaned: false,
+      });
+      expect(capturedPrompts).toEqual(["Хоботница, test, repo, feat/voice-live"]);
+      expect(requests).toEqual([]);
     }),
 );
 

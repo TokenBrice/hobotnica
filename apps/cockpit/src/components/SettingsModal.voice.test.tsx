@@ -30,7 +30,10 @@ describe("SettingsModal voice", () => {
   });
 
   function voiceSettings() {
-    const local = { baseUrl: "http://127.0.0.1:8000", model: "Systran/faster-whisper-small" };
+    const local = {
+      baseUrl: "http://127.0.0.1:8000",
+      model: "mistralai/Voxtral-Mini-4B-Realtime-2602",
+    };
     return makeSettings({
       voice: {
         enabled: false,

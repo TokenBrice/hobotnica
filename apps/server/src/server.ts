@@ -77,6 +77,7 @@ import * as GitManager from "./git/GitManager.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as Socket from "effect/socket/Socket";
 import * as VoiceCapture from "./voice/VoiceCapture.ts";
 import * as VoiceTranscription from "./voice/VoiceTranscription.ts";
 import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
@@ -448,7 +449,7 @@ const layerRuntimeDependencies = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         VoiceCapture.layer,
-        VoiceTranscription.layer,
+        VoiceTranscription.layer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal)),
         ProjectionStoreV2.layer,
         RuntimeLayer.layerProjectService,
       ),

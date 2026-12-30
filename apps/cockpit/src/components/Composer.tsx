@@ -640,9 +640,10 @@ export const Composer = memo(function Composer({
     if (voiceEnabled)
       return registerVoicePaneTarget(draftKey, {
         projectId: effectiveProjectId,
+        threadId,
         getTextarea: () => textareaRef.current,
       });
-  }, [voiceEnabled, draftKey, effectiveProjectId, textareaRef]);
+  }, [voiceEnabled, draftKey, effectiveProjectId, threadId, textareaRef]);
   const defaultRuntimeMode = useMemo(
     () =>
       resolveEffectiveDefaultRuntimeMode({
@@ -1901,6 +1902,7 @@ export const Composer = memo(function Composer({
                   <VoiceControls
                     draftKey={draftKey}
                     projectId={effectiveProjectId}
+                    threadId={threadId}
                     triggerHost={voiceTriggerHost}
                     getTextarea={() => textareaRef.current}
                   />

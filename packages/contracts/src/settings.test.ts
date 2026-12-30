@@ -434,7 +434,10 @@ describe("voice settings", () => {
         deviceId: null,
         language: "auto",
         maxDurationMs: 300000,
-        local: { baseUrl: "http://127.0.0.1:8000", model: "Systran/faster-whisper-small" },
+        local: {
+          baseUrl: "http://127.0.0.1:8000",
+          model: "mistralai/Voxtral-Mini-4B-Realtime-2602",
+        },
       },
     );
     for (const maxDurationMs of [4999, 5000.5, 300001]) {

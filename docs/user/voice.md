@@ -5,17 +5,28 @@ Dictation inserts text into the composer for review. It sends only if you choose
 ## Set up built-in recording
 
 1. On the Linux machine running the Hobotnica server, start PipeWire and make sure the server can run `pw-record`. The microphone belongs to that machine, even if you open the cockpit elsewhere.
-2. Run a local OpenAI-compatible speech-to-text service such as Speaches or faster-whisper-server. Make sure the model you intend to use is available there.
+2. Run a local OpenAI-compatible speech-to-text service on loopback. For live streaming directly into the composer, use a server that exposes `/v1/realtime` such as vLLM with `mistralai/Voxtral-Mini-4B-Realtime-2602` (best English and French streaming on a 16 GB+ GPU), WhisperLiveKit (`wlk --model large-v3-turbo --backend-policy simulstreaming`, ~2 GB VRAM), or Speaches. Batch-only servers exposing `/v1/audio/transcriptions` also work and are used automatically as a fallback.
 3. Open **Settings -> Voice**. Check the PipeWire and `pw-record` status. Choose **System default** or a detected microphone. **Refresh** checks the devices again. Device discovery uses `pactl`. The system default still works without a device list.
-4. Under **Local speech-to-text**, enter the base URL (default `http://127.0.0.1:8000`) and model (default `Systran/faster-whisper-small`). Use an HTTP or HTTPS loopback address without credentials, query or fragment. Leave off `/v1/audio/transcriptions`, which Hobotnica adds when posting the recording.
+4. Under **Local speech-to-text**, enter the base URL (default `http://127.0.0.1:8000`) and model (default `mistralai/Voxtral-Mini-4B-Realtime-2602`). Use an HTTP or HTTPS loopback address without credentials, query or fragment. Leave off `/v1/realtime` and `/v1/audio/transcriptions`, which Hobotnica adds automatically.
 5. Select **Test connection** to check reachability and latency without recording audio. This checks `/v1/models` and falls back to `/health` on a 404. A successful probe does not verify the model. Choose **Save** to apply changes to the URL and model.
 6. Choose **Auto (multilingual)** or a language, select a maximum duration of 60, 120, 180 or 300 seconds, and turn on **Enable voice recording**.
 
+Example local GPU server for live English and French dictation via vLLM:
+
+```sh
+vllm serve mistralai/Voxtral-Mini-4B-Realtime-2602 \
+  --tokenizer-mode mistral \
+  --config-format mistral \
+  --load-format mistral \
+  --compilation-config '{"cudagraph_mode":"PIECEWISE"}' \
+  --host 127.0.0.1 --port 8000
+```
+
 ## Dictate into a draft
 
-Place the cursor or select text in the composer. Click the microphone, speak, then click **Stop recording**. The meter and timer show recording activity. Reaching the time limit also stops recording and transcribes the captured audio. To discard a recording or pending transcript, click **Cancel recording** or press **Esc**. Open menus and overlays close first.
+Place the cursor or select text in the composer. Click the microphone, speak, then click **Stop recording**. When your local speech service supports `/v1/realtime`, words stream live into the composer at the cursor while you speak and finalize when you stop. Batch-only services transcribe once recording stops. The meter and timer show recording activity. Reaching the time limit also stops recording and finalizes the captured audio. To discard a recording or pending transcript, click **Cancel recording** or press **Esc**; unedited live text is reverted to the pre-dictation draft. Open menus and overlays close first.
 
-You can switch panes and stop or cancel from another pane. The transcript goes to the draft where you started. It replaces the selection or lands at the cursor. If you edited that draft in the meantime, the transcript goes at the end. Other panes stay usable.
+You can switch panes and stop or cancel from another pane. The transcript goes to the draft where you started. It replaces the selection or lands at the cursor. If you edit that draft while dictating, your edits are preserved and subsequent dictated words append at the end. Other panes stay usable.
 
 To send without waiting, press **Enter**, **Ctrl+Enter**, or click the composer’s send or queue button while recording, transcribing or cleaning. The composer stops recording if needed and remembers the [selected action](./composer.md) for that draft. **Sending after transcription...** appears until the transcript arrives. A cancellation, error or connection reset drops the request. If uploads, unsupported attachments or a change of run require attention, review the draft and send again. Empty text is never sent this way.
 
@@ -72,7 +83,7 @@ To share spellings, check a `voiceDictionary` into the project’s [hobotnica.js
 }
 ```
 
-Project spellings take priority. Hobotnica combines up to 100 entries, uses their terms as local recognition hints and applies whole-word spelling corrections before optional cleanup.
+Project spellings take priority. Hobotnica combines up to 100 entries, appends the active project name, repository folder name and non-default Git branch as local recognition hints, and applies whole-word spelling corrections both to live partials and before optional cleanup.
 
 ## Transcript cleanup (optional)
 

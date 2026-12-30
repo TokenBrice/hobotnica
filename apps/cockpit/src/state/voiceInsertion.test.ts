@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { mergeVoiceTranscript } from "./voiceInsertion.ts";
+import {
+  applyLiveVoiceTranscript,
+  createLiveVoiceAnchor,
+  mergeVoiceTranscript,
+  restoreLiveVoiceDraft,
+} from "./voiceInsertion.ts";
 
 describe("mergeVoiceTranscript", () => {
   it.each([
@@ -49,5 +54,37 @@ describe("mergeVoiceTranscript", () => {
         transcript: "  Ђ ",
       }),
     ).toEqual({ text: "edited Ђ", cursorOffset: 8 });
+  });
+});
+
+describe("live voice insertion", () => {
+  it("streams partials in place, restores pre-dictation draft on cancel, and preserves Undo baseline", () => {
+    const anchor = createLiveVoiceAnchor({
+      baselineText: "Fix old!",
+      selectionStart: 4,
+      selectionEnd: 7,
+    });
+    const p1 = applyLiveVoiceTranscript(anchor, "Fix old!", "the bug");
+    expect(p1).toMatchObject({ text: "Fix the bug!", cursorOffset: 11, previousText: "Fix old!" });
+    const p2 = applyLiveVoiceTranscript(p1.nextAnchor, p1.text, "the voice bug");
+    expect(p2).toMatchObject({
+      text: "Fix the voice bug!",
+      cursorOffset: 17,
+      previousText: "Fix old!",
+    });
+    expect(restoreLiveVoiceDraft(p2.nextAnchor, p2.text)).toBe("Fix old!");
+    expect(restoreLiveVoiceDraft(p2.nextAnchor, "manually edited")).toBeNull();
+  });
+
+  it("preserves manual edits mixed with live voice without duplicating already-rendered words", () => {
+    const anchor = createLiveVoiceAnchor({ baselineText: "", selectionStart: 0, selectionEnd: 0 });
+    const p1 = applyLiveVoiceTranscript(anchor, "", "Check the file");
+    expect(p1.text).toBe("Check the file");
+    const edited = "Check the file VoiceCapture.ts";
+    const p2 = applyLiveVoiceTranscript(p1.nextAnchor, edited, "Check the file, and fix tests");
+    expect(p2).toMatchObject({
+      text: "Check the file VoiceCapture.ts and fix tests",
+      previousText: edited,
+    });
   });
 });

@@ -625,6 +625,7 @@ export interface CockpitStoreState {
     readonly draftKey: string;
     readonly text: string;
     readonly mode: "append" | "replace";
+    readonly previousText?: string | undefined;
     readonly insertedText?: string;
     readonly rawText?: string | undefined;
     readonly rawDraftText?: string | undefined;

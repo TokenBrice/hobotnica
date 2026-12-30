@@ -2908,6 +2908,13 @@ function buildCockpitWireGoldenFixtures() {
         truncatedByCap: false,
       }),
     ),
+    voicePartialEvent: toPlainJson(
+      encodeVoiceCaptureSessionEvent({
+        type: "partial",
+        captureId: "capture-1",
+        text: "Hel",
+      }),
+    ),
     insertDictation: toPlainJson(
       encodeCockpitUiCommand({
         type: "insertDictation",

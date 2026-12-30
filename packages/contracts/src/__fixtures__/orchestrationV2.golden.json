@@ -6513,7 +6513,7 @@
             "language": "auto",
             "local": {
               "baseUrl": "http://127.0.0.1:8000",
-              "model": "Systran/faster-whisper-small"
+              "model": "mistralai/Voxtral-Mini-4B-Realtime-2602"
             }
           },
           "waylandPresence": false,
@@ -6755,7 +6755,7 @@
             "language": "auto",
             "local": {
               "baseUrl": "http://127.0.0.1:8000",
-              "model": "Systran/faster-whisper-small"
+              "model": "mistralai/Voxtral-Mini-4B-Realtime-2602"
             }
           },
           "waylandPresence": false,
@@ -7032,6 +7032,11 @@
       "cleaned": false,
       "durationMs": 1300,
       "truncatedByCap": false
+    },
+    "voicePartialEvent": {
+      "type": "partial",
+      "captureId": "capture-1",
+      "text": "Hel"
     },
     "insertDictation": {
       "type": "insertDictation",

@@ -47,6 +47,7 @@ it.effect("captures raw PCM as WAV and isolates the single slot by owner and ID"
     expect(yield* capture.cancelCapture(Symbol(), handle.captureId)).toEqual({ cancelled: false });
     expect(yield* capture.cancelCapture(ownerConnection, "wrong")).toEqual({ cancelled: false });
     const pcm = Uint8Array.of(0, 128, 0, 64);
+    const collectedChunks = yield* Effect.forkChild(Stream.runCollect(handle.pcmChunks));
     yield* write(pcm.subarray(0, 1));
     yield* write(pcm.subarray(1));
     expect(yield* capture.stopCapture(ownerConnection, handle.captureId)).toEqual({
@@ -57,6 +58,9 @@ it.effect("captures raw PCM as WAV and isolates the single slot by owner and ID"
       durationMs: 0,
       truncatedByCap: false,
     });
+    const chunks = yield* Fiber.join(collectedChunks);
+    expect(chunks.every((chunk) => chunk.byteLength > 0 && chunk.byteLength % 2 === 0)).toBe(true);
+    expect(Array.from(Buffer.concat(chunks))).toEqual(Array.from(pcm));
     expect(yield* Queue.take(signals)).toBe("SIGTERM");
     expect((yield* capture.getStatus).activeCaptureId).toBeNull();
   }),

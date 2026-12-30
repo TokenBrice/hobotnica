@@ -3,9 +3,96 @@ import { VOICE_DEFAULT_BASE_URL, VOICE_DEFAULT_MODEL } from "@hobotnica/contract
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Socket from "effect/socket/Socket";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as VoiceTranscription from "./VoiceTranscription.ts";
+
+class FakeRealtimeSocket implements Socket.WebSocketLike {
+  readyState = 0;
+  readonly sent: Array<Record<string, unknown>> = [];
+  readonly url: string;
+  closed = false;
+  private readonly listeners = new Map<
+    string,
+    Set<{ listener: (event: Socket.WebSocketEvent) => void; once?: boolean }>
+  >();
+
+  private readonly onSend?: (payload: Record<string, unknown>, socket: FakeRealtimeSocket) => void;
+  private readonly onOpen?: (socket: FakeRealtimeSocket) => void;
+
+  constructor(
+    url: string,
+    onSend?: (payload: Record<string, unknown>, socket: FakeRealtimeSocket) => void,
+    onOpen?: (socket: FakeRealtimeSocket) => void,
+  ) {
+    this.url = url;
+    if (onSend) this.onSend = onSend;
+    if (onOpen) this.onOpen = onOpen;
+    queueMicrotask(() => {
+      if (this.closed) return;
+      this.readyState = 1;
+      this.emit("open", {});
+      this.onOpen?.(this);
+    });
+  }
+
+  addEventListener(
+    type: "open" | "message" | "error" | "close",
+    listener: (event: Socket.WebSocketEvent) => void,
+    options?: { readonly once?: boolean },
+  ): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add({ listener, ...(options?.once ? { once: true } : {}) });
+  }
+
+  removeEventListener(
+    type: "open" | "message" | "error" | "close",
+    listener: (event: Socket.WebSocketEvent) => void,
+  ): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const entry of set) {
+      if (entry.listener === listener) set.delete(entry);
+    }
+  }
+
+  send(data: string | Uint8Array<ArrayBuffer>): void {
+    const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    this.sent.push(parsed);
+    this.onSend?.(parsed, this);
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    this.emit("close", { code, reason });
+  }
+
+  pushJson(payload: unknown): void {
+    this.emit("message", { data: JSON.stringify(payload) });
+  }
+
+  pushRaw(data: string): void {
+    this.emit("message", { data });
+  }
+
+  private emit(type: string, event: Socket.WebSocketEvent): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const entry of Array.from(set)) {
+      if (entry.once) set.delete(entry);
+      entry.listener(event);
+    }
+  }
+}
 
 const input = {
   baseUrl: VOICE_DEFAULT_BASE_URL + "/stt/",
@@ -13,12 +100,18 @@ const input = {
   model: VOICE_DEFAULT_MODEL,
   wavBytes: Uint8Array.of(1, 2),
 };
-const service = (client: HttpClient.HttpClient) =>
-  Effect.service(VoiceTranscription.VoiceTranscription).pipe(
-    Effect.provide(
-      VoiceTranscription.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-    ),
+const service = (
+  client: HttpClient.HttpClient,
+  wsConstructor?: (url: string) => Socket.WebSocketLike,
+) => {
+  const base = Layer.succeed(HttpClient.HttpClient, client);
+  const deps = wsConstructor
+    ? Layer.merge(base, Layer.succeed(Socket.WebSocketConstructor, wsConstructor))
+    : base;
+  return Effect.service(VoiceTranscription.VoiceTranscription).pipe(
+    Effect.provide(VoiceTranscription.layer.pipe(Layer.provide(deps))),
   );
+};
 
 it.effect.each(["auto", " ", "sr"])("sends WAV multipart with language %s", (language) =>
   Effect.gen(function* () {
@@ -169,5 +262,175 @@ it.effect("reports an unreachable service without leaking the transport error", 
     );
     expect((yield* speech.testEndpoint(input)).ok).toBe(false);
     expect((yield* Effect.flip(speech.transcribe(input))).code).toBe("network_error");
+  }),
+);
+
+it.effect("streams PCM over vLLM /v1/realtime dialect and emits live partials and final text", () =>
+  Effect.gen(function* () {
+    let fake: FakeRealtimeSocket | undefined;
+    let appendCount = 0;
+    const speech = yield* service(
+      HttpClient.make(() => Effect.die("Unexpected HTTP call")),
+      (url) => {
+        fake = new FakeRealtimeSocket(
+          url,
+          (payload, sock) => {
+            if (payload.type === "input_audio_buffer.append") {
+              appendCount += 1;
+              sock.pushJson({
+                type: "transcription.delta",
+                delta: appendCount === 1 ? "Hel" : "lo world",
+              });
+            }
+            if (payload.type === "input_audio_buffer.commit" && payload.final === true) {
+              sock.pushJson({ type: "transcription.done", text: "Hello world!" });
+            }
+          },
+          (sock) => {
+            sock.pushJson({ type: "session.created", id: "sess-1" });
+          },
+        );
+        return fake;
+      },
+    );
+    const events = yield* Stream.runCollect(
+      speech.streamTranscribe({
+        baseUrl: VOICE_DEFAULT_BASE_URL + "/stt/",
+        model: VOICE_DEFAULT_MODEL,
+        language: "en",
+        prompt: "Hobotnica",
+        pcmChunks: Stream.make(new Uint8Array(1600), new Uint8Array(2000)),
+      }),
+    );
+    expect(fake?.url).toBe("ws://127.0.0.1:8000/stt/v1/realtime?intent=transcription");
+    expect(fake?.sent[0]).toEqual({ type: "session.update", model: VOICE_DEFAULT_MODEL });
+    expect(fake?.sent[1]).toEqual({ type: "input_audio_buffer.commit" });
+    const appends = fake?.sent.filter((frame) => frame.type === "input_audio_buffer.append") ?? [];
+    expect(appends).toHaveLength(2);
+    expect(Buffer.from(String(appends[0]?.audio), "base64").byteLength).toBe(3200);
+    expect(Buffer.from(String(appends[1]?.audio), "base64").byteLength).toBe(400);
+    expect(fake?.sent.at(-1)).toEqual({ type: "input_audio_buffer.commit", final: true });
+    expect(events).toEqual([
+      { type: "partial", text: "Hel" },
+      { type: "partial", text: "Hello world" },
+      { type: "final", text: "Hello world!" },
+    ]);
+  }),
+);
+
+it.effect("streams PCM over OpenAI / Speaches / WhisperLiveKit /v1/realtime dialect", () =>
+  Effect.gen(function* () {
+    let fake: FakeRealtimeSocket | undefined;
+    const speech = yield* service(
+      HttpClient.make(() => Effect.die("Unexpected HTTP call")),
+      (url) => {
+        fake = new FakeRealtimeSocket(
+          url,
+          (payload, sock) => {
+            if (payload.type === "input_audio_buffer.append") {
+              sock.pushJson({
+                type: "conversation.item.input_audio_transcription.delta",
+                delta: "Fix",
+              });
+              sock.pushJson({
+                type: "conversation.item.input_audio_transcription.completed",
+                transcript: "Fix the bug.",
+              });
+              sock.pushJson({
+                type: "conversation.item.input_audio_transcription.delta",
+                delta: "Now",
+              });
+            }
+            if (payload.type === "input_audio_buffer.commit") {
+              sock.pushJson({
+                type: "conversation.item.input_audio_transcription.completed",
+                transcript: "Now please.",
+              });
+            }
+          },
+          (sock) => {
+            sock.pushJson({ type: "session.created", session: { id: "oa-1" } });
+          },
+        );
+        return fake;
+      },
+    );
+    const events = yield* Stream.runCollect(
+      speech.streamTranscribe({
+        baseUrl: VOICE_DEFAULT_BASE_URL,
+        model: "large-v3-turbo",
+        language: "fr",
+        prompt: "Effect.fn, hobotnica",
+        pcmChunks: Stream.make(new Uint8Array(640)),
+      }),
+    );
+    expect(fake?.sent[0]).toEqual({
+      type: "session.update",
+      session: {
+        input_audio_format: "pcm16",
+        input_audio_transcription: {
+          model: "large-v3-turbo",
+          language: "fr",
+          prompt: "Effect.fn, hobotnica",
+        },
+        turn_detection: null,
+      },
+    });
+    expect(fake?.sent.at(-1)).toEqual({ type: "input_audio_buffer.commit" });
+    expect(events).toEqual([
+      { type: "partial", text: "Fix" },
+      { type: "partial", text: "Fix the bug." },
+      { type: "partial", text: "Fix the bug. Now" },
+      { type: "final", text: "Fix the bug. Now please." },
+    ]);
+  }),
+);
+
+it.effect("rejects non-loopback realtime URLs and times out stalled post-commit responses", () =>
+  Effect.gen(function* () {
+    const committed = Promise.withResolvers<void>();
+    const speech = yield* service(
+      HttpClient.make(() => Effect.die("Unexpected HTTP call")),
+      (url) =>
+        new FakeRealtimeSocket(
+          url,
+          (payload) => {
+            if (payload.type === "input_audio_buffer.commit" && payload.final === true) {
+              committed.resolve();
+            }
+          },
+          (sock) => {
+            sock.pushJson({ type: "session.created", id: "sess-timeout" });
+          },
+        ),
+    );
+    expect(
+      (yield* Effect.flip(
+        Stream.runDrain(
+          speech.streamTranscribe({
+            baseUrl: "http://example.org",
+            model: VOICE_DEFAULT_MODEL,
+            language: "en",
+            pcmChunks: Stream.empty,
+          }),
+        ),
+      )).code,
+    ).toBe("invalid_endpoint");
+
+    const stalled = yield* Effect.forkChild(
+      Effect.flip(
+        Stream.runDrain(
+          speech.streamTranscribe({
+            baseUrl: VOICE_DEFAULT_BASE_URL,
+            model: VOICE_DEFAULT_MODEL,
+            language: "en",
+            pcmChunks: Stream.make(new Uint8Array(4)),
+          }),
+        ),
+      ),
+    );
+    yield* Effect.promise(() => committed.promise);
+    yield* TestClock.adjust("30 seconds");
+    expect((yield* Fiber.join(stalled)).code).toBe("timeout");
   }),
 );

@@ -186,13 +186,14 @@ export function createDraftsSlice(ctx: StoreContext) {
       draftKey,
       text,
       mode,
+      previousText: inputPreviousText,
       insertedText = text,
       rawText,
       cleaned,
       rawDraftText,
     }) => {
       const current = get().draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
-      const previousText = current.text;
+      const previousText = inputPreviousText ?? current.text;
       const prefix = mode === "append" && previousText ? previousText : "";
       const merge = (value: string) => {
         const separator = prefix && !/\s$/u.test(prefix) && !/^\s/u.test(value) ? " " : "";

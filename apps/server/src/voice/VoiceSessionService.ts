@@ -15,10 +15,12 @@ import {
   buildVoiceSttPrompt,
   mergeVoiceDictionaries,
 } from "@hobotnica/shared/voiceDictionary";
+import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import { CockpitUiCommandHub } from "../bridge/CockpitUiCommandHub.ts";
@@ -35,6 +37,23 @@ import * as VoiceCapture from "./VoiceCapture.ts";
 import * as VoiceTranscription from "./VoiceTranscription.ts";
 
 const CLI_VOICE_OWNER = Symbol("voice-control");
+const GENERIC_BRANCH_NAMES = new Set(["main", "master", "head"]);
+
+function buildProjectContextHints(
+  project: { readonly title: string; readonly workspaceRoot: string } | undefined,
+  branch: string | null | undefined,
+): ReadonlyArray<string> {
+  const hints: string[] = [];
+  if (project?.title.trim()) hints.push(project.title.trim());
+  const root = project?.workspaceRoot.replace(/[\\/]+$/u, "") ?? "";
+  const repoName = root.split(/[\\/]/u).at(-1)?.trim();
+  if (repoName) hints.push(repoName);
+  const trimmedBranch = branch?.trim();
+  if (trimmedBranch && !GENERIC_BRANCH_NAMES.has(trimmedBranch.toLowerCase())) {
+    hints.push(trimmedBranch);
+  }
+  return hints;
+}
 type ControlResult =
   | {
       readonly ok: true;
@@ -131,22 +150,72 @@ const make = Effect.gen(function* () {
         message: "Choose an HTTP or HTTPS loopback URL.",
       });
     }
+    const projectShell = input.projectId
+      ? yield* projects.getShell(input.projectId).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : undefined;
+    const thread = input.threadId
+      ? yield* projections.findThread(input.threadId).pipe(Effect.orElseSucceed(() => null))
+      : null;
+    const entries = mergeVoiceDictionaries(voice.customWords, projectShell?.voiceDictionary);
+    const contextHints = buildProjectContextHints(projectShell, thread?.branch);
+    const prompt = buildVoiceSttPrompt(entries, 480, contextHints) ?? input.draftContext;
+    const language = input.language ?? voice.language;
     const { maxDurationMs } = voice;
-    const { captureId, startedAtMs, levels, result } = yield* capture.startCapture({
+    const { captureId, startedAtMs, levels, pcmChunks, result } = yield* capture.startCapture({
       ownerConnection,
       deviceId: input.deviceId === undefined ? voice.deviceId : input.deviceId,
       maxDurationMs,
     });
+    const partials = yield* Queue.unbounded<
+      Extract<VoiceCaptureSessionEvent, { type: "partial" }>,
+      Cause.Done
+    >();
+    const realtimeFinal = yield* Deferred.make<
+      { readonly ok: true; readonly text: string } | { readonly ok: false }
+    >();
+    const realtime = yield* speech
+      .streamTranscribe({
+        ...voice.local,
+        language,
+        pcmChunks,
+        ...(prompt === undefined ? {} : { prompt }),
+      })
+      .pipe(
+        Stream.runForEach((event) => {
+          if (event.type === "partial") {
+            const text = applyVoiceDictionary(event.text, entries);
+            return Queue.offer(partials, { type: "partial", captureId, text });
+          }
+          return Deferred.succeed(realtimeFinal, { ok: true, text: event.text });
+        }),
+        Effect.andThen(Deferred.succeed(realtimeFinal, { ok: false })),
+        Effect.catch(() => Deferred.succeed(realtimeFinal, { ok: false })),
+        Effect.ensuring(Queue.end(partials)),
+        Effect.forkScoped,
+      );
     const ready = Stream.succeed<VoiceCaptureSessionEvent>({
       type: "ready",
       captureId,
       startedAtMs,
       maxDurationMs,
     });
+    const live = Stream.merge(
+      levels.pipe(Stream.ensuring(Queue.end(partials))),
+      Stream.fromQueue(partials),
+    );
     const finish = Stream.unwrap(
       Effect.map(result, (recording) => {
-        if (!recording)
-          return Stream.succeed<VoiceCaptureSessionEvent>({ type: "cancelled", captureId });
+        if (!recording) {
+          return Stream.fromEffect(Fiber.interrupt(realtime)).pipe(
+            Stream.drain,
+            Stream.concat(
+              Stream.succeed<VoiceCaptureSessionEvent>({ type: "cancelled", captureId }),
+            ),
+          );
+        }
         const { wavBytes, ...timing } = recording;
         const transcribing = Stream.succeed<VoiceCaptureSessionEvent>({
           type: "transcribing",
@@ -155,21 +224,15 @@ const make = Effect.gen(function* () {
         });
         const completed = Stream.unwrap(
           Effect.gen(function* () {
-            const projectWords = input.projectId
-              ? yield* projects.getShell(input.projectId).pipe(
-                  Effect.map((shell) => Option.getOrUndefined(shell)?.voiceDictionary),
-                  Effect.orElseSucceed(() => undefined),
-                )
-              : undefined;
-            const entries = mergeVoiceDictionaries(voice.customWords, projectWords);
-            const prompt = buildVoiceSttPrompt(entries) ?? input.draftContext;
-            const language = input.language ?? voice.language;
-            const result = yield* speech.transcribe({
-              ...voice.local,
-              wavBytes,
-              language,
-              ...(prompt === undefined ? {} : { prompt }),
-            });
+            const streamed = yield* Deferred.await(realtimeFinal);
+            const result = streamed.ok
+              ? { text: streamed.text }
+              : yield* speech.transcribe({
+                  ...voice.local,
+                  wavBytes,
+                  language,
+                  ...(prompt === undefined ? {} : { prompt }),
+                });
             const rawText = applyVoiceDictionary(result.text, entries);
             const complete = (text: string): VoiceCaptureSessionEvent => ({
               type: "completed",
@@ -247,7 +310,7 @@ const make = Effect.gen(function* () {
       Effect.andThen(Effect.fail("disabled" as const)),
     );
     return ready.pipe(
-      Stream.concat(levels),
+      Stream.concat(live),
       Stream.concat(finish),
       Stream.interruptWhen(disabled),
       Stream.catch(() =>
@@ -318,6 +381,7 @@ const make = Effect.gen(function* () {
           yield* Deferred.succeed(started, { ok: true, status: "recording", captureId });
           break;
         case "level":
+        case "partial":
           break;
         case "transcribing":
           yield* state("transcribing", captureId, { truncatedByCap: event.truncatedByCap });
@@ -353,6 +417,7 @@ const make = Effect.gen(function* () {
     });
     remote = yield* captureSession(CLI_VOICE_OWNER, {
       projectId: thread?.projectId ?? null,
+      ...(thread ? { threadId: thread.id } : {}),
       ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
     }).pipe(
       Stream.runForEach(handle),

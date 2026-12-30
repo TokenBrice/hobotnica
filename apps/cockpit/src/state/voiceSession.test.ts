@@ -161,6 +161,54 @@ describe("voice session", () => {
     expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("edited");
   });
 
+  it("streams live partial text directly into the composer, preserves pre-dictation undo and raw fallback", () => {
+    const { handlers, restoreCursor } = setup();
+    handlers.onValue(ready);
+    handlers.onValue({ type: "partial", captureId: "a", text: "live" });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ live!");
+    expect(restoreCursor).toHaveBeenLastCalledWith(6, "Ћ live!");
+    handlers.onValue({ type: "partial", captureId: "a", text: "live words" });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ live words!");
+    handlers.onValue({
+      ...completed,
+      text: "Live words.",
+      rawText: "live words",
+      cleaned: true,
+    });
+    const state = useCockpitStore.getState();
+    expect(state.draftsByThreadId["thread-a"]?.text).toBe("Ћ Live words.!");
+    expect(state.lastDictationUndo).toMatchObject({
+      draftKey: "thread-a",
+      previousText: "Ћ old!",
+      cleaned: true,
+      rawDraftText: "Ћ live words!",
+    });
+    expect(state.useRawDictationTranscript("thread-a")).toBe(true);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ live words!");
+    expect(useCockpitStore.getState().undoLastDictation("thread-a")).toBe(true);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+  });
+
+  it("reverts unedited live partial text on cancel or error, without clobbering manual edits", () => {
+    const { handlers, input, subscribe } = setup();
+    handlers.onValue(ready);
+    handlers.onValue({ type: "partial", captureId: "a", text: "temporary" });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ temporary!");
+    cancelRecording();
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+
+    startRecording(input);
+    const second = subscribe.mock.calls[1]![2];
+    second.onValue(ready);
+    second.onValue({ type: "partial", captureId: "a", text: "partial" });
+    original.updateThreadDraft("thread-a", (draft) => ({
+      ...draft,
+      text: draft.text + " typed",
+    }));
+    second.onValue({ type: "error", captureId: "a", code: "network_error", message: "lost" });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ partial! typed");
+  });
+
   it("interrupts a pending start and ignores late events from an earlier capture", () => {
     const { handlers, unsubscribe, cancelVoiceCapture, input, subscribe } = setup();
     expect(cancelActiveVoiceCapture()).toBe(true);

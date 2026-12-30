@@ -45,6 +45,7 @@ interface VoiceActiveCaptureHandle {
   readonly captureId: string;
   readonly startedAtMs: number;
   readonly levels: Stream.Stream<Level>;
+  readonly pcmChunks: Stream.Stream<Uint8Array>;
   readonly result: Effect.Effect<
     null | {
       readonly wavBytes: Uint8Array;
@@ -190,6 +191,7 @@ const make = Effect.gen(function* () {
     slot: Slot,
     ready: Deferred.Deferred<number, VoiceCaptureError>,
     levels: Queue.Queue<Level, Cause.Done>,
+    pcmChunks: Queue.Queue<Uint8Array, Cause.Done>,
   ) {
     yield* Effect.acquireRelease(
       Ref.modify(active, (current) => [current === null, current ?? slot] as const).pipe(
@@ -243,6 +245,7 @@ const make = Effect.gen(function* () {
     const startedAtMs = yield* Clock.currentTimeMillis;
     const pcm = new Uint8Array(VOICE_PCM_MAX_BYTES);
     let size = 0;
+    let streamed = 0;
     let lastLevelAt = -Infinity;
     yield* child.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkScoped);
     // Keep reading audio independently of WebSocket acknowledgements.
@@ -254,6 +257,11 @@ const make = Effect.gen(function* () {
           if (!count) return;
           pcm.set(bytes.subarray(0, count), size);
           size += count;
+          const alignedEnd = size - (size % 2);
+          if (alignedEnd > streamed) {
+            yield* Queue.offer(pcmChunks, pcm.subarray(streamed, alignedEnd));
+            streamed = alignedEnd;
+          }
           const now = yield* Clock.currentTimeMillis;
           if (now - lastLevelAt >= 50 && size - (offset - (offset % 2)) >= 2) {
             lastLevelAt = now;
@@ -298,6 +306,7 @@ const make = Effect.gen(function* () {
     if (reason === "cancel") return null;
     yield* terminate(child);
     yield* Fiber.join(reader);
+    yield* Queue.end(pcmChunks);
     return {
       wavBytes: encodePcm16Wav(pcm.subarray(0, size)),
       durationMs,
@@ -313,14 +322,15 @@ const make = Effect.gen(function* () {
       });
     const ready = yield* Deferred.make<number, VoiceCaptureError>();
     const levels = yield* Queue.sliding<Level, Cause.Done>(16);
+    const pcmChunks = yield* Queue.unbounded<Uint8Array, Cause.Done>();
     const slot: Slot = {
       ownerConnection: input.ownerConnection,
       captureId: String(++nextId),
       finish: yield* Deferred.make<Reason, VoiceCaptureError>(),
     };
-    const worker = yield* record(input, slot, ready, levels).pipe(
+    const worker = yield* record(input, slot, ready, levels, pcmChunks).pipe(
       Effect.onError((cause) => Deferred.failCause(ready, cause)),
-      Effect.ensuring(Queue.end(levels)),
+      Effect.ensuring(Effect.all([Queue.end(levels), Queue.end(pcmChunks)], { discard: true })),
       Effect.forkScoped,
     );
     const startedAtMs = yield* Deferred.await(ready);
@@ -328,6 +338,7 @@ const make = Effect.gen(function* () {
       captureId: slot.captureId,
       startedAtMs,
       levels: Stream.fromQueue(levels),
+      pcmChunks: Stream.fromQueue(pcmChunks),
       result: Fiber.join(worker),
     };
   });

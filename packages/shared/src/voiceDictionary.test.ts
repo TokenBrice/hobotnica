@@ -58,4 +58,12 @@ it("caps entries, aliases and complete prompt terms", () => {
   expect(buildVoiceSttPrompt(entries, 6)).toBe("one, 0");
   expect(buildVoiceSttPrompt(entries, 2)).toBeUndefined();
   expect(buildVoiceSttPrompt([])).toBeUndefined();
+  expect(
+    buildVoiceSttPrompt([{ term: "Effect.fn" }], 480, [
+      "Hobotnica",
+      "hobotnica",
+      "feat/voice-live",
+    ]),
+  ).toBe("Effect.fn, Hobotnica, feat/voice-live");
+  expect(buildVoiceSttPrompt([{ term: "Effect.fn" }], 14, ["Hobotnica"])).toBe("Effect.fn");
 });

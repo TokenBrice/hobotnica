@@ -51,6 +51,7 @@ function ElapsedTimer({ startedAtMs }: { readonly startedAtMs: number | null }) 
 interface VoiceControlsProps {
   readonly draftKey: string;
   readonly projectId: string | null;
+  readonly threadId?: string | null | undefined;
   readonly triggerHost: HTMLElement | null;
   readonly getTextarea: () => HTMLTextAreaElement | null;
 }
@@ -58,6 +59,7 @@ interface VoiceControlsProps {
 export function VoiceControls({
   draftKey,
   projectId,
+  threadId,
   triggerHost,
   getTextarea,
 }: VoiceControlsProps) {
@@ -80,7 +82,7 @@ export function VoiceControls({
         className="hud-attach"
         title={t("Start recording")}
         aria-label={t("Start recording")}
-        onClick={() => startFromPane(draftKey, { projectId, getTextarea })}
+        onClick={() => startFromPane(draftKey, { projectId, threadId, getTextarea })}
       >
         <Mic size={16} aria-hidden="true" />
       </button>,

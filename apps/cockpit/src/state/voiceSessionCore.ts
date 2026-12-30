@@ -10,7 +10,12 @@ import { useCockpitStore } from "./cockpitStore.ts";
 import { errorMessageOf } from "./valueHelpers.ts";
 import type { ComposerSendIntent } from "./cockpitHelpers.ts";
 import { registerVoiceBridge, type VoicePaneTarget } from "./voiceBridge.ts";
-import { mergeVoiceTranscript } from "./voiceInsertion.ts";
+import {
+  applyLiveVoiceTranscript,
+  createLiveVoiceAnchor,
+  restoreLiveVoiceDraft,
+  type LiveVoiceAnchor,
+} from "./voiceInsertion.ts";
 
 interface VoiceSnapshot {
   readonly remote: boolean;
@@ -29,6 +34,7 @@ interface VoiceSnapshot {
 interface Recording {
   readonly draftKey: string;
   readonly projectId: string | null;
+  readonly threadId?: string | null | undefined;
   readonly baselineText: string;
   readonly selectionStart: number;
   readonly selectionEnd: number;
@@ -37,6 +43,8 @@ interface Recording {
 
 interface ActiveSession {
   readonly epoch: number;
+  readonly draftKey?: string;
+  liveAnchor?: LiveVoiceAnchor;
   stream?: RpcSubscriptionHandle;
   stopping: boolean;
   stopOnReady?: boolean;
@@ -105,21 +113,36 @@ function publish(next: VoiceSnapshot) {
   for (const listener of listeners) listener();
 }
 
-function finish(next = idle) {
-  const stream = active?.stream;
+function restoreActiveLiveDraft(session: ActiveSession | null) {
+  if (!session?.draftKey || !session.liveAnchor) return;
+  const state = useCockpitStore.getState();
+  const currentText = state.draftsByThreadId[session.draftKey]?.text ?? "";
+  const restored = restoreLiveVoiceDraft(session.liveAnchor, currentText);
+  if (restored !== null) {
+    state.updateThreadDraft(session.draftKey, (draft) => ({ ...draft, text: restored }));
+  }
+}
+
+function finish(next = idle, options?: { readonly restoreLiveDraft?: boolean }) {
+  const session = active;
+  if (options?.restoreLiveDraft) restoreActiveLiveDraft(session);
+  const stream = session?.stream;
   active = null;
   stream?.unsubscribe();
   publish(next);
 }
 
 function fail(errorCode: string, errorMessage: string) {
-  finish({
-    ...idle,
-    phase: "error",
-    ownerDraftKey: snapshot.ownerDraftKey,
-    errorCode,
-    errorMessage,
-  });
+  finish(
+    {
+      ...idle,
+      phase: "error",
+      ownerDraftKey: snapshot.ownerDraftKey,
+      errorCode,
+      errorMessage,
+    },
+    { restoreLiveDraft: true },
+  );
 }
 
 function current(session: ActiveSession) {
@@ -129,12 +152,16 @@ function current(session: ActiveSession) {
   return false;
 }
 
-export function startFromPane(draftKey: string, { projectId, getTextarea }: VoicePaneTarget) {
+export function startFromPane(
+  draftKey: string,
+  { projectId, threadId, getTextarea }: VoicePaneTarget,
+) {
   const field = getTextarea();
   if (!field || field.dataset.draftKey !== draftKey) return;
   return startRecording({
     draftKey,
     projectId,
+    threadId,
     baselineText: field.value,
     selectionStart: field.selectionStart,
     selectionEnd: field.selectionEnd,
@@ -158,8 +185,13 @@ export function startFromPane(draftKey: string, { projectId, getTextarea }: Voic
 export function startRecording(input: Recording) {
   if (active) return;
   const { client, epoch } = useCockpitStore.getState().getVoiceRuntime();
-  const { draftKey, projectId } = input;
-  const session: ActiveSession = { epoch, stopping: false };
+  const { draftKey, projectId, threadId } = input;
+  const session: ActiveSession = {
+    epoch,
+    draftKey,
+    liveAnchor: createLiveVoiceAnchor(input),
+    stopping: false,
+  };
   active = session;
   levels.fill(0);
   publishLevel(0);
@@ -188,6 +220,19 @@ export function startRecording(input: Recording) {
         levels[levelSnapshot.next] = event.rms;
         publishLevel((levelSnapshot.next + 1) % levels.length);
         break;
+      case "partial": {
+        const partial = event.text.trim();
+        if (!partial || !session.liveAnchor) break;
+        const state = useCockpitStore.getState();
+        const currentText = state.draftsByThreadId[draftKey]?.text ?? "";
+        const applied = applyLiveVoiceTranscript(session.liveAnchor, currentText, partial);
+        session.liveAnchor = applied.nextAnchor;
+        if (applied.text !== currentText) {
+          state.updateThreadDraft(draftKey, (draft) => ({ ...draft, text: applied.text }));
+          input.restoreCursor?.(applied.cursorOffset, applied.text);
+        }
+        break;
+      }
       case "transcribing":
         publish({ ...snapshot, phase: "transcribing", truncatedByCap: event.truncatedByCap });
         break;
@@ -197,30 +242,28 @@ export function startRecording(input: Recording) {
       case "completed": {
         const state = useCockpitStore.getState();
         const currentText = state.draftsByThreadId[draftKey]?.text ?? "";
-        const { text, cursorOffset } = mergeVoiceTranscript({
-          ...input,
-          currentText,
-          transcript: event.text,
-        });
+        const anchor = session.liveAnchor ?? createLiveVoiceAnchor(input);
+        const finalMerged = applyLiveVoiceTranscript(anchor, currentText, event.text);
         const rawDraftText =
           event.cleaned && event.rawText && event.rawText !== event.text
-            ? mergeVoiceTranscript({ ...input, currentText, transcript: event.rawText }).text
+            ? applyLiveVoiceTranscript(anchor, currentText, event.rawText).text
             : undefined;
         state.applyExternalDictation({
           draftKey,
-          text,
+          text: finalMerged.text,
           mode: "replace",
+          previousText: finalMerged.previousText,
           insertedText: event.text,
           rawText: event.rawText,
           cleaned: event.cleaned,
           rawDraftText,
         });
         complete(draftKey);
-        input.restoreCursor?.(cursorOffset, text);
+        input.restoreCursor?.(finalMerged.cursorOffset, finalMerged.text);
         break;
       }
       case "cancelled":
-        finish();
+        finish(idle, { restoreLiveDraft: true });
         break;
       case "error":
         fail(event.code, event.message);
@@ -236,6 +279,7 @@ export function startRecording(input: Recording) {
       "voice.captureSession",
       {
         projectId,
+        ...(threadId ? { threadId } : {}),
         ...(cleanup?.enabled &&
           cleanup.consentedAt !== null && {
             draftContext: input.baselineText.slice(-4096),
@@ -285,7 +329,7 @@ export function cancelRecording(): boolean {
       .getState()
       .cancelVoiceCapture({ captureId })
       .catch(() => undefined);
-  finish();
+  finish(idle, { restoreLiveDraft: true });
   return true;
 }
 

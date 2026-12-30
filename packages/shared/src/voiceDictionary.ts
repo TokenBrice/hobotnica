@@ -40,12 +40,25 @@ export function mergeVoiceDictionaries(
 export function buildVoiceSttPrompt(
   entries: ReadonlyArray<VoiceDictionaryEntry>,
   maxChars = 480,
+  contextHints: ReadonlyArray<string> = [],
 ): string | undefined {
+  const seen = new Set<string>();
   let prompt = "";
-  for (const { term } of entries) {
+  const append = (raw: string) => {
+    const term = normalize(raw);
+    const key = term.toLowerCase();
+    if (!term || seen.has(key)) return true;
     const next = prompt ? prompt + ", " + term : term;
-    if (next.length > maxChars) break;
+    if (next.length > maxChars) return false;
+    seen.add(key);
     prompt = next;
+    return true;
+  };
+  for (const { term } of entries) {
+    if (!append(term)) return prompt || undefined;
+  }
+  for (const hint of contextHints) {
+    if (!append(hint)) break;
   }
   return prompt || undefined;
 }
