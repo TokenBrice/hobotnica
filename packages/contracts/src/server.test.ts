@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import {
+  isProviderWorkspaceSnapshotCurrent,
+  PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
   ServerConfigProviderStatusDeltasPayload,
   ServerObservability,
   ServerProvider,
@@ -70,6 +72,55 @@ describe("provider status deltas", () => {
     expect(received[1]).not.toHaveProperty("models");
     expect(received[1]).not.toHaveProperty("slashCommands");
     expect(received[1]).toMatchObject({ skills: [], message: "Checked" });
+  });
+});
+
+describe("provider status deltas after a provider the wire dropped", () => {
+  const codec = Schema.toCodecJson(ServerConfigProviderStatusDeltasPayload);
+  const send = (previous: ReadonlyArray<ServerProvider>, next: ReadonlyArray<ServerProvider>) =>
+    Schema.decodeUnknownSync(codec)(
+      JSON.parse(
+        JSON.stringify(
+          Schema.encodeSync(codec)({ providers: serverProviderDeltas(previous, next) }),
+        ),
+      ),
+    ).providers;
+
+  it("resend its lists on recovery, then go back to sending changes only", () => {
+    const healthy = decodeServerProvider({
+      ...baseProviderSnapshot,
+      models: [{ slug: "gpt", name: "GPT", isCustom: false, capabilities: null }],
+      slashCommands: [{ name: "compact" }],
+      skills: [{ name: "review", path: "/skills/review", enabled: true }],
+    });
+    // A blank message fails the wire codec, so readers lose the provider.
+    const broken = { ...healthy, message: " " };
+    const recovered = { ...healthy, message: "Back" };
+    const later = { ...recovered, message: "Still back" };
+
+    expect(send([healthy], [broken])).toEqual([]);
+    expect(send([broken], [recovered])).toEqual([recovered]);
+    const [unchanged] = send([recovered], [later]);
+    expect(unchanged).toMatchObject({ message: "Still back" });
+    expect(unchanged).not.toHaveProperty("models");
+    expect(unchanged).not.toHaveProperty("skills");
+  });
+});
+
+describe("workspace snapshot age", () => {
+  const checkedAt = "2026-04-10T00:00:00.000Z";
+  const checkedAtMs = Date.parse(checkedAt);
+  it.each([
+    ["when checked", 0, true],
+    ["just inside the TTL", PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS - 1, true],
+    ["at the TTL", PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS, false],
+    ["after the clock moved back", -1, false],
+  ])("%s", (_label, age, current) => {
+    expect(isProviderWorkspaceSnapshotCurrent({ checkedAt }, checkedAtMs + age)).toBe(current);
+  });
+
+  it("treats an unreadable check time as stale", () => {
+    expect(isProviderWorkspaceSnapshotCurrent({ checkedAt: "soon" }, checkedAtMs)).toBe(false);
   });
 });
 

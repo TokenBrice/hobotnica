@@ -103,7 +103,10 @@ export type AssetImageDimensions = typeof AssetImageDimensions.Type;
 export const AssetCreateUrlResult = Schema.Struct({
   relativeUrl: TrimmedNonEmptyString.check(
     Schema.isMaxLength(4096),
-    Schema.isPattern(/^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s]+$/u),
+    // A decoded separator or NUL in the file name could climb out of the signed route.
+    Schema.isPattern(
+      /^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)(?:(?!%2[fF]|%5[cC]|%00)[^/\\?#\s\p{Cc}])+$/u,
+    ),
   ),
   expiresAt: Schema.Number,
   sourcePath: Schema.optional(

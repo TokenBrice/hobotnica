@@ -1,20 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import { parseHttpUrl, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 
 export const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60_000;
 export const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60_000;
 
 /** The http(s) page a secret card may open, or null for anything else. */
-export function secretRequestPageUrl(value: string): URL | null {
-  // React Native's URL has no `canParse`.
-  try {
-    const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && url.host !== "" ? url : null;
-  } catch {
-    return null;
-  }
-}
+export const secretRequestPageUrl = parseHttpUrl;
 
 /** Server stores the value under a one-use SecretRef; the thread learns only status. */
 export const SecretRequestAnswerInput = Schema.Struct({

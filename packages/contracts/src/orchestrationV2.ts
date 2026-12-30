@@ -22,6 +22,7 @@ import {
   ThreadGuestShare,
 } from "./historicalRecords.ts";
 import {
+  CanonicalIsoDateTime,
   GitRefName,
   CheckpointScopeId,
   CommandId,
@@ -91,6 +92,7 @@ import {
   ToolActivitySurface,
   ToolActivityIcon,
   ToolActivitySource,
+  UserInputQuestionOption,
 } from "./providerRuntime.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
 import {
@@ -1348,12 +1350,7 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("background_task") }),
   ],
   (kind) => Schema.Struct({ ...PendingBackgroundTaskFields, kind }),
-  ({ taskId, description, parentTaskId }) => ({
-    taskId,
-    ...(description === undefined ? {} : { description }),
-    ...(parentTaskId === undefined ? {} : { parentTaskId }),
-    kind: "background_task",
-  }),
+  ({ kind: _kind, ...rest }) => ({ ...rest, kind: "background_task" }),
 );
 export type OrchestrationV2PendingBackgroundTask = typeof OrchestrationV2PendingBackgroundTask.Type;
 
@@ -1752,14 +1749,7 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   id: TrimmedNonEmptyString,
   header: TrimmedNonEmptyString,
   question: TrimmedNonEmptyString,
-  options: Schema.Array(
-    Schema.Struct({
-      label: TrimmedNonEmptyString,
-      description: TrimmedNonEmptyString,
-      value: Schema.optional(Schema.String),
-      preview: Schema.optional(Schema.String),
-    }),
-  ),
+  options: Schema.Array(UserInputQuestionOption),
   multiSelect: Schema.optional(Schema.Boolean),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   attachmentsAllowed: Schema.optional(Schema.Boolean),
@@ -3088,7 +3078,18 @@ export const OrchestrationV2ExecutionNodeJson = OrchestrationV2ExecutionNode.map
 );
 export type OrchestrationV2ExecutionNodeJson = typeof OrchestrationV2ExecutionNodeJson.Type;
 
-export const OrchestrationV2SubagentJson = OrchestrationV2Subagent.mapFields((fields) => ({
+// Dedupe markers mean something only next to the previous record on a stream; a stored one would
+// read as a missing body.
+const StoredOrchestrationV2Subagent = OrchestrationV2Subagent.mapFields(
+  ({
+    promptOmitted: _promptOmitted,
+    resultOmitted: _resultOmitted,
+    resultTruncated: _resultTruncated,
+    ...fields
+  }) => fields,
+);
+
+export const OrchestrationV2SubagentJson = StoredOrchestrationV2Subagent.mapFields((fields) => ({
   ...fields,
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -4093,7 +4094,7 @@ export const OrchestrationV2CommandOutputFrame = Schema.Struct({
   /** Earlier output was dropped to keep the tail bounded. */
   truncated: Schema.Boolean,
   /** Number of lines omitted ahead of the retained tail when truncated. */
-  droppedLines: Schema.optional(NonNegativeInt),
+  droppedLines: Schema.optionalKey(NonNegativeInt),
   running: Schema.Boolean,
 });
 export type OrchestrationV2CommandOutputFrame = typeof OrchestrationV2CommandOutputFrame.Type;
@@ -4184,7 +4185,7 @@ export type OrchestrationV2SubscribeShellInput = typeof OrchestrationV2Subscribe
  */
 export const OrchestrationV2SearchThreadsInput = Schema.Struct({
   ...OrchestrationSearchThreadsInput.fields,
-  olderSettledBefore: Schema.optionalKey(IsoDateTime),
+  olderSettledBefore: Schema.optionalKey(CanonicalIsoDateTime),
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   /** The client's name for this environment, which its own ranking also matches. */
   environmentLabel: Schema.optionalKey(Schema.String),
@@ -4202,7 +4203,7 @@ export type OrchestrationV2SearchThreadsResult = typeof OrchestrationV2SearchThr
 
 /** Where a page of older settled threads starts: below this settle time, then after this id. */
 export const OrchestrationV2OlderSettledCursor = Schema.Struct({
-  settledAt: IsoDateTime,
+  settledAt: CanonicalIsoDateTime,
   threadId: Schema.optionalKey(ThreadId),
 });
 export type OrchestrationV2OlderSettledCursor = typeof OrchestrationV2OlderSettledCursor.Type;
@@ -4615,8 +4616,8 @@ export const QuotaPoolAggregates = Schema.Array(
       Schema.Struct({
         id: Schema.String,
         label: Schema.String,
-        remainingPercent: Schema.Number,
-        nextResetAt: Schema.NullOr(Schema.Number),
+        remainingPercent: Schema.Finite,
+        nextResetAt: Schema.NullOr(Schema.Finite),
       }),
     ),
   }),

@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -69,68 +70,104 @@ export const PortSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximu
 export const IsoDateTime = Schema.String;
 export type IsoDateTime = typeof IsoDateTime.Type;
 
-export const ForwardCompatibleOptional = <Value extends Schema.Top>(value: Value) => {
-  const decodeValue = Schema.decodeUnknownOption(value as never);
-  // Unreadable values drop the key: an own undefined property is not JSON and fails RPC encoding.
-  return Schema.optionalKey(Schema.Unknown).pipe(
-    Schema.decodeTo(
-      Schema.optionalKey(Schema.UndefinedOr(value)),
-      SchemaTransformation.transformOptional<Value["Encoded"] | undefined, unknown>({
-        decode: (raw) =>
-          Option.isSome(raw) && Option.isSome(decodeValue(raw.value))
-            ? Option.some(raw.value as Value["Encoded"])
-            : Option.none(),
-        encode: (raw) => (Option.isSome(raw) && raw.value !== undefined ? raw : Option.none()),
-      }),
-    ),
-  );
-};
+/**
+ * An instant compared as text against stored timestamps, so every spelling (`Z`, `.000Z`,
+ * `+02:00`) becomes the UTC millisecond form storage writes. Rejects text that is not a date.
+ */
+export const CanonicalIsoDateTime = Schema.DateTimeUtcFromString.pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((instant: DateTime.Utc) => DateTime.formatIso(instant)),
+    encode: SchemaGetter.dateTimeUtcFromInput(),
+  }),
+);
 
-export const ForwardCompatibleNullable = <Value extends Schema.Top>(value: Value) => {
-  const decodeValue = Schema.decodeUnknownOption(value as never);
-  return Schema.Unknown.pipe(
-    Schema.decodeTo(
-      Schema.NullOr(value),
-      SchemaTransformation.transform<Value["Encoded"] | null, unknown>({
-        decode: (raw) => (Option.isSome(decodeValue(raw)) ? (raw as Value["Encoded"]) : null),
-        encode: (raw) => raw,
-      }),
-    ),
-  );
-};
+/**
+ * An http(s) web address, or null for anything else. Clients open these, so a `javascript:` URL
+ * would run as the client.
+ */
+export function parseHttpUrl(value: string): URL | null {
+  // React Native's URL has no `canParse`.
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && url.host !== "" ? url : null;
+  } catch {
+    return null;
+  }
+}
 
-/** Missing or unknown values decode to null; null encodes as absent for older clients requiring a literal. */
-export const OmittedWhenNull = <Value extends Schema.Top>(value: Value) => {
-  const decodeValue = Schema.decodeUnknownOption(value as never);
-  return Schema.optionalKey(Schema.Unknown).pipe(
-    Schema.decodeTo(
-      Schema.NullOr(value),
-      SchemaTransformation.transformOptional<Value["Encoded"] | null, unknown>({
-        decode: (raw) =>
-          Option.some(
-            Option.isSome(raw) && Option.isSome(decodeValue(raw.value))
-              ? (raw.value as Value["Encoded"])
-              : null,
-          ),
-        encode: (raw) =>
-          Option.isSome(raw) && raw.value !== null ? Option.some(raw.value) : Option.none(),
-      }),
-    ),
-  );
-};
+/** Compose length limits with `.check(Schema.isMaxLength(n))`. */
+export const HttpUrl = TrimmedNonEmptyString.check(
+  Schema.makeFilter(
+    // `new URL` strips line breaks and tabs and accepts `https:host`, so check the text as well.
+    (value: string) =>
+      /^https?:\/\/[^\s\p{Cc}]+$/iu.test(value.trim()) && parseHttpUrl(value) !== null,
+    { expected: "an http(s) URL without whitespace or control characters" },
+  ),
+);
 
-const UnknownArrayElement = Schema.Unknown.pipe(
+// The combinators below pair the value with a catch-all union member. `toCodecJson` rewrites both members,
+// so a value is read through its own JSON codec, and recovery survives `Schema.Exit`, which drops
+// the middleware `Schema.catchDecoding` adds.
+const UnreadableAsUndefined = Schema.Unknown.pipe(
   Schema.decodeTo(Schema.Undefined, {
     decode: SchemaGetter.succeed(undefined),
     encode: SchemaGetter.passthrough(),
   }),
 );
+const UnreadableAsNull = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Null, {
+    decode: SchemaGetter.succeed(null),
+    encode: SchemaGetter.passthrough(),
+  }),
+);
+
+export const ForwardCompatibleOptional = <Value extends Schema.Top>(value: Value) =>
+  // Unreadable values drop the key: an own undefined property is not JSON and fails RPC encoding.
+  Schema.optionalKey(Schema.Union([value, UnreadableAsUndefined])).pipe(
+    Schema.decodeTo(
+      Schema.optionalKey(Schema.UndefinedOr(Schema.toType(value))),
+      SchemaTransformation.transformOptional<Value["Type"] | undefined, Value["Type"] | undefined>({
+        decode: Option.filter((read) => read !== undefined),
+        encode: Option.filter((written) => written !== undefined),
+      }),
+    ),
+  );
+
+export const ForwardCompatibleNullable = <Value extends Schema.Top>(value: Value) =>
+  Schema.Union([value, UnreadableAsNull]);
+
+/**
+ * Marks the encoded side of `OmittedWhenNull`, so the cockpit wire-type generator can tell a key
+ * the server may leave out from one a decoding default always fills in. Never a runtime value.
+ */
+export interface OmittedWhenNullEncoded {
+  readonly "~hobotnica/OmittedWhenNull": never;
+}
+
+/** Missing or unknown values decode to null; null encodes as absent for older clients requiring a literal. */
+export const OmittedWhenNull = <Value extends Schema.Top>(value: Value) =>
+  Schema.optionalKey(
+    ForwardCompatibleNullable(value) as unknown as Schema.Codec<
+      Value["Type"] | null,
+      Value["Encoded"] | OmittedWhenNullEncoded,
+      Value["DecodingServices"],
+      Value["EncodingServices"]
+    >,
+  ).pipe(
+    Schema.decodeTo(
+      Schema.NullOr(Schema.toType(value)),
+      SchemaTransformation.transformOptional<Value["Type"] | null, Value["Type"] | null>({
+        decode: Option.orElseSome(() => null),
+        encode: Option.filter((written) => written !== null),
+      }),
+    ),
+  );
 
 /** Prefer {@link ForwardCompatibleUnion} for tagged unions so malformed known members still fail. */
 export const ForwardCompatibleArray = <Element extends Schema.Top>(element: Element) =>
   // Exit derives its wire codec from the encoded shape, which keeps the union but drops recovery middleware.
   Schema.Array(
-    Schema.Union([element, UnknownArrayElement]).pipe(
+    Schema.Union([element, UnreadableAsUndefined]).pipe(
       Schema.catchEncoding(() => Effect.succeedSome(undefined)),
     ),
   ).pipe(
@@ -222,11 +259,11 @@ export const hasUnknownUnionTag = (
   tag: string,
 ): ((value: unknown) => boolean) => {
   const known = knownTags(members, tag);
-  return (value) =>
-    typeof value === "object" &&
-    value !== null &&
-    tag in value &&
-    !known.has((value as Record<string, unknown>)[tag] as string);
+  return (value) => {
+    if (typeof value !== "object" || value === null || !Object.hasOwn(value, tag)) return false;
+    const found = (value as Record<string, unknown>)[tag];
+    return typeof found === "string" && !known.has(found);
+  };
 };
 
 export const isUnknownUnionMember = <A>(

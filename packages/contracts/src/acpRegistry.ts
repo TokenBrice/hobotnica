@@ -1,11 +1,13 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { HttpUrl, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderOptionDescriptor } from "./model.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
-const AcpRegistryUrl = Schema.String.check(Schema.isMaxLength(2_048));
+// Icons may be relative or `data:` URLs; `AcpRegistryWebUrl` is for links a client opens.
+const AcpRegistryIconUrl = Schema.String.check(Schema.isMaxLength(2_048));
+const AcpRegistryWebUrl = HttpUrl.check(Schema.isMaxLength(2_048));
 
 const AcpRegistryProbeText = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
 const AcpRegistryProbeDescription = Schema.NullOr(Schema.String.check(Schema.isMaxLength(1_024)));
@@ -17,13 +19,13 @@ export const AcpRegistryProbeAuthMethod = Schema.Struct({
   type: Schema.Literals(["agent", "env_var", "terminal"]),
   command: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_048))),
   envVarNames: Schema.optionalKey(Schema.Array(AcpRegistryProbeText).check(Schema.isMaxLength(16))),
-  link: Schema.optionalKey(AcpRegistryUrl),
+  link: Schema.optionalKey(AcpRegistryWebUrl),
 });
 export type AcpRegistryProbeAuthMethod = typeof AcpRegistryProbeAuthMethod.Type;
 
 export const AcpRegistryUrlAuthAction = Schema.Struct({
   elicitationId: AcpRegistryProbeText,
-  url: AcpRegistryUrl,
+  url: AcpRegistryWebUrl,
   message: Schema.String.check(Schema.isMaxLength(1_024)),
   createdAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
   expiresAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
@@ -54,7 +56,7 @@ export const AcpRegistryProbeResult = Schema.Struct({
   instanceId: ProviderInstanceId,
   // `ready` requires a disposable ACP session/new probe, not passive auth detection.
   ready: Schema.Literal(true),
-  icon: Schema.NullOr(AcpRegistryUrl),
+  icon: Schema.NullOr(AcpRegistryIconUrl),
   agentVersion: Schema.optionalKey(AcpRegistryProbeText),
   authMethods: Schema.Array(AcpRegistryProbeAuthMethod).check(Schema.isMaxLength(32)),
   models: Schema.Array(AcpRegistryProbeModel).check(Schema.isMaxLength(256)),

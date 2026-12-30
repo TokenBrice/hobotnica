@@ -52,6 +52,40 @@ describe("record ID table", () => {
     expect(() => decode(wire)).toThrow(/mergedId/);
   });
 
+  it.each([
+    ["a null table entry", { ids: ["row:a", null] }, /ids table/],
+    ["an object table entry", { ids: ["row:a", {}] }, /ids table/],
+    ["a negative index", { mergedId: -1 }, /mergedId/],
+    ["a fractional index", { mergedId: 0.5 }, /mergedId/],
+    ["an index past the table in a list", { parentIds: [0, 9] }, /parentIds/],
+    ["an index past the table in an item", { item: { ownerId: 9, legacyId: 0 } }, /ownerId/],
+  ])("rejects %s without touching the payload", (_label, change, message) => {
+    const { ids = ["row:a", 3], ...record } = change as { ids?: Array<unknown> };
+    const make = () => ({
+      rows: [
+        { id: 0, count: 1, parentIds: [0], item: { ownerId: null, legacyId: 1 } },
+        { id: 0, count: 1, parentIds: [0], item: { ownerId: 0, legacyId: 1 }, ...record },
+      ],
+      ids,
+    });
+    const wire = make();
+
+    expect(() => decode(wire)).toThrow(message);
+    expect(wire).toEqual(make());
+  });
+
+  it("ignores inherited keys", () => {
+    const record = Object.assign(Object.create({ parentId: 99 }), {
+      id: 0,
+      count: 1,
+      parentIds: [],
+      item: { ownerId: null, legacyId: 1 },
+    });
+
+    expect(decode({ rows: [record], ids: ["row:a", 3] }).rows[0]?.id).toBe("row:a");
+    expect(Object.hasOwn(record, "parentId")).toBe(false);
+  });
+
   it("sends and reads the plain form without the marker", () => {
     const value = {
       rows: [{ id: "row:a", count: 1, parentIds: [], item: { ownerId: null, legacyId: 1 } }],

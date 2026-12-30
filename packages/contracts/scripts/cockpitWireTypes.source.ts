@@ -8,6 +8,7 @@ import type * as Duration from "effect/Duration";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as Schema from "effect/Schema";
 
+import type { OmittedWhenNullEncoded } from "../src/baseSchemas.ts";
 import type {
   VoiceShortcutBinding,
   VoiceShortcutMode,
@@ -425,9 +426,17 @@ export type PresentAt<D, K> = D extends unknown ? (K extends keyof D ? D[K] : ne
 export type ValueAt<D, K> = [PresentAt<D, K>] extends [never] ? unknown : PresentAt<D, K>;
 export type ArrayItem<T> = T extends ReadonlyArray<infer Item> ? Item : never;
 export type RecordValue<T> = T extends object ? T[keyof T] : never;
+export type HasOmittedWhenNullMarker<E> = unknown extends E
+  ? false
+  : [Extract<E, OmittedWhenNullEncoded>] extends [never]
+    ? false
+    : true;
+export type OmittedWhenNullKeys<E> = {
+  [K in keyof E]-?: HasOmittedWhenNullMarker<E[K]> extends true ? K : never;
+}[keyof E];
 export type EmittedRequiredKeys<E, D> =
   | RequiredKeys<E>
-  | ([D] extends [never] ? never : Exclude<keyof E & RequiredKeys<D>, "defaultThreadEnvMode">);
+  | ([D] extends [never] ? never : Exclude<keyof E & RequiredKeys<D>, OmittedWhenNullKeys<E>>);
 export type OpenDiscriminant<E, D> = [D] extends [never]
   ? never
   : {
@@ -455,9 +464,13 @@ export type CompatibilityDiscriminant<E, D> =
   HasCanonicalEncoding<E, D> extends true ? never : OpenDiscriminant<E, D>;
 
 // Compare encoded fields. Decoded types refine open compatibility transforms and keys that
-// the server always emits from decoding defaults. OmittedWhenNull can leave defaultThreadEnvMode absent.
+// the server always emits from decoding defaults, except keys marked by OmittedWhenNull.
 export type NormalizeWire<E, D = unknown> =
-  IsExact<E, Schema.Json> extends true ? Schema.Json : NormalizeWireValue<E, D>;
+  IsExact<E, Schema.Json> extends true
+    ? Schema.Json
+    : HasOmittedWhenNullMarker<E> extends true
+      ? NormalizeWire<unknown extends D ? Exclude<E, OmittedWhenNullEncoded> : D>
+      : NormalizeWireValue<E, D>;
 
 export type NormalizeWireValue<E, D> = unknown extends E
   ? [D] extends [never]
@@ -725,7 +738,7 @@ export type WirePullRequestCheck = JsonEmitted<typeof PullRequestCheck>;
 export type WirePullRequestStackMembership = JsonEmitted<typeof PullRequestStackMembership>;
 export type WirePullRequestSummary = JsonEmitted<typeof PullRequestSummary>;
 export type WirePullRequestChecks = JsonEmitted<typeof PullRequestChecks>;
-export type WireThreadLinkedPullRequest = JsonEncoded<typeof ThreadLinkedPullRequest>;
+export type WireThreadLinkedPullRequest = JsonEmitted<typeof ThreadLinkedPullRequest>;
 export type WireThreadPullRequestLinkSource = JsonEmitted<typeof ThreadPullRequestLinkSource>;
 export type WireThreadPullRequestSnapshot = JsonEmitted<typeof ThreadPullRequestSnapshot>;
 export type WireThreadPullRequestStackLayer = JsonEmitted<typeof ThreadPullRequestStackLayer>;
@@ -927,7 +940,7 @@ export type WireOrchestrationV2ProviderThread = JsonEmitted<typeof Orchestration
 export type WireOrchestrationV2ProviderTurn = JsonEmitted<typeof OrchestrationV2ProviderTurn>;
 export type WireOrchestrationV2RuntimeRequestResponseCapability =
   WireOrchestrationV2RuntimeRequest["responseCapability"];
-export type WireOrchestrationV2RuntimeRequest = JsonEncoded<typeof OrchestrationV2RuntimeRequest>;
+export type WireOrchestrationV2RuntimeRequest = JsonEmitted<typeof OrchestrationV2RuntimeRequest>;
 export type WireOrchestrationV2NotificationOutcome = WireOrchestrationV2Notification["outcome"];
 export type WirePullRequestWakeSection = NonNullable<WireMonitorPullRequestStamp["section"]>;
 export type WireMonitorPullRequestStamp = FieldOf<
@@ -1166,7 +1179,7 @@ export type WireServerProviderSubProvider = JsonEmitted<typeof ServerProviderSub
 export type WireServerProviderUpdateRequiredModel = JsonEmitted<
   typeof ServerProviderUpdateRequiredModel
 >;
-export type WireServerProviderSlashCommand = JsonEncoded<typeof ServerProviderSlashCommand>;
+export type WireServerProviderSlashCommand = JsonEmitted<typeof ServerProviderSlashCommand>;
 export type WireServerProviderSkill = JsonEmitted<typeof ServerProviderSkill>;
 export type WireServerProviderWorkspaceSnapshot = JsonEmitted<
   typeof ServerProviderWorkspaceSnapshot
@@ -1395,14 +1408,14 @@ export type WireClaudeVilleFocusInput = JsonEncoded<typeof ClaudeVilleFocusInput
 export type WireClaudeVilleFocusStatus = JsonEmitted<typeof ClaudeVilleFocusStatus>;
 export type WireClaudeVilleFocusResult = JsonEmitted<typeof ClaudeVilleFocusResult>;
 export type WireCockpitFocusRequest = JsonEncoded<typeof CockpitFocusRequest>;
-export type WireCockpitUiCommand = Extract<
+export type WireCockpitUiFocusCommand = Extract<
   JsonEmitted<typeof CockpitUiCommand>,
   { readonly type: "focus" }
 >;
 export type WireCockpitUiInsertDictationCommand = JsonEmitted<
   typeof CockpitUiInsertDictationCommand
 >;
-export type WireCockpitUiInsertDraftCommand = JsonEncoded<typeof CockpitUiInsertDraftCommand>;
+export type WireCockpitUiInsertDraftCommand = JsonEmitted<typeof CockpitUiInsertDraftCommand>;
 export type WireCockpitUiCommandEvent = EncodedWsRpcMap["cockpit.subscribeUiCommands"]["response"];
 export type WireCockpitSubscribeUiCommandsInput = JsonEncoded<
   typeof CockpitSubscribeUiCommandsInput

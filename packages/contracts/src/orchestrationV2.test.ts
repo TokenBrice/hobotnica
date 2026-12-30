@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import {
@@ -14,17 +15,25 @@ import {
 import {
   latestProviderTurnForAttempt,
   OrchestrationV2DomainEventJson,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
   OrchestrationV2SubagentJson,
+  OrchestrationV2CommandOutputFrame,
+  OrchestrationV2OlderSettledCursor,
+  OrchestrationV2SearchThreadsInput,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2UserInputQuestion,
+  QuotaPoolAggregates,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import { UserInputQuestion } from "./providerRuntime.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
@@ -43,6 +52,9 @@ const encodeThreadHistoryPage = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
 );
 const decodeDomainEventJson = Schema.decodeUnknownSync(OrchestrationV2DomainEventJson);
+const encodeDomainEventJson = Schema.encodeSync(OrchestrationV2DomainEventJson);
+const sendTurnItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItem));
+const receiveSubagent = Schema.decodeSync(Schema.toCodecJson(OrchestrationV2Subagent));
 
 describe("orchestration V2 contracts", () => {
   it("decodes thread event types from a newer server as skippable items", () => {
@@ -740,6 +752,202 @@ describe("background work kinds from older or newer servers", () => {
         pendingBackgroundTasks: [{ taskId: "", kind: "command" }],
       }),
     ).toThrow();
+  });
+});
+
+describe("background tasks of a kind this build does not know", () => {
+  const fields = {
+    command: "npm run dev",
+    itemId: "item-1",
+    sourceThreadId: "thread-1",
+    taskId: "bg-1",
+    description: "Dev server",
+    parentTaskId: "task-1",
+    nativeItemId: "native-1",
+    runId: "run-1",
+    awaited: true,
+    needsUserAction: true,
+    needsUserActionAt: "2026-04-20T00:00:00.000Z",
+  };
+
+  it.each([
+    ["missing", fields],
+    ["newer", { ...fields, kind: "workflow" }],
+  ])("keep every shared field when the kind is %s", (_label, stored) => {
+    const codec = Schema.toCodecJson(OrchestrationV2PendingBackgroundTask);
+    const task = Schema.decodeSync(codec)(stored);
+    expect(task).toEqual({ ...fields, kind: "background_task" });
+    expect(Schema.encodeSync(codec)(task)).toEqual({ ...fields, kind: "background_task" });
+  });
+});
+
+describe("user input questions", () => {
+  const question = (description?: string) => ({
+    id: "q-1",
+    header: "Scope",
+    question: "Which one?",
+    options: [{ label: "First", ...(description === undefined ? {} : { description }) }],
+  });
+  const storedRequest = (input: unknown) => ({
+    id: "item-1",
+    threadId: "thread-1",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "waiting",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: "2026-09-09T00:00:00.000Z",
+    type: "user_input_request",
+    requestId: "request-1",
+    questions: [input],
+  });
+
+  it("refuses an option the runtime could not store", () => {
+    const isRuntime = Schema.is(UserInputQuestion);
+    const isStored = Schema.is(OrchestrationV2UserInputQuestion);
+    for (const unusable of [question(), question(""), question("  ")]) {
+      expect(isRuntime(unusable)).toBe(false);
+      expect(isStored(unusable)).toBe(false);
+      expect(() => decodeOrchestrationV2TurnItemJson(storedRequest(unusable))).toThrow();
+    }
+  });
+
+  it("stores and sends every question the runtime accepts", () => {
+    const base = question("The first");
+    const accepted = UserInputQuestion.make({
+      ...base,
+      options: [{ label: "First", description: "The first", value: "1", preview: "# First" }],
+    });
+    expect(accepted.multiSelect).toBe(false);
+    const item = decodeOrchestrationV2TurnItemJson(storedRequest(accepted));
+    expect(item).toMatchObject({ questions: [accepted] });
+    const event = decodeDomainEventJson({
+      id: "event-1",
+      type: "turn-item.updated",
+      threadId: "thread-1",
+      occurredAt: "2026-09-09T00:00:00.000Z",
+      payload: encodeOrchestrationV2TurnItemJson(item),
+    });
+    expect(encodeDomainEventJson(event).payload).toMatchObject({
+      questions: [accepted],
+    });
+    expect(sendTurnItem(item)).toMatchObject({
+      questions: [accepted],
+    });
+  });
+});
+
+describe("stored subagents", () => {
+  const markers = { promptOmitted: true, resultOmitted: true, resultTruncated: true } as const;
+  const stored = {
+    id: "subagent-1",
+    threadId: "thread-1",
+    runId: "run-1",
+    parentNodeId: "node-1",
+    origin: "provider_native",
+    createdBy: "agent",
+    driver: "claude",
+    providerInstanceId: "claudeAgent",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "Look",
+    title: null,
+    model: null,
+    status: "running",
+    result: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.formatIso(now),
+  };
+
+  it("never keep the markers that only mean something on a stream", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2SubagentJson);
+    expect(decode({ ...stored, ...markers })).toEqual(decode(stored));
+    const live = receiveSubagent({
+      ...stored,
+      ...markers,
+    });
+    expect(live).toMatchObject(markers);
+    expect(encodeOrchestrationV2SubagentJson(live)).toEqual(stored);
+
+    const event = decodeDomainEventJson({
+      id: "event-1",
+      type: "subagent.updated",
+      threadId: "thread-1",
+      occurredAt: DateTime.formatIso(now),
+      payload: { ...stored, ...markers },
+    });
+    expect(event.payload).toEqual(decode(stored));
+  });
+});
+
+describe("numbers and absent fields on the wire", () => {
+  it("leaves droppedLines out instead of sending null", () => {
+    const encode = Schema.encodeUnknownExit(Schema.toCodecJson(OrchestrationV2CommandOutputFrame));
+    const frame = { kind: "append", text: "", truncated: false, running: true };
+    expect(encode(frame)).toEqual(Exit.succeed(frame));
+    expect(Exit.isFailure(encode({ ...frame, droppedLines: undefined }))).toBe(true);
+  });
+
+  it("refuses quota numbers JSON would turn into text", () => {
+    const encode = Schema.encodeUnknownExit(Schema.toCodecJson(QuotaPoolAggregates));
+    const pools = (remainingPercent: number, nextResetAt: number | null) => [
+      {
+        driver: "codex",
+        reportingAccounts: [],
+        windows: [{ id: "5h", label: "5 hours", remainingPercent, nextResetAt }],
+      },
+    ];
+    expect(encode(pools(40, null))).toEqual(Exit.succeed(pools(40, null)));
+    expect(Exit.isFailure(encode(pools(Number.NaN, null)))).toBe(true);
+    expect(Exit.isFailure(encode(pools(40, Number.POSITIVE_INFINITY)))).toBe(true);
+  });
+});
+
+describe("older settled thread cursors", () => {
+  it("reach the text comparison in storage's spelling", () => {
+    const cursor = Schema.decodeUnknownSync(OrchestrationV2OlderSettledCursor);
+    const search = Schema.decodeUnknownSync(OrchestrationV2SearchThreadsInput);
+    for (const spelling of [
+      "2026-04-20T00:00:00Z",
+      "2026-04-20T00:00:00.000Z",
+      "2026-04-20T02:00:00+02:00",
+    ]) {
+      expect(cursor({ settledAt: spelling }).settledAt).toBe(DateTime.formatIso(now));
+      expect(search({ query: "plover", olderSettledBefore: spelling }).olderSettledBefore).toBe(
+        DateTime.formatIso(now),
+      );
+    }
+    expect(() => cursor({ settledAt: "last week" })).toThrow();
+  });
+});
+
+describe("project shell", () => {
+  it("carries the thread mode from hobotnica.json, and reads servers that do not send it", () => {
+    const project = {
+      id: "project-1",
+      title: "Project",
+      workspaceRoot: "/repo",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-04-20T00:00:00.000Z",
+      updatedAt: "2026-04-20T00:00:00.000Z",
+    };
+    const codec = Schema.toCodecJson(OrchestrationProjectShell);
+    for (const sent of [
+      project,
+      { ...project, fileDefaultThreadEnvMode: null },
+      { ...project, fileDefaultThreadEnvMode: "worktree" },
+    ]) {
+      expect(Schema.encodeSync(codec)(Schema.decodeSync(codec)(sent))).toEqual(sent);
+    }
   });
 });
 

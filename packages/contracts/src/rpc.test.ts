@@ -41,6 +41,30 @@ describe("WebSocket RPC contracts", () => {
     }
   });
 
+  it("rejects asset file names that decode to a separator, NUL, or control character", () => {
+    const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
+    const accepts = (fileName: string) =>
+      Exit.isSuccess(
+        decodeAsset({ relativeUrl: `/api/assets/token.sig/${fileName}`, expiresAt: 10_000 }),
+      );
+
+    for (const fileName of ["r%C3%A9sum%C3%A9.pdf", "100%25.png", "a%2Eb.png", "...png"]) {
+      expect(accepts(fileName)).toBe(true);
+    }
+    for (const fileName of [
+      "..%2fetc",
+      "..%2Fetc",
+      "a%5cb",
+      "a%5Cb",
+      "a%00.png",
+      "file\u0000.png",
+      "file\u0085.png",
+      "%2e%2E",
+    ]) {
+      expect(accepts(fileName)).toBe(false);
+    }
+  });
+
   it("rejects retired guest and server-internal commands sent to dispatchCommand", () => {
     const dispatchCommand = WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.dispatchCommand);
     if (dispatchCommand === undefined) throw new Error("dispatchCommand is not registered");

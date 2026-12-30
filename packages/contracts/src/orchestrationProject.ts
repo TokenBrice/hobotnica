@@ -24,6 +24,8 @@ export const OrchestrationProjectShell = Schema.Struct({
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
   scripts: Schema.Array(ProjectScript),
   fileDefaultInteractionMode: Schema.optional(Schema.NullOr(ProviderInteractionMode)),
+  // From the checked-in `hobotnica.json`; absent from servers that do not project it.
+  fileDefaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
   voiceDictionary: Schema.optional(VoiceDictionary),
   repoTeamRosters: Schema.optional(Schema.Array(TeamRoster)),
   // Absent from older servers; that means a single-folder project.

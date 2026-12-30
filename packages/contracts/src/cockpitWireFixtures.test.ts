@@ -482,6 +482,7 @@ function buildCockpitWireGoldenFixtures() {
     },
     defaultThreadEnvMode: "worktree",
     fileDefaultInteractionMode: "plan",
+    fileDefaultThreadEnvMode: "worktree",
     autoPull: false,
     faviconPath: null,
     projectIcon: null,

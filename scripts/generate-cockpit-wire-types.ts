@@ -406,12 +406,19 @@ class ShapeReader {
   }
 }
 
+// `{ cancelled: boolean }` or `{ projectId: string }` recurs across unrelated RPCs, where the
+// first alias of that shape would name the wrong domain.
+const isWrapper = (shape: Extract<Shape, { kind: "object" }>) =>
+  shape.index === undefined &&
+  shape.properties.length === 1 &&
+  shape.properties[0]!.shape.kind === "keyword";
+
 // Names stand in for shapes that carry meaning on their own: objects with keys, unions of
 // literals, and unions of objects. Records, arrays, and nullable or primitive unions print
 // structurally, so `X | null` never reads as some unrelated alias of the same shape.
 const nameable = (shape: Shape) =>
   shape.kind === "object"
-    ? shape.properties.length > 0
+    ? shape.properties.length > 0 && !isWrapper(shape)
     : shape.kind === "union" &&
       shape.members.every((member) => member.kind !== "keyword") &&
       shape.members.some((member) => member.kind !== "ref");

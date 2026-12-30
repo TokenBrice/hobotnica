@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
@@ -127,7 +128,9 @@ export function isProviderWorkspaceSnapshotCurrent(
   snapshot: Pick<ServerProviderWorkspaceSnapshot, "checkedAt">,
   nowMs: number,
 ): boolean {
-  return nowMs - Date.parse(snapshot.checkedAt) < PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS;
+  const age = nowMs - Date.parse(snapshot.checkedAt);
+  // A negative age means the clock moved back, so the TTL would no longer bound the snapshot.
+  return age >= 0 && age < PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS;
 }
 
 /** A pending snapshot keeps what it found before and is rescanned before its TTL. */
@@ -327,6 +330,21 @@ export type ServerProviderDelta = typeof ServerProviderDelta.Type;
 const sameJson = (left: unknown, right: unknown) =>
   left === right || JSON.stringify(left) === JSON.stringify(right);
 
+const encodeProviderExit = Schema.encodeUnknownExit(Schema.toCodecJson(ServerProvider));
+const sentProviders = new WeakMap<ServerProvider, boolean>();
+/**
+ * `ForwardCompatibleArray` leaves out a provider it cannot encode, so readers never held it and
+ * its recovery has to travel whole. Cached because the last broadcast is the next baseline.
+ */
+const reachesReaders = (provider: ServerProvider): boolean => {
+  let sent = sentProviders.get(provider);
+  if (sent === undefined) {
+    sent = Exit.isSuccess(encodeProviderExit(provider));
+    sentProviders.set(provider, sent);
+  }
+  return sent;
+};
+
 type WorkspaceSnapshots = ServerProvider["workspaceSnapshots"];
 
 /**
@@ -359,7 +377,9 @@ export function serverProviderDeltas(
   previous: ReadonlyArray<ServerProvider>,
   next: ReadonlyArray<ServerProvider>,
 ): ServerProviderDelta[] {
-  const held = new Map(previous.map((provider) => [provider.instanceId, provider]));
+  const held = new Map(
+    previous.filter(reachesReaders).map((provider) => [provider.instanceId, provider]),
+  );
   return next.map((provider) => {
     const base = held.get(provider.instanceId);
     if (base === undefined) return provider;

@@ -4,6 +4,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
   ForwardCompatibleArray,
   ForwardCompatibleOptional,
+  HttpUrl,
   IsoDateTime,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -15,11 +16,7 @@ export const ProviderSetupInput = Schema.Struct({
 export type ProviderSetupInput = typeof ProviderSetupInput.Type;
 
 const SetupOperationId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
-// Environments supply these and clients open them, so a `javascript:` URL would run as the client.
-export const SignInUrl = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(16_384),
-  Schema.isPattern(/^https?:\/\//i),
-);
+export const SignInUrl = HttpUrl.check(Schema.isMaxLength(16_384));
 
 export const ProviderAuthMethod = Schema.Struct({
   id: SetupOperationId,

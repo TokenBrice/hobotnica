@@ -761,6 +761,7 @@ export interface WireOrchestrationProjectShell {
   readonly archivedAt?: string | null;
   readonly hasCustomTitle?: boolean;
   readonly fileDefaultInteractionMode?: WireProviderInteractionMode | null;
+  readonly fileDefaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly voiceDictionary?: ReadonlyArray<WireVoiceDictionaryEntry>;
   readonly repoTeamRosters?: ReadonlyArray<WireTeamRoster>;
 }
@@ -832,8 +833,8 @@ export type WireProjectMutation =
       readonly type: "project.update";
       readonly projectId: string;
       readonly commandId: string;
-      readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
       readonly defaultModelSelection?: WireModelSelection | null;
+      readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
       readonly title?: string;
       readonly scripts?: ReadonlyArray<{
         readonly id: string;
@@ -946,7 +947,9 @@ export interface WireProjectCloneStartResult {
   readonly repository: WireSourceControlRepositoryInfo | null;
 }
 
-export type WireProjectCloneActionInput = WireProjectEnsureScratchResult;
+export interface WireProjectCloneActionInput {
+  readonly projectId: string;
+}
 
 export interface WireProjectCloneActionResult {
   readonly applied: boolean;
@@ -5298,7 +5301,6 @@ export interface WireBackgroundActivitySettings {
 
 /** Other server versions may store overrides this cockpit does not know. */
 export interface WireProjectSettingsOverrides {
-  readonly defaultThreadEnvMode?: WireThreadEnvMode;
   readonly worktreeCleanup?:
     | {
         readonly mode: "custom";
@@ -5316,6 +5318,7 @@ export interface WireProjectSettingsOverrides {
   readonly defaultModelSelection?: WireModelSelection | null;
   readonly defaultRuntimeMode?: WireRuntimeMode;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
+  readonly defaultThreadEnvMode?: WireThreadEnvMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly worktreeSubmodules?: WireWorktreeSubmodules;
   readonly enableAgentDeviceAccess?: boolean;
@@ -5543,13 +5546,17 @@ export type WireVoiceCaptureSessionEvent =
       readonly maxDurationMs: number;
     };
 
-export type WireVoiceStopCaptureInput = WireVoiceSkipCleanupInput;
+export interface WireVoiceStopCaptureInput {
+  readonly captureId?: string;
+}
 
 export interface WireVoiceStopCaptureResult {
   readonly stopping: boolean;
 }
 
-export type WireVoiceCancelCaptureInput = WireVoiceSkipCleanupInput;
+export interface WireVoiceCancelCaptureInput {
+  readonly captureId?: string;
+}
 
 export interface WireVoiceCancelCaptureResult {
   readonly cancelled: boolean;
@@ -5568,7 +5575,6 @@ export interface WireVoiceTestEndpointResult {
 
 /** Keys older servers may not send yet. */
 export interface WireServerSettings {
-  readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly favorites: ReadonlyArray<WireModelFavorite> | null;
   readonly providerModelPreferences: {
     readonly [key: string]: {
@@ -5610,6 +5616,7 @@ export interface WireServerSettings {
   readonly projectSettingsOverrides: {
     readonly [key: string]: WireProjectSettingsOverrides;
   };
+  readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly newWorktreesStartFromOrigin: boolean;
   readonly worktreeSubmodules: WireWorktreeSubmodules | null;
   readonly textGenerationModelSelection: WireModelSelection;
@@ -5662,7 +5669,6 @@ export interface WireServerSettings {
 }
 
 export interface WireClientServerSettingsPatch {
-  readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly voice?: {
     readonly deviceId?: string | null;
     readonly language?: string;
@@ -5790,7 +5796,6 @@ export interface WireClientServerSettingsPatch {
   readonly quotaFailoverChain?: ReadonlyArray<WireModelSelection>;
   readonly projectSettingsOverrides?: {
     readonly [key: string]: {
-      readonly defaultThreadEnvMode?: WireThreadEnvMode;
       readonly worktreeCleanup?:
         | {
             readonly mode: "custom";
@@ -5808,6 +5813,7 @@ export interface WireClientServerSettingsPatch {
       readonly defaultModelSelection?: WireModelSelection | null;
       readonly defaultRuntimeMode?: WireRuntimeMode;
       readonly defaultInteractionMode?: WireProviderInteractionMode;
+      readonly defaultThreadEnvMode?: WireThreadEnvMode;
       readonly newWorktreesStartFromOrigin?: boolean;
       readonly worktreeSubmodules?: WireWorktreeSubmodules;
       readonly enableAgentDeviceAccess?: boolean;
@@ -5833,6 +5839,7 @@ export interface WireClientServerSettingsPatch {
       readonly [key: string]: unknown;
     } | null;
   };
+  readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly worktreeSubmodules?: WireWorktreeSubmodules | null;
   readonly textGenerationModelSelection?: WireModelSelectionPatch;
@@ -6201,7 +6208,9 @@ export interface WireWorktreeSetupSubscribeInput {
   readonly threadId: string;
 }
 
-export type WireWorktreeSetupCancelResult = WireVoiceCancelCaptureResult;
+export interface WireWorktreeSetupCancelResult {
+  readonly cancelled: boolean;
+}
 
 export interface WireOrchestrationV2OlderSettledCursor {
   readonly settledAt: string;
@@ -6585,7 +6594,7 @@ export interface WireCockpitFocusRequest {
   readonly subagentId?: string | null;
 }
 
-export interface WireCockpitUiCommand {
+export interface WireCockpitUiFocusCommand {
   readonly type: "focus";
   readonly threadId: string;
   readonly issuedAtMs: number;
@@ -6624,7 +6633,7 @@ export interface WireCockpitUiInsertDraftCommand {
 }
 
 export type WireCockpitUiCommandEvent =
-  | WireCockpitUiCommand
+  | WireCockpitUiFocusCommand
   | WireCockpitUiInsertDictationCommand
   | WireCockpitUiInsertDraftCommand
   | WireCockpitUiVoiceStateCommand;
@@ -6737,7 +6746,9 @@ export type WireEnvironmentHttpError =
 export interface WireWsUnaryRpcMap {
   readonly "projects.ensureScratch": {
     readonly payload: {};
-    readonly response: WireProjectEnsureScratchResult;
+    readonly response: {
+      readonly projectId: string;
+    };
     readonly stream: false;
   };
   readonly "projects.createNew": {
@@ -6751,8 +6762,12 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "projectClone.cancel": {
-    readonly payload: WireProjectEnsureScratchResult;
-    readonly response: WireProjectCloneActionResult;
+    readonly payload: {
+      readonly projectId: string;
+    };
+    readonly response: {
+      readonly applied: boolean;
+    };
     readonly stream: false;
   };
   readonly "sourceControl.lookupRepository": {
@@ -6776,7 +6791,9 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "provider.auth.logout": {
-    readonly payload: WireProviderSetupInput;
+    readonly payload: {
+      readonly instanceId: string;
+    };
     readonly response: WireProviderAuthState;
     readonly stream: false;
   };
@@ -6786,7 +6803,9 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "shell.openExternal": {
-    readonly payload: WireOpenExternalUrlInput;
+    readonly payload: {
+      readonly url: string;
+    };
     readonly response: void;
     readonly stream: false;
   };
@@ -6815,7 +6834,9 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "attachments.delete": {
-    readonly payload: WireAttachmentDeleteInput;
+    readonly payload: {
+      readonly attachmentId: string;
+    };
     readonly response: void;
     readonly stream: false;
   };
@@ -6850,8 +6871,12 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "orchestration.worktreeSetup.cancel": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireVoiceCancelCaptureResult;
+    readonly payload: {
+      readonly threadId: string;
+    };
+    readonly response: {
+      readonly cancelled: boolean;
+    };
     readonly stream: false;
   };
   readonly "system.requestDrainAndRestart": {
@@ -6868,8 +6893,12 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "voice.skipCleanup": {
-    readonly payload: WireVoiceSkipCleanupInput;
-    readonly response: WireVoiceSkipCleanupResult;
+    readonly payload: {
+      readonly captureId?: string;
+    };
+    readonly response: {
+      readonly skipped: boolean;
+    };
     readonly stream: false;
   };
   readonly "voice.getStatus": {
@@ -6878,13 +6907,21 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "voice.stopCapture": {
-    readonly payload: WireVoiceSkipCleanupInput;
-    readonly response: WireVoiceStopCaptureResult;
+    readonly payload: {
+      readonly captureId?: string;
+    };
+    readonly response: {
+      readonly stopping: boolean;
+    };
     readonly stream: false;
   };
   readonly "voice.cancelCapture": {
-    readonly payload: WireVoiceSkipCleanupInput;
-    readonly response: WireVoiceCancelCaptureResult;
+    readonly payload: {
+      readonly captureId?: string;
+    };
+    readonly response: {
+      readonly cancelled: boolean;
+    };
     readonly stream: false;
   };
   readonly "voice.testEndpoint": {
@@ -6907,7 +6944,9 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "orchestration.getQuotaSwitchOffer": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
+    readonly payload: {
+      readonly threadId: string;
+    };
     readonly response: {
       readonly expectedRunId: string;
       readonly sourceSelection: WireModelSelection;
@@ -6955,7 +6994,9 @@ export interface WireWsUnaryRpcMap {
     readonly stream: false;
   };
   readonly "orchestration.getNativeChildWork": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
+    readonly payload: {
+      readonly threadId: string;
+    };
     readonly response: WireOrchestrationV2GetNativeChildWorkResult;
     readonly stream: false;
   };
@@ -6986,7 +7027,9 @@ export interface WireWsUnaryRpcMap {
   };
   readonly "orchestration.dispatchCommand": {
     readonly payload: WirePublicOrchestrationV2Command;
-    readonly response: WireOrchestrationV2DispatchCommandResult;
+    readonly response: {
+      readonly sequence: number;
+    };
     readonly stream: false;
   };
   readonly "orchestration.launchThread": {
@@ -7004,7 +7047,9 @@ export interface WireWsStreamRpcMap {
     readonly stream: true;
   };
   readonly "provider.auth.subscribe": {
-    readonly payload: WireProviderSetupInput;
+    readonly payload: {
+      readonly instanceId: string;
+    };
     readonly response: WireProviderAuthState;
     readonly stream: true;
   };
@@ -7014,7 +7059,9 @@ export interface WireWsStreamRpcMap {
     readonly stream: true;
   };
   readonly "orchestration.subscribeWorktreeSetup": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
+    readonly payload: {
+      readonly threadId: string;
+    };
     readonly response: WireWorktreeSetupSnapshot | null;
     readonly stream: true;
   };
@@ -7044,7 +7091,9 @@ export interface WireWsStreamRpcMap {
     readonly stream: true;
   };
   readonly "orchestration.subscribeSubagentTelemetry": {
-    readonly payload: WireOrchestrationV2SubscribeSubagentTelemetryInput;
+    readonly payload: {
+      readonly parentThreadId?: string;
+    };
     readonly response: WireOrchestrationV2SubagentTelemetryFrame;
     readonly stream: true;
   };

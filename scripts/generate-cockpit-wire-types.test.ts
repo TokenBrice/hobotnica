@@ -1,8 +1,9 @@
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript-legacy";
 import { describe, expect, it } from "vite-plus/test";
 
-import { renderCockpitWireTypes, staleDiff } from "./generate-cockpit-wire-types.ts";
+import { renderCockpitWireTypes, sourceFile, staleDiff } from "./generate-cockpit-wire-types.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "..");
 const render = (source: string) => renderCockpitWireTypes(root, source);
@@ -107,6 +108,42 @@ describe("generate-cockpit-wire-types", () => {
     );
     expect(code).toContain("readonly children: ReadonlyArray<WireNode>;");
     expect(diagnostics(code)).toEqual([]);
+  });
+
+  it("does not name one RPC's trivial wrapper after an unrelated alias", () => {
+    const code = render(
+      [
+        "export type WireVoiceCancelResult = { readonly cancelled: boolean };",
+        "export type WireSetupCancelResult = { readonly cancelled: boolean };",
+        "export type WirePoint = { readonly x: number; readonly y: number };",
+        "export type WireRpcs = {",
+        "  readonly cancel: { readonly cancelled: boolean };",
+        "  readonly at: { readonly x: number; readonly y: number };",
+        "};",
+      ].join("\n"),
+    );
+    expect(code).toContain("export interface WireSetupCancelResult {");
+    expect(code).toMatch(/readonly cancel: \{\s*readonly cancelled: boolean;\s*\};/);
+    expect(code).toContain("readonly at: WirePoint;");
+  });
+
+  it("marks any OmittedWhenNull key optional, and keys with a decoding default required", () => {
+    const source = NodeFS.readFileSync(NodePath.join(root, sourceFile), "utf8");
+    const code = render(
+      [
+        source,
+        'import type { OmittedWhenNull } from "../src/baseSchemas.ts";',
+        "export type WireOmittedFixture = JsonEmitted<",
+        "  Schema.Struct<{",
+        "    readonly renamedMode: ReturnType<typeof OmittedWhenNull<typeof ThreadEnvMode>>;",
+        "    readonly defaulted: Schema.withDecodingDefault<Schema.String>;",
+        "  }>",
+        ">;",
+      ].join("\n"),
+    );
+    expect(code).toMatch(
+      /export interface WireOmittedFixture \{\s*readonly renamedMode\?: WireThreadEnvMode \| null;\s*readonly defaulted: string;\s*\}/,
+    );
   });
 
   it.each([

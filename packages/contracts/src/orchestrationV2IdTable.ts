@@ -1,5 +1,7 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import * as SchemaIssue from "effect/SchemaIssue";
 
 /**
  * Opt-in wire form: on each record (top-level array element, top-level object, or `item`), values
@@ -52,33 +54,56 @@ function internRecordIds(container: JsonObject, ids: Array<string | number>): Js
   return out;
 }
 
-// Mutates freshly parsed JSON in place; the client owns it and this avoids a copy.
-function expandRecordIds(container: JsonObject, ids: ReadonlyArray<unknown>): void {
-  const expandRecord = (record: JsonObject) => {
+type IdSlots = JsonObject | Array<unknown>;
+
+/** Calls `visit` for each number in an ID slot, which is always an index into the table. */
+function visitRecordIds(
+  container: JsonObject,
+  visit: (slots: IdSlots, slot: string | number, index: number, key: string) => void,
+): void {
+  const visitRecord = (record: JsonObject) => {
     for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
       const value = record[key];
       if (typeof value === "number") {
-        if (isIdKey(key)) record[key] = ids[value];
+        if (isIdKey(key)) visit(record, key, value, key);
       } else if (Array.isArray(value)) {
         if (isIdListKey(key)) {
           for (let i = 0; i < value.length; i++) {
-            const entry = value[i];
-            if (typeof entry === "number") value[i] = ids[entry];
+            const entry: unknown = value[i];
+            if (typeof entry === "number") visit(value, i, entry, key);
           }
         }
       } else if (key === "item" && isObject(value)) {
-        expandRecord(value);
+        visitRecord(value);
       }
     }
   };
   for (const key in container) {
+    if (!Object.hasOwn(container, key)) continue;
     const value = container[key];
     if (Array.isArray(value)) {
-      for (const record of value) if (isObject(record)) expandRecord(record);
+      for (const record of value) if (isObject(record)) visitRecord(record);
     } else if (isObject(value)) {
-      expandRecord(value);
+      visitRecord(value);
     }
   }
+}
+
+/** Why the table cannot be expanded, checked before anything is changed. */
+function invalidIdTable(container: JsonObject | undefined, ids: ReadonlyArray<unknown>) {
+  if (!ids.every((id) => typeof id === "string" || typeof id === "number")) {
+    return "The ids table may only hold strings and numbers.";
+  }
+  let reason: string | undefined;
+  if (container !== undefined) {
+    visitRecordIds(container, (_slots, _slot, index, key) => {
+      if (!Number.isInteger(index) || index < 0 || index >= ids.length) {
+        reason ??= `${key} points at ${index}, outside the ids table.`;
+      }
+    });
+  }
+  return reason;
 }
 
 // `toCodecJson` turns `Schema.Unknown` into a recursive JSON check of the whole
@@ -100,15 +125,25 @@ export const withRecordIdTable = <S extends Schema.Top>(
   type Encoded = typeof codec.Encoded;
   return ParsedJson.pipe(
     Schema.decodeTo(codec, {
-      decode: SchemaGetter.transform((raw: unknown): Encoded => {
-        if (!isObject(raw) || !Array.isArray(raw.ids)) return raw as Encoded;
-        // Consumed on the parsed object itself, so decoding it again is a no-op.
+      decode: SchemaGetter.transformEffect((raw: unknown, options) => {
+        if (!isObject(raw) || !Array.isArray(raw.ids)) return Effect.succeed(raw as Encoded);
         const ids: ReadonlyArray<unknown> = raw.ids;
-        delete raw.ids;
         const key = container(raw);
         const target = key === null ? raw : key === undefined ? undefined : raw[key];
-        if (isObject(target)) expandRecordIds(target, ids);
-        return raw as Encoded;
+        const records = isObject(target) ? target : undefined;
+        const reason = invalidIdTable(records, ids);
+        if (reason !== undefined) {
+          return Effect.fail(new SchemaIssue.InvalidValue({ message: reason }, raw, options));
+        }
+        // Mutates freshly parsed JSON in place; the client owns it and this avoids a copy. The
+        // table is consumed too, so decoding the object again is a no-op.
+        delete raw.ids;
+        if (records !== undefined) {
+          visitRecordIds(records, (slots, slot, index) => {
+            (slots as JsonObject)[slot] = ids[index];
+          });
+        }
+        return Effect.succeed(raw as Encoded);
       }),
       encode: SchemaGetter.transform((encoded: Encoded): unknown => {
         if (!isObject(encoded) || encoded.idTable !== true) return encoded;

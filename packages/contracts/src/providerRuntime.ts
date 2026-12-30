@@ -121,10 +121,12 @@ export const ToolActivitySource = Schema.Struct({
 });
 export type ToolActivitySource = typeof ToolActivitySource.Type;
 
-const UserInputQuestionOption = Schema.Struct({
+// Shared with the persisted question, so an option the runtime accepts can always be stored.
+export const UserInputQuestionOption = Schema.Struct({
   label: TrimmedNonEmptyStringSchema,
-  description: Schema.String,
+  description: TrimmedNonEmptyStringSchema,
   value: Schema.optional(Schema.String),
+  preview: Schema.optional(Schema.String),
 });
 
 export const UserInputQuestion = Schema.Struct({

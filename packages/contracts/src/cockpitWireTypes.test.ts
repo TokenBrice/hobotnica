@@ -8,6 +8,8 @@ import { CockpitUiVoiceStateCommand } from "./cockpitUi.ts";
 import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { OmittedWhenNullEncoded } from "./baseSchemas.ts";
+
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import cockpitWireTypesGeneratedSource from "./cockpitWireTypes.gen.ts?raw";
 import cockpitWireTypesSource from "./cockpitWireTypes.ts?raw";
@@ -32,7 +34,7 @@ import type {
   WireClaudeVilleFocusResult,
   WireClientServerSettingsPatch,
   WireCockpitFocusRequest,
-  WireCockpitUiCommand,
+  WireCockpitUiFocusCommand,
   WireVoiceCaptureSessionEvent,
   WireCockpitUiInsertDictationCommand,
   WireCockpitUiInsertDraftCommand,
@@ -174,9 +176,17 @@ type PresentAt<D, K> = D extends unknown ? (K extends keyof D ? D[K] : never) : 
 type ValueAt<D, K> = [PresentAt<D, K>] extends [never] ? unknown : PresentAt<D, K>;
 type ArrayItem<T> = T extends ReadonlyArray<infer Item> ? Item : never;
 type RecordValue<T> = T extends object ? T[keyof T] : never;
+type HasOmittedWhenNullMarker<E> = unknown extends E
+  ? false
+  : [Extract<E, OmittedWhenNullEncoded>] extends [never]
+    ? false
+    : true;
+type OmittedWhenNullKeys<E> = {
+  [K in keyof E]-?: HasOmittedWhenNullMarker<E[K]> extends true ? K : never;
+}[keyof E];
 type EmittedRequiredKeys<E, D> =
   | RequiredKeys<E>
-  | ([D] extends [never] ? never : Exclude<keyof E & RequiredKeys<D>, "defaultThreadEnvMode">);
+  | ([D] extends [never] ? never : Exclude<keyof E & RequiredKeys<D>, OmittedWhenNullKeys<E>>);
 type OpenDiscriminant<E, D> = [D] extends [never]
   ? never
   : {
@@ -204,9 +214,13 @@ type CompatibilityDiscriminant<E, D> =
   HasCanonicalEncoding<E, D> extends true ? never : OpenDiscriminant<E, D>;
 
 // Compare encoded fields. Decoded types refine open compatibility transforms and keys that
-// the server always emits from decoding defaults. OmittedWhenNull can leave defaultThreadEnvMode absent.
+// the server always emits from decoding defaults, except keys marked by OmittedWhenNull.
 type NormalizeWire<E, D = unknown> =
-  IsExact<E, Schema.Json> extends true ? Schema.Json : NormalizeWireValue<E, D>;
+  IsExact<E, Schema.Json> extends true
+    ? Schema.Json
+    : HasOmittedWhenNullMarker<E> extends true
+      ? NormalizeWire<unknown extends D ? Exclude<E, OmittedWhenNullEncoded> : D>
+      : NormalizeWireValue<E, D>;
 
 type NormalizeWireValue<E, D> = unknown extends E
   ? [D] extends [never]
@@ -1035,6 +1049,7 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       "paused_task",
     );
     expect(fixture.shellHttp.snapshot.projects[0]?.fileDefaultInteractionMode).toBe("plan");
+    expect(fixture.shellHttp.snapshot.projects[0]?.fileDefaultThreadEnvMode).toBe("worktree");
     expect(fixture.shellHttp.resumable.resumable).toBe(true);
 
     // 3. Thread stream (full, bounded, compacted ID table, events, forward compatibility)
@@ -1219,7 +1234,7 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       subagentId: "node-sub-1",
       childThreadId: "thread-sub-1",
       issuedAtMs: 1_780_000_000_000,
-    } satisfies WireCockpitUiCommand;
+    } satisfies WireCockpitUiFocusCommand;
     expect(decodeCockpitUiCommand(uiCommand)).toEqual(uiCommand);
     const insertDraft = {
       ...goldenFixture.auxiliary.insertDraft,

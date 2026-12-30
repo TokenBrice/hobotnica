@@ -690,6 +690,7 @@
               }
             ],
             "fileDefaultInteractionMode": "plan",
+            "fileDefaultThreadEnvMode": "worktree",
             "voiceDictionary": [
               {
                 "term": "Хоботница",
@@ -782,6 +783,7 @@
           }
         ],
         "fileDefaultInteractionMode": "plan",
+        "fileDefaultThreadEnvMode": "worktree",
         "voiceDictionary": [
           {
             "term": "Хоботница",
@@ -1326,6 +1328,7 @@
             }
           ],
           "fileDefaultInteractionMode": "plan",
+          "fileDefaultThreadEnvMode": "worktree",
           "voiceDictionary": [
             {
               "term": "Хоботница",
