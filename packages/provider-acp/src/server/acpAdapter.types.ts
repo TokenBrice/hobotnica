@@ -1,7 +1,7 @@
-import type { emptySnapshotState } from "./acpSession.ts";
 import type {
   ChatAttachment,
   ModelSelection,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderFailure,
   OrchestrationV2UserInputQuestion,
@@ -26,8 +26,13 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import type { AcpSessionModeState, AcpToolCallState } from "./runtimeModel.ts";
 import type { AcpPermissionDisposition } from "./clientPolicy.ts";
 import type { ElicitationQuestionForm } from "./elicitationForm.ts";
-import type { AcpSharedPoolConnection } from "./AcpSharedProcessPool.ts";
-import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import type {
+  AcpSessionRuntimeEvent,
+  AcpSessionRuntimeOptions,
+  AcpSessionRuntimeShape,
+  AcpSessionRuntimeStartResult,
+  AcpSharedPoolConnection,
+} from "./acpRuntimeTypes.ts";
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import type { BackgroundWork } from "@hobotnica/provider-core/server/notification";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -43,26 +48,22 @@ export interface AcpAdapterV2RuntimeInput {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly resumeSessionId?: string;
   readonly interruptPromptOnCancel?: boolean;
-  readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
+  readonly sessionMeta?: NonNullable<AcpSessionRuntimeOptions["sessionMeta"]>;
   readonly clientCapabilities: EffectAcpSchema.InitializeRequest["clientCapabilities"];
-  readonly clientInfo: AcpSessionRuntime.AcpSessionRuntimeOptions["clientInfo"];
-  readonly requestLogger?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"]>;
-  readonly stderrLogger?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["stderrLogger"]>;
-  readonly protocolLogging: NonNullable<
-    AcpSessionRuntime.AcpSessionRuntimeOptions["protocolLogging"]
-  >;
-  readonly onTermination: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["onTermination"]>;
-  readonly onOutgoingResponseFailure?: AcpSessionRuntime.AcpSessionRuntimeOptions["onOutgoingResponseFailure"];
-  readonly onOutgoingResponse?: AcpSessionRuntime.AcpSessionRuntimeOptions["onOutgoingResponse"];
-  readonly onIncomingRequest?: AcpSessionRuntime.AcpSessionRuntimeOptions["onIncomingRequest"];
-  readonly onUndecodableNotification?: AcpSessionRuntime.AcpSessionRuntimeOptions["onUndecodableNotification"];
-  readonly toolOutlivesPrompt?: NonNullable<
-    AcpSessionRuntime.AcpSessionRuntimeOptions["toolOutlivesPrompt"]
-  >;
+  readonly clientInfo: AcpSessionRuntimeOptions["clientInfo"];
+  readonly requestLogger?: NonNullable<AcpSessionRuntimeOptions["requestLogger"]>;
+  readonly stderrLogger?: NonNullable<AcpSessionRuntimeOptions["stderrLogger"]>;
+  readonly protocolLogging: NonNullable<AcpSessionRuntimeOptions["protocolLogging"]>;
+  readonly onTermination: NonNullable<AcpSessionRuntimeOptions["onTermination"]>;
+  readonly onOutgoingResponseFailure?: AcpSessionRuntimeOptions["onOutgoingResponseFailure"];
+  readonly onOutgoingResponse?: AcpSessionRuntimeOptions["onOutgoingResponse"];
+  readonly onIncomingRequest?: AcpSessionRuntimeOptions["onIncomingRequest"];
+  readonly onUndecodableNotification?: AcpSessionRuntimeOptions["onUndecodableNotification"];
+  readonly toolOutlivesPrompt?: NonNullable<AcpSessionRuntimeOptions["toolOutlivesPrompt"]>;
 }
 
 export type AcpAdapterV2NativeLogging = Pick<
-  AcpSessionRuntime.AcpSessionRuntimeOptions,
+  AcpSessionRuntimeOptions,
   "requestLogger" | "protocolLogging" | "stderrLogger"
 >;
 
@@ -73,7 +74,7 @@ export interface AcpAdapterV2UserInputRequest {
 }
 
 export interface AcpAdapterV2ExtensionContext {
-  readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
+  readonly runtime: AcpSessionRuntimeShape;
   readonly reportProviderRetry: (input: {
     readonly sessionId: string;
     readonly failure: OrchestrationV2ProviderFailure;
@@ -195,7 +196,7 @@ export interface AcpAdapterV2Flavor {
   readonly makeRuntime: (
     input: AcpAdapterV2RuntimeInput,
   ) => Effect.Effect<
-    AcpSessionRuntime.AcpSessionRuntime["Service"],
+    AcpSessionRuntimeShape,
     EffectAcpErrors.AcpError,
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   >;
@@ -203,12 +204,12 @@ export interface AcpAdapterV2Flavor {
   readonly resolveModelId?: (selection: ModelSelection) => string | undefined;
   readonly getModelContextWindow?: (
     selection: ModelSelection,
-    session: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+    session: AcpSessionRuntimeStartResult,
     reportedMaxTokens?: number,
   ) => number | undefined;
   readonly applyModelSelection?: (input: {
-    readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
-    readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
+    readonly runtime: AcpSessionRuntimeShape;
+    readonly startResult: AcpSessionRuntimeStartResult;
     readonly modelSelection: ModelSelection;
     /**
      * The last model write failed and may still land late, so a model that looks current
@@ -272,10 +273,7 @@ export interface AcpAdapterV2Flavor {
   readonly answerablePermissionOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<EffectAcpSchema.PermissionOption>;
-  readonly onSessionEvent?: (
-    event: AcpSessionRuntime.AcpSessionRuntimeEvent,
-    cwd: string,
-  ) => Effect.Effect<void>;
+  readonly onSessionEvent?: (event: AcpSessionRuntimeEvent, cwd: string) => Effect.Effect<void>;
   readonly subagentsIdleOnTurnCompletion?: boolean;
   /**
    * Reports active native launches, including idle children that woke again. Settlement checks
@@ -316,7 +314,7 @@ export interface AcpAdapterV2Flavor {
    */
   readonly steering?: {
     readonly send: (
-      runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+      runtime: AcpSessionRuntimeShape,
       sessionId: string,
       text: string,
       images: ReadonlyArray<EffectAcpSchema.ContentBlock>,
@@ -330,7 +328,7 @@ export interface AcpAdapterV2Flavor {
    * `end_turn` and carries the turn on under the new one, leaving its tools and subagents alone.
    */
   readonly steersWithPrompt?: (
-    initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
+    initializeResult: AcpSessionRuntimeStartResult["initializeResult"],
   ) => boolean;
   readonly runtimeHarness?: string;
   /** The agent's name in user-facing failure text; defaults to `runtimeHarness`, then the driver. */
@@ -516,6 +514,16 @@ export type AcpSubagentTranscriptEntry = (
   readonly childKey?: string | undefined;
 };
 
+export interface SnapshotMessageState {
+  readonly order: Array<string>;
+  readonly messages: Map<string, OrchestrationV2ConversationMessage>;
+  /** Messages loaded from thought chunks; `messages` stores them as assistant text. */
+  readonly reasoningIds: ReadonlySet<OrchestrationV2ConversationMessage["id"]>;
+  loadingRole: "user" | "assistant" | "thought" | null;
+  loadingMessageId: string | null;
+  loadingIndex: number;
+}
+
 export interface AcpAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly flavor: AcpAdapterV2Flavor;
@@ -527,7 +535,7 @@ export interface AcpAdapterV2Options {
     ) => Effect.Effect<void>;
   };
   readonly testHooks?: {
-    readonly onSnapshotState?: (read: Effect.Effect<ReturnType<typeof emptySnapshotState>>) => void;
+    readonly onSnapshotState?: (read: Effect.Effect<SnapshotMessageState>) => void;
     readonly onDeferredFinalizeScheduled?: (debounce: Duration.Input) => Effect.Effect<void>;
     readonly afterPromptWireSettled?: () => Effect.Effect<void>;
     readonly afterPromptSettledWithBackgroundWork?: () => Effect.Effect<void>;

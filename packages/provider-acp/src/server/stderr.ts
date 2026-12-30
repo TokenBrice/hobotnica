@@ -64,9 +64,10 @@ const SECRET_QUERY_PATTERN =
 export function sanitizeAcpStderrLogLine(
   line: string,
   homeDirectory: string,
+  environment: NodeJS.ProcessEnv,
   sensitiveValues: ReadonlyArray<string> = [],
 ): string {
-  const literal = sanitizeAcpStderrExcerpt(line, homeDirectory, undefined, sensitiveValues);
+  const literal = sanitizeAcpStderrExcerpt(line, homeDirectory, environment, sensitiveValues);
   return redactProviderFailureText(literal)
     .replace(PROVIDER_KEY_PATTERN, "[REDACTED]")
     .replace(SECRET_QUERY_PATTERN, "$1=[REDACTED]")
@@ -79,7 +80,7 @@ const MIN_SENSITIVE_VALUE_LENGTH = 8;
 export function sanitizeAcpStderrExcerpt(
   text: string,
   homeDirectory: string,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment: NodeJS.ProcessEnv,
   sensitiveValues: ReadonlyArray<string> = [],
 ): string {
   let result = text.replaceAll("\0", "");
@@ -118,3 +119,34 @@ export function sanitizeAcpStderrExcerpt(
     .replace(SECRET_TOKEN_PATTERN, "[redacted]");
   return result.trim();
 }
+
+const LITERAL_REDACTION = "[redacted]";
+
+/**
+ * Redacts configured secrets of any length. The stderr excerpt keeps short ones, since they can
+ * match ordinary words in a long log, but a sign-in or prompt error can echo a PIN.
+ */
+export const redactLiteralSecrets = (text: string, secrets: ReadonlyArray<string>): string =>
+  [
+    ...new Set(
+      secrets.flatMap((rawSecret) => {
+        const secret = rawSecret.trim();
+        return secret.length === 0
+          ? []
+          : [
+              secret,
+              JSON.stringify(secret).slice(1, -1),
+              ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : []),
+            ];
+      }),
+    ),
+  ]
+    .toSorted((left, right) => right.length - left.length)
+    .reduce(
+      (result, secret) =>
+        result
+          .split(LITERAL_REDACTION)
+          .map((part) => part.split(secret).join(LITERAL_REDACTION))
+          .join(LITERAL_REDACTION),
+      text,
+    );

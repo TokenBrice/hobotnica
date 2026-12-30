@@ -19,8 +19,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import type { DeepSeekSettings } from "../settings.ts";
+import { decodeModelRoute, isExcludedDeepSeekModel } from "./modelFilter.ts";
 
 export const DEEPSEEK_SUPPORTED_RUNTIME_MODES = [
   "approval-required",
@@ -30,7 +30,6 @@ export const DEEPSEEK_SUPPORTED_RUNTIME_MODES = [
 export const DEEPSEEK_API_KEY = "DEEPSEEK_API_KEY";
 export const DEEPSEEK_REASONING_EFFORT = "reasoning_effort";
 const OFFICIAL_PROVIDER = "deepseek-official";
-const EXCLUDED_DEEPSEEK_MODELS = new Set(["deepseek-v4-pro"]);
 
 function reservedEnvironmentName(name: string) {
   const upper = name.toUpperCase();
@@ -139,20 +138,6 @@ export const resolveDeepSeekBinary = Effect.fn("DeepSeek.resolveBinary")(functio
   const path = yield* Path.Path;
   return path.resolve(cwd, expandHomePath(command, yield* HostProcess.HomeDirectory));
 });
-
-const decodeModelRoute = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])),
-);
-
-/** DeepSeek V4 Pro is retired from Hobotnica's selectable DeepSeek catalog in favor of DeepSeek Flash. */
-export function isExcludedDeepSeekModel(slug: string): boolean {
-  const trimmed = slug.trim();
-  const route = Option.getOrUndefined(decodeModelRoute(trimmed));
-  const rawModel = (route?.[1] ?? trimmed).trim().toLowerCase();
-  const slashIndex = rawModel.lastIndexOf("/");
-  const model = slashIndex === -1 ? rawModel : rawModel.slice(slashIndex + 1);
-  return EXCLUDED_DEEPSEEK_MODELS.has(model);
-}
 
 export function deepSeekSelectOption(
   options: ReadonlyArray<Wire.SessionConfigOption> | null | undefined,

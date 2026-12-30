@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 
 import { makeRateLimitCooldowns } from "@hobotnica/provider-core/server/rateLimitCooldown";
 
-import type { AcpRegistryAvailableCommands, AcpRegistryLiveConfiguration } from "./probe.ts";
+import type { AcpRegistryAvailableCommands, AcpRegistryLiveConfiguration } from "./types.ts";
 
 interface AvailableCommandsUpdate {
   readonly instanceId: ProviderInstanceId;

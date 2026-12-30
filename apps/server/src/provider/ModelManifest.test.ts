@@ -240,7 +240,7 @@ describe("resolveProviderCatalog", () => {
 
     assert.strictEqual(effortDefaultOf(opus56), "medium");
     assert.strictEqual(effortDefaultOf(sonnet56), "medium");
-    assert.deepStrictEqual(optionIdsOf(opus56), ["effort", "fastMode"]);
-    assert.deepStrictEqual(optionIdsOf(sonnet56), ["effort"]);
+    assert.deepStrictEqual(optionIdsOf(opus56), ["effort", "ultracode", "fastMode"]);
+    assert.deepStrictEqual(optionIdsOf(sonnet56), ["effort", "ultracode"]);
   });
 });

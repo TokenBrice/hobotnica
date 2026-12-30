@@ -20,8 +20,8 @@ import {
   antigravitySessionMeta,
   antigravitySessionMode,
   buildAntigravityPrompt,
-  isAntigravityGoogleModel,
 } from "./AntigravityAcpSupport.ts";
+import { isAntigravityGoogleModel } from "./antigravityModelFilter.ts";
 
 const modelConfig = {
   id: "model",

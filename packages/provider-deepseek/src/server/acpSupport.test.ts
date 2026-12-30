@@ -11,10 +11,10 @@ import {
   applyDeepSeekModelSelection,
   deepSeekEnvironment,
   deepSeekSensitiveValues,
-  isExcludedDeepSeekModel,
   prepareDeepSeekHome,
   resolveDeepSeekBinary,
 } from "./acpSupport.ts";
+import { isExcludedDeepSeekModel } from "./modelFilter.ts";
 
 it.effect(
   "scrubs ambient DSH settings and credentials while respecting the explicit binary and instance key",

@@ -427,30 +427,27 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("attributes batches that were written before a later chunk fails", () =>
+  it.effect("writes each full batch and stops at the first failed write", () =>
     Effect.gen(function* () {
       const records: ReadonlyArray<PendingRecord> = [
         {
-          stream: "native",
           threadSegment: "thread",
           line: "first",
           bytes: 5,
         },
         {
-          stream: "canonical",
           threadSegment: "thread",
           line: "second",
           bytes: 6,
         },
       ];
-      const attributed: Array<PendingRecord> = [];
-      let writes = 0;
+      const written: Array<string> = [];
 
       const result = yield* writeBatchedMessages(
         {
-          write: () => {
-            writes += 1;
-            return writes === 2
+          write: (chunk) => {
+            written.push(String(chunk));
+            return written.length === 2
               ? Effect.fail(
                   new RotatingFileSinkError({
                     operation: "write",
@@ -463,10 +460,9 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         },
         records,
         5,
-        (written) => attributed.push(...written),
       ).pipe(Effect.result);
       assert.equal(result._tag, "Failure");
-      assert.deepEqual(attributed, [records[0]]);
+      assert.deepEqual(written, ["first", "second"]);
     }),
   );
 

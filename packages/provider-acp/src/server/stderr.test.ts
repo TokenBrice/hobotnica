@@ -51,6 +51,7 @@ describe("AcpStderr", () => {
     const line = sanitizeAcpStderrLogLine(
       `status=401 ${secret} ${"y".repeat(5_000)}`,
       "/home/server",
+      {},
       [secret],
     );
     expect(line.startsWith("status=401 [redacted] ")).toBe(true);
@@ -68,7 +69,7 @@ describe("AcpStderr", () => {
       "xai key xai-ABCDEFGHIJKLMNOPQRSTUVWX",
       "google key AIzaSyA0123456789abcdefghijklmnopqrstu",
       `401 for key ${zaiKey} and "${JSON.stringify(zaiKey).slice(1, -1)}" and ${encodeURIComponent(zaiKey)}`,
-    ].map((line) => sanitizeAcpStderrLogLine(line, "/home/server", [zaiKey]));
+    ].map((line) => sanitizeAcpStderrLogLine(line, "/home/server", {}, [zaiKey]));
     const joined = lines.join("\n");
     for (const secret of [
       "ya29.access-token-value",

@@ -1,7 +1,7 @@
 import { ProviderInstanceId, type ProviderInstanceConfig } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import { GLM_REGISTRY_AGENT_ID, isGlmExecutableName } from "@hobotnica/shared/glmConfig";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -81,12 +81,6 @@ export const validateGlmExecutableCandidate = Effect.fnUntraced(function* (
   return { path: resolvedPath.value, mtimeMs };
 });
 
-// Mirror the GLM flavor's rules in @hobotnica/provider-acp-registry (`glmFlavor.ts`).
-const GLM_EXECUTABLE_NAME = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i;
-
-const isGlmExecutableName = (commandPath: string): boolean =>
-  GLM_EXECUTABLE_NAME.test(commandPath.split(/[\\/]/).pop() ?? "");
-
 const configString = (config: unknown, key: string): string => {
   if (config === null || typeof config !== "object" || Array.isArray(config)) return "";
   const value = (config as Record<string, unknown>)[key];
@@ -94,11 +88,15 @@ const configString = (config: unknown, key: string): string => {
 };
 
 /**
- * A configured executable decides first, then a configured agent id, exactly as the GLM
- * flavor does. Only an instance with neither falls back to the canonical `glm-acp` id or a
+ * Wider than the GLM flavor's `isGlmAcpConfig`, since an unconfigured instance still needs
+ * repair. A configured executable decides first, then a configured agent id of either source.
+ * Only an instance with neither falls back to the canonical `glm-acp` id or a
  * GLM name, so `glm-acp` or `OpenCode (GLM)` running OpenCode is never GLM and never repaired.
  */
-export const isGlmAcpInstance = (instanceId: string, instance: ProviderInstanceConfig): boolean => {
+export const isGlmAcpRepairCandidate = (
+  instanceId: string,
+  instance: ProviderInstanceConfig,
+): boolean => {
   if (instance.driver !== "acpRegistry") return false;
   const commandPath = configString(instance.config, "commandPath");
   if (commandPath.length > 0) return isGlmExecutableName(commandPath);

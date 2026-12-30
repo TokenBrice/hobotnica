@@ -13,7 +13,10 @@ import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessi
 import { acpProcessFailure, type AcpAdapterV2Flavor } from "@hobotnica/provider-acp/server/adapter";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import type { AcpToolCallState } from "@hobotnica/provider-acp/server/runtimeModel";
-import { sanitizeAcpStderrExcerpt } from "@hobotnica/provider-acp/server/stderr";
+import {
+  redactLiteralSecrets,
+  sanitizeAcpStderrExcerpt,
+} from "@hobotnica/provider-acp/server/stderr";
 
 const xAiRateLimitedErrorCode = -32003;
 const completedXAiPromptIdLimit = 128;
@@ -1460,37 +1463,6 @@ class XAiPromptFailureText extends Schema.TaggedError<XAiPromptFailureText>()(
 
 const isXAiPromptFailureText = Schema.is(XAiPromptFailureText);
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
-
-const REDACTED = "[redacted]";
-
-/**
- * Redacts configured secrets of any length. The stderr excerpt keeps short ones, since they can
- * match ordinary words in a long log, but a prompt error can echo a PIN.
- */
-const redactLiteralSecrets = (text: string, secrets: ReadonlyArray<string>): string =>
-  [
-    ...new Set(
-      secrets.flatMap((rawSecret) => {
-        const secret = rawSecret.trim();
-        return secret.length === 0
-          ? []
-          : [
-              secret,
-              JSON.stringify(secret).slice(1, -1),
-              ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : []),
-            ];
-      }),
-    ),
-  ]
-    .toSorted((left, right) => right.length - left.length)
-    .reduce(
-      (result, secret) =>
-        result
-          .split(REDACTED)
-          .map((part) => part.split(secret).join(REDACTED))
-          .join(REDACTED),
-      text,
-    );
 
 export const grokPromptFailure = (cause: unknown, sensitiveValues: ReadonlyArray<string> = []) =>
   acpProcessFailure(cause) ??

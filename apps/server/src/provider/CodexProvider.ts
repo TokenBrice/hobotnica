@@ -895,7 +895,7 @@ export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(functi
 }) {
   const { client } = yield* withCodexAppServerClient({
     ...input,
-    environment: providerProbeEnvironment(input.environment ?? process.env),
+    environment: providerProbeEnvironment(input.environment ?? (yield* HostProcess.Environment)),
   });
   const skillsResponse = yield* client.request("skills/list", { cwds: [input.cwd] });
   return parseCodexSkillsListResponse(skillsResponse, input.cwd);
@@ -1186,7 +1186,10 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   ServerSettingsError,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
-  const resolvedEnvironment = providerProbeEnvironment(environment ?? process.env);
+  const resolvedEnvironment = providerProbeEnvironment(
+    environment ?? (yield* HostProcess.Environment),
+  );
+  const cwd = yield* HostProcess.WorkingDirectory;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const emptyModels = emptyCodexModelsFromSettings(codexSettings);
 
@@ -1218,7 +1221,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     binaryPath: codexSettings.binaryPath,
     homePath: codexSettings.homePath,
     launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
-    cwd: process.cwd(),
+    cwd,
     environment: resolvedEnvironment,
     ...(managedAuth ? { skipNativeUsage: true } : {}),
     ...(Option.isSome(lingerScope) ? { lingerScope: lingerScope.value } : {}),
@@ -1236,7 +1239,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       ? yield* probeCodexCliVersion({
           binaryPath: codexSettings.binaryPath,
           homePath: codexSettings.homePath,
-          cwd: process.cwd(),
+          cwd,
           environment: resolvedEnvironment,
         })
       : null;

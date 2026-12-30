@@ -28,8 +28,8 @@ import {
   DEEPSEEK_SUPPORTED_RUNTIME_MODES,
   deepSeekModelChoices,
   deepSeekSelectOption,
-  isExcludedDeepSeekModel,
 } from "./acpSupport.ts";
+import { isExcludedDeepSeekModel } from "./modelFilter.ts";
 
 export const deepSeekOfflineModels = (catalog: ProviderCatalog | undefined) =>
   catalog?.models

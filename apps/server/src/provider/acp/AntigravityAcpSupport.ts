@@ -32,6 +32,7 @@ import {
 } from "@hobotnica/provider-acp/server/clientPolicy";
 import { imageMimeTypeFromBytes } from "@hobotnica/provider-acp/server/imageMimeType";
 import type { AcpSessionModeState } from "@hobotnica/provider-acp/server/runtimeModel";
+import { flattenSelectChoices } from "@hobotnica/provider-acp/server/sessionConfig";
 import {
   ANTIGRAVITY_MCP_TITLE_PATTERN,
   KNOWN_HOBOTNICA_TOOLS,
@@ -40,6 +41,7 @@ import {
 } from "@hobotnica/shared/mcpIdentity";
 import packageJson from "../../../package.json" with { type: "json" };
 import type { AntigravityModelCatalog } from "./AntigravityChildWork.ts";
+import { isAntigravityGoogleModel } from "./antigravityModelFilter.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
@@ -268,19 +270,12 @@ export function antigravityRuntimeModeForSessionMode(modeId: string): RuntimeMod
   }
 }
 
-const GOOGLE_ANTIGRAVITY_MODEL = /^(?:(?:google|models)\/)?(?:gemini|gemma)(?:[-._]|$)/i;
-
-/** Hobotnica restricts Antigravity to Google models so third-party models run on their native providers. */
-export function isAntigravityGoogleModel(slug: string): boolean {
-  return GOOGLE_ANTIGRAVITY_MODEL.test(slug.trim());
-}
-
 function rawAntigravityModelOptions(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
 ) {
   const model = configOptions.find((option) => option.id === "model");
   if (model?.type !== "select") return [];
-  return model.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options));
+  return flattenSelectChoices(model.options);
 }
 
 export function antigravityModelOptions(

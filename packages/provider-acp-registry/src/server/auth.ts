@@ -30,6 +30,7 @@ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import {
   appendAcpStderrTail,
+  redactLiteralSecrets,
   sanitizeAcpStderrExcerpt,
 } from "@hobotnica/provider-acp/server/stderr";
 
@@ -65,37 +66,6 @@ export const formatFailureDetail = (
     ? appendDetail(detail, redact(unwrapped.errorMessage))
     : detail;
 };
-
-const REDACTED = "[redacted]";
-
-/**
- * Redacts configured secrets of any length. The stderr excerpt keeps short ones, since they can
- * match ordinary words in a long log, but a sign-in error can echo a PIN.
- */
-const redactLiteralSecrets = (text: string, secrets: ReadonlyArray<string>): string =>
-  [
-    ...new Set(
-      secrets.flatMap((rawSecret) => {
-        const secret = rawSecret.trim();
-        return secret.length === 0
-          ? []
-          : [
-              secret,
-              JSON.stringify(secret).slice(1, -1),
-              ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : []),
-            ];
-      }),
-    ),
-  ]
-    .toSorted((left, right) => right.length - left.length)
-    .reduce(
-      (result, secret) =>
-        result
-          .split(REDACTED)
-          .map((part) => part.split(secret).join(REDACTED))
-          .join(REDACTED),
-      text,
-    );
 
 /** `ProviderSetupError` sends its cause to clients, so agent text in it is redacted. */
 const redactFailureCause = (cause: unknown, redact: Redact): unknown => {

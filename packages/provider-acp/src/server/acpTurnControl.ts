@@ -31,6 +31,7 @@ import {
   type AcpAppContextEntry,
   mergeAcpAppContext,
   nativeThreadId,
+  isAcpModelSelectionError,
 } from "./acpAdapterHelpers.ts";
 import type { PromptOutcomeCheck } from "./acpAdapter.types.ts";
 import { confirmInstructions } from "./acpInstructionDelivery.ts";
@@ -40,7 +41,6 @@ import {
   acpTurnStartShouldPreserveContinuation,
 } from "./acpPostSettle.ts";
 import type { AcpOps, AcpSessionContext, ActiveAcpSubagent, ActiveAcpTurn } from "./acpSession.ts";
-import { isAcpModelSelectionError } from "./acpSessionConfiguration.ts";
 
 const ACP_BUSY_PROMPT_DEADLINE_MS = 60_000;
 

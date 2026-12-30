@@ -26,11 +26,18 @@ import {
   mergeAcpChangedPaths,
   type AcpChangedPaths,
 } from "./clientPolicy.ts";
+import {
+  type AcpSessionMode,
+  type AcpSessionModeState,
+  flattenSelectChoices,
+} from "./sessionConfig.ts";
 import type {
   OrchestrationV2ProviderThreadNativeMetadata,
   ThreadTokenUsageSnapshot,
   ToolLifecycleItemType,
 } from "@hobotnica/contracts";
+
+export type { AcpSessionModeState } from "./sessionConfig.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -39,17 +46,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // Modes were removed from ACP v2, so the v1 wire schema is the source of truth.
 const isSessionModelState = Schema.is(EffectAcpSchema.SessionModelState);
 const isSessionModeState = Schema.is(EffectAcpSchemaV1.SessionModeState);
-
-export interface AcpSessionMode {
-  readonly id: string;
-  readonly name: string;
-  readonly description?: string;
-}
-
-export interface AcpSessionModeState {
-  readonly currentModeId: string;
-  readonly availableModes: ReadonlyArray<AcpSessionMode>;
-}
 
 export interface AcpToolCallState {
   readonly toolCallId: string;
@@ -469,9 +465,7 @@ export function collectSessionConfigOptionValues(
   if (configOption.type !== "select") {
     return [];
   }
-  return configOption.options.flatMap((entry) =>
-    "value" in entry ? [entry.value] : entry.options.map((option) => option.value),
-  );
+  return flattenSelectChoices(configOption.options).map((option) => option.value);
 }
 
 export function parseSessionModeState(
@@ -930,9 +924,6 @@ function makeToolCallState(
   const locations = locationsFromToolCallInput(input);
   if (locations !== undefined) {
     data.locations = locations;
-  }
-  if (isRecord(input._meta)) {
-    data.meta = input._meta;
   }
   const fallbackDetail = command ?? normalizedTitle ?? textContent;
   const hasPresentationSeed =

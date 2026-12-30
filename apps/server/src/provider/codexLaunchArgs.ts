@@ -3,8 +3,8 @@ import { tokenizeCliArgs } from "@hobotnica/shared/cliArgs";
 const HOBOTNICA_CODEX_LAUNCH_ARGS_ENV = "HOBOTNICA_CODEX_LAUNCH_ARGS";
 
 export const resolveCodexLaunchArgs = (
-  launchArgs?: string,
-  environment: NodeJS.ProcessEnv = process.env,
+  launchArgs: string | undefined,
+  environment: NodeJS.ProcessEnv,
 ) => {
   const override = environment[HOBOTNICA_CODEX_LAUNCH_ARGS_ENV];
   return override?.trim() ? override : launchArgs?.trim() || "";

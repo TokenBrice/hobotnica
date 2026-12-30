@@ -32,6 +32,7 @@ import {
   flattenSelectChoices,
   isAcpThoughtLevelOption,
 } from "@hobotnica/provider-acp/server/sessionConfig";
+import type { AcpRegistryAvailableCommands, AcpRegistryLiveConfiguration } from "./types.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import { withEphemeralGlmSessionDirectory } from "./glmFlavor.ts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
@@ -195,21 +196,6 @@ export function normalizeAcpRegistryAuthMethods(
     if (normalized.length === MAX_AUTH_METHODS) break;
   }
   return normalized;
-}
-
-export interface AcpRegistryAvailableCommands {
-  readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
-  readonly skills: ReadonlyArray<ServerProviderSkill>;
-}
-
-export interface AcpRegistryLiveConfiguration {
-  readonly models: ReadonlyArray<AcpRegistryProbeModel>;
-  readonly currentModelId: string | null;
-  readonly configOptions: AcpRegistryProbeResult["configOptions"];
-  readonly modelOptionIds?: NonNullable<AcpRegistryProbeResult["modelOptionIds"]>;
-  // A single model from an explicit select is the agent's deliberate catalog
-  // (e.g. an entitlement change), not a cold-start placeholder.
-  readonly modelsFromModelSelect?: boolean;
 }
 
 export function acpRegistryLiveCatalogKey(

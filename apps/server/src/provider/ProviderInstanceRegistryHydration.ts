@@ -25,7 +25,7 @@ import {
   discoverLocalGlmAcpExecutable,
   GLM_ACP_BINARY_NAME,
   GLM_ACP_INSTANCE_ID,
-  isGlmAcpInstance,
+  isGlmAcpRepairCandidate,
   validateGlmExecutableCandidate,
 } from "./GlmAcpDiscovery.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
@@ -188,7 +188,7 @@ export const seedLocalGlmInstance = Effect.fn(
 
   const settings = yield* serverSettings.getSettings;
   const existingGlmEntries = Object.entries(settings.providerInstances).filter(
-    ([instanceId, instance]) => isGlmAcpInstance(instanceId, instance),
+    ([instanceId, instance]) => isGlmAcpRepairCandidate(instanceId, instance),
   );
   // Upgraded installs already have GLM, even while its binary is missing; deleting it later
   // must not bring it back. Without either, no marker, so installing it later still seeds.

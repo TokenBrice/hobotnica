@@ -838,7 +838,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
 ): Effect.fn.Return<ReadonlyArray<ServerProviderSkill>, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const env = environment ?? process.env;
+  const env = environment ?? (yield* HostProcess.Environment);
   const configDirPath = yield* resolveClaudeConfigDirPath(config, env, cwd);
   const { skillOverrides, enabledPlugins, managedPluginNames, syncedPluginsHidden } =
     yield* readSkillSettings(configDirPath, cwd, env);

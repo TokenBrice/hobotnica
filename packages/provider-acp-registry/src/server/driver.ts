@@ -46,14 +46,13 @@ import {
   type ProviderSnapshotSettings,
 } from "@hobotnica/provider-core/server/snapshotSettings";
 import {
-  type AcpRegistryAvailableCommands,
   type AcpRegistryConfigurationProbe,
   type AcpRegistryConfigurationProbeResult,
-  type AcpRegistryLiveConfiguration,
   type AcpRegistryModelDiscovery,
   probeAcpRegistryConfiguration,
   type AcpRegistryConfigurationProbeInput,
 } from "./probe.ts";
+import type { AcpRegistryAvailableCommands, AcpRegistryLiveConfiguration } from "./types.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistryAuth from "./auth.ts";

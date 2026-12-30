@@ -8,7 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
-import type { AcpRegistryAvailableCommands } from "./probe.ts";
+import type { AcpRegistryAvailableCommands } from "./types.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 
 /** The instance's next prompt waits exactly `millis`; the deadline is absolute, so fork order cannot shift it. */

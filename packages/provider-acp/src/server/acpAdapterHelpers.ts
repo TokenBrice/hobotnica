@@ -9,6 +9,7 @@ import type {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import { unknownRecord } from "./clientPolicy.ts";
@@ -17,6 +18,26 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import { type ProjectedToolStatus, selectPermissionOptionId } from "./acpToolProjection.ts";
 import type { AcpMcpContext } from "./acpMcpLauncher.ts";
 import type { AcpNegotiatedFlag, AcpSubagentTranscriptEntry } from "./acpAdapter.types.ts";
+
+/**
+ * Raised when an agent does not accept the session's model selection: the
+ * session's model option does not offer it, or the agent answers the write
+ * with invalid params. `makeProviderFailure` shows its message to the user;
+ * the agent's reply stays on `cause`.
+ */
+export class AcpModelSelectionError extends Schema.TaggedError<AcpModelSelectionError>()(
+  "AcpModelSelectionError",
+  {
+    model: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `The agent did not accept the model "${this.model}". Choose another model for this provider, then retry.`;
+  }
+}
+
+export const isAcpModelSelectionError = Schema.is(AcpModelSelectionError);
 
 // pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
 // prompts until it finishes; the prompt is resent rather than failing the turn.

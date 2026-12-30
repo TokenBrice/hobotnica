@@ -168,17 +168,13 @@
                     "label": "Max"
                   },
                   {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
-                  {
                     "id": "ultrathink",
                     "label": "Ultrathink"
                   }
                 ],
                 "promptInjectedValues": ["ultrathink"]
               },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" },
               {
                 "id": "fastMode",
                 "label": "Fast Mode",
@@ -226,17 +222,13 @@
                     "label": "Max"
                   },
                   {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
-                  {
                     "id": "ultrathink",
                     "label": "Ultrathink"
                   }
                 ],
                 "promptInjectedValues": ["ultrathink"]
-              }
+              },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" }
             ]
           },
           "adapter": {
@@ -262,15 +254,11 @@
                   { "id": "high", "label": "High" },
                   { "id": "xhigh", "label": "Extra High" },
                   { "id": "max", "label": "Max" },
-                  {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
                   { "id": "ultrathink", "label": "Ultrathink" }
                 ],
                 "promptInjectedValues": ["ultrathink"]
               },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" },
               { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
             ]
           },
@@ -294,15 +282,11 @@
                   { "id": "high", "label": "High" },
                   { "id": "xhigh", "label": "Extra High" },
                   { "id": "max", "label": "Max" },
-                  {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
                   { "id": "ultrathink", "label": "Ultrathink" }
                 ],
                 "promptInjectedValues": ["ultrathink"]
               },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" },
               { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
             ]
           },
@@ -343,17 +327,13 @@
                     "label": "Max"
                   },
                   {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
-                  {
                     "id": "ultrathink",
                     "label": "Ultrathink"
                   }
                 ],
                 "promptInjectedValues": ["ultrathink"]
               },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" },
               {
                 "id": "fastMode",
                 "label": "Fast Mode",
@@ -401,17 +381,13 @@
                     "label": "Max"
                   },
                   {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
-                  {
                     "id": "ultrathink",
                     "label": "Ultrathink"
                   }
                 ],
                 "promptInjectedValues": ["ultrathink"]
               },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" },
               {
                 "id": "fastMode",
                 "label": "Fast Mode",
@@ -652,15 +628,11 @@
                   { "id": "high", "label": "High" },
                   { "id": "xhigh", "label": "Extra High" },
                   { "id": "max", "label": "Max" },
-                  {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
                   { "id": "ultrathink", "label": "Ultrathink" }
                 ],
                 "promptInjectedValues": ["ultrathink"]
-              }
+              },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" }
             ]
           },
           "adapter": {
@@ -700,17 +672,13 @@
                     "label": "Max"
                   },
                   {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
-                  {
                     "id": "ultrathink",
                     "label": "Ultrathink"
                   }
                 ],
                 "promptInjectedValues": ["ultrathink"]
-              }
+              },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" }
             ]
           },
           "adapter": {
@@ -801,15 +769,11 @@
                   { "id": "high", "label": "High" },
                   { "id": "xhigh", "label": "Extra High" },
                   { "id": "max", "label": "Max" },
-                  {
-                    "id": "ultracode",
-                    "label": "Ultracode",
-                    "description": "xhigh effort plus multi-agent workflow orchestration"
-                  },
                   { "id": "ultrathink", "label": "Ultrathink" }
                 ],
                 "promptInjectedValues": ["ultrathink"]
-              }
+              },
+              { "id": "ultracode", "label": "Ultracode", "type": "boolean" }
             ]
           },
           "adapter": {

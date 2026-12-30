@@ -7,7 +7,7 @@ import type {
 } from "@hobotnica/contracts";
 import { createModelCapabilities } from "@hobotnica/shared/model";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
+import { GLM_API_KEY_NAMES, isGlmAcpConfig } from "@hobotnica/shared/glmConfig";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -18,8 +18,6 @@ import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 
 import type { AcpRegistrySettings } from "../settings.ts";
 import { resolveEffectiveSource } from "./AcpRegistrySupport.ts";
-
-const GLM_EXECUTABLE_PATTERN = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i;
 
 /**
  * glm-acp-agent's `accept_edits` skips its workspace-boundary check and `bypass_permissions`
@@ -37,8 +35,7 @@ const GLM_SUPPORTED_RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
 /** Native permission selectors Hobotnica owns for GLM; never forwarded or published. */
 export const GLM_OWNED_OPTION_IDS: ReadonlyArray<string> = ["mode", ACP_SESSION_MODE_OPTION_ID];
 
-const GLM_API_KEY = "Z_AI_API_KEY";
-const GLM_API_KEY_ALIAS = "ZAI_API_KEY";
+const [GLM_API_KEY, GLM_API_KEY_ALIAS] = GLM_API_KEY_NAMES;
 const GLM_SESSION_DIR = "ACP_GLM_SESSION_DIR";
 
 /**
@@ -65,9 +62,7 @@ export function acpRegistryLocalExecutableName(settings: AcpRegistrySettings): s
 }
 
 export function isGlmAcpRegistrySettings(settings: AcpRegistrySettings): boolean {
-  return resolveEffectiveSource(settings) === "local"
-    ? GLM_EXECUTABLE_PATTERN.test(acpRegistryLocalExecutableName(settings))
-    : settings.agentId === GLM_REGISTRY_AGENT_ID;
+  return isGlmAcpConfig(settings);
 }
 
 export function withGlmFlavorSnapshot(provider: ServerProvider): ServerProvider {
@@ -92,8 +87,6 @@ interface InstanceEnvironmentVariable {
   readonly value: unknown;
   readonly sensitive: boolean;
 }
-
-const GLM_API_KEY_NAMES = [GLM_API_KEY, GLM_API_KEY_ALIAS];
 
 const nonBlank = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
@@ -149,7 +142,9 @@ function acpRegistrySensitiveValues(
   );
   const glmKeys = isGlm
     ? Object.entries(processEnvironment).flatMap(([name, value]) =>
-        value !== undefined && GLM_API_KEY_NAMES.includes(name.toUpperCase()) ? [value] : [],
+        value !== undefined && GLM_API_KEY_NAMES.some((key) => key === name.toUpperCase())
+          ? [value]
+          : [],
       )
     : [];
   return [...new Set([...values, ...glmKeys].filter(nonBlank))];

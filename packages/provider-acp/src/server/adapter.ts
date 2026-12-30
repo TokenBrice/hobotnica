@@ -82,6 +82,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const { flavor, selfInvocation: self } = options;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
   const isWindows = yield* HostProcess.isWindows;
+  const workingDirectory = yield* HostProcess.WorkingDirectory;
   const pooled = flavor.sharedPool !== undefined;
   const mcpOverHttp = pooled || flavor.mcpOverHttp;
   const readMcpContext = (threadId: ThreadId | null) =>
@@ -132,6 +133,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             host,
             fileSystem,
             isWindows,
+            workingDirectory,
           },
           input,
         );
@@ -245,7 +247,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           driver,
           providerInstanceId: options.instanceId,
           status: "ready",
-          cwd: input.runtimePolicy.cwd ?? process.cwd(),
+          cwd: input.runtimePolicy.cwd ?? workingDirectory,
           model: input.modelSelection.model,
           capabilities: yield* sessionCapabilities,
           extensionStatuses: [],

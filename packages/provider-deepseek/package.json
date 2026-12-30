@@ -20,6 +20,10 @@
     "./server": {
       "types": "./src/server.ts",
       "import": "./src/server.ts"
+    },
+    "./server/modelFilter": {
+      "types": "./src/server/modelFilter.ts",
+      "import": "./src/server/modelFilter.ts"
     }
   },
   "scripts": {

@@ -47,7 +47,7 @@ const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
 
 export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
   const { input } = ctx;
-  const { flavor, pooled } = ctx.adapter;
+  const { flavor, pooled, workingDirectory } = ctx.adapter;
   const {
     promptInactivityTimeoutMillis,
     activeTurn,
@@ -156,7 +156,7 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
       handleRuntimeTerminationAtGeneration(runtimeGeneration, error),
   ): AcpAdapterV2RuntimeInput => {
     return {
-      cwd: input.runtimePolicy.cwd ?? process.cwd(),
+      cwd: input.runtimePolicy.cwd ?? workingDirectory,
       runtimePolicy: input.runtimePolicy,
       ...(flavor.sharedPool === undefined
         ? {}

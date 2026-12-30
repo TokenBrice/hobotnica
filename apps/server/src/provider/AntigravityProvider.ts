@@ -38,10 +38,8 @@ import {
   type ServerProviderDraft,
 } from "@hobotnica/provider-core/server/snapshotProbe";
 
-import {
-  antigravityThinkingConfig,
-  isAntigravityGoogleModel,
-} from "./acp/AntigravityAcpSupport.ts";
+import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import { isAntigravityGoogleModel } from "./acp/antigravityModelFilter.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;

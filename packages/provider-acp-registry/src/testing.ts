@@ -13,8 +13,7 @@ export {
   normalizeAcpRegistryAuthMethods,
   normalizeAcpRegistryCommands,
   probeAcpRegistryConfiguration,
-  type AcpRegistryAvailableCommands,
-  type AcpRegistryLiveConfiguration,
 } from "./server/probe.ts";
+export type { AcpRegistryAvailableCommands, AcpRegistryLiveConfiguration } from "./server/types.ts";
 export { resolveAcpRegistryProcessEnvironment } from "./server/glmFlavor.ts";
 export { makeAcpRegistryTextGeneration } from "./server/textGeneration.ts";

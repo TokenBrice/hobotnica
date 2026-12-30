@@ -1,7 +1,6 @@
 import { type ModelSelection, type ThreadId, isRuntimeModeAbove } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import { findModelConfigOption } from "./runtimeModel.ts";
@@ -13,28 +12,12 @@ import {
 } from "./sessionConfig.ts";
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { readNegotiatedFlag, isAcpPlanModeId } from "./acpAdapterHelpers.ts";
+import {
+  AcpModelSelectionError,
+  readNegotiatedFlag,
+  isAcpPlanModeId,
+} from "./acpAdapterHelpers.ts";
 import type { AcpOps, AcpSessionContext } from "./acpSession.ts";
-
-/**
- * Raised when an agent does not accept the session's model selection: the
- * session's model option does not offer it, or the agent answers the write
- * with invalid params. `makeProviderFailure` shows its message to the user;
- * the agent's reply stays on `cause`.
- */
-export class AcpModelSelectionError extends Schema.TaggedError<AcpModelSelectionError>()(
-  "AcpModelSelectionError",
-  {
-    model: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `The agent did not accept the model "${this.model}". Choose another model for this provider, then retry.`;
-  }
-}
-
-export const isAcpModelSelectionError = Schema.is(AcpModelSelectionError);
 
 export function makeAcpSessionSetupOps(ctx: AcpSessionContext) {
   const { flavor, continuationRequests } = ctx.adapter;
@@ -417,9 +400,7 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
       // Advertised values union models; skip per-model rejections instead of failing session open.
       const option = configOptions.find((candidate) => candidate.id === selection.id);
       if (option !== undefined && option.type === "select" && typeof selection.value === "string") {
-        const advertisedValues = option.options.flatMap((entry) =>
-          "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
-        );
+        const advertisedValues = flattenSelectChoices(option.options).map((choice) => choice.value);
         if (!advertisedValues.includes(selection.value)) continue;
       }
       yield* ctx.cell.runtime.setConfigOption(selection.id, selection.value).pipe(
@@ -485,9 +466,7 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         yield* ctx.cell.runtime.setMode(planMode.id);
       }
       for (const option of planSensitiveOptions) {
-        const choices = option.options.flatMap((entry) =>
-          "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
-        );
+        const choices = flattenSelectChoices(option.options).map((choice) => choice.value);
         const requested = choices.find(isAcpPlanModeId);
         if (requested !== undefined && option.currentValue !== requested) {
           yield* ctx.cell.runtime.setConfigOption(option.id, requested);

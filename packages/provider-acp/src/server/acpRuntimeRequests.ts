@@ -420,7 +420,7 @@ export function makeAcpRuntimeRequestOps(ctx: AcpSessionContext) {
 
 export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
   const { input } = ctx;
-  const { flavor } = ctx.adapter;
+  const { flavor, workingDirectory } = ctx.adapter;
   const {
     activeTurn,
     activeSessionSetup,
@@ -536,7 +536,7 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
                       return Effect.void;
                     })
                   : Effect.void,
-              flavor.onSessionEvent?.(event, input.runtimePolicy.cwd ?? process.cwd()) ??
+              flavor.onSessionEvent?.(event, input.runtimePolicy.cwd ?? workingDirectory) ??
                 Effect.void,
             ),
           )

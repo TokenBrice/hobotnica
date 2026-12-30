@@ -11,9 +11,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server";
+import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server/modelFilter";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
-import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
+import { isAntigravityGoogleModel } from "./acp/antigravityModelFilter.ts";
 
 const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 const DEEPSEEK_DRIVER = ProviderDriverKind.make("deepseek");
@@ -22,7 +22,7 @@ const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
 );
 
-const mergeProviderModels = (
+const mergeCachedProviderModels = (
   fallbackModels: ReadonlyArray<ServerProvider["models"][number]>,
   cachedModels: ReadonlyArray<ServerProvider["models"][number]>,
 ): ReadonlyArray<ServerProvider["models"][number]> => {
@@ -34,7 +34,8 @@ const mergeProviderModels = (
   ];
 };
 
-const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = [
+/** Settings display order, not `BUILT_IN_DRIVERS` order. Drivers left out sort last by name. */
+export const PROVIDER_DISPLAY_ORDER: ReadonlyArray<string> = [
   "codex",
   "claudeAgent",
   "grok",
@@ -43,8 +44,8 @@ const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = [
 ];
 
 const driverRank = (driver: string): number => {
-  const index = BUILT_IN_DRIVER_ORDER.indexOf(driver);
-  return index === -1 ? BUILT_IN_DRIVER_ORDER.length : index;
+  const index = PROVIDER_DISPLAY_ORDER.indexOf(driver);
+  return index === -1 ? PROVIDER_DISPLAY_ORDER.length : index;
 };
 
 export const orderProviderSnapshots = (
@@ -87,7 +88,7 @@ export const hydrateCachedProvider = (input: {
       : input.fallbackProvider.driver === DEEPSEEK_DRIVER
         ? input.cachedProvider.models.filter((model) => !isExcludedDeepSeekModel(model.slug))
         : input.cachedProvider.models;
-  const mergedModels = mergeProviderModels(input.fallbackProvider.models, cachedModels);
+  const mergedModels = mergeCachedProviderModels(input.fallbackProvider.models, cachedModels);
   const models =
     input.fallbackProvider.driver === ANTIGRAVITY_DRIVER &&
     mergedModels.length > 0 &&

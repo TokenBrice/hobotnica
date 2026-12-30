@@ -31,11 +31,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
-import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server";
+import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server/modelFilter";
 import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
+import type { ManagedServerProvider } from "@hobotnica/provider-core/server/snapshot";
 import * as ModelManifest from "./ModelManifest.ts";
-import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
+import { isAntigravityGoogleModel } from "./acp/antigravityModelFilter.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
@@ -58,7 +59,6 @@ import {
   type ProviderMaintenanceCapabilities,
   latestProviderVersionCacheKeys,
 } from "@hobotnica/provider-core/server/maintenanceResolver";
-import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
 
 export type ProviderMaintenanceActionKind = "update";
 
@@ -266,7 +266,15 @@ const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean =>
   return isPendingAntigravityAuthentication || isPendingInitialProbe || isIncompleteInstalledProbe;
 };
 
-const mergeProviderModels = (
+type ProviderSnapshotSource = {
+  readonly instanceId: ProviderInstanceId;
+  readonly driverKind: ProviderDriverKind;
+  readonly getSnapshot: ManagedServerProvider["getSnapshot"];
+  readonly refresh: ManagedServerProvider["refresh"];
+  readonly streamChanges: Stream.Stream<ServerProvider>;
+};
+
+const mergeLiveProviderModels = (
   provider: ServerProvider,
   previousModels: ReadonlyArray<ServerProvider["models"][number]>,
   nextModels: ReadonlyArray<ServerProvider["models"][number]>,
@@ -390,7 +398,7 @@ export const mergeProviderSnapshot = (
   }
   const savedAccount = carrySavedAntigravityAccount(previousProvider, nextProvider);
   const { message: _uncheckedMessage, ...nextWithoutMessage } = nextProvider;
-  const models = mergeProviderModels(
+  const models = mergeLiveProviderModels(
     nextProvider,
     previousProvider.models,
     nextProvider.models,

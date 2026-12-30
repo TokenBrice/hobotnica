@@ -1,7 +1,16 @@
 import type { ProviderOptionChoice, ProviderOptionDescriptor } from "@hobotnica/contracts";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
-import type { AcpSessionModeState } from "./runtimeModel.ts";
+export interface AcpSessionMode {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+}
+
+export interface AcpSessionModeState {
+  readonly currentModeId: string;
+  readonly availableModes: ReadonlyArray<AcpSessionMode>;
+}
 
 export const ACP_SESSION_MODE_OPTION_ID = "_t3/session-mode";
 

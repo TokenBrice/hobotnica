@@ -26,8 +26,23 @@ import { acpRequestIdentity, type AcpProtocolLogEvent } from "effect-acp/protoco
 import * as AcpV1 from "effect-acp/schema-v1";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { spawnAcpProcess, type AcpSessionRuntimeOptions } from "./AcpSessionRuntime.ts";
+import { spawnAcpProcess } from "./acpProcessSpawn.ts";
+import type {
+  AcpPoolLeaseInput,
+  AcpPoolSideband,
+  AcpSharedPoolKey,
+  AcpSharedProcessPool,
+  PooledAcpSessionLease,
+} from "./acpRuntimeTypes.ts";
 import { appendAcpStderrTail, sanitizeAcpStderrLogLine } from "./stderr.ts";
+
+export type {
+  AcpSharedPoolConnection,
+  AcpSharedPoolKey,
+  AcpSharedProcessPool,
+  AcpSidebandPromptUsage,
+  PooledAcpSessionLease,
+} from "./acpRuntimeTypes.ts";
 
 const decodeSideband = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const isHttpServer = Schema.is(AcpV1.McpServerHttp);
@@ -38,47 +53,6 @@ const earlyTtlMs = 5_000;
 const earlyMaxCount = 256;
 const earlyMaxBytes = 256 * 1024;
 const maxSidebandLineBytes = 64 * 1024;
-
-export interface AcpSidebandPromptUsage {
-  readonly usage: Wire.Usage;
-  readonly complete: boolean;
-}
-
-interface AcpPromptUsageTracker {
-  readonly awaitEnd: Effect.Effect<boolean>;
-  readonly finish: (joined: boolean) => AcpSidebandPromptUsage | undefined;
-}
-
-interface AcpPoolSideband {
-  readonly onFrame: (frame: unknown) => Effect.Effect<void, Errors.AcpError>;
-  /** A dropped frame cannot satisfy readiness or admission. */
-  readonly skipMalformedFrames?: boolean;
-  readonly beginPromptUsage?: (
-    sessionId: string,
-    promptId: string,
-  ) => AcpPromptUsageTracker | undefined;
-  readonly awaitSlotReady?: Effect.Effect<void, Errors.AcpError>;
-  readonly awaitSessionAdmitted?: (sessionId: string) => Effect.Effect<void, Errors.AcpError>;
-  readonly canResume?: (sessionId: string) => boolean;
-  /** True when the slot must stop taking new leases. */
-  readonly abandon?: (sessionId: string) => Effect.Effect<boolean>;
-}
-
-export interface AcpSharedPoolKey {
-  readonly command: string;
-  readonly args: ReadonlyArray<string>;
-  readonly neutralSpawnCwd: string;
-  readonly stateHome: string;
-  readonly instanceOnlyEnv: Readonly<NodeJS.ProcessEnv>;
-  readonly credentialsGeneration: string | number;
-  readonly permissionPolicyKey: string;
-  readonly overlayHash: string;
-  readonly sideband?: {
-    /** Change this when the FD 3 protocol or admission rules change. */
-    readonly compatibilityKey: string;
-    readonly make: () => AcpPoolSideband;
-  };
-}
 
 interface AcpSharedPoolOptions {
   readonly maxSessionsPerProcess?: number;
@@ -92,46 +66,6 @@ interface AcpSharedPoolOptions {
 type Client = Acp.AcpClient["Service"];
 type UpdateHandler = Parameters<Client["handleSessionUpdate"]>[0];
 type PermissionHandler = Parameters<Client["handleRequestPermission"]>[0];
-type LeaseCallbacks = Pick<
-  AcpSessionRuntimeOptions,
-  | "onIncomingRequest"
-  | "onOutgoingResponse"
-  | "onOutgoingResponseFailure"
-  | "onUndecodableNotification"
-  | "protocolLogging"
-  | "transformSessionUpdate"
->;
-
-interface LeaseInput {
-  readonly initialize: Wire.InitializeRequest;
-  readonly resumeSessionId?: string;
-  readonly options: LeaseCallbacks;
-  readonly onTermination: (error: Errors.AcpError) => Effect.Effect<void>;
-}
-
-export interface PooledAcpSessionLease {
-  readonly client: Omit<Client, "agent"> & {
-    readonly agent: Omit<Client["agent"], "listSessions">;
-  };
-  readonly beginPromptUsage?: NonNullable<AcpPoolSideband["beginPromptUsage"]>;
-  readonly retire: (error: Errors.AcpError) => Effect.Effect<void>;
-  readonly closeSession: (
-    sessionId?: string,
-  ) => Effect.Effect<Wire.CloseSessionResponse, Errors.AcpError>;
-}
-
-export interface AcpSharedProcessPool {
-  readonly acquire: (
-    key: AcpSharedPoolKey,
-    input: LeaseInput,
-  ) => Effect.Effect<PooledAcpSessionLease, Errors.AcpError, Scope.Scope>;
-}
-
-export interface AcpSharedPoolConnection {
-  readonly pool: AcpSharedProcessPool;
-  readonly key: AcpSharedPoolKey;
-}
-
 type EarlyFrame =
   | { readonly sessionId: string; readonly update: Wire.SessionNotification }
   | { readonly sessionId: string; readonly log: AcpProtocolLogEvent };
@@ -161,7 +95,7 @@ interface Slot {
 
 interface Lease {
   readonly slot: Slot;
-  readonly input: LeaseInput;
+  readonly input: AcpPoolLeaseInput;
   readonly unavailable: Deferred.Deferred<never, Errors.AcpError>;
   readonly terminated: Deferred.Deferred<{
     readonly error: Errors.AcpError;
@@ -240,6 +174,7 @@ const secretEnvName = /key|token|secret|passw|credential|auth/i;
 const slotRedaction = (
   env: Readonly<NodeJS.ProcessEnv>,
   homeDirectory: string,
+  hostEnvironment: NodeJS.ProcessEnv,
   sensitiveValues: ReadonlyArray<string> = [],
 ) => {
   const secrets = [
@@ -251,7 +186,7 @@ const slotRedaction = (
   return (text: string) =>
     text
       .split(/\r?\n/)
-      .map((line) => sanitizeAcpStderrLogLine(line, homeDirectory, secrets))
+      .map((line) => sanitizeAcpStderrLogLine(line, homeDirectory, hostEnvironment, secrets))
       .filter((line) => line.length > 0)
       .join("\n");
 };
@@ -523,6 +458,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
   const slots = new Set<Slot>();
   const fences = new Map<string, Lease>();
   const homeDirectory = yield* HostProcess.HomeDirectory;
+  const hostEnvironment = yield* HostProcess.Environment;
   let shuttingDown = false;
   let warnedContainment = false;
 
@@ -835,7 +771,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
 
   const acquire = Effect.fn("AcpSharedProcessPool.acquire")(function* (
     key: AcpSharedPoolKey,
-    input: LeaseInput,
+    input: AcpPoolLeaseInput,
   ) {
     const callerScope = yield* Scope.Scope;
     const { cwd, stateHome } = yield* verifySpawnPaths(key);
@@ -926,7 +862,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
             ready: Deferred.makeUnsafe(),
             disposed: Deferred.makeUnsafe(),
             stopped: Deferred.makeUnsafe(),
-            redact: slotRedaction(env, homeDirectory, options.sensitiveValues),
+            redact: slotRedaction(env, homeDirectory, hostEnvironment, options.sensitiveValues),
             leases: new Set(),
             bound: new Map(),
             approvals: new Map(),

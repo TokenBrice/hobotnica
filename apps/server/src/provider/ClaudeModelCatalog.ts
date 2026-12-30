@@ -50,9 +50,8 @@ function tryResolveClaudeModelCatalog(
     const profile = decodeClaudeProfileAdapter(entry.profileAdapter ?? {});
     const adapter = decodeClaudeModelAdapter(entry.adapter ?? {});
     if (Option.isNone(profile) || Option.isNone(adapter)) return null;
-    const model = ModelCatalog.catalogServerModel(resolved, entry);
     models.push({
-      model: { ...model, capabilities: withUltracodeToggle(model.capabilities) },
+      model: ModelCatalog.catalogServerModel(resolved, entry),
       runtime: profile.value.claudeCode ?? {},
       compatibility: adapter.value.claudeCode ?? {},
     });
@@ -63,7 +62,7 @@ function tryResolveClaudeModelCatalog(
   };
 }
 
-// The manifest keeps Ultracode as an effort level because released servers read it from main.
+// Custom models saved in settings may still list Ultracode as an effort level.
 export function withUltracodeToggle(
   capabilities: ModelCapabilities | null,
 ): ModelCapabilities | null {

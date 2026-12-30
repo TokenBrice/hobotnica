@@ -10,7 +10,7 @@ import { resolveSpawnCommand } from "@hobotnica/shared/shell";
 import { AgentScope, AgentScopeThreadId } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { signalProcessGroup } from "@hobotnica/provider-core/server/processGroup";
-import type { AcpSessionRuntimeOptions } from "./AcpSessionRuntime.ts";
+import type { AcpSessionRuntimeOptions, AcpSpawnInput } from "./acpRuntimeTypes.ts";
 import {
   awaitLinuxCgroupExit,
   makeLinuxCgroupController,
@@ -29,15 +29,6 @@ import {
   signalLinuxCgroupRootTerm,
   withWallClock,
 } from "./acpProcessTree.ts";
-
-export interface AcpSpawnInput {
-  readonly command: string;
-  readonly args: ReadonlyArray<string>;
-  readonly cwd?: string;
-  readonly env?: NodeJS.ProcessEnv;
-  readonly extendEnv?: boolean;
-  readonly shell?: false;
-}
 
 // A provided env is the complete child environment, as in OpenCodeRuntime. Extending it would
 // put back variables the AppImage scrub deleted, such as a mount-only LD_LIBRARY_PATH.

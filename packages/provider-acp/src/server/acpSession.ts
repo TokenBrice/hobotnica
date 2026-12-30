@@ -56,7 +56,7 @@ import type { BackgroundWorkReport } from "@hobotnica/provider-core/server/notif
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type { ProjectedToolStatus } from "./acpToolProjection.ts";
 import type { AcpMcpContext } from "./acpMcpLauncher.ts";
-import type { AcpAppContextEntry } from "./acpAdapterHelpers.ts";
+import type { AcpAppContextEntry, AcpModelSelectionError } from "./acpAdapterHelpers.ts";
 import type {
   AcpAdapterV2Flavor,
   PromptOutcomeCheck,
@@ -66,6 +66,7 @@ import type {
   AcpAdapterV2RuntimeInput,
   AcpAdapterV2SubagentUpdate,
   AcpAdapterV2UserInputRequest,
+  SnapshotMessageState,
 } from "./acpAdapter.types.ts";
 import type { AgentScopeShape } from "@hobotnica/shared/AgentScope";
 import type {
@@ -75,7 +76,6 @@ import type {
   TurnItemId,
   ProviderTurnId,
 } from "@hobotnica/contracts";
-import type { AcpModelSelectionError } from "./acpSessionConfiguration.ts";
 
 export interface ActiveTextSegment {
   readonly nativeItemId: string;
@@ -313,16 +313,6 @@ export type PendingRuntimeRequest = {
 );
 
 /** Writers update `order` and `messages` in place; readers copy them out. */
-interface SnapshotMessageState {
-  readonly order: Array<string>;
-  readonly messages: Map<string, OrchestrationV2ConversationMessage>;
-  /** Messages loaded from thought chunks; `messages` stores them as assistant text. */
-  readonly reasoningIds: ReadonlySet<OrchestrationV2ConversationMessage["id"]>;
-  loadingRole: "user" | "assistant" | "thought" | null;
-  loadingMessageId: string | null;
-  loadingIndex: number;
-}
-
 export const emptySnapshotState = (): SnapshotMessageState => ({
   order: [],
   messages: new Map(),
@@ -1088,6 +1078,7 @@ interface AcpAdapterContext {
   readonly host: ProviderHost.ProviderHost["Service"];
   readonly mcpSessions: McpProviderSessions.McpProviderSessions["Service"];
   readonly isWindows: boolean;
+  readonly workingDirectory: string;
   readonly pooled: boolean;
   readonly continuationRequests: AcpAdapterV2Options["continuationRequests"];
   readonly readMcpContext: (threadId: ThreadId | null) => Effect.Effect<AcpMcpContext>;

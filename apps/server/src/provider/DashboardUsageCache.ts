@@ -29,7 +29,7 @@ import * as Stream from "effect/Stream";
 
 import { readOwnedFile } from "../security/privateFile.ts";
 import { GLM_API_KEY_NAMES } from "../settingsSecrets.ts";
-import { GLM_ACP_INSTANCE_ID, isGlmAcpInstance } from "./GlmAcpDiscovery.ts";
+import { GLM_ACP_INSTANCE_ID, isGlmAcpRepairCandidate } from "./GlmAcpDiscovery.ts";
 
 /**
  * Display-only quota and balance readings that the local AI usage dashboard caches in
@@ -456,7 +456,7 @@ const DASHBOARD_TARGETS: ReadonlyArray<{
     driver: acpRegistryDriver,
     hasDefaultEntry: false,
     accepts: (instanceId, entry) =>
-      isGlmAcpInstance(instanceId, entry) &&
+      isGlmAcpRepairCandidate(instanceId, entry) &&
       (entry.environment ?? []).every(isAllowedGlmDashboardEnv),
   },
   {

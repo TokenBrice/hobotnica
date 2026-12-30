@@ -5,6 +5,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { KNOWN_PROVIDER_DRIVER_KINDS } from "../settingsSecrets.ts";
 import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
+import { PROVIDER_DISPLAY_ORDER } from "./providerStatusCache.ts";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");
 const read = (file: string) => NodeFS.readFileSync(NodePath.join(REPO_ROOT, file), "utf8");
@@ -33,6 +34,11 @@ describe("built-in driver docs parity", () => {
 
   it("registers secret fields for exactly the built-in drivers", () => {
     expect([...KNOWN_PROVIDER_DRIVER_KINDS].sort()).toEqual(driverKinds);
+  });
+
+  it("gives every built-in driver a display position", () => {
+    // ACP instances are user-added, so they follow the first-party providers.
+    expect([...PROVIDER_DISPLAY_ORDER, "acpRegistry"].sort()).toEqual(driverKinds);
   });
 
   it.each(surfaces)("indexes, draws and themes the %s driver", (_kind, { guide, icon }) => {

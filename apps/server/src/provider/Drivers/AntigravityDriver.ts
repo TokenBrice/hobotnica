@@ -52,12 +52,12 @@ import {
 import {
   antigravityModelOptions,
   antigravityServesHobotnica,
-  isAntigravityGoogleModel,
   makeAntigravityAcpRuntime,
   OPEN_MODEL_ACCESS_RELEASE,
   withAntigravitySessionModes,
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
+import { isAntigravityGoogleModel } from "../acp/antigravityModelFilter.ts";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import type { ServerProviderDraft } from "@hobotnica/provider-core/server/snapshotProbe";
 import {

@@ -20,7 +20,7 @@ import * as Semaphore from "effect/Semaphore";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import type { AcpRegistrySettings } from "../settings.ts";
 import { resolveEffectiveSource } from "./AcpRegistrySupport.ts";
-import type { AcpRegistryLiveConfiguration } from "./probe.ts";
+import type { AcpRegistryLiveConfiguration } from "./types.ts";
 
 /** The options an ACP agent reports for one model only (thought_level, model_config), by model. */
 export type AcpRegistryLearnedModelOptions = ReadonlyMap<

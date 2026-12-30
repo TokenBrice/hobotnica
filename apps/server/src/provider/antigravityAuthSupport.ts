@@ -421,17 +421,14 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly tempDirectory?: string;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
+  const baseEnv = input.baseEnv ?? (yield* HostProcess.Environment);
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = input.platform ?? (yield* HostProcess.Platform);
   const userHome =
     input.userHome ??
-    resolveAntigravityUserHome(
-      platform,
-      input.baseEnv ?? process.env,
-      yield* HostProcess.HomeDirectory,
-    );
+    resolveAntigravityUserHome(platform, baseEnv, yield* HostProcess.HomeDirectory);
   const runtimeExecutablePath =
     input.runtimeExecutablePath ??
     (yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(
@@ -467,7 +464,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     // Bundled Python may look for certificates at paths absent on this distribution.
     // Relative paths would resolve differently when the agent runs in the project directory.
     for (const candidate of [
-      (input.baseEnv ?? process.env).NIX_SSL_CERT_FILE,
+      baseEnv.NIX_SSL_CERT_FILE,
       "/etc/ssl/certs/ca-bundle.crt",
       "/etc/ssl/certs/ca-certificates.crt",
       "/etc/pki/tls/certs/ca-bundle.crt",
@@ -492,7 +489,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
-  const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
+  const environment = antigravityEnvironment(profile, baseEnv, auth);
   yield* Effect.gen(function* () {
     const child = yield* spawner.spawn(
       ChildProcess.make(helperExecutable, ["-e", browserHelperSource, "--", browserPreflightUrl], {
@@ -568,7 +565,7 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
   readonly cwd: string;
-  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly baseEnv: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
   readonly runtimeTempDirectory?: string;
 }): AcpSessionRuntime.AcpSpawnInput {
@@ -585,7 +582,7 @@ export function buildAntigravityAcpSpawnInput(input: {
     cwd: input.cwd,
     env: antigravityEnvironment(
       input.profile,
-      input.baseEnv ?? process.env,
+      input.baseEnv,
       input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
       input.runtimeTempDirectory,
     ),
