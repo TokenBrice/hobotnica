@@ -114,12 +114,22 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ],
   ],
   [
-    /^apps\/server\/src\/mcp\/(?:PullRequestMcpService|toolkits\/pullRequests\/tools|previewSnapshotBounds)\.ts$/,
+    /^apps\/server\/src\/mcp\/(?:PullRequestMcpService\.ts|pullRequests\/[^/]+\.ts|toolkits\/pullRequests\/tools\.ts|previewSnapshotBounds\.ts)$/,
     [
       "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
       "apps/server/src/mcp/McpHttpServer.test.ts",
     ],
   ],
+  [
+    /^apps\/server\/src\/mcp\/(?:mcpAuthMiddleware|mcpArgumentGuard|threadLaunch)\.ts$/,
+    ["apps/server/src/mcp/McpHttpServer.test.ts"],
+  ],
+  [
+    /^apps\/server\/src\/ws\/[^/]+\.ts$/,
+    ["apps/server/src/ws.test.ts", "apps/server/src/ws.mountedRpcs.test.ts"],
+  ],
+  [/^apps\/server\/src\/cli\/update\/[^/]+\.ts$/, ["apps/server/src/cli/update.test.ts"]],
+  [/^apps\/server\/src\/serverSettings\/[^/]+\.ts$/, ["apps/server/src/serverSettings.test.ts"]],
   [
     /^apps\/server\/scripts\/(?:acp-mock-agent|acpMockConfig)\.ts$/,
     ["apps/server/src/testUtils/bundledAcpAgents.test.ts"],
@@ -223,6 +233,8 @@ const RELATED_TEST_STEMS: ReadonlyArray<
     ORCHESTRATION_DIR,
     ["DelegatedCompletionDelivery"],
   ],
+  [/^apps\/server\/src\/storageCleanup\/[^/]+\.ts$/, "apps/server/src", ["storageCleanup"]],
+  [/^apps\/server\/src\/orchestration-v2\/eventSink\/[^/]+\.ts$/, ORCHESTRATION_DIR, ["EventSink"]],
   [
     /^apps\/server\/src\/orchestration-v2\/testkit\/(?:OrchestratorScenario|ProviderReplayFixtures|ProviderReplayHarness)\.ts$/,
     TESTKIT_DIR,
@@ -240,7 +252,7 @@ const RELATED_TEST_STEMS: ReadonlyArray<
     ([stem, providers]) =>
       [
         new RegExp(
-          `^${TESTKIT_DIR}/fixtures/(?:.+/)?(?:(?:${providers})_(?:transcript\\.ndjson|output\\.ts)|(?:input|output|index|shared)\\.ts)$`,
+          `^${TESTKIT_DIR}/fixtures/(?:.+/)?(?:(?:${providers})_(?:transcript\\.ndjson|output\\.ts)|(?:input|output|index|shared|fixturePrompts|fixtureMaterializer|fixtureAssertions)\\.ts)$`,
         ),
         TESTKIT_DIR,
         [stem],
