@@ -430,7 +430,8 @@ describe("cockpit CSS and rendering discipline audit", () => {
     }
     expect(sinks).toEqual({
       "components/CommandRowExpanded.tsx": 1,
-      "components/MarkdownContent.tsx": 5,
+      "components/MarkdownCodeBlock.tsx": 2,
+      "components/MarkdownContent.tsx": 3,
       "components/UnifiedDiffView.tsx": 1,
     });
   });
