@@ -5315,6 +5315,14 @@ export interface WireVoiceSkipCleanupResult {
   readonly skipped: boolean;
 }
 
+export interface WireCockpitUiVoiceLevelCommand {
+  readonly type: "voiceLevel";
+  readonly source: "voice_control";
+  readonly captureId: string;
+  readonly rms: number;
+  readonly peak: number;
+}
+
 export interface WireCockpitUiVoiceStateCommand {
   readonly type: "voiceStateChanged";
   readonly captureId: string | null;
@@ -5322,6 +5330,7 @@ export interface WireCockpitUiVoiceStateCommand {
   readonly source: "voice_control";
   readonly targetThreadId: string | null;
   readonly startedAtMs?: number;
+  readonly transport?: "batch" | "live";
   readonly truncatedByCap?: boolean;
   readonly partialText?: string;
   readonly errorMessage?: string;
@@ -5380,6 +5389,7 @@ export interface WireVoiceStatusResult {
 }
 
 export interface WireVoiceCaptureSessionInput {
+  readonly mode?: "dictate" | "test_mic";
   readonly deviceId?: string | null;
   readonly language?: string;
   readonly projectId?: string | null;
@@ -5388,12 +5398,6 @@ export interface WireVoiceCaptureSessionInput {
 }
 
 export type WireVoiceCaptureSessionEvent =
-  | {
-      readonly durationMs: number;
-      readonly truncatedByCap: boolean;
-      readonly type: "transcribing";
-      readonly captureId: string;
-    }
   | {
       readonly type: "cancelled";
       readonly captureId: string;
@@ -5422,6 +5426,7 @@ export type WireVoiceCaptureSessionEvent =
       readonly truncatedByCap: boolean;
       readonly rawText: string;
       readonly cleaned: boolean;
+      readonly transport?: "batch" | "dual_pass" | "live";
       readonly cleanupPending?: boolean;
     }
   | {
@@ -5461,6 +5466,13 @@ export type WireVoiceCaptureSessionEvent =
       readonly captureId: string;
       readonly startedAtMs: number;
       readonly maxDurationMs: number;
+    }
+  | {
+      readonly type: "transcribing";
+      readonly captureId: string;
+      readonly durationMs: number;
+      readonly truncatedByCap: boolean;
+      readonly transport?: "batch" | "dual_pass" | "live";
     };
 
 export interface WireVoiceStopCaptureInput {
@@ -5488,6 +5500,10 @@ export interface WireVoiceTestEndpointResult {
   readonly ok: boolean;
   readonly latencyMs: number;
   readonly detail?: string;
+  readonly loadedModels?: ReadonlyArray<string>;
+  readonly modelMatched?: boolean;
+  readonly realtimeReady?: boolean;
+  readonly realtimeDetail?: string;
 }
 
 /** Keys older servers may not send yet. */
@@ -6423,8 +6439,8 @@ export interface WireOrchestrationV2GetThreadSubagentsResult {
 
 export interface WireClaudeVilleFocusInput {
   readonly provider?: string;
-  readonly threadId?: string;
   readonly mode?: "follow";
+  readonly threadId?: string;
   readonly subagentId?: string;
   readonly nativeSessionId?: string;
 }
@@ -6489,6 +6505,7 @@ export type WireCockpitUiCommandEvent =
   | WireCockpitUiFocusCommand
   | WireCockpitUiInsertDictationCommand
   | WireCockpitUiInsertDraftCommand
+  | WireCockpitUiVoiceLevelCommand
   | WireCockpitUiVoiceStateCommand;
 
 export interface WireCockpitSubscribeUiCommandsInput {
@@ -6500,8 +6517,8 @@ export interface WireCockpitSubscribeUiCommandsInput {
 }
 
 export interface WireLocalAuthSessionState {
-  readonly authenticated: boolean;
   readonly mode: "local";
+  readonly authenticated: boolean;
   readonly environmentId?: string;
 }
 
@@ -6511,8 +6528,8 @@ export interface WireLocalAuthCreateSessionRequest {
 }
 
 export interface WireLocalAuthCreateSessionResult {
-  readonly authenticated: true;
   readonly mode: "local";
+  readonly authenticated: true;
   readonly environmentId?: string;
 }
 
@@ -6522,8 +6539,8 @@ export interface WireLocalAuthLaunchNonceResult {
 }
 
 export interface WireLocalAuthDeleteSessionResult {
-  readonly authenticated: false;
   readonly mode: "local";
+  readonly authenticated: false;
   readonly environmentId?: string;
 }
 

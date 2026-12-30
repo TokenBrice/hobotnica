@@ -260,7 +260,9 @@ export const VoiceStatusResult = Schema.Struct({
   devices: Schema.Array(VoiceAudioDevice),
   issues: Schema.Array(VoiceStatusIssue),
 });
+export const VoiceCaptureSessionMode = Schema.Literals(["dictate", "test_mic"]);
 export const VoiceCaptureSessionInput = Schema.Struct({
+  mode: Schema.optionalKey(VoiceCaptureSessionMode),
   deviceId: Schema.optionalKey(DeviceId),
   language: Schema.optionalKey(VoiceLanguage),
   projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
@@ -285,7 +287,12 @@ export const VoiceCaptureSessionEvent = Schema.Union([
     elapsedMs: NonNegativeInt,
   }),
   Schema.Struct({ type: Schema.Literal("partial"), captureId, text: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("transcribing"), captureId, ...timing }),
+  Schema.Struct({
+    type: Schema.Literal("transcribing"),
+    captureId,
+    transport: Schema.optionalKey(Schema.Literals(["live", "batch", "dual_pass"])),
+    ...timing,
+  }),
   Schema.Struct({ type: Schema.Literal("cleaning"), captureId, rawText: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("completed"),
@@ -294,6 +301,7 @@ export const VoiceCaptureSessionEvent = Schema.Union([
     rawText: Schema.String,
     cleaned: Schema.Boolean,
     cleanupPending: Schema.optionalKey(Schema.Boolean),
+    transport: Schema.optionalKey(Schema.Literals(["live", "batch", "dual_pass"])),
     ...timing,
   }),
   Schema.Struct({
@@ -327,6 +335,10 @@ export const VoiceTestEndpointResult = Schema.Struct({
   ok: Schema.Boolean,
   latencyMs: NonNegativeInt,
   detail: Schema.optionalKey(Schema.String),
+  loadedModels: Schema.optionalKey(Schema.Array(Schema.String)),
+  modelMatched: Schema.optionalKey(Schema.Boolean),
+  realtimeReady: Schema.optionalKey(Schema.Boolean),
+  realtimeDetail: Schema.optionalKey(Schema.String),
 });
 export type VoiceFinalPassSettings = typeof VoiceFinalPassSettings.Type;
 export type VoiceLocalSttSettings = typeof VoiceLocalSttSettings.Type;

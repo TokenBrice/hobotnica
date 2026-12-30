@@ -97,6 +97,17 @@ export const CockpitUiInsertDictationCommand = Schema.Struct({
   receivedAt: IsoDateTime,
 });
 
+const VoiceLevelValue = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
+
+export const CockpitUiVoiceLevelCommand = Schema.Struct({
+  type: Schema.Literal("voiceLevel"),
+  source: Schema.Literal("voice_control"),
+  captureId: Schema.String,
+  rms: VoiceLevelValue,
+  peak: VoiceLevelValue,
+});
+export type CockpitUiVoiceLevelCommand = typeof CockpitUiVoiceLevelCommand.Type;
+
 export const CockpitUiVoiceStateCommand = Schema.Struct({
   type: Schema.Literal("voiceStateChanged"),
   source: Schema.Literal("voice_control"),
@@ -107,9 +118,11 @@ export const CockpitUiVoiceStateCommand = Schema.Struct({
   truncatedByCap: Schema.optionalKey(Schema.Boolean),
   partialText: Schema.optionalKey(Schema.String),
   errorMessage: Schema.optionalKey(Schema.String),
+  transport: Schema.optionalKey(Schema.Literals(["live", "batch"])),
 });
 export type CockpitUiVoiceStateCommand = typeof CockpitUiVoiceStateCommand.Type;
 export const CockpitUiCommand = Schema.Union([
+  CockpitUiVoiceLevelCommand,
   CockpitUiVoiceStateCommand,
   CockpitUiFocusCommand,
   CockpitUiInsertDraftCommand,

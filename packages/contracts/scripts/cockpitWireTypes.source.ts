@@ -67,6 +67,7 @@ import type {
   ClaudeVilleFocusStatus,
   CockpitFocusRequest,
   CockpitSubscribeUiCommandsInput,
+  CockpitUiVoiceLevelCommand,
   CockpitUiVoiceStateCommand,
   CockpitUiCommand,
   CockpitUiInsertDictationCommand,
@@ -1241,6 +1242,7 @@ export type WireVoiceDictionaryEntry = JsonEmitted<typeof VoiceDictionaryEntry>;
 export type WireVoiceCleanupSettings = JsonEmitted<typeof VoiceCleanupSettings>;
 export type WireVoiceSkipCleanupInput = JsonEncoded<typeof VoiceSkipCleanupInput>;
 export type WireVoiceSkipCleanupResult = JsonEmitted<typeof VoiceSkipCleanupResult>;
+export type WireCockpitUiVoiceLevelCommand = JsonEmitted<typeof CockpitUiVoiceLevelCommand>;
 export type WireCockpitUiVoiceStateCommand = JsonEmitted<typeof CockpitUiVoiceStateCommand>;
 export type WireVoiceLocalSttSettings = JsonEmitted<typeof VoiceLocalSttSettings>;
 export type WireVoiceSettings = JsonEmitted<typeof VoiceSettings>;
