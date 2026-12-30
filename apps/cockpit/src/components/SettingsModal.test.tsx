@@ -5,7 +5,7 @@ import type {
   WireServerSettings,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act, useState } from "react";
+import { act, StrictMode, useState } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -26,6 +26,7 @@ import {
   requestProviderSettings,
   requestGridSettings,
 } from "./providerSettingsTarget.ts";
+import { RemoveProjectConfirm } from "./RemoveProjectConfirm.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 import { SaveRosterDialog } from "./SaveRosterDialog.tsx";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
@@ -2881,9 +2882,21 @@ describe("SettingsModal", () => {
 
       const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
       const tabs = primarySettingsTabs(dialog);
+      const assertAllAriaControlsResolve = () => {
+        for (const tabEl of tabs) {
+          const controlledId = tabEl.getAttribute("aria-controls");
+          if (tabEl.getAttribute("aria-selected") === "true") {
+            expect(controlledId).toBeTruthy();
+            expect(dialog.querySelector(`#${controlledId}`)).not.toBeNull();
+          } else {
+            expect(controlledId).toBeNull();
+          }
+        }
+      };
       expect(tabs).toHaveLength(5);
       expect(tabs[0]!.getAttribute("aria-controls")).toBe("settings-tabpanel-providers");
       expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-providers");
+      assertAllAriaControlsResolve();
 
       // ArrowDown, End, Home, ArrowUp navigate tabs and update aria-controls/tabpanel.
       tabs[0]!.focus();
@@ -2895,6 +2908,7 @@ describe("SettingsModal", () => {
       expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
       expect(document.activeElement).toBe(tabs[1]);
       expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-general");
+      assertAllAriaControlsResolve();
 
       act(() => {
         tabs[1]!.dispatchEvent(
@@ -3375,7 +3389,7 @@ describe("SettingsModal", () => {
     });
     expect(autoSettleSaveBtn.disabled).toBe(false);
     act(() => {
-      autoSettleForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      autoSettleSaveBtn.click();
     });
     expect(autoSettleForm.querySelector('[role="alert"]')?.textContent).toContain(
       "positive whole number",
@@ -3422,7 +3436,7 @@ describe("SettingsModal", () => {
       setInputValue(days, "91");
     });
     act(() => {
-      days.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      submit(days).click();
     });
     expect(updateSettings).not.toHaveBeenCalled();
     expect(days.form!.textContent).toContain("90");
@@ -4104,6 +4118,515 @@ describe("SettingsModal", () => {
     expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain(
       "Discard unsaved edits?",
     );
+  });
+
+  it("locks primary tab switching while project removal is pending and honors controlled pending on remount", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const settings = makeSettings();
+    const deleteDeferred = Promise.withResolvers<void>();
+    const deleteProject = vi
+      .fn<(projectId: string, options?: { readonly force?: boolean }) => Promise<void>>()
+      .mockReturnValueOnce(deleteDeferred.promise)
+      .mockResolvedValueOnce(undefined);
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, [], {
+        scratchWorkspaceRoot: "/home/dev/.hobotnica/scratch",
+      }),
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-busy": {
+            id: "proj-busy",
+            title: "busy-repo",
+            workspaceRoot: "/home/dev/git/busy-repo",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+        threadsById: {
+          "thread-1": {
+            id: "thread-1",
+            projectId: "proj-busy",
+            deletedAt: null,
+          } as unknown as ReturnType<
+            typeof useCockpitStore.getState
+          >["shell"]["threadsById"][string],
+        },
+      },
+      settingsProjectRemoval: null,
+      deleteProject,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    function Harness() {
+      const [tab, setTab] = useState<SettingsModalTab>("general");
+      return <SettingsModal open tab={tab} onTabChange={setTab} onClose={vi.fn()} />;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    await flushMicrotasks();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Remove project busy-repo"]')!
+        .click();
+    });
+    const confirm = () =>
+      container.querySelector<HTMLElement>('[role="alertdialog"][aria-label^="Remove project"]');
+    act(() => {
+      findButtonByText(confirm()!, "Remove project and threads")!.click();
+    });
+    expect(deleteProject).toHaveBeenCalledTimes(1);
+    expect(deleteProject).toHaveBeenCalledWith("proj-busy", { force: true });
+    expect(confirm()?.getAttribute("aria-busy")).toBe("true");
+
+    const tabs = primarySettingsTabs(container);
+    const generalTab = container.querySelector<HTMLButtonElement>("#settings-tab-general")!;
+    const keybindingsTab = container.querySelector<HTMLButtonElement>("#settings-tab-keybindings")!;
+    expect(generalTab.disabled).toBe(false);
+    for (const tab of tabs) {
+      if (tab !== generalTab) expect(tab.disabled).toBe(true);
+    }
+
+    // Attempt both click and keyboard tab navigation while deletion is in flight.
+    act(() => {
+      keybindingsTab.click();
+      generalTab.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-general");
+    expect(confirm()?.getAttribute("aria-busy")).toBe("true");
+    expect(deleteProject).toHaveBeenCalledTimes(1);
+
+    // Rejection surfaces the error, re-enables tabs, and allows retrying.
+    await act(async () => {
+      deleteDeferred.reject(new Error("Removal failed transiently"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(confirm()?.getAttribute("aria-busy")).toBe("false");
+    expect(confirm()?.querySelector('[role="alert"]')?.textContent).toBe(
+      "Removal failed transiently",
+    );
+    expect(keybindingsTab.disabled).toBe(false);
+
+    await act(async () => {
+      findButtonByText(confirm()!, "Remove project and threads")!.click();
+      await Promise.resolve();
+    });
+    expect(deleteProject).toHaveBeenCalledTimes(2);
+    expect(confirm()).toBeNull();
+
+    // Defense-in-depth: a freshly mounted confirmation receiving controlled pending stays locked.
+    act(() => {
+      root.render(
+        <RemoveProjectConfirm
+          project={{
+            id: "proj-busy",
+            title: "busy-repo",
+            workspaceRoot: "/home/dev/git/busy-repo",
+          }}
+          pending
+          onCancel={vi.fn()}
+        />,
+      );
+    });
+    const standalone = container.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(standalone.getAttribute("aria-busy")).toBe("true");
+    const submitBtn = findButtonByText(standalone, "Removing...")!;
+    expect(submitBtn.disabled).toBe(true);
+    act(() => {
+      submitBtn.click();
+    });
+    expect(deleteProject).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps Settings discard prompt and project removal confirmation mutually exclusive", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const settings = makeSettings({ addProjectBaseDirectory: "/home/dev/git" });
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      settingsModalOpen: true,
+      settingsModalTab: "general",
+      settingsDirty: false,
+      settingsDiscardPrompt: null,
+      settingsProjectRemoval: null,
+      serverConfig: makeServerConfigState(settings, [], {
+        scratchWorkspaceRoot: "/home/dev/.hobotnica/scratch",
+      }),
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-1": {
+            id: "proj-1",
+            title: "alpha",
+            workspaceRoot: "/home/dev/git/alpha",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+      },
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    function ConnectedHarness() {
+      const open = useCockpitStore((state) => state.settingsModalOpen);
+      const tab = useCockpitStore((state) => state.settingsModalTab);
+      const setTab = useCockpitStore((state) => state.setSettingsModalTab);
+      const close = useCockpitStore((state) => state.closeSettingsModal);
+      return <SettingsModal open={open} tab={tab} onTabChange={setTab} onClose={close} />;
+    }
+
+    await act(async () => {
+      root.render(<ConnectedHarness />);
+    });
+    await flushMicrotasks();
+
+    openSection(container, "Projects");
+    const baseInput = container.querySelector<HTMLInputElement>("#settings-project-base-dir")!;
+    const removeBtn = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Remove project alpha"]')!;
+
+    // Dirty + arm removal -> Escape dismisses only removal while keeping settingsDirty true.
+    act(() => {
+      setInputValue(baseInput, "/modified");
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    act(() => {
+      removeBtn().click();
+    });
+    expect(useCockpitStore.getState().settingsProjectRemoval).toEqual({
+      projectId: "proj-1",
+      pending: false,
+    });
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().settingsProjectRemoval).toBeNull();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+
+    // Arm removal then switch tab -> clears non-pending removal and opens discard prompt alone.
+    act(() => {
+      removeBtn().click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>("#settings-tab-keybindings")!.click();
+    });
+    expect(useCockpitStore.getState().settingsProjectRemoval).toBeNull();
+    expect(useCockpitStore.getState().settingsDiscardPrompt).toBe("keybindings");
+    expect(removeBtn().disabled).toBe(true);
+    act(() => {
+      findButtonByText(container, "Keep editing")!.click();
+    });
+
+    // Click Close -> discard banner disables Remove; even if a non-pending removal exists in store,
+    // clicking Discard clears it and closes the modal instead of leaving dirty edits marked clean.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+    });
+    expect(useCockpitStore.getState().settingsDiscardPrompt).toBe("close");
+    expect(removeBtn().disabled).toBe(true);
+    act(() => {
+      useCockpitStore.getState().setSettingsProjectRemoval({ projectId: "proj-1", pending: false });
+    });
+    act(() => {
+      findButtonByText(container, "Discard")!.click();
+    });
+    expect(useCockpitStore.getState().settingsProjectRemoval).toBeNull();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+  });
+
+  it("does not schedule a post-unmount Saved timer when ProjectsSection updateSettings resolves late", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settings = makeSettings({ addProjectBaseDirectory: "/home/dev/git" });
+      const pendingSave = Promise.withResolvers<WireServerSettings>();
+      const updateSettings = vi.fn().mockReturnValue(pendingSave.promise);
+      useCockpitStore.setState({
+        providers: [],
+        settings,
+        serverConfig: makeServerConfigState(settings, []),
+        updateSettings,
+        subscribeProviderAuth: vi.fn(),
+        unsubscribeProviderAuth: vi.fn(),
+      });
+
+      act(() => {
+        root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+      });
+      openSection(container, "Projects");
+      const baseInput = container.querySelector<HTMLInputElement>("#settings-project-base-dir")!;
+      act(() => {
+        setInputValue(baseInput, "/home/dev/updated");
+      });
+      act(() => {
+        baseInput.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+      });
+      expect(updateSettings).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        root.unmount();
+      });
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      await act(async () => {
+        pendingSave.resolve(settings);
+        await Promise.resolve();
+      });
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("detects concurrent deletion and modification when editing a roster and supports Reload, Save as copy, and Overwrite", async () => {
+    const r1 = {
+      id: "r1",
+      name: "Review Squad",
+      keywords: ["review squad"],
+      seats: [{ id: "seat-1", count: 1 }],
+    };
+    const r2 = {
+      id: "r2",
+      name: "Unrelated Squad",
+      keywords: ["unrelated squad"],
+      seats: [{ id: "seat-1", count: 1 }],
+    };
+    const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+      const next = { ...useCockpitStore.getState().settings!, ...input.patch };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    useCockpitStore.setState({
+      providers: [],
+      settings: makeSettings({ teamRosters: [r1] }),
+      updateSettings: updateSettings as never,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="teams" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    const nameInput = () =>
+      container.querySelector<HTMLInputElement>('[aria-label="Roster name"]')!;
+    const keywordsInput = () =>
+      container.querySelector<HTMLInputElement>('[aria-label="Roster keywords"]')!;
+
+    // (1) Concurrent deletion: never persists teamRosters: [], offers Save as copy.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Edit Review Squad"]')!.click();
+    });
+    act(() => {
+      setInputValue(nameInput(), "Review Squad Edited");
+    });
+    act(() => {
+      useCockpitStore.setState({ settings: makeSettings({ teamRosters: [] }) });
+    });
+    await act(async () => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "deleted elsewhere while you were editing it",
+    );
+    await act(async () => {
+      findButtonByText(container, "Save as copy")!.click();
+    });
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {
+        teamRosters: [
+          expect.objectContaining({
+            id: "r1-copy",
+            name: "Review Squad Edited copy",
+          }),
+        ],
+      },
+    });
+    expect(container.querySelector("#settings-group-roster-editor")).toBeNull();
+
+    // (2) Concurrent modification: Reload pulls latest, Overwrite replaces r1 while keeping r2.
+    updateSettings.mockClear();
+    act(() => {
+      useCockpitStore.setState({ settings: makeSettings({ teamRosters: [r1] }) });
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Edit Review Squad"]')!.click();
+    });
+    act(() => {
+      setInputValue(nameInput(), "Local Rename");
+    });
+    const remoteModifiedR1 = { ...r1, keywords: ["remote keyword"] };
+    act(() => {
+      useCockpitStore.setState({
+        settings: makeSettings({ teamRosters: [remoteModifiedR1, r2] }),
+      });
+    });
+    await act(async () => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "changed elsewhere while you were editing it",
+    );
+
+    act(() => {
+      findButtonByText(container, "Reload")!.click();
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(nameInput().value).toBe("Review Squad");
+    expect(keywordsInput().value).toBe("remote keyword");
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    // Edit again and trigger Overwrite against another remote change.
+    act(() => {
+      setInputValue(nameInput(), "Local Overwrite");
+    });
+    act(() => {
+      useCockpitStore.setState({
+        settings: makeSettings({
+          teamRosters: [{ ...remoteModifiedR1, keywords: ["remote v2"] }, r2],
+        }),
+      });
+    });
+    await act(async () => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(updateSettings).not.toHaveBeenCalled();
+    await act(async () => {
+      findButtonByText(container, "Overwrite")!.click();
+    });
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {
+        teamRosters: [expect.objectContaining({ id: "r1", name: "Local Overwrite" }), r2],
+      },
+    });
+
+    // (3) Unrelated addition while editing r1 merges cleanly without conflict.
+    updateSettings.mockClear();
+    const currentR1 = useCockpitStore.getState().settings!.teamRosters![0]!;
+    act(() => {
+      useCockpitStore.setState({ settings: makeSettings({ teamRosters: [currentR1] }) });
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Edit Local Overwrite"]')!
+        .click();
+    });
+    act(() => {
+      setInputValue(nameInput(), "Merged Cleanly");
+    });
+    act(() => {
+      useCockpitStore.setState({ settings: makeSettings({ teamRosters: [currentR1, r2] }) });
+    });
+    await act(async () => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {
+        teamRosters: [expect.objectContaining({ id: "r1", name: "Merged Cleanly" }), r2],
+      },
+    });
+  });
+
+  it("omits archived project dictionaries and keeps Voice shortcut capture listener stable across re-renders", async () => {
+    const settings = voiceSettings();
+    useCockpitStore.setState({
+      settings,
+      providers: [],
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-active": {
+            id: "proj-active",
+            title: "Active Repo",
+            workspaceRoot: "/home/dev/git/active",
+            defaultModelSelection: null,
+            scripts: [],
+            voiceDictionary: [{ term: "ActiveTerm" }],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+          "proj-archived": {
+            id: "proj-archived",
+            title: "Archived Repo",
+            workspaceRoot: "/home/dev/git/archived",
+            archivedAt: T0,
+            defaultModelSelection: null,
+            scripts: [],
+            voiceDictionary: [{ term: "ArchivedTerm" }],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+      },
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+      updateSettings: vi.fn().mockResolvedValue(settings),
+    });
+
+    act(() => {
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    await act(() => vi.dynamicImportSettled());
+
+    const dictionary = container.querySelector("#settings-group-voice-dictionary")!;
+    expect(dictionary.textContent).toContain("Active Repo");
+    expect(dictionary.textContent).toContain("ActiveTerm");
+    expect(dictionary.textContent).not.toContain("Archived Repo");
+    expect(dictionary.textContent).not.toContain("ArchivedTerm");
+
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    const countKeydownCapture = (spy: typeof addSpy) =>
+      spy.mock.calls.filter(([type, , capture]) => type === "keydown" && capture === true).length;
+
+    const shortcutGroup = container.querySelector("#settings-group-voice-shortcut")!;
+    act(() => {
+      findButtonByText(shortcutGroup, "Record shortcut")!.click();
+    });
+    expect(countKeydownCapture(addSpy)).toBe(1);
+    expect(countKeydownCapture(removeSpy)).toBe(0);
+
+    // Re-render via unrelated store updates while recording: listener must not tear down/re-attach.
+    act(() => {
+      useCockpitStore.setState({
+        providers: [makeSettingsProvider({ instanceId: "codex" })],
+      });
+    });
+    act(() => {
+      useCockpitStore.setState({
+        settings: { ...settings, sidebarAutoSettleAfterDays: 14 },
+      });
+    });
+    expect(countKeydownCapture(addSpy)).toBe(1);
+    expect(countKeydownCapture(removeSpy)).toBe(0);
   });
 
   it("clears the dirty flag when another surface switches the open settings tab", () => {
@@ -5030,6 +5553,58 @@ describe("provider settings target navigation", () => {
     } finally {
       trigger.remove();
     }
+  });
+
+  it("preserves provider settings target under React StrictMode mount replay", () => {
+    const settings = makeSettings();
+    const providers = [
+      makeSettingsProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" }),
+    ];
+    useCockpitStore.setState({
+      settings,
+      providers,
+      settingsModalOpen: false,
+      settingsModalTab: "general",
+      getQuotaPools: vi.fn().mockResolvedValue([]),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    function StrictConnectedHarness() {
+      const open = useCockpitStore((state) => state.settingsModalOpen);
+      const tab = useCockpitStore((state) => state.settingsModalTab);
+      const setTab = useCockpitStore((state) => state.setSettingsModalTab);
+      const close = useCockpitStore((state) => state.closeSettingsModal);
+      return (
+        <StrictMode>
+          {open ? <SettingsModal open tab={tab} onTabChange={setTab} onClose={close} /> : null}
+        </StrictMode>
+      );
+    }
+
+    act(() => {
+      requestProviderSettings("codex", "limits");
+    });
+    act(() => {
+      root.render(<StrictConnectedHarness />);
+    });
+
+    const limitsPanel = container.querySelector<HTMLElement>("#settings-section-limits")!;
+    const limitsFocus = container.querySelector<HTMLElement>('[data-limits-focus-target="true"]')!;
+    expect(limitsPanel.hidden).toBe(false);
+    expect(limitsFocus.dataset.targetedInstance).toBe("codex");
+    expect(document.activeElement).toBe(limitsFocus);
+
+    act(() => {
+      useCockpitStore.getState().closeSettingsModal();
+    });
+    act(() => {
+      useCockpitStore.getState().openSettingsModal("providers");
+    });
+    expect(container.querySelector<HTMLElement>("#settings-section-connections")!.hidden).toBe(
+      false,
+    );
+    expect(container.querySelector('[data-targeted="true"]')).toBeNull();
   });
 
   it("preserves unsaved edits across Connections/Limits navigation and multiple instances sharing a driver", async () => {

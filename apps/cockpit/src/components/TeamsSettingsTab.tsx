@@ -1,5 +1,14 @@
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
-import { Copy, FileCode2, GitBranch, Pencil, Plus, Trash2, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  Copy,
+  FileCode2,
+  GitBranch,
+  Pencil,
+  Plus,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import { useT } from "../i18n/index.ts";
@@ -19,8 +28,32 @@ const ICON_CLASS = "h-3.5 w-3.5";
 
 interface EditingState {
   readonly originalId: string | null;
+  readonly baselineRoster: WireTeamRoster | null;
   readonly initialDraft: RosterDraft;
   readonly draft: RosterDraft;
+}
+
+type RosterConflictKind = "deleted" | "modified";
+
+function canonicalEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    return left.every((item, index) => canonicalEqual(item, right[index]));
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj).filter((key) => leftObj[key] !== undefined);
+  const rightKeys = Object.keys(rightObj).filter((key) => rightObj[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    (key) => Object.hasOwn(rightObj, key) && canonicalEqual(leftObj[key], rightObj[key]),
+  );
 }
 
 interface RepoRosterGroup {
@@ -71,6 +104,7 @@ export function TeamsSettingsTab({
   const providers = useCockpitStore((state) => state.providers);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [editing, setEditing] = useState<EditingState | null>(null);
+  const [conflict, setConflict] = useState<RosterConflictKind | null>(null);
   const [guidanceDraft, setGuidanceDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savingGuidance, setSavingGuidance] = useState(false);
@@ -108,9 +142,20 @@ export function TeamsSettingsTab({
     }
   };
 
-  const startEditing = (originalId: string | null, draft: RosterDraft) => {
+  const copyRosterName = (name: string) => {
+    const suffixLength = t("{name} copy", { name: "" }).length;
+    const maxBase = Math.max(1, 100 - suffixLength);
+    return t("{name} copy", { name: name.slice(0, maxBase).trimEnd() });
+  };
+
+  const startEditing = (
+    originalId: string | null,
+    draft: RosterDraft,
+    baselineRoster: WireTeamRoster | null = null,
+  ) => {
     setConfirmingDeleteId(null);
-    setEditing({ originalId, initialDraft: draft, draft });
+    setConflict(null);
+    setEditing({ originalId, baselineRoster, initialDraft: draft, draft });
   };
 
   const persist = async (next: ReadonlyArray<WireTeamRoster>) => {
@@ -162,8 +207,24 @@ export function TeamsSettingsTab({
   const validationError =
     editing === null ? null : validateRosterEditor(editing.draft, otherRosters);
 
+  const latestEditedRoster =
+    editing?.originalId != null
+      ? (rosters.find((entry) => entry.id === editing.originalId) ?? null)
+      : null;
+
   const handleSave = async () => {
     if (saving || editing === null || validationError !== null || !settingsLoaded) return;
+    if (editing.originalId !== null && editing.baselineRoster !== null) {
+      if (latestEditedRoster === null) {
+        setConflict("deleted");
+        return;
+      }
+      if (!canonicalEqual(latestEditedRoster, editing.baselineRoster)) {
+        setConflict("modified");
+        return;
+      }
+    }
+    setConflict(null);
     const roster = rosterFromDraft(editing.draft);
     const next =
       editing.originalId === null
@@ -172,7 +233,52 @@ export function TeamsSettingsTab({
     if (await persist(next)) setEditing((current) => (current === editing ? null : current));
   };
 
+  const handleReloadConflict = () => {
+    if (saving || editing === null) return;
+    setConflict(null);
+    if (latestEditedRoster === null) {
+      setEditing(null);
+      return;
+    }
+    const nextDraft = draftFromRoster(latestEditedRoster);
+    setEditing({
+      originalId: latestEditedRoster.id,
+      baselineRoster: latestEditedRoster,
+      initialDraft: nextDraft,
+      draft: nextDraft,
+    });
+  };
+
+  const handleSaveAsCopyConflict = async () => {
+    if (saving || editing === null || validationError !== null || !settingsLoaded) return;
+    const roster = rosterFromDraft(editing.draft);
+    const copy: WireTeamRoster = {
+      ...roster,
+      id: copyId(roster.id),
+      name: copyRosterName(roster.name),
+    };
+    if (await persist([...rosters, copy])) {
+      setConflict(null);
+      setEditing((current) => (current === editing ? null : current));
+    }
+  };
+
+  const handleOverwriteConflict = async () => {
+    if (saving || editing === null || validationError !== null || !settingsLoaded) return;
+    const roster = rosterFromDraft(editing.draft);
+    const next =
+      latestEditedRoster !== null
+        ? rosters.map((entry) => (entry.id === editing.originalId ? roster : entry))
+        : [...rosters, roster];
+    if (await persist(next)) {
+      setConflict(null);
+      setEditing((current) => (current === editing ? null : current));
+    }
+  };
+
   if (editing !== null) {
+    const activeConflictKind: RosterConflictKind | null =
+      conflict === null ? null : latestEditedRoster === null ? "deleted" : "modified";
     return (
       <div className="stg-stack">
         <SettingsGroup
@@ -190,11 +296,56 @@ export function TeamsSettingsTab({
             error={validationError}
             onChange={(draft) => setEditing({ ...editing, draft })}
           />
+          {activeConflictKind !== null ? (
+            <div role="alert" className="stg-note mt-3" data-tone="warn">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="m-0">
+                  {activeConflictKind === "deleted"
+                    ? t("This roster was deleted elsewhere while you were editing it.")
+                    : t("This roster changed elsewhere while you were editing it.")}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleReloadConflict}
+                    className="stg-btn"
+                    data-size="sm"
+                  >
+                    {t("Reload")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || validationError !== null || !settingsLoaded}
+                    onClick={() => void handleSaveAsCopyConflict()}
+                    className="stg-btn"
+                    data-size="sm"
+                  >
+                    {t("Save as copy")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || validationError !== null || !settingsLoaded}
+                    onClick={() => void handleOverwriteConflict()}
+                    className="stg-btn"
+                    data-variant="danger"
+                    data-size="sm"
+                  >
+                    {t("Overwrite")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] pt-3">
             <button
               type="button"
               disabled={saving}
-              onClick={() => setEditing(null)}
+              onClick={() => {
+                setConflict(null);
+                setEditing(null);
+              }}
               className="stg-btn"
               data-variant="ghost"
             >
@@ -291,7 +442,7 @@ export function TeamsSettingsTab({
                       <button
                         type="button"
                         aria-label={t("Edit {name}", { name: roster.name })}
-                        onClick={() => startEditing(roster.id, draftFromRoster(roster))}
+                        onClick={() => startEditing(roster.id, draftFromRoster(roster), roster)}
                         className="stg-btn"
                         data-variant="ghost"
                         data-size="sm"
@@ -306,7 +457,7 @@ export function TeamsSettingsTab({
                           startEditing(null, {
                             ...draftFromRoster(roster),
                             id: copyId(roster.id),
-                            name: `${roster.name.slice(0, 95).trimEnd()} copy`,
+                            name: copyRosterName(roster.name),
                           })
                         }
                         className="stg-btn"

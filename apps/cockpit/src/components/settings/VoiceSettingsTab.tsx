@@ -692,7 +692,7 @@ function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceG
         />
       ))}
       {Object.values(projects).map((project) =>
-        project.voiceDictionary?.length ? (
+        project.archivedAt == null && project.voiceDictionary?.length ? (
           <SettingsRow
             key={project.id}
             label={t("{project} · hobotnica.json", { project: project.title })}

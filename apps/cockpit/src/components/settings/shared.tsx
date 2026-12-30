@@ -1,5 +1,14 @@
 import type { WireModelSelection } from "@hobotnica/contracts/cockpitWireTypes";
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { CANONICAL_PROVIDER_META, type CanonicalProviderKey } from "../../state/providerOptions.ts";
@@ -51,33 +60,53 @@ export function useSettingsDraft(dirty: boolean) {
 export function useSettingsPatch(onActionError: (message: string | null) => void) {
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [savingFields, setSavingFields] = useState(() => new Set<string>());
+  const savingFieldsRef = useRef<Set<string>>(new Set());
+  const onActionErrorRef = useRef(onActionError);
+  const mountedRef = useRef(true);
 
-  const runPatch = async (
-    fieldKey: string,
-    patch: SettingsPatch,
-    options?: {
-      readonly onSuccess?: () => void;
-      readonly onError?: (message: string) => void;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps latest error callback in ref so runPatch stays referentially stable for window listeners
+  useLayoutEffect(() => {
+    onActionErrorRef.current = onActionError;
+  });
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- ignores late async callbacks and state updates after unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const runPatch = useCallback(
+    async (
+      fieldKey: string,
+      patch: SettingsPatch,
+      options?: {
+        readonly onSuccess?: () => void;
+        readonly onError?: (message: string) => void;
+      },
+    ) => {
+      if (savingFieldsRef.current.has(fieldKey)) return;
+      savingFieldsRef.current.add(fieldKey);
+      setSavingFields(new Set(savingFieldsRef.current));
+      onActionErrorRef.current(null);
+      try {
+        await updateSettings({ patch });
+        if (mountedRef.current) options?.onSuccess?.();
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const message = errorMessageOf(error);
+        if (options?.onError) options.onError(message);
+        else onActionErrorRef.current(message);
+      } finally {
+        savingFieldsRef.current.delete(fieldKey);
+        if (mountedRef.current) {
+          setSavingFields(new Set(savingFieldsRef.current));
+        }
+      }
     },
-  ) => {
-    if (savingFields.has(fieldKey)) return;
-    setSavingFields((fields) => new Set(fields).add(fieldKey));
-    onActionError(null);
-    try {
-      await updateSettings({ patch });
-      options?.onSuccess?.();
-    } catch (error) {
-      const message = errorMessageOf(error);
-      if (options?.onError) options.onError(message);
-      else onActionError(message);
-    } finally {
-      setSavingFields((fields) => {
-        const next = new Set(fields);
-        next.delete(fieldKey);
-        return next;
-      });
-    }
-  };
+    [updateSettings],
+  );
 
   return { savingFields, runPatch };
 }

@@ -33,6 +33,8 @@ export interface RemoveProjectConfirmProps {
   readonly onCancel: (projectId: string) => void;
   readonly onRemoved?: (projectId: string) => void;
   readonly onPendingChange?: (projectId: string, pending: boolean) => void;
+  /** Controlled in-flight flag so a remount cannot re-enable a destructive retry. */
+  readonly pending?: boolean | undefined;
   /** Focused again when the confirmation goes away without removing the project. */
   readonly returnFocusTo?: HTMLElement | null;
   readonly className?: string;
@@ -43,6 +45,7 @@ export function RemoveProjectConfirm({
   onCancel,
   onRemoved,
   onPendingChange,
+  pending: controlledPending = false,
   returnFocusTo,
   className,
 }: RemoveProjectConfirmProps) {
@@ -51,9 +54,10 @@ export function RemoveProjectConfirm({
   // Loaded lists omit older settled threads and idle subagent children, so no count is shown.
   const knownThreads = useCockpitStore((state) => hasKnownProjectThreads(state.shell, project.id));
   const [serverReportedThreads, setServerReportedThreads] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [localPending, setLocalPending] = useState(false);
   const [error, setError] = useState<RemoveErrorState | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const pending = controlledPending || localPending;
   const needsForce = knownThreads || serverReportedThreads;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves keyboard focus into the confirmation when it appears and hands it back to the trigger when it goes
@@ -68,11 +72,12 @@ export function RemoveProjectConfirm({
   }, [returnFocusTo]);
 
   const settle = (nextPending: boolean) => {
-    setPending(nextPending);
+    setLocalPending(nextPending);
     onPendingChange?.(project.id, nextPending);
   };
 
   const handleRemove = async () => {
+    if (pending) return;
     settle(true);
     setError(null);
     try {

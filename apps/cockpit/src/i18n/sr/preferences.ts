@@ -395,6 +395,14 @@ export default {
   "Confirm delete": "Потврди брисање",
   "Edit {name}": "Уреди {name}",
   "Duplicate {name}": "Дуплирај {name}",
+  "{name} copy": "{name} копија",
+  "This roster was deleted elsewhere while you were editing it.":
+    "Овај састав је обрисан на другом месту док сте га уређивали.",
+  "This roster changed elsewhere while you were editing it.":
+    "Овај састав је измењен на другом месту док сте га уређивали.",
+  Reload: "Поново учитај",
+  "Save as copy": "Сачувај као копију",
+  Overwrite: "Препиши",
   Duplicate: "Дуплирај",
   "Delete {name}": "Обриши {name}",
   "Shared by this repository in hobotnica.json. Override one to change it locally.":

@@ -38,6 +38,7 @@ export function ProjectsSection({
   const settings = useCockpitStore((state) => state.settings);
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
   const projectRemoval = useCockpitStore((state) => state.settingsProjectRemoval);
+  const discardPromptOpen = useCockpitStore((state) => state.settingsDiscardPrompt !== null);
   const setProjectRemoval = useCockpitStore((state) => state.setSettingsProjectRemoval);
   const { savingFields, runPatch } = useSettingsPatch(onActionError);
 
@@ -48,20 +49,30 @@ export function ProjectsSection({
   const [autoSettleError, setAutoSettleError] = useState<string | null>(null);
   const [removeTrigger, setRemoveTrigger] = useState<HTMLElement | null>(null);
   const removingProjectId = projectRemoval?.projectId ?? null;
+  const mountedRef = useRef(true);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount and ignores late async callbacks
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
+      mountedRef.current = false;
+      if (savedTimerRef.current !== null) {
+        clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
     };
   }, []);
 
   const markFieldSaved = (fieldKey: string) => {
+    if (!mountedRef.current) return;
     setSavedField(fieldKey);
     if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
     savedTimerRef.current = setTimeout(() => {
-      setSavedField((current) => (current === fieldKey ? null : current));
+      savedTimerRef.current = null;
+      if (mountedRef.current) {
+        setSavedField((current) => (current === fieldKey ? null : current));
+      }
     }, 2000);
   };
 
@@ -234,7 +245,9 @@ export function ProjectsSection({
                   </span>
                   <button
                     type="button"
-                    disabled={block !== null || projectRemoval?.pending === true}
+                    disabled={
+                      block !== null || projectRemoval?.pending === true || discardPromptOpen
+                    }
                     onClick={(event) => {
                       setRemoveTrigger(event.currentTarget);
                       setProjectRemoval({ projectId: project.id, pending: false });
@@ -259,6 +272,7 @@ export function ProjectsSection({
             <RemoveProjectConfirm
               key={removingProject.id}
               project={removingProject}
+              pending={projectRemoval?.projectId === removingProject.id && projectRemoval.pending}
               returnFocusTo={removeTrigger}
               onCancel={settleProjectRemoval}
               onRemoved={settleProjectRemoval}
@@ -278,7 +292,7 @@ export function ProjectsSection({
         title={t("Thread lifecycle")}
         description={t("When threads move to Settled on their own.")}
       >
-        <form onSubmit={handleSaveAutoSettleDays} className="stg-row">
+        <form noValidate onSubmit={handleSaveAutoSettleDays} className="stg-row">
           <div className="stg-row-main">
             <div className="stg-row-text">
               <label htmlFor="settings-auto-settle-days" className="stg-row-label">

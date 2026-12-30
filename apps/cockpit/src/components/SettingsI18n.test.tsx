@@ -198,7 +198,7 @@ describe("Settings Serbian Cyrillic localization", () => {
       setNativeValue(days, "0");
     });
     act(() => {
-      days.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      days.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
     });
     const alert = () => projectsPanel.querySelector('[role="alert"]')?.textContent;
     expect(alert()).toBe(
@@ -322,6 +322,41 @@ describe("Settings Serbian Cyrillic localization", () => {
     );
 
     await switchLanguage("sr-Cyrl");
+    act(() => {
+      findButtonByText(container, "Откажи")!.click();
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Дуплирај Review Squad"]')!
+        .click();
+    });
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Назив састава"]')?.value,
+    ).toBe("Review Squad копија");
+    act(() => {
+      findButtonByText(container, "Откажи")!.click();
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Уреди Review Squad"]')!
+        .click();
+    });
+    act(() => {
+      useCockpitStore.setState({
+        settings: makeSettings({
+          teamRosters: [{ ...ROSTER, keywords: ["updated keyword"] }],
+        }),
+      });
+    });
+    await act(async () => {
+      findButtonByText(container, "Сачувај састав")!.click();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Овај састав је измењен на другом месту док сте га уређивали.",
+    );
+    expect(findButtonByText(container, "Поново учитај")).toBeDefined();
+    expect(findButtonByText(container, "Сачувај као копију")).toBeDefined();
+    expect(findButtonByText(container, "Препиши")).toBeDefined();
     act(() => {
       findButtonByText(container, "Откажи")!.click();
     });

@@ -76,6 +76,9 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const settingsDirty = useCockpitStore((state) => state.settingsDirty);
   const discardPrompt = useCockpitStore((state) => state.settingsDiscardPrompt);
+  const projectRemovalPending = useCockpitStore(
+    (state) => state.settingsProjectRemoval?.pending === true,
+  );
   const setSettingsDirty = useCockpitStore((state) => state.setSettingsDirty);
   const setSettingsDiscardPrompt = useCockpitStore((state) => state.setSettingsDiscardPrompt);
   const rosterCount = useCockpitStore((state) => state.settings?.teamRosters?.length ?? 0);
@@ -134,15 +137,11 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       consumeProviderSettingsTarget();
       focusProviderTargetRef.current?.(providerTarget);
     }
+    return () => {
+      // Allow StrictMode remounts to re-apply target focus after useRestoreFocus focuses the shell.
+      handledTargetRef.current = null;
+    };
   }, [open, providerTarget, tab]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears the external ephemeral provider target when SettingsModal unmounts after being open
-  useEffect(
-    () => () => {
-      if (wasOpenRef.current) clearProviderSettingsTarget();
-    },
-    [],
-  );
 
   const requestClose = useCallback(() => {
     const state = useCockpitStore.getState();
@@ -155,7 +154,12 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   }, [onClose]);
 
   const requestTab = (next: SettingsModalTab) => {
+    const state = useCockpitStore.getState();
+    if (state.settingsProjectRemoval?.pending === true) return false;
     setActionError(null);
+    if (next !== tab && state.settingsProjectRemoval !== null) {
+      state.setSettingsProjectRemoval(null);
+    }
     if (settingsDirty && next !== tab) {
       setSettingsDiscardPrompt(next);
       return false;
@@ -170,7 +174,12 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   }, [discardPromptOpen]);
 
   const handleDiscard = () => {
+    const state = useCockpitStore.getState();
+    if (state.settingsProjectRemoval?.pending === true) return;
     const target = discardPrompt;
+    if (state.settingsProjectRemoval !== null) {
+      state.setSettingsProjectRemoval(null);
+    }
     setSettingsDirty(false);
     if (target === "close" || target === null) {
       setManualProvidersSection(null);
@@ -257,6 +266,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const HeaderIcon = activeSection?.icon ?? activeMeta?.icon ?? null;
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (useCockpitStore.getState().settingsProjectRemoval?.pending === true) return;
     let nextIndex: number | null = null;
     if (event.key === "ArrowDown" || event.key === "ArrowRight") {
       nextIndex = (index + 1) % NAV_TABS.length;
@@ -344,8 +354,9 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 id={`settings-tab-${item.id}`}
                 type="button"
                 role="tab"
+                disabled={projectRemovalPending && !selected}
                 aria-selected={selected}
-                aria-controls={`settings-tabpanel-${item.id}`}
+                aria-controls={selected ? `settings-tabpanel-${item.id}` : undefined}
                 tabIndex={selected ? 0 : -1}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
                 onClick={() => requestTab(item.id)}
