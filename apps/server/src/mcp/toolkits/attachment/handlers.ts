@@ -458,6 +458,11 @@ export const layer = McpToolAccess.toLayer(
             const result = yield* input.clientRequestId === undefined
               ? attempt
               : sends.withLock(commandId, attempt);
+            for (const attachment of input.attachments ?? []) {
+              if (Claims.attachmentIsPendingUpload(attachment)) {
+                uploadOwners.delete(attachment.id);
+              }
+            }
             return {
               threadId: projection.thread.id,
               messageId: result.message.id,

@@ -144,6 +144,7 @@ const asCheckFailure = (error: OrchestratorMcpFailure): WorktreeMcpFailure =>
   );
 
 const make = Effect.gen(function* () {
+  const serviceScope = yield* Effect.scope;
   const sql = yield* SqlClient.SqlClient;
   const cleanupRequests = yield* KeyedLock.make<string>();
   const random = yield* SecureRandom.SecureRandom;
@@ -623,7 +624,7 @@ const make = Effect.gen(function* () {
 
         yield* vcsStatusBroadcaster
           .refreshStatus(worktreePath)
-          .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
+          .pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(serviceScope));
 
         const result: WorktreeMcpHandoffResult = {
           worktreePath,
@@ -1138,27 +1139,43 @@ const make = Effect.gen(function* () {
           ),
         );
       const byId = new Map(subagents.map((task) => [task.id, task]));
-      targets = taskIds.map((taskId) => {
+      const seenChildren = new Set<ThreadId>();
+      const seenSkippedTasks = new Set<NodeId>();
+      const taskTargets: Array<(typeof targets)[number]> = [];
+      for (const taskId of taskIds) {
         const task = byId.get(taskId);
         if (task === undefined) {
-          return { taskId, threadId: null, skipReason: `No task ${taskId} on this thread.` };
+          if (seenSkippedTasks.has(taskId)) continue;
+          seenSkippedTasks.add(taskId);
+          taskTargets.push({
+            taskId,
+            threadId: null,
+            skipReason: `No task ${taskId} on this thread.`,
+          });
+          continue;
         }
         if (task.childThreadId === null) {
-          return {
+          if (seenSkippedTasks.has(taskId)) continue;
+          seenSkippedTasks.add(taskId);
+          taskTargets.push({
             taskId,
             threadId: null,
             ...(task.seatIndex === undefined ? {} : { seatIndex: task.seatIndex }),
             ...(task.title === null ? {} : { label: task.title }),
             skipReason: "No child thread yet.",
-          };
+          });
+          continue;
         }
-        return {
+        if (seenChildren.has(task.childThreadId)) continue;
+        seenChildren.add(task.childThreadId);
+        taskTargets.push({
           taskId,
           threadId: task.childThreadId,
           ...(task.seatIndex === undefined ? {} : { seatIndex: task.seatIndex }),
           ...(task.title === null ? {} : { label: task.title }),
-        };
-      });
+        });
+      }
+      targets = taskTargets;
     }
     const children = yield* Effect.forEach(targets, (target) =>
       cleanupOne(scope, callerId, target, deleteBranch, clientRequestId, check),

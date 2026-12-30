@@ -103,8 +103,15 @@ export const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     networkEntries: 0,
     actionTimeline: 0,
   };
-  let visibleTextChars = Math.min(metadata.visibleText.length, MAX_SNAPSHOT_VISIBLE_TEXT_CHARS);
-  let ariaTreeChars = Math.min(ariaTree?.length ?? 0, 20_000);
+  const maxVisibleTextChars = Math.min(
+    metadata.visibleText.length,
+    MAX_SNAPSHOT_VISIBLE_TEXT_CHARS,
+  );
+  const maxAriaTreeChars = Math.min(ariaTree?.length ?? 0, 20_000);
+  let visibleTextChars = maxVisibleTextChars;
+  let ariaTreeChars = maxAriaTreeChars;
+  let lastOverAriaTreeChars = maxAriaTreeChars;
+  let shrankAriaTree = false;
   const value = () => ({
     ...bounded,
     ...(ariaTree === undefined ? {} : { accessibilityTree: cutText(ariaTree, ariaTreeChars) }),
@@ -130,6 +137,8 @@ export const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     if (key === "visibleText") {
       visibleTextChars = halveToFloor(visibleTextChars);
     } else if (key === "accessibilityTree") {
+      lastOverAriaTreeChars = ariaTreeChars;
+      shrankAriaTree = true;
       ariaTreeChars = halveToFloor(ariaTreeChars);
     } else {
       const entries = lists[key];
@@ -138,6 +147,40 @@ export const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
       lists[key] = entries.filter((_entry, offset) => offset !== index);
     }
     text = encodeJsonText(value());
+  }
+  const refillToFit = (
+    current: number,
+    upperBound: number,
+    source: string,
+    preferLineBoundary: boolean,
+    assign: (chars: number) => void,
+  ) => {
+    if (utf8Length(text) > MAX_SNAPSHOT_TEXT_BYTES || current >= upperBound) return current;
+    let lo = current;
+    let hi = upperBound;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      assign(mid);
+      if (utf8Length(encodeJsonText(value())) <= MAX_SNAPSHOT_TEXT_BYTES) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    let best = lo;
+    if (preferLineBoundary && best < source.length) {
+      const nl = source.lastIndexOf("\n", best);
+      if (nl >= current) best = nl;
+    }
+    assign(best);
+    text = encodeJsonText(value());
+    return best;
+  };
+  // Refill ARIA tree to the largest fitting line/code-point boundary so locators/refs are preserved.
+  if (ariaTree !== undefined && shrankAriaTree) {
+    ariaTreeChars = refillToFit(ariaTreeChars, lastOverAriaTreeChars, ariaTree, true, (chars) => {
+      ariaTreeChars = chars;
+    });
   }
   if (visibleTextChars < metadata.visibleText.length) {
     omitted.push(

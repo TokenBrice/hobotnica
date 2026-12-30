@@ -168,6 +168,7 @@ function makeLink(
 interface HarnessOptions {
   readonly stateDir?: string;
   readonly readOnly?: boolean;
+  readonly clientCaller?: true;
   readonly thread?: PullRequestTestThread | null;
   /** Calls as a wave seat, with its siblings readable by the engine. */
   readonly wave?: true;
@@ -262,6 +263,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...invocation(capabilities),
         ...(options.readOnly ? { workspaceAccess: "read_only" as const } : {}),
+        ...(options.clientCaller
+          ? {
+              thread: undefined,
+              client: {
+                sessionId: "outside-client",
+                label: "Outside",
+                access: "full-access" as const,
+              },
+            }
+          : {}),
         ...(options.wave
           ? {
               thread: {
@@ -986,10 +997,23 @@ describe("source control tools", () => {
       expect(second.conversation?.nextCursor).toBeNull();
       // A cursor past the current end finishes instead of repeating an empty page.
       const stale = Base64Url.encode(
-        JSON.stringify({ threads: 99, comments: null, includeResolved: false }),
+        JSON.stringify({
+          targetKey: "github.com/t3tools/t3code#42",
+          threads: 99,
+          comments: null,
+          includeResolved: false,
+        }),
       );
       const past = yield* harness.call("pull_request_read", { cursor: stale });
       expect(past.conversation).toMatchObject({ reviewThreads: [], nextCursor: null });
+      // Legacy unbound conversation cursors without targetKey are rejected cleanly.
+      const unbound = Base64Url.encode(
+        JSON.stringify({ threads: 99, comments: null, includeResolved: false }),
+      );
+      const unboundErr = yield* harness
+        .call("pull_request_read", { cursor: unbound })
+        .pipe(Effect.flip);
+      expect(unboundErr._tag).toBe("PullRequestCursorInvalidError");
 
       const page = yield* harness.call("pull_request_list", {});
       yield* harness.call("pull_request_list", { cursor: page.nextCursor! });
@@ -3173,6 +3197,157 @@ describe("source control tools", () => {
       );
       expect(error._tag).toBe("PullRequestForgeError");
       expect(calls).toEqual([]);
+    }),
+  );
+
+  it.effect("rejects repository-only PR target without falling back to the branch PR", () =>
+    Effect.gen(function* () {
+      let forgeCalls = 0;
+      const count = () =>
+        Effect.sync(() => {
+          forgeCalls += 1;
+        });
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          summary: () => count().pipe(Effect.as(detail)),
+          detail: () => count().pipe(Effect.as(detail)),
+          update: () => count(),
+        },
+      });
+      const readErr = yield* Effect.flip(
+        harness.call("pull_request_read", { repository: "example/elsewhere" }),
+      );
+      expect(readErr._tag).toBe("PullRequestTargetIncompleteError");
+      const updateErr = yield* Effect.flip(
+        harness.call("pull_request_update", {
+          repository: "example/elsewhere",
+          title: "Should not touch branch PR",
+        }),
+      );
+      expect(updateErr._tag).toBe("PullRequestTargetIncompleteError");
+      expect(forgeCalls).toBe(0);
+    }),
+  );
+
+  it.effect(
+    "pages a 5-page review thread without refetching host pages, surfaces host errors, and binds conversation cursors to PR",
+    () =>
+      Effect.gen(function* () {
+        const makeComment = (id: string, body: string) =>
+          ({ id, author: null, body, createdAt: "2026-11-01T00:00:00Z" }) as never;
+        const fetchedCursors: Array<string> = [];
+        let failCursor: string | undefined;
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: (ref) => Effect.succeed({ ...detail, number: ref.number }),
+            activity: () =>
+              Effect.succeed({
+                ...activity,
+                reviewThreads: [
+                  {
+                    ...reviewThread("deep", false),
+                    comments: [makeComment("c0", "c0")],
+                    nextCommentsCursor: "p1",
+                  },
+                ],
+              }),
+            threadComments: ({ cursor }) => {
+              fetchedCursors.push(cursor);
+              if (cursor === failCursor) {
+                return Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "threadComments",
+                    detail: "host timeout",
+                  }),
+                );
+              }
+              const pageNum = Number(cursor.slice(1));
+              return Effect.succeed({
+                comments: [makeComment(`c${pageNum}`, `c${pageNum}`)],
+                nextCursor: pageNum < 5 ? `p${pageNum + 1}` : null,
+              });
+            },
+          },
+        });
+
+        const bodies: Array<string> = [];
+        let cursor: string | null = null;
+        let firstCursor: string | null = null;
+        for (let step = 0; step < 10; step += 1) {
+          const page: ReadPullRequestResult = yield* harness.call(
+            "pull_request_read",
+            cursor === null ? { include: ["threads"] } : { cursor },
+          );
+          bodies.push(
+            ...page.conversation!.reviewThreads!.flatMap((t) => t.comments.map((c) => c.body)),
+          );
+          cursor = page.conversation!.nextCursor;
+          if (step === 0) firstCursor = cursor;
+          if (cursor === null) break;
+        }
+        expect(cursor).toBeNull();
+        expect(bodies).toEqual(["c0", "c1", "c2", "c3", "c4", "c5"]);
+        expect(fetchedCursors).toEqual(["p1", "p2", "p3", "p4", "p5"]);
+
+        // Reusing PR #42's conversation cursor on PR #43 is rejected.
+        const wrongPrErr = yield* Effect.flip(
+          harness.call("pull_request_read", { number: 43, cursor: firstCursor! }),
+        );
+        expect(wrongPrErr._tag).toBe("PullRequestCursorInvalidError");
+
+        // A typed host error mid-thread fails cleanly instead of silently advancing.
+        failCursor = "p3";
+        const hostErr = yield* Effect.flip(
+          harness.call("pull_request_read", { cursor: firstCursor! }),
+        );
+        expect(hostErr._tag).toBe("PullRequestForgeError");
+        expect(hostErr.message).toContain("host timeout");
+      }),
+  );
+
+  it.effect("reports applied steps when pull_request_update fails mid-sequence", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          update: () => Effect.void,
+          setLabels: ({ applied }) =>
+            applied
+              ? Effect.void
+              : Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "setLabels",
+                    detail: "label missing",
+                  }),
+                ),
+        },
+      });
+      const err = yield* Effect.flip(
+        harness.call("pull_request_update", {
+          title: "Updated title",
+          removeLabels: ["wip"],
+        }),
+      );
+      expect(err._tag).toBe("PullRequestForgeError");
+      expect(err.message).toContain("Applied title");
+      expect(err.message).toContain("removeLabels failed");
+      expect(err.message).toContain("Re-read the pull request");
+    }),
+  );
+
+  it.effect("refuses pull_request_list and ci_logs for outside client callers", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        clientCaller: true,
+        thread: null,
+        pullRequests: {},
+      });
+      for (const tool of ["pull_request_list", "ci_logs"] as const) {
+        const err = yield* Effect.flip(harness.call(tool, {}));
+        expect(err).toMatchObject({ code: "thread_credential_required" });
+      }
     }),
   );
 });

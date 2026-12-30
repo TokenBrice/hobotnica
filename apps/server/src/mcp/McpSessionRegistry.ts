@@ -31,6 +31,11 @@ export interface McpIssuedCredential {
   readonly config: McpProviderSession.McpProviderSessionConfig;
 }
 
+export type McpSessionRevokeEvent =
+  | { readonly type: "thread"; readonly threadId: ThreadId }
+  | { readonly type: "providerSession"; readonly providerSessionId: string }
+  | { readonly type: "all" };
+
 export interface McpSessionRegistryShape {
   readonly issue: (request: McpCredentialRequest) => Effect.Effect<McpIssuedCredential>;
   readonly resolve: (
@@ -40,6 +45,9 @@ export interface McpSessionRegistryShape {
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
+  readonly onRevoke?: (
+    listener: (event: McpSessionRevokeEvent) => Effect.Effect<void>,
+  ) => () => void;
 }
 
 export class McpSessionRegistry extends Context.Service<
@@ -111,6 +119,28 @@ export const make = Effect.fn("McpSessionRegistry.make")(function* (
 
   // Every MCP request resolves here, so records change in place, each time in one synchronous step.
   const records = new Map<string, CredentialRecord>();
+  const revokeListeners = new Set<(event: McpSessionRevokeEvent) => Effect.Effect<void>>();
+
+  const notifyRevoke = (event: McpSessionRevokeEvent) =>
+    Effect.forEach(
+      Array.from(revokeListeners),
+      (listener) => listener(event).pipe(Effect.ignoreCause({ log: true })),
+      { discard: true },
+    );
+
+  const onRevoke: NonNullable<McpSessionRegistryShape["onRevoke"]> = (listener) => {
+    revokeListeners.add(listener);
+    return () => {
+      revokeListeners.delete(listener);
+    };
+  };
+
+  const DEFAULT_THREAD_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
+    "orchestration",
+    "worktree",
+    "pull-requests",
+    "issues",
+  ];
 
   const hashToken = (token: string) =>
     digest.digest(Digest.sha256, new TextEncoder().encode(token)).pipe(
@@ -125,6 +155,17 @@ export const make = Effect.fn("McpSessionRegistry.make")(function* (
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
+      const capabilities =
+        request.capabilities === undefined
+          ? new Set<McpInvocationContext.McpCapability>([
+              ...DEFAULT_THREAD_CAPABILITIES,
+              ...(browserToolsAvailable ? (["preview"] as const) : []),
+            ])
+          : new Set<McpInvocationContext.McpCapability>(
+              request.browserToolsAvailable === false
+                ? [...request.capabilities].filter((cap) => cap !== "preview")
+                : request.capabilities,
+            );
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
@@ -138,13 +179,7 @@ export const make = Effect.fn("McpSessionRegistry.make")(function* (
         ...(request.workspaceAccess === undefined
           ? {}
           : { workspaceAccess: request.workspaceAccess }),
-        capabilities: new Set<McpInvocationContext.McpCapability>([
-          "orchestration",
-          "worktree",
-          "pull-requests",
-          "issues",
-          ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-        ]),
+        capabilities,
         issuedAt: issuedAlive.wallMs,
         toolExposure: { activated: new Set<string>(), revoked: false },
       };
@@ -211,12 +246,15 @@ export const make = Effect.fn("McpSessionRegistry.make")(function* (
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
         yield* revokeWhere((record) => record.scope.thread.providerSessionId === providerSessionId);
+        yield* notifyRevoke({ type: "providerSession", providerSessionId });
       },
     ),
     revokeThread: Effect.fn("McpSessionRegistry.revokeThread")(function* (threadId) {
       yield* revokeWhere((record) => record.scope.thread.threadId === threadId);
+      yield* notifyRevoke({ type: "thread", threadId });
     }),
-    revokeAll: revokeWhere(() => true),
+    revokeAll: revokeWhere(() => true).pipe(Effect.andThen(notifyRevoke({ type: "all" }))),
+    onRevoke,
   });
 });
 

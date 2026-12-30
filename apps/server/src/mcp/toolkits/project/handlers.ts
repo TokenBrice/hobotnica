@@ -625,33 +625,37 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // Linked work may bring the repository it works in; an existing
     // registered workspace is still refused.
-    { linkedCallers: "allowed" },
+    { linkedCallers: "allowed", allowSubagents: false },
   ),
-  hobotnica_project_update: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const projects = yield* Project.ProjectService;
-      const updated = yield* projects
-        .update({ ...input, commandId: yield* newCommandId() })
-        .pipe(Effect.mapError(projectFailure));
-      return (yield* withSavedProjectSettings)(updated);
-    }),
+  hobotnica_project_update: McpToolAccess.writesEnvironment(
+    (input) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.ProjectService;
+        const updated = yield* projects
+          .update({ ...input, commandId: yield* newCommandId() })
+          .pipe(Effect.mapError(projectFailure));
+        return (yield* withSavedProjectSettings)(updated);
+      }),
+    { allowSubagents: false },
   ),
-  hobotnica_project_delete: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
-      if (yield* folders.isScratchProject(input.projectId))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: '"No project" is the built-in scratch project and cannot be deleted.',
-        });
-      const projects = yield* Project.ProjectService;
-      const clones = yield* ProjectCloneTracker.ProjectCloneTracker;
-      return yield* mutateProjectWithClone(projects, clones, {
-        ...input,
-        type: "project.delete",
-        commandId: yield* newCommandId(),
-      }).pipe(Effect.mapError(projectFailure));
-    }),
+  hobotnica_project_delete: McpToolAccess.writesEnvironment(
+    (input) =>
+      Effect.gen(function* () {
+        const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+        if (yield* folders.isScratchProject(input.projectId))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: '"No project" is the built-in scratch project and cannot be deleted.',
+          });
+        const projects = yield* Project.ProjectService;
+        const clones = yield* ProjectCloneTracker.ProjectCloneTracker;
+        return yield* mutateProjectWithClone(projects, clones, {
+          ...input,
+          type: "project.delete",
+          commandId: yield* newCommandId(),
+        }).pipe(Effect.mapError(projectFailure));
+      }),
+    { allowSubagents: false },
   ),
   hobotnica_project_clone: McpToolAccess.writesEnvironment(
     (input) =>
@@ -669,6 +673,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         );
       }),
     // An existing destination is never adopted.
-    { linkedCallers: "allowed" },
+    { linkedCallers: "allowed", allowSubagents: false },
   ),
 });

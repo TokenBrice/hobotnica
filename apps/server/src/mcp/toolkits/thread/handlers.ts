@@ -25,6 +25,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
   dispatchRejectionFailure,
+  isSiblingWaveNotice,
   newCommandId,
   readCaller,
   readThread,
@@ -95,6 +96,38 @@ const outputCommandId = Effect.fnUntraced(function* (
   return CommandId.make(`mcp:output:${digest}`);
 });
 
+/** Slices up to `limit` Unicode code points starting at `offset` without materializing the full string. */
+function sliceCodePoints(
+  text: string,
+  offset: number,
+  limit: number,
+): {
+  readonly text: string;
+  readonly truncated: boolean;
+} {
+  let codePointIndex = 0;
+  let startUnit = text.length;
+  let endUnit = text.length;
+  let truncated = false;
+  const endCodePoint = offset + limit;
+  for (let i = 0; i < text.length;) {
+    const code = text.codePointAt(i)!;
+    const step = code > 0xffff ? 2 : 1;
+    if (codePointIndex === offset) startUnit = i;
+    if (codePointIndex === endCodePoint) {
+      endUnit = i;
+      truncated = true;
+      break;
+    }
+    codePointIndex += 1;
+    i += step;
+  }
+  return {
+    text: startUnit < endUnit ? text.slice(startUnit, endUnit) : "",
+    truncated,
+  };
+}
+
 function queueEntry(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   runId: RunId,
@@ -104,12 +137,10 @@ function queueEntry(
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
-  const characters = Array.from(message.text);
-  const end = offset + limit;
-  const truncated = characters.length > end;
+  const { text, truncated } = sliceCodePoints(message.text, offset, limit);
   return {
     queuedRunId: run.id,
-    text: characters.slice(offset, end).join(""),
+    text,
     truncated,
     attachmentCount: message.attachments.length,
     queueHeld: run.queueHeld ?? false,
@@ -118,6 +149,7 @@ function queueEntry(
 }
 
 const QUEUE_READ_CHARS = 16_000;
+const QUEUE_LIST_MAX_BYTES = 32_000;
 
 function readQueueEntry(
   projection: Parameters<typeof queueEntry>[0],
@@ -188,9 +220,16 @@ const required = <A>(value: A | undefined, name: string) =>
         }),
       )
     : Effect.succeed(value);
-const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
+const writesThread = <
+  P extends { readonly threadId?: ThreadId | undefined },
+  A,
+  E,
+  R,
+  const O extends McpToolAccess.AccessOptions | undefined = undefined,
+>(
   handle: (params: P) => Effect.Effect<A, E, R>,
-) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+  options?: O,
+) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, options);
 
 const cursorJson = Schema.fromJsonString(OrchestrationThreadSearchCursor);
 const decodeCursor = Schema.decodeUnknownEffect(cursorJson);
@@ -287,83 +326,103 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   hobotnica_thread_transfer: McpToolAccess.either(
     (input) => input.action === "status",
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
-        return {
-          transfers: projection.contextTransfers.map(
-            ({ id, sourceThreadId, targetThreadId, status }) => ({
+    McpToolAccess.reads(
+      (input) =>
+        Effect.gen(function* () {
+          const { projection, siblings } = yield* readThread(input.threadId, ["contextTransfers"]);
+          const visible = siblings.exist
+            ? yield* Effect.filter(projection.contextTransfers, (transfer) =>
+                Effect.gen(function* () {
+                  if (yield* siblings.isSiblingThreadId(transfer.sourceThreadId)) return false;
+                  if (yield* siblings.isSiblingThreadId(transfer.targetThreadId)) return false;
+                  return true;
+                }),
+              )
+            : projection.contextTransfers;
+          return {
+            transfers: visible.map(({ id, sourceThreadId, targetThreadId, status }) => ({
               id,
               sourceThreadId,
               targetThreadId,
               status,
-            }),
-          ),
-        };
-      }),
+            })),
+          };
+        }),
+      { allowSubagents: false },
     ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
-        const { threads, projection } = yield* readThread(input.threadId);
-        const commandId = yield* newCommandId();
-        const targetThreadId = ThreadId.make(`${commandId}:fork`);
-        const result = yield* threads
-          .dispatch({
-            type: "thread.fork",
-            commandId,
-            sourceThreadId: projection.thread.id,
-            targetThreadId,
-            sourcePoint,
-            ...(input.title === undefined ? {} : { title: input.title }),
-            createdBy: "agent",
-            creationSource: "mcp",
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence, targetThreadId };
-      }),
+    writesThread(
+      (input) =>
+        Effect.gen(function* () {
+          const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
+          const { threads, projection } = yield* readThread(input.threadId);
+          const commandId = yield* newCommandId();
+          const targetThreadId = ThreadId.make(`${commandId}:fork`);
+          const result = yield* threads
+            .dispatch({
+              type: "thread.fork",
+              commandId,
+              sourceThreadId: projection.thread.id,
+              targetThreadId,
+              sourcePoint,
+              ...(input.title === undefined ? {} : { title: input.title }),
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: result.sequence, targetThreadId };
+        }),
+      { allowSubagents: false },
     ),
   ),
   hobotnica_thread_configure: McpToolAccess.either(
     (input) => input.modelSelection === undefined,
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const {
-          projection: { thread },
-        } = yield* readThread(input.threadId);
-        return {
-          threadId: thread.id,
-          modelSelection: thread.modelSelection,
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-        };
-      }),
+    McpToolAccess.reads(
+      (input) =>
+        Effect.gen(function* () {
+          const {
+            projection: { thread },
+          } = yield* readThread(input.threadId);
+          return {
+            threadId: thread.id,
+            modelSelection: thread.modelSelection,
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+          };
+        }),
+      { allowSubagents: false },
     ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
-        const {
-          threads,
-          projection: { thread },
-        } = yield* readThread(input.threadId);
-        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-        yield* refuseAgentModePick({
-          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
-          picked: modelSelection.options,
-          descriptors: providerOptionDescriptors(
-            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
-          ),
-          held:
-            thread.modelSelection.instanceId === modelSelection.instanceId
-              ? thread.modelSelection.options
-              : undefined,
-        });
-        const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
-        const result = yield* threads
-          .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
-      }),
+    writesThread(
+      (input) =>
+        Effect.gen(function* () {
+          const modelSelection = yield* required(input.modelSelection, "modelSelection");
+          const {
+            threads,
+            projection: { thread },
+          } = yield* readThread(input.threadId);
+          const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+          yield* refuseAgentModePick({
+            callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
+            picked: modelSelection.options,
+            descriptors: providerOptionDescriptors(
+              providers.find((provider) => provider.instanceId === modelSelection.instanceId),
+            ),
+            held:
+              thread.modelSelection.instanceId === modelSelection.instanceId
+                ? thread.modelSelection.options
+                : undefined,
+          });
+          const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
+          const result = yield* threads
+            .dispatch({
+              type,
+              threadId: thread.id,
+              commandId: yield* newCommandId(),
+              modelSelection,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: result.sequence };
+        }),
+      { allowSubagents: false },
     ),
   ),
   hobotnica_pending_request: McpToolAccess.either(
@@ -467,118 +526,164 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   hobotnica_queue: McpToolAccess.either(
     (input) => input.action === "list" || input.action === "read",
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const { threads, projection: queued } = yield* readThread(input.threadId, ["runs"], {
-          runStatuses: ["queued"],
-        });
-        const messages = yield* threads
-          .getMessagesById(
-            queued.thread.id,
-            queued.runs.map((run) => run.userMessageId),
-          )
-          .pipe(Effect.mapError(unavailable));
-        const projection = { runs: queued.runs, messages: [...messages.values()] };
-        if (input.action === "list") {
-          const runs = queuedRunsInDeliveryOrder(projection);
+    McpToolAccess.reads(
+      (input) =>
+        Effect.gen(function* () {
+          const {
+            threads,
+            projection: queued,
+            siblings,
+          } = yield* readThread(input.threadId, ["runs"], {
+            runStatuses: ["queued"],
+          });
+          const visibleRuns = siblings.exist
+            ? queued.runs.filter((run) => !isSiblingWaveNotice(siblings, run.userMessageId))
+            : queued.runs;
+          if (input.action === "read") {
+            const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
+            const targetRun = visibleRuns.find(
+              (run) => run.id === queuedRunId && run.status === "queued",
+            );
+            if (targetRun === undefined) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "The queued message was not found.",
+              });
+            }
+            const messages = yield* threads
+              .getMessagesById(queued.thread.id, [targetRun.userMessageId])
+              .pipe(Effect.mapError(unavailable));
+            return (
+              readQueueEntry(
+                { runs: [targetRun], messages: [...messages.values()] },
+                queuedRunId,
+                input.textOffset ?? 0,
+              ) ??
+              (yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "The queued message was not found.",
+              }))
+            );
+          }
+          const messages = yield* threads
+            .getMessagesById(
+              queued.thread.id,
+              visibleRuns.map((run) => run.userMessageId),
+            )
+            .pipe(Effect.mapError(unavailable));
+          const projection = { runs: visibleRuns, messages: [...messages.values()] };
+          const orderedRuns = queuedRunsInDeliveryOrder(projection);
           const cursor = input.cursor ?? 0;
           const end = cursor + (input.limit ?? 20);
+          const pageRuns = orderedRuns.slice(cursor, end);
+          const items: Array<NonNullable<ReturnType<typeof queueEntry>>> = [];
+          let usedBytes = 0;
+          let consumed = 0;
+          for (const run of pageRuns) {
+            const entry = queueEntry(projection, run.id, 1000);
+            if (entry === undefined) {
+              consumed += 1;
+              continue;
+            }
+            // @effect-diagnostics-next-line globalJsonInEffect:off -- measure UTF-8 byte budget for a bounded JSON page
+            const entryBytes = Buffer.byteLength(JSON.stringify(entry), "utf8");
+            if (items.length > 0 && usedBytes + entryBytes > QUEUE_LIST_MAX_BYTES) break;
+            items.push(entry);
+            usedBytes += entryBytes;
+            consumed += 1;
+          }
+          const nextIndex = cursor + consumed;
           return {
-            items: runs.slice(cursor, end).flatMap((run) => {
-              const entry = queueEntry(projection, run.id, 1000);
-              return entry === undefined ? [] : [entry];
-            }),
-            nextCursor: end < runs.length ? end : null,
+            items,
+            nextCursor: nextIndex < orderedRuns.length ? nextIndex : null,
           };
-        }
-        const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
-        return (
-          readQueueEntry(projection, queuedRunId, input.textOffset ?? 0) ??
-          (yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The queued message was not found.",
-          }))
-        );
-      }),
+        }),
+      { allowSubagents: false },
     ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const runId = yield* required(input.queuedRunId, "queuedRunId");
-        switch (input.action) {
-          case "edit": {
-            const text = yield* required(input.text, "text");
-            const { threads, projection } = yield* readThread(input.threadId);
-            // An agent must not turn a person's queued message into a provider sign-out.
-            const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
-              type: "queued-run.edit",
-              commandId: yield* newCommandId(),
-              threadId: projection.thread.id,
-              runId,
-              text,
-            }).pipe(
-              Effect.mapError((error) =>
-                error._tag === "EnvironmentAuthorizationError"
-                  ? new OrchestratorMcpFailure({
-                      code: "invalid_request",
-                      message: "A queued message cannot be edited into a provider sign-out.",
-                    })
-                  : dispatchFailure(error),
-              ),
-            );
-            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence };
-          }
-          case "reorder": {
-            const beforeRunId = yield* required(input.beforeRunId, "beforeRunId");
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-run.reorder",
-              runId,
-              beforeRunId,
-            }));
-          }
-          case "promote_to_steer": {
-            const { threads, projection } = yield* readThread(input.threadId, ["runs"]);
-            const targetRunId = yield* required(
-              input.targetRunId ?? ThreadManagement.latestActiveRun(projection)?.id,
-              "targetRunId",
-            );
-            const result = yield* threads
-              .dispatch({
+    writesThread(
+      (input) =>
+        Effect.gen(function* () {
+          const runId = yield* required(input.queuedRunId, "queuedRunId");
+          switch (input.action) {
+            case "edit": {
+              const text = yield* required(input.text, "text");
+              const { threads, projection } = yield* readThread(input.threadId);
+              // An agent must not turn a person's queued message into a provider sign-out.
+              const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
+                type: "queued-run.edit",
                 commandId: yield* newCommandId(),
                 threadId: projection.thread.id,
-                type: "queued-message.promote-to-steer",
-                queuedRunId: runId,
-                targetRunId,
-              })
-              .pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence };
+                runId,
+                text,
+              }).pipe(
+                Effect.mapError((error) =>
+                  error._tag === "EnvironmentAuthorizationError"
+                    ? new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: "A queued message cannot be edited into a provider sign-out.",
+                      })
+                    : dispatchFailure(error),
+                ),
+              );
+              const result = yield* threads
+                .dispatch(command)
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence: result.sequence };
+            }
+            case "reorder": {
+              const beforeRunId = yield* required(input.beforeRunId, "beforeRunId");
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "queued-run.reorder",
+                runId,
+                beforeRunId,
+              }));
+            }
+            case "promote_to_steer": {
+              const { threads, projection } = yield* readThread(input.threadId, ["runs"]);
+              const targetRunId = yield* required(
+                input.targetRunId ?? ThreadManagement.latestActiveRun(projection)?.id,
+                "targetRunId",
+              );
+              const result = yield* threads
+                .dispatch({
+                  commandId: yield* newCommandId(),
+                  threadId: projection.thread.id,
+                  type: "queued-message.promote-to-steer",
+                  queuedRunId: runId,
+                  targetRunId,
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence: result.sequence };
+            }
+            default:
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "queued-run.cancel",
+                runId,
+              }));
           }
-          default:
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-run.cancel",
-              runId,
-            }));
-        }
-      }),
+        }),
+      { allowSubagents: false },
     ),
   ),
-  hobotnica_thread_organize: writesThread((input) =>
-    Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      if (input.action === "settle") {
-        return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
-          .pipe(Effect.mapError(dispatchFailure));
-      }
-      const command: OrchestrationV2Command =
-        input.action === "unsettle"
-          ? { ...common, type: "thread.unsettle", reason: "user" }
-          : { ...common, type: "thread.mark-unread" };
-      const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence };
-    }),
+  hobotnica_thread_organize: writesThread(
+    (input) =>
+      Effect.gen(function* () {
+        const { threads, projection, caller } = yield* readThread(input.threadId);
+        const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+        if (input.action === "settle") {
+          return yield* threads
+            .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+            .pipe(Effect.mapError(dispatchFailure));
+        }
+        const command: OrchestrationV2Command =
+          input.action === "unsettle"
+            ? { ...common, type: "thread.unsettle", reason: "user" }
+            : { ...common, type: "thread.mark-unread" };
+        const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
+      }),
+    { allowSubagents: false },
   ),
 });

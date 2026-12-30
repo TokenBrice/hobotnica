@@ -1,4 +1,5 @@
 import {
+  McpCapabilityUnavailableError,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpDelegateTaskInput,
@@ -140,7 +141,7 @@ const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
     matched: Schema.Array(Schema.String),
     unmatched: Schema.Array(Schema.String),
   }),
-  failure: OrchestratorMcpFailure,
+  failure: Schema.Union([OrchestratorMcpFailure, McpCapabilityUnavailableError]),
   failureMode: "return",
   dependencies,
 })

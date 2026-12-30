@@ -43,6 +43,10 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import {
+  layerOrchestratorWithDefaultMocks,
+  makeThreadProjection,
+} from "./OrchestratorMcpService.testkit.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -1074,6 +1078,172 @@ describe("OrchestratorMcpService thread lifecycle", () => {
           assert.deepEqual(yield* interruptMessages(threadId), [stop.message]);
           assert.deepEqual(yield* interruptMessages(childThreadId), [stop.message]);
         }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "pre-checks descendant modes and remoteChild before stopping parent and passes stopDelegatedTasks=false",
+    () =>
+      Effect.gen(function* () {
+        const callerId = ThreadId.make("thread:caller-limited");
+        const parentId = ThreadId.make("thread:parent-supervised");
+        const fullChildId = ThreadId.make("thread:child-full-access");
+        const dispatched: Array<unknown> = [];
+        const stoppedCalls: Array<unknown> = [];
+        const callerScope = makeScope({
+          environmentId: EnvironmentId.make("env:stop-check"),
+          requestNamespace: "provider:stop-check",
+          thread: {
+            threadId: callerId,
+            providerSessionId: "session:stop-check",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        });
+        const callerShell = liveThreadShell(callerId, { runtimeMode: "approval-required" });
+        const parentShell = liveThreadShell(parentId, { runtimeMode: "approval-required" });
+        const fullChildShell = liveThreadShell(fullChildId, { runtimeMode: "full-access" });
+        const limitedChildShell = liveThreadShell(fullChildId, {
+          runtimeMode: "approval-required",
+        });
+
+        const mkRecords = (id: ThreadId, runtimeMode: "full-access" | "approval-required") =>
+          Effect.succeed(
+            makeThreadProjection({
+              thread: { id, runtimeMode },
+              runs: [{ id: RunId.make("run:active"), status: "running" }],
+            }),
+          );
+
+        // 1. Elevated child blocks parent stop before any dispatch.
+        const elevatedLayer = layerOrchestratorWithDefaultMocks({
+          getThreadShell: (id) =>
+            Effect.succeed(
+              id === callerId
+                ? callerShell
+                : id === parentId
+                  ? parentShell
+                  : id === fullChildId
+                    ? fullChildShell
+                    : null,
+            ),
+          getThreadRecords: (id) =>
+            mkRecords(id, id === fullChildId ? "full-access" : "approval-required"),
+          getProjectThreadRecords: ({ threadId: id }) =>
+            mkRecords(id, id === fullChildId ? "full-access" : "approval-required"),
+          listAppOwnedChildThreadIds: (id) => Effect.succeed(id === parentId ? [fullChildId] : []),
+          dispatch: (cmd) =>
+            Effect.sync(() => {
+              dispatched.push(cmd);
+              return { sequence: 1, storedEvents: [] };
+            }) as never,
+          stopDelegatedTasks: (input) =>
+            Effect.sync(() => {
+              stoppedCalls.push(input);
+            }),
+        });
+        const elevatedErr = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.flatMap((svc) =>
+            svc.interruptThread(callerScope, { threadId: parentId, stop: true }),
+          ),
+          Effect.flip,
+          Effect.provide(elevatedLayer),
+        );
+        assert.equal(elevatedErr.code, "runtime_mode_escalation_denied");
+        assert.deepEqual(dispatched, []);
+        assert.deepEqual(stoppedCalls, []);
+
+        // 2. Legacy remoteChild under a mode-limited caller blocks stop before any dispatch.
+        const mkRemoteRecords = (id: ThreadId) =>
+          Effect.succeed(
+            makeThreadProjection({
+              thread: {
+                id,
+                runtimeMode: "approval-required",
+              },
+              runs: [{ id: RunId.make("run:active"), status: "running" }],
+              subagents:
+                id === parentId
+                  ? [
+                      {
+                        id: NodeId.make("task:remote"),
+                        status: "running",
+                        origin: "app_owned",
+                        remoteChild: {
+                          environmentId: EnvironmentId.make("env:remote"),
+                          threadId: ThreadId.make("thread:remote"),
+                          label: "Remote",
+                        },
+                      },
+                    ]
+                  : [],
+            }),
+          );
+        const remoteLayer = layerOrchestratorWithDefaultMocks({
+          getThreadShell: (id) =>
+            Effect.succeed(id === callerId ? callerShell : id === parentId ? parentShell : null),
+          getThreadRecords: mkRemoteRecords,
+          getProjectThreadRecords: ({ threadId: id }) => mkRemoteRecords(id),
+          listAppOwnedChildThreadIds: () => Effect.succeed([]),
+          dispatch: (cmd) =>
+            Effect.sync(() => {
+              dispatched.push(cmd);
+              return { sequence: 1, storedEvents: [] };
+            }) as never,
+          stopDelegatedTasks: (input) =>
+            Effect.sync(() => {
+              stoppedCalls.push(input);
+            }),
+        });
+        const remoteErr = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.flatMap((svc) =>
+            svc.interruptThread(callerScope, { threadId: parentId, stop: true }),
+          ),
+          Effect.flip,
+          Effect.provide(remoteLayer),
+        );
+        assert.equal(remoteErr.code, "invalid_request");
+        assert.include(remoteErr.message, "linked environment");
+        assert.deepEqual(dispatched, []);
+        assert.deepEqual(stoppedCalls, []);
+
+        // 3. Permitted stop dispatches thread.stop with stopDelegatedTasks: false and calls stopDelegatedTasks once.
+        const allowedLayer = layerOrchestratorWithDefaultMocks({
+          getThreadShell: (id) =>
+            Effect.succeed(
+              id === callerId
+                ? callerShell
+                : id === parentId
+                  ? parentShell
+                  : id === fullChildId
+                    ? limitedChildShell
+                    : null,
+            ),
+          getThreadRecords: (id) => mkRecords(id, "approval-required"),
+          getProjectThreadRecords: ({ threadId: id }) => mkRecords(id, "approval-required"),
+          listAppOwnedChildThreadIds: (id) => Effect.succeed(id === parentId ? [fullChildId] : []),
+          dispatch: (cmd) =>
+            Effect.sync(() => {
+              dispatched.push(cmd);
+              return { sequence: 1, storedEvents: [] };
+            }) as never,
+          stopDelegatedTasks: (input) =>
+            Effect.sync(() => {
+              stoppedCalls.push(input);
+            }),
+        });
+        yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.flatMap((svc) =>
+            svc.interruptThread(callerScope, { threadId: parentId, stop: true }),
+          ),
+          Effect.provide(allowedLayer),
+        );
+        assert.lengthOf(dispatched, 1);
+        assert.deepInclude(dispatched[0] as Record<string, unknown>, {
+          type: "thread.stop",
+          threadId: parentId,
+          stopDelegatedTasks: false,
+        });
+        assert.lengthOf(stoppedCalls, 1);
       }),
   );
 });

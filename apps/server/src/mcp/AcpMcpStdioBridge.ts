@@ -356,11 +356,14 @@ export const runAcpMcpStdioBridge: (options: AcpMcpStdioBridgeOptions) => Effect
 
     const forward: (line: string, envelope: JsonRpcEnvelope) => Effect.Effect<void> = Effect.fn(
       "AcpMcpStdioBridge.forward",
-    )(
-      function* (line: string, envelope: JsonRpcEnvelope) {
+    )(function* (line: string, envelope: JsonRpcEnvelope) {
+      const expectsResponse = envelope.id !== undefined && typeof envelope.method === "string";
+      let responded = false;
+      yield* Effect.gen(function* () {
         const initialize = envelope.method === "initialize";
         if (initialize && sessionId !== null) {
           if (envelope.id === undefined) return;
+          responded = true;
           return yield* respondWithError(envelope.id, "MCP session already initialized.", -32600);
         }
         if (initialize) initializeMessage = envelope;
@@ -374,8 +377,7 @@ export const runAcpMcpStdioBridge: (options: AcpMcpStdioBridgeOptions) => Effect
           sentSessionId !== null &&
           initializeMessage !== undefined &&
           !initialize &&
-          envelope.id !== undefined &&
-          typeof envelope.method === "string"
+          expectsResponse
         ) {
           yield* discardResponseBody(response);
           yield* recoveryPermit.withPermit(recover(sentSessionId));
@@ -383,7 +385,8 @@ export const runAcpMcpStdioBridge: (options: AcpMcpStdioBridgeOptions) => Effect
         }
         if (initialize && response.ok) sessionId = response.headers.get("mcp-session-id");
         if (!response.ok) {
-          if (envelope.id !== undefined) {
+          if (expectsResponse) {
+            responded = true;
             yield* respondWithError(
               envelope.id,
               `Hobotnica MCP endpoint responded with HTTP ${response.status}.`,
@@ -391,20 +394,43 @@ export const runAcpMcpStdioBridge: (options: AcpMcpStdioBridgeOptions) => Effect
           }
           return yield* discardResponseBody(response);
         }
-        yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
-      },
-      (effect, _line, envelope) =>
-        effect.pipe(
-          Effect.catchCause((cause) => {
-            if (envelope.id === undefined) return Effect.void;
-            const error = Cause.squash(cause);
-            return respondWithError(
-              envelope.id,
-              `Hobotnica MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+        yield* Stream.runForEach(responsePayloads(response, bridgeError), (payload) =>
+          Effect.gen(function* () {
+            if (expectsResponse) {
+              for (const entry of Array.isArray(payload) ? payload : [payload]) {
+                if (
+                  typeof entry === "object" &&
+                  entry !== null &&
+                  "id" in entry &&
+                  entry.id === envelope.id &&
+                  ("result" in entry || "error" in entry)
+                ) {
+                  responded = true;
+                }
+              }
+            }
+            yield* handleServerPayload(payload);
           }),
-        ),
-    );
+        );
+        if (expectsResponse && !responded) {
+          responded = true;
+          yield* respondWithError(
+            envelope.id,
+            "Hobotnica MCP endpoint closed the response stream before replying.",
+          );
+        }
+      }).pipe(
+        Effect.catchCause((cause) => {
+          if (!expectsResponse || responded) return Effect.void;
+          responded = true;
+          const error = Cause.squash(cause);
+          return respondWithError(
+            envelope.id,
+            `Hobotnica MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }),
+      );
+    });
 
     // Order only session establishment; SSE responses must bypass it to avoid deadlock. Calls remain concurrent after initialization.
     let sessionBarrier: Effect.Effect<void> = Effect.void;

@@ -125,10 +125,15 @@ const ReadCursor = Schema.Union([
   Schema.Struct({ fullComment: Schema.String, targetKey: Schema.String, offset: NonNegativeInt }),
   // Null marks a list the read did not ask for.
   Schema.Struct({
+    targetKey: Schema.String,
     threads: Schema.NullOr(NonNegativeInt),
     comments: Schema.NullOr(NonNegativeInt),
-    /** Comments of the first thread that earlier pages returned. */
+    /** Comments of the current batch (initial PR read or host page) that earlier pages returned. */
     threadComments: Schema.optionalKey(NonNegativeInt),
+    /** Host cursor for the current review thread's next/active reply page. */
+    threadHostCursor: Schema.optionalKey(Schema.String),
+    /** Review thread id that threadComments/threadHostCursor belong to. */
+    threadId: Schema.optionalKey(Schema.String),
     includeResolved: Schema.Boolean,
   }),
 ]);
@@ -712,7 +717,7 @@ const make = Effect.gen(function* () {
     if (input.url !== undefined && (input.number !== undefined || input.repository !== undefined))
       return yield* new PullRequestNothingToDoError({ detail: "Pass exactly one target form." });
     const target =
-      input.url === undefined && input.number === undefined
+      input.url === undefined && input.number === undefined && input.repository === undefined
         ? (yield* resolveBranchTarget(thread, project, ({ host, repository, number }) =>
             pullRequests
               .summary(
@@ -842,24 +847,6 @@ const make = Effect.gen(function* () {
       );
   });
 
-  /** The thread's comments past its first page, when the host pages them. */
-  const restOfThread = Effect.fn("PullRequestsToolkit.restOfThread")(function* (
-    ref: PullRequestRef,
-    thread: PullRequestReviewThread,
-  ) {
-    const comments: Array<PullRequestReviewThread["comments"][number]> = [];
-    let cursor = thread.nextCommentsCursor;
-    for (let page = 0; cursor !== undefined && page < THREAD_COMMENT_PAGES; page += 1) {
-      const read = yield* pullRequests
-        .threadComments({ ...ref, threadId: thread.id, cursor })
-        .pipe(Effect.option);
-      if (Option.isNone(read)) break;
-      comments.push(...read.value.comments);
-      cursor = read.value.nextCursor ?? undefined;
-    }
-    return { comments, moreComments: cursor !== undefined };
-  });
-
   const conversationPage = Effect.fn("PullRequestsToolkit.conversationPage")(function* (
     ref: PullRequestRef,
     activity: PullRequestActivity,
@@ -868,6 +855,8 @@ const make = Effect.gen(function* () {
       readonly threads: number | null;
       readonly comments: number | null;
       readonly threadComments?: number;
+      readonly threadHostCursor?: string;
+      readonly threadId?: string;
     },
     includeResolved: boolean,
   ) {
@@ -878,54 +867,130 @@ const make = Effect.gen(function* () {
     let room = CONVERSATION_PAGE_BYTES;
     let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
     let threadComments = start.threadComments ?? 0;
+    let threadHostCursor = start.threadHostCursor;
+    let threadId = start.threadId;
     let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
     // Review threads come first: they hold the feedback an agent acts on.
     while (thread !== null && thread < reviewThreads.length) {
       const next = reviewThreads[thread]!;
+      if (threadId !== undefined && threadId !== next.id) {
+        threadComments = 0;
+        threadHostCursor = undefined;
+        threadId = undefined;
+      }
+      const continuingThisThread = threadComments > 0 || threadHostCursor !== undefined;
       // A thread an earlier page began is finished even when it was resolved since.
-      if (includeResolved || !next.isResolved || threadComments > 0) {
+      if (includeResolved || !next.isResolved || continuingThisThread) {
         const pageIsEmpty = pageThreads.length === 0;
-        // A thread's first page shows what the PR read already holds. Its cursor asks the host for
-        // the rest, so a thread that does not fit here costs no extra calls.
-        const started = threadComments > 0 || next.comments.length === 0;
-        const rest = started
-          ? yield* restOfThread(ref, next)
-          : { comments: [], moreComments: next.nextCommentsCursor !== undefined };
-        const unread = [...next.comments, ...rest.comments].slice(threadComments);
+        // Start a multi-page thread fresh on its own page so we never split it onto a partial tail.
+        if (!pageIsEmpty && !continuingThisThread && next.nextCommentsCursor !== undefined) break;
         const entry = {
           id: next.id,
           path: next.path,
           line: next.line,
           isResolved: next.isResolved,
           isOutdated: next.isOutdated,
-          moreComments: rest.moreComments,
+          moreComments: false,
         };
         const shown: Array<ConversationThread["comments"][number]> = [];
         let left = room - itemBytes({ ...entry, comments: [] });
-        for (const item of unread) {
-          const read = readCommentOf(item);
-          const fitted = pageIsEmpty && shown.length === 0 ? cutToRoom(read, left) : read;
-          const bytes = itemBytes(fitted);
-          if (bytes > left) break;
-          shown.push(fitted);
-          left -= bytes;
+        let currentHostCursor: string | undefined = threadHostCursor;
+        let offsetInBatch = threadComments;
+        let hostPagesFetched = 0;
+        let remainingInCurrentBatch = false;
+        let hasMoreHostPages = false;
+        let hitRoomLimit = false;
+        let deferredFirstHostFetch = false;
+
+        if (currentHostCursor === undefined) {
+          const unreadInitial = next.comments.slice(offsetInBatch);
+          let consumed = 0;
+          for (const item of unreadInitial) {
+            const read = readCommentOf(item);
+            const fitted = pageIsEmpty && shown.length === 0 ? cutToRoom(read, left) : read;
+            const bytes = itemBytes(fitted);
+            if (bytes > left) {
+              hitRoomLimit = true;
+              break;
+            }
+            shown.push(fitted);
+            left -= bytes;
+            consumed += 1;
+          }
+          if (consumed < unreadInitial.length) {
+            offsetInBatch += consumed;
+            remainingInCurrentBatch = true;
+            hasMoreHostPages = next.nextCommentsCursor !== undefined;
+          } else if (next.nextCommentsCursor !== undefined) {
+            currentHostCursor = next.nextCommentsCursor;
+            offsetInBatch = 0;
+            hasMoreHostPages = true;
+            // A thread's first page shows what the PR read already holds; later pages ask the host.
+            if (!continuingThisThread && next.comments.length > 0) {
+              deferredFirstHostFetch = true;
+            }
+          }
         }
-        const whole = shown.length === unread.length;
+
+        if (
+          !remainingInCurrentBatch &&
+          !deferredFirstHostFetch &&
+          currentHostCursor !== undefined
+        ) {
+          while (currentHostCursor !== undefined && hostPagesFetched < THREAD_COMMENT_PAGES) {
+            const hostCursor: string = currentHostCursor;
+            const read = yield* pullRequests
+              .threadComments({ ...ref, threadId: next.id, cursor: hostCursor })
+              .pipe(Effect.mapError(forgeFailure));
+            hostPagesFetched += 1;
+            const unread = read.comments.slice(offsetInBatch);
+            let consumed = 0;
+            for (const item of unread) {
+              const formatted = readCommentOf(item);
+              const fitted =
+                pageIsEmpty && shown.length === 0 ? cutToRoom(formatted, left) : formatted;
+              const bytes = itemBytes(fitted);
+              if (bytes > left) {
+                hitRoomLimit = true;
+                break;
+              }
+              shown.push(fitted);
+              left -= bytes;
+              consumed += 1;
+            }
+            if (consumed < unread.length) {
+              offsetInBatch += consumed;
+              remainingInCurrentBatch = true;
+              hasMoreHostPages = read.nextCursor !== null && read.nextCursor !== undefined;
+              break;
+            }
+            currentHostCursor = read.nextCursor ?? undefined;
+            offsetInBatch = 0;
+            hasMoreHostPages = currentHostCursor !== undefined;
+          }
+        }
+
+        const moreForThread = remainingInCurrentBatch || hasMoreHostPages;
+        const whole = !remainingInCurrentBatch && !hitRoomLimit && !deferredFirstHostFetch;
         // Only a thread longer than a page is split; another starts on the next page.
         if (!pageIsEmpty && (!whole || left < 0)) break;
         pageThreads.push({
           ...entry,
           comments: shown,
-          moreComments: entry.moreComments || !whole,
+          moreComments: moreForThread,
         });
         room = left;
-        if (!whole || (!started && rest.moreComments)) {
-          threadComments += shown.length;
+        if (moreForThread) {
+          threadComments = offsetInBatch;
+          threadHostCursor = currentHostCursor;
+          threadId = next.id;
           break;
         }
       }
       thread += 1;
       threadComments = 0;
+      threadHostCursor = undefined;
+      threadId = undefined;
     }
     const threadsDone = thread === null || thread === reviewThreads.length;
     const commentsEnd = threadsDone ? comments.length : 0;
@@ -946,9 +1011,12 @@ const make = Effect.gen(function* () {
       next: done
         ? null
         : {
+            targetKey,
             threads: thread,
             comments: comment,
             ...(threadComments > 0 ? { threadComments } : {}),
+            ...(threadHostCursor !== undefined ? { threadHostCursor } : {}),
+            ...(threadId !== undefined ? { threadId } : {}),
             includeResolved,
           },
     };
@@ -973,9 +1041,14 @@ const make = Effect.gen(function* () {
       number: ref.number,
     });
     const full = cursor !== undefined && "fullComment" in cursor ? cursor : undefined;
+    const conversationCursor =
+      cursor !== undefined && !("diff" in cursor) && !("fullComment" in cursor)
+        ? cursor
+        : undefined;
     if (
       (diffCursor !== undefined && diffCursor.targetKey !== targetKey) ||
-      (full !== undefined && full.targetKey !== targetKey)
+      (full !== undefined && full.targetKey !== targetKey) ||
+      (conversationCursor !== undefined && conversationCursor.targetKey !== targetKey)
     ) {
       return yield* new PullRequestCursorInvalidError({});
     }
@@ -1700,55 +1773,78 @@ const make = Effect.gen(function* () {
           : yield* Effect.forEach(input.requestReviewers, (name) =>
               reviewerNamed(name, target.repository),
             );
+      const applied: Array<string> = [];
+      const runStep = <A, E extends { readonly message: string }>(
+        step: string,
+        effect: Effect.Effect<A, E>,
+      ) =>
+        effect.pipe(
+          Effect.tap(() => Effect.sync(() => applied.push(step))),
+          Effect.mapError((error) => {
+            const mapped = forgeFailure(error);
+            if (applied.length === 0) return mapped;
+            return new PullRequestForgeError({
+              detail: `Applied ${applied.join(", ")}, but ${step} failed: ${mapped.message} Re-read the pull request before retrying only the remaining updates.`,
+              cause: error,
+            });
+          }),
+        );
       if (input.title !== undefined || input.body !== undefined) {
-        yield* pullRequests
-          .update({
+        const step = [
+          input.title !== undefined ? "title" : undefined,
+          input.body !== undefined ? "body" : undefined,
+        ]
+          .filter((part): part is string => part !== undefined)
+          .join("/");
+        yield* runStep(
+          step,
+          pullRequests.update({
             ...ref,
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.body === undefined ? {} : { body: input.body }),
-          })
-          .pipe(Effect.mapError(forgeFailure));
+          }),
+        );
       }
-      for (const [labels, applied] of [
-        [input.addLabels, true],
-        [input.removeLabels, false],
+      for (const [step, labels, appliedFlag] of [
+        ["addLabels", input.addLabels, true],
+        ["removeLabels", input.removeLabels, false],
       ] as const) {
         if (labels !== undefined) {
-          yield* pullRequests
-            .setLabels({ ...ref, labels, applied })
-            .pipe(Effect.mapError(forgeFailure));
+          yield* runStep(step, pullRequests.setLabels({ ...ref, labels, applied: appliedFlag }));
         }
       }
       if (reviewers !== undefined) {
-        yield* pullRequests
-          .requestReviewers({
+        yield* runStep(
+          "requestReviewers",
+          pullRequests.requestReviewers({
             ...ref,
             reviewers,
             requested: true,
-          })
-          .pipe(Effect.mapError(forgeFailure));
+          }),
+        );
       }
       if (input.updateBranch === true) {
-        yield* pullRequests
-          .runAction({ ...ref, action: "update-branch" })
-          .pipe(Effect.mapError(forgeFailure));
+        yield* runStep("updateBranch", pullRequests.runAction({ ...ref, action: "update-branch" }));
         yield* reopenWatchedChecks(thread, target, "mcp-pr-update-branch-checks");
       }
       if (input.ready !== undefined) {
-        yield* pullRequests
-          .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
-          .pipe(Effect.mapError(forgeFailure));
+        yield* runStep(
+          input.ready ? "ready" : "draft",
+          pullRequests.runAction({ ...ref, action: input.ready ? "ready" : "draft" }),
+        );
         // Marking ready for review starts a new workflow run on the same head.
         if (input.ready) yield* reopenWatchedChecks(thread, target, "mcp-pr-ready-checks");
       }
       if (input.state !== undefined) {
-        const change = pullRequests
-          .runAction({
+        const step = input.state === "closed" ? "close" : "reopen";
+        const change = runStep(
+          step,
+          pullRequests.runAction({
             ...ref,
-            action: input.state === "closed" ? "close" : "reopen",
+            action: step,
             replyWithSummary: true,
-          })
-          .pipe(Effect.mapError(forgeFailure));
+          }),
+        );
         yield* input.state === "closed"
           ? mutateWatches(thread, [target], change, (_, exit) =>
               Effect.succeed(

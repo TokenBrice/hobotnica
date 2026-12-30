@@ -2603,3 +2603,23 @@ it.live(
     );
   },
 );
+
+it.effect("cleanupBatch deduplicates duplicate taskIds and tasks sharing one childThreadId", () => {
+  const taskA = NodeId.make("task:dup-a");
+  const taskB = NodeId.make("task:dup-b");
+  const sharedChild = ThreadId.make("thread:shared-child");
+  const harness = makeHarness({
+    subagents: [
+      { id: taskA, childThreadId: sharedChild },
+      { id: taskB, childThreadId: sharedChild },
+    ],
+    cleanupChild: () => makeChildProjection(sharedChild, { worktreePath: null, branch: null }),
+  });
+  return Effect.gen(function* () {
+    const result = yield* runCleanupBatch(harness, {
+      taskIds: [taskA, taskA, taskB],
+    });
+    expect(result.children).toHaveLength(1);
+    expect(result.children[0]?.taskId).toBe(taskA);
+  }).pipe(Effect.provide(harness.layer));
+});

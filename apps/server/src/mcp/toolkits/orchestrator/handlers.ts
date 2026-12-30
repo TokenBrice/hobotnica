@@ -39,34 +39,37 @@ const handlers = {
     withOrchestrator((service) => service.cancelTask),
   ),
   // Claude can start a turn by itself before Hobotnica starts its run, so a live-run check would refuse the mark.
-  hobotnica_background_wait: McpToolAccess.readsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { scope, threads } = yield* readCaller();
-      const caller = yield* McpInvocationContext.requireThreadScope(
-        scope,
-        "hobotnica_background_wait",
-      );
-      return yield* threads
-        .awaitBackgroundTasks({
-          threadId: caller.thread.threadId,
-          taskIds: input.taskIds ?? (input.taskId === undefined ? [] : [input.taskId]),
-          awaited: input.waiting ?? true,
-          needsUserAction: input.needsUserAction === true,
-        })
-        .pipe(
-          Effect.mapError((cause) =>
-            cause.reason === "unsupported" ||
-            cause.reason === "user_action_unsupported" ||
-            cause.reason === "unmatched"
-              ? new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message })
-              : new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: cause.message,
-                  retryable: true,
-                }),
-          ),
+  hobotnica_background_wait: McpToolAccess.readsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        yield* McpInvocationContext.requireMcpCapability("background-wait");
+        const { scope, threads } = yield* readCaller();
+        const caller = yield* McpInvocationContext.requireThreadScope(
+          scope,
+          "hobotnica_background_wait",
         );
-    }),
+        return yield* threads
+          .awaitBackgroundTasks({
+            threadId: caller.thread.threadId,
+            taskIds: input.taskIds ?? (input.taskId === undefined ? [] : [input.taskId]),
+            awaited: input.waiting ?? true,
+            needsUserAction: input.needsUserAction === true,
+          })
+          .pipe(
+            Effect.mapError((cause) =>
+              cause.reason === "unsupported" ||
+              cause.reason === "user_action_unsupported" ||
+              cause.reason === "unmatched"
+                ? new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message })
+                : new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: cause.message,
+                    retryable: true,
+                  }),
+            ),
+          );
+      }),
+    { capability: "background-wait" },
   ),
   request_secret: McpToolAccess.actsAsCaller(withOrchestrator((service) => service.requestSecret)),
   hobotnica_thread_list: McpToolAccess.readsHistory(

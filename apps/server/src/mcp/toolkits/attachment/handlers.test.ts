@@ -279,11 +279,68 @@ it.effect(
           clientRequestId: input.clientRequestId,
         };
         expect(yield* send(stored, "other")).toMatchObject({ threadId: otherId });
+
+        // Claimed uploads are removed from uploadOwners after send succeeds.
+        const prepared = yield* toolkit
+          .handle("hobotnica_attachment_prepare_upload", {
+            upload: { name: "claim.png", mimeType: "image/png", sizeBytes: 4 },
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((rows) => rows.at(-1)!.result as { readonly attachmentId: string }),
+            Effect.provideService(McpInvocationContext, {
+              environmentId,
+              requestNamespace: "client:owner",
+              client: { sessionId: "owner", label: "Test", access: "full-access" },
+              thread: undefined,
+              capabilities: new Set(["orchestration"] as const),
+              issuedAt: 0,
+            }),
+          );
+        yield* fs.writeFile(
+          path.join(attachmentsDir, `${prepared.attachmentId}.png`),
+          new Uint8Array(4),
+        );
+        const claimedSend = yield* send(
+          {
+            threadId: otherId,
+            attachments: [
+              {
+                id: prepared.attachmentId,
+                type: "image",
+                name: "claim.png",
+                mimeType: "image/png",
+                sizeBytes: 4,
+              },
+            ],
+          },
+          "owner",
+        );
+        expect(claimedSend).toMatchObject({ threadId: otherId });
+        const discardAfterClaim = yield* toolkit
+          .handle("hobotnica_attachment_discard", { attachmentId: prepared.attachmentId })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((rows) => rows.at(-1)!.result),
+            Effect.provideService(McpInvocationContext, {
+              environmentId,
+              requestNamespace: "client:owner",
+              client: { sessionId: "owner", label: "Test", access: "full-access" },
+              thread: undefined,
+              capabilities: new Set(["orchestration"] as const),
+              issuedAt: 0,
+            }),
+          );
+        expect(discardAfterClaim).toMatchObject({ code: "invalid_request" });
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
             threadsLayer,
-            Layer.mock(AssetSigner)({}),
+            Layer.mock(AssetSigner)({
+              sign: () => Effect.succeed("sig"),
+            }),
             Layer.mock(ServerSecretStore)({}),
             Layer.mock(ProjectService)({}),
             configTest("mcp-attachment-retry-"),

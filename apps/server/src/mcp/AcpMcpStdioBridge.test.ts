@@ -751,4 +751,98 @@ describe("AcpMcpStdioBridge", () => {
       expect(signal?.aborted).toBe(true);
     }),
   );
+
+  it.effect(
+    "emits exactly one reply on SSE post-response error and synthesizes an error on premature EOF",
+    () =>
+      Effect.gen(function* () {
+        const encoder = new TextEncoder();
+        const makeSseResponse = (chunks: ReadonlyArray<string>, failAfterChunks?: Error) => {
+          let index = 0;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (index < chunks.length) {
+                  controller.enqueue(encoder.encode(chunks[index]!));
+                  index += 1;
+                } else if (failAfterChunks) {
+                  controller.error(failAfterChunks);
+                } else {
+                  controller.close();
+                }
+              },
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          );
+        };
+
+        const written: Array<Record<string, unknown>> = [];
+        const input = new NodeStream.PassThrough();
+        const fetchImplementation: typeof fetch = async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            readonly id?: number;
+            readonly method?: string;
+          };
+          if (parsed.method === "after-reply-error") {
+            return makeSseResponse(
+              [`data: {"jsonrpc":"2.0","id":${parsed.id},"result":{"ok":true}}\n\n`],
+              new Error("socket reset after reply"),
+            );
+          }
+          if (parsed.method === "notify-then-eof") {
+            return makeSseResponse([
+              'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"p":1}}\n\n',
+            ]);
+          }
+          if (parsed.method === "empty-eof") {
+            return makeSseResponse([]);
+          }
+          // Client reply to a server-initiated request returns empty 200 and must stay silent.
+          return new Response(null, { status: 202 });
+        };
+
+        input.write('{"jsonrpc":"2.0","id":10,"method":"after-reply-error"}\n');
+        input.write('{"jsonrpc":"2.0","id":11,"method":"notify-then-eof"}\n');
+        input.write('{"jsonrpc":"2.0","id":12,"method":"empty-eof"}\n');
+        input.write('{"jsonrpc":"2.0","id":99,"result":{"accepted":true}}\n');
+        input.end();
+
+        yield* runAcpMcpStdioBridge({
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorization: "Bearer bridge-test",
+          input,
+          output: {
+            write: (line) => {
+              written.push(JSON.parse(line) as Record<string, unknown>);
+            },
+          },
+          fetchImplementation,
+        });
+
+        // Request 10: success emitted once, post-response stream error suppressed.
+        expect(written.filter((msg) => msg.id === 10)).toEqual([
+          { jsonrpc: "2.0", id: 10, result: { ok: true } },
+        ]);
+        // Request 11: notification forwarded + 1 transport -32603 error.
+        expect(written.some((msg) => msg.method === "notifications/progress")).toBe(true);
+        expect(written.filter((msg) => msg.id === 11)).toEqual([
+          {
+            jsonrpc: "2.0",
+            id: 11,
+            error: {
+              code: -32603,
+              message: "Hobotnica MCP endpoint closed the response stream before replying.",
+            },
+          },
+        ]);
+        // Request 12: empty 200 SSE stream emits 1 transport -32603 error.
+        expect(written.filter((msg) => msg.id === 12)).toHaveLength(1);
+        expect(written.find((msg) => msg.id === 12)).toMatchObject({
+          id: 12,
+          error: { code: -32603 },
+        });
+        // Client reply id 99 emits zero error replies.
+        expect(written.filter((msg) => msg.id === 99)).toEqual([]);
+      }),
+  );
 });

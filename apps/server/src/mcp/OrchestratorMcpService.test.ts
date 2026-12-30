@@ -2155,4 +2155,40 @@ describe("OrchestratorMcpService", () => {
       }).pipe(Effect.provide(layerService));
     }),
   );
+
+  it.effect("refuses task_resume without orchestration capability before dispatching", () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:mcp-resume-cap");
+      const dispatched: Array<unknown> = [];
+      const layerService = layerOrchestratorWithDefaultMocks({
+        dispatch: (command) =>
+          Effect.sync(() => {
+            dispatched.push(command);
+            return { sequence: 1, storedEvents: [] };
+          }) as never,
+      });
+      const previewOnlyScope = makeScope({
+        environmentId: EnvironmentId.make("environment:mcp-resume-cap"),
+        requestNamespace: "provider-session:mcp-resume-cap",
+        capabilities: new Set(["preview"]),
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: "provider-session:mcp-resume-cap",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const error = yield* service
+          .resumeTask(previewOnlyScope, {
+            taskId: NodeId.make("task:1"),
+            expectedSourceRunId: RunId.make("run:1"),
+            clientRequestId: "resume-no-cap",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "capability_denied");
+        assert.deepEqual(dispatched, []);
+      }).pipe(Effect.provide(layerService));
+    }),
+  );
 });

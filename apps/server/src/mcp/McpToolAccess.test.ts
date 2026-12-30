@@ -23,6 +23,21 @@ import { layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { liveThreadShell, waveFixture, waveFixtureReads } from "./McpToolAccess.testkit.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ProjectHandlers from "./toolkits/project/handlers.ts";
+import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { ProjectId } from "@hobotnica/contracts";
 
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
@@ -494,3 +509,89 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
     );
   }),
 );
+
+it("fails ambient visibility predicates closed when no McpInvocationContext is bound", () => {
+  expect(McpInvocationContext.hiddenFromSubagents()).toBe(false);
+  expect(McpInvocationContext.hiddenFromOutsideClients(mcpClient.initializePayload)).toBe(false);
+  expect(McpInvocationContext.hiddenFromThreads()).toBe(false);
+  expect(McpInvocationContext.hiddenWithoutForge()).toBe(false);
+  expect(McpInvocationContext.hiddenWithoutWorktree(mcpClient.initializePayload)).toBe(false);
+  expect(McpInvocationContext.hiddenWithoutBackgroundWait(mcpClient.initializePayload)).toBe(false);
+  expect(McpInvocationContext.hiddenWithoutPreview(mcpClient.initializePayload)).toBe(false);
+  expect(McpInvocationContext.submitOutputVisible(mcpClient.initializePayload)).toBe(false);
+});
+
+it.effect(
+  "refuses hobotnica_background_wait directly when background-wait capability is absent",
+  () => {
+    let waited = 0;
+    const services = Layer.mergeAll(
+      McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer),
+      Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(liveThreadShell(fullAccessThreadId)),
+        awaitBackgroundTasks: () =>
+          Effect.sync(() => {
+            waited += 1;
+            return { matched: [], unmatched: [] };
+          }),
+      }),
+    );
+    return Effect.gen(function* () {
+      const built = yield* OrchestratorToolkit;
+      const { result } = yield* built
+        .handle("hobotnica_background_wait", { taskId: "bg-1" })
+        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption));
+      expect(result).toMatchObject({
+        _tag: "McpCapabilityUnavailableError",
+        capability: "background-wait",
+      });
+      expect(waited).toBe(0);
+    }).pipe(
+      Effect.provide(services),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess),
+    );
+  },
+);
+
+it.effect("refuses hobotnica_project_delete directly when invoked by a subagent", () => {
+  let deleted = 0;
+  const subagentFullAccess: McpInvocationContext.McpInvocationScope = {
+    ...fullAccess,
+    thread: { ...fullAccess.thread!, subagent: true },
+  };
+  const services = Layer.mergeAll(
+    McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer),
+    NodeCrypto.layer,
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: () => Effect.succeed(liveThreadShell(fullAccessThreadId)),
+    }),
+    Layer.mock(ProjectService.ProjectService)({
+      delete: () =>
+        Effect.sync(() => {
+          deleted += 1;
+        }) as never,
+    }),
+    Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: "",
+      isScratchProject: () => Effect.succeed(false),
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    ServerSettings.layerTest(),
+    Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
+    Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+    Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+  );
+  return Effect.gen(function* () {
+    const built = yield* ProjectToolkit;
+    const { result } = yield* built
+      .handle("hobotnica_project_delete", { projectId: ProjectId.make("project:1") })
+      .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption));
+    expect(result).toMatchObject({ code: "capability_denied" });
+    expect(deleted).toBe(0);
+  }).pipe(
+    Effect.provide(services),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, subagentFullAccess),
+  );
+});

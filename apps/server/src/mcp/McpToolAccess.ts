@@ -140,12 +140,80 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );
 
-export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) => handle(params),
+export interface AccessOptions {
+  readonly capability?: McpInvocationContext.McpCapability;
+  readonly allowSubagents?: false;
+}
+
+const matchesAccessOptions = (
+  scope: McpInvocationContext.McpInvocationScope,
+  options?: AccessOptions,
+) =>
+  (options?.allowSubagents !== false || scope.thread?.subagent !== true) &&
+  (options?.capability === undefined || scope.capabilities.has(options.capability));
+
+const forbidSubagent = McpInvocationContext.McpInvocationContext.pipe(
+  Effect.flatMap((scope) =>
+    scope.thread?.subagent === true
+      ? Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Delegated subagents cannot invoke this tool.",
+          }),
+        )
+      : Effect.void,
+  ),
+);
+
+export function reads<P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+): Declaration<(params: P) => Effect.Effect<A, E, R>>;
+export function reads<P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options: { readonly allowSubagents: false },
+): Declaration<
+  (
+    params: P,
+  ) => Effect.Effect<A, E | OrchestratorMcpFailure, R | McpInvocationContext.McpInvocationContext>
+>;
+export function reads<P, A, E, R, const C extends McpInvocationContext.McpCapability>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options: { readonly capability: C; readonly allowSubagents?: false },
+): Declaration<
+  (
+    params: P,
+  ) => Effect.Effect<
+    A,
+    E | OrchestratorMcpFailure | McpInvocationContext.McpCapabilityError<C>,
+    R | McpInvocationContext.McpInvocationContext
+  >
+>;
+export function reads<P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: AccessOptions,
+) {
+  if (
+    options === undefined ||
+    (options.allowSubagents === undefined && options.capability === undefined)
+  ) {
+    return declare(
+      (params: P) => handle(params),
+      false,
+      () => true,
+    );
+  }
+  const capability = options.capability;
+  return declare(
+    (params: P) =>
+      Effect.gen(function* () {
+        if (options.allowSubagents === false) yield* forbidSubagent;
+        if (capability !== undefined) yield* McpInvocationContext.requireMcpCapability(capability);
+        return yield* handle(params);
+      }),
     false,
-    () => true,
+    (scope) => matchesAccessOptions(scope, options),
   );
+}
 
 // A burst of history reads can occupy all four SQLite readers. Leave two available for Cockpit.
 const historyReads = Semaphore.makeUnsafe(2);
@@ -153,35 +221,77 @@ const historyReads = Semaphore.makeUnsafe(2);
 export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
-export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))),
+export function readsAsCaller<P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowSubagents?: false },
+): Declaration<
+  (
+    params: P,
+  ) => Effect.Effect<A, E | OrchestratorMcpFailure, R | McpInvocationContext.McpInvocationContext>
+>;
+export function readsAsCaller<P, A, E, R, const C extends McpInvocationContext.McpCapability>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options: { readonly capability: C; readonly allowSubagents?: false },
+): Declaration<
+  (
+    params: P,
+  ) => Effect.Effect<
+    A,
+    E | OrchestratorMcpFailure | McpInvocationContext.McpCapabilityError<C>,
+    R | McpInvocationContext.McpInvocationContext
+  >
+>;
+export function readsAsCaller<P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: AccessOptions,
+) {
+  const capability = options?.capability;
+  return declare(
+    (params: P) =>
+      Effect.gen(function* () {
+        yield* requireThreadCaller;
+        if (options?.allowSubagents === false) yield* forbidSubagent;
+        if (capability !== undefined) yield* McpInvocationContext.requireMcpCapability(capability);
+        return yield* handle(params);
+      }),
     true,
-    (scope) => scope.thread !== undefined,
+    (scope) => scope.thread !== undefined && matchesAccessOptions(scope, options),
   );
+}
 
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+  options?: { readonly allowSubagents?: false },
 ) =>
   declare(
     (params: P) =>
-      requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
-        Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
-      ),
+      Effect.gen(function* () {
+        yield* requireThreadCaller;
+        if (options?.allowSubagents === false) yield* forbidSubagent;
+        const { caller } = yield* writingCaller;
+        return yield* handle(params, caller?.activeRunId ?? null);
+      }),
     true,
-    canActAsCaller,
+    (scope) => canActAsCaller(scope) && matchesAccessOptions(scope, options),
   );
 
-export const reportsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+export const reportsAsCaller = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowSubagents?: false },
+) =>
   declare(
     (params: P) =>
-      requireThreadCaller.pipe(
-        Effect.andThen(liveWritingCaller(false)),
-        Effect.flatMap(() => handle(params)),
-      ),
+      Effect.gen(function* () {
+        yield* requireThreadCaller;
+        if (options?.allowSubagents === false) yield* forbidSubagent;
+        yield* liveWritingCaller(false);
+        return yield* handle(params);
+      }),
     true,
-    (scope) => scope.thread !== undefined && writeDenial(scope, false) === undefined,
+    (scope) =>
+      scope.thread !== undefined &&
+      writeDenial(scope, false) === undefined &&
+      matchesAccessOptions(scope, options),
   );
 
 /**
@@ -234,10 +344,12 @@ export const writesWithCapability = <P, A, E, R>(
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowSubagents?: false },
 ) =>
   declare(
     (params: P) =>
       Effect.gen(function* () {
+        if (options?.allowSubagents === false) yield* forbidSubagent;
         const caller = yield* writingCaller;
         const others = threads(params).filter(
           (threadId): threadId is ThreadId =>
@@ -279,7 +391,7 @@ export const writesThreads = <P, A, E, R>(
         );
       }),
     false,
-    canWrite,
+    (scope) => canWrite(scope) && matchesAccessOptions(scope, options),
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -374,9 +486,12 @@ export const writesEnvironment = <P, A, E, R>(
      * everything already here as it was.
      */
     readonly linkedCallers?: "allowed";
+    readonly allowSubagents?: false;
   },
 ) => {
-  const check = checkEnvironmentWrite(options?.linkedCallers);
+  const baseCheck = checkEnvironmentWrite(options?.linkedCallers);
+  const check =
+    options?.allowSubagents === false ? forbidSubagent.pipe(Effect.andThen(baseCheck)) : baseCheck;
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
     false,
@@ -388,6 +503,7 @@ export const writesEnvironment = <P, A, E, R>(
       return (
         canWrite(scope) &&
         hasOrchestrationCapability(scope) &&
+        matchesAccessOptions(scope, options) &&
         (options?.linkedCallers === "allowed" || unfenced(scope)) &&
         (limits === undefined || hasFullAccess(limits))
       );

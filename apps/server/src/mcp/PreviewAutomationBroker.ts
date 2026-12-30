@@ -23,6 +23,7 @@ import {
   type PreviewAutomationHostFocus,
   type PreviewAutomationResponse,
   type PreviewAutomationStreamEvent,
+  type ThreadId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import type * as Cause from "effect/Cause";
@@ -33,12 +34,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 
 const HOST_RESPONSE_GRACE_MS = 1_000;
+const MAX_ASSIGNMENTS = 512;
+const MAX_CLOSED_TABS_PER_ASSIGNMENT = 32;
 
 export interface PreviewAutomationInvokeInput {
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
@@ -69,6 +74,8 @@ export class PreviewAutomationBroker extends Context.Service<
     readonly invoke: <A = unknown>(
       request: PreviewAutomationInvokeInput,
     ) => Effect.Effect<A, PreviewAutomationError>;
+    readonly releaseThread?: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly releaseProviderSession?: (providerSessionId: string) => Effect.Effect<void>;
   }
 >()("hobotnica/mcp/PreviewAutomationBroker") {}
 
@@ -95,8 +102,11 @@ interface HostAssignment {
   readonly clientId: ClientConnection["clientId"];
   readonly connectionId: ClientConnection["connectionId"];
   readonly queue: ClientConnection["queue"];
+  readonly threadId: ThreadId;
+  readonly providerSessionId: string;
   readonly tabId?: PreviewTabId;
   readonly tabSequence?: number;
+  readonly closedTabs?: ReadonlyMap<PreviewTabId, number>;
 }
 
 interface PreviewAutomationRequestErrorContext {
@@ -342,6 +352,50 @@ const classifyResponseError = (
   }
 };
 
+const setAssignmentLru = (
+  assignments: Map<string, HostAssignment>,
+  key: string,
+  assignment: HostAssignment,
+  pending: ReadonlyMap<string, PendingRequest>,
+) => {
+  assignments.delete(key);
+  assignments.set(key, assignment);
+  if (assignments.size <= MAX_ASSIGNMENTS) return;
+  const activeKeys = new Set<string>();
+  for (const entry of pending.values()) {
+    activeKeys.add(
+      `${entry.context.environmentId}:${entry.context.threadId}:${entry.context.providerSessionId}`,
+    );
+  }
+  // Prefer evicting oldest idle tabless entries first, then oldest idle entries.
+  for (const tablessOnly of [true, false]) {
+    for (const [candidateKey, candidate] of assignments) {
+      if (assignments.size <= MAX_ASSIGNMENTS) return;
+      if (candidateKey === key || activeKeys.has(candidateKey)) continue;
+      if (tablessOnly && candidate.tabId !== undefined) continue;
+      assignments.delete(candidateKey);
+    }
+  }
+};
+
+const recordClosedTab = (
+  existing: ReadonlyMap<PreviewTabId, number> | undefined,
+  tabId: PreviewTabId,
+  sequence: number,
+): ReadonlyMap<PreviewTabId, number> => {
+  const next = new Map(existing);
+  const previous = next.get(tabId);
+  if (previous !== undefined && previous >= sequence) return next;
+  next.delete(tabId);
+  next.set(tabId, sequence);
+  while (next.size > MAX_CLOSED_TABS_PER_ASSIGNMENT) {
+    const oldest = next.keys().next().value;
+    if (oldest === undefined) break;
+    next.delete(oldest);
+  }
+  return next;
+};
+
 export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   const random = yield* SecureRandom.SecureRandom;
   const state = yield* SynchronizedRef.make<BrokerState>({
@@ -351,6 +405,54 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     requestSequence: 0,
     focusSequence: 0,
   });
+
+  const releaseMatching = (predicate: (assignment: HostAssignment) => boolean) =>
+    SynchronizedRef.update(state, (current) => {
+      let changed = false;
+      const assignments = new Map(current.assignments);
+      for (const [key, assignment] of assignments) {
+        if (!predicate(assignment)) continue;
+        assignments.delete(key);
+        changed = true;
+      }
+      return changed ? { ...current, assignments } : current;
+    });
+
+  const releaseThread = Effect.fn("PreviewAutomationBroker.releaseThread")(function* (
+    threadId: ThreadId,
+  ) {
+    yield* releaseMatching((assignment) => assignment.threadId === threadId);
+  });
+
+  const releaseProviderSession = Effect.fn("PreviewAutomationBroker.releaseProviderSession")(
+    function* (providerSessionId: string) {
+      yield* releaseMatching((assignment) => assignment.providerSessionId === providerSessionId);
+    },
+  );
+
+  const releaseAll = SynchronizedRef.update(state, (current) =>
+    current.assignments.size === 0 ? current : { ...current, assignments: new Map() },
+  );
+
+  const registry = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry),
+  );
+  if (registry?.onRevoke !== undefined) {
+    const unsubscribe = registry.onRevoke((event) => {
+      switch (event.type) {
+        case "thread":
+          return releaseThread(event.threadId);
+        case "providerSession":
+          return releaseProviderSession(event.providerSessionId);
+        case "all":
+          return releaseAll;
+      }
+    });
+    const serviceScope = Option.getOrUndefined(yield* Effect.serviceOption(Scope.Scope));
+    if (serviceScope !== undefined) {
+      yield* Scope.addFinalizer(serviceScope, Effect.sync(unsubscribe));
+    }
+  }
 
   const closeConnection = Effect.fn("PreviewAutomationBroker.closeConnection")(function* (
     queue: ClientConnection["queue"],
@@ -502,18 +604,16 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   ): Effect.fn.Return<A, PreviewAutomationError> {
     const deferred = yield* Deferred.make<unknown, PreviewAutomationError>();
     const route = yield* SynchronizedRef.modify(state, (current) => {
-      const assignments = new Map(
-        Array.from(current.assignments).filter(([, assignment]) => {
-          const connection = current.clients.get(assignment.clientId);
-          return (
-            connection?.connectionId === assignment.connectionId &&
-            connection.queue === assignment.queue
-          );
-        }),
-      );
       const assignmentKey = hostAssignmentKey(input.scope);
-      const assigned = assignments.get(assignmentKey);
-      const assignedConnection = assigned ? current.clients.get(assigned.clientId) : undefined;
+      const rawAssigned = current.assignments.get(assignmentKey);
+      const rawConnection = rawAssigned ? current.clients.get(rawAssigned.clientId) : undefined;
+      const assigned =
+        rawAssigned !== undefined &&
+        rawConnection?.connectionId === rawAssigned.connectionId &&
+        rawConnection.queue === rawAssigned.queue
+          ? rawAssigned
+          : undefined;
+      const assignedConnection = assigned ? rawConnection : undefined;
       const hasLiveAssignment = assignedConnection?.environmentId === input.scope.environmentId;
       // Pin interactions to one desktop runtime so cookie/DOM state cannot jump between hosts.
       const ownsTargetTab = (host: ClientConnection, visibleOnly = false) =>
@@ -545,8 +645,12 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
                     right.focusOrder - left.focusOrder,
                 )[0];
       if (!connection) {
-        if (!hasLiveAssignment) assignments.delete(assignmentKey);
-        return [undefined, { ...current, assignments }] as const;
+        if (!hasLiveAssignment && rawAssigned !== undefined) {
+          const assignments = new Map(current.assignments);
+          assignments.delete(assignmentKey);
+          return [undefined, { ...current, assignments }] as const;
+        }
+        return [undefined, current] as const;
       }
       // First open may install Chromium for ten minutes; keep it alive without replaying effects.
       const timeoutMs =
@@ -555,15 +659,26 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         assigned !== undefined &&
         assigned.connectionId === connection.connectionId &&
         assigned.queue === connection.queue;
-      assignments.set(assignmentKey, {
-        clientId: connection.clientId,
-        connectionId: connection.connectionId,
-        queue: connection.queue,
-        ...(canReuseAssignedTab && assigned.tabId !== undefined ? { tabId: assigned.tabId } : {}),
-        ...(canReuseAssignedTab && assigned.tabSequence !== undefined
-          ? { tabSequence: assigned.tabSequence }
-          : {}),
-      });
+      const assignments = new Map(current.assignments);
+      setAssignmentLru(
+        assignments,
+        assignmentKey,
+        {
+          clientId: connection.clientId,
+          connectionId: connection.connectionId,
+          queue: connection.queue,
+          threadId: input.scope.thread.threadId,
+          providerSessionId: input.scope.thread.providerSessionId,
+          ...(canReuseAssignedTab && assigned.tabId !== undefined ? { tabId: assigned.tabId } : {}),
+          ...(canReuseAssignedTab && assigned.tabSequence !== undefined
+            ? { tabSequence: assigned.tabSequence }
+            : {}),
+          ...(canReuseAssignedTab && assigned.closedTabs !== undefined
+            ? { closedTabs: assigned.closedTabs }
+            : {}),
+        },
+        current.pending,
+      );
 
       const requestSequence = current.requestSequence;
       const requestId = `preview-${requestSequence}`;
@@ -665,18 +780,31 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         if (
           !assignment ||
           assignment.connectionId !== connection.connectionId ||
-          assignment.queue !== connection.queue ||
-          (assignment.tabSequence ?? -1) > requestSequence ||
-          (replacing !== undefined && assignment.tabId !== replacing)
+          assignment.queue !== connection.queue
         ) {
+          return current;
+        }
+        // Always record closed tabs so a delayed older response for that tab cannot resurrect it.
+        const closedTabs =
+          tabId === null && replacing !== undefined
+            ? recordClosedTab(assignment.closedTabs, replacing, requestSequence)
+            : assignment.closedTabs;
+        if (tabId !== null && (assignment.closedTabs?.get(tabId) ?? -1) > requestSequence) {
+          return current;
+        }
+        const canUpdateCurrent =
+          (assignment.tabSequence ?? -1) <= requestSequence &&
+          (replacing === undefined || assignment.tabId === replacing);
+        if (!canUpdateCurrent && closedTabs === assignment.closedTabs) {
           return current;
         }
         const { tabId: _tabId, ...withoutTabId } = assignment;
         const assignments = new Map(current.assignments);
         assignments.set(assignmentKey, {
-          ...withoutTabId,
-          ...(tabId === null ? {} : { tabId }),
-          tabSequence: requestSequence,
+          ...(canUpdateCurrent ? withoutTabId : assignment),
+          ...(canUpdateCurrent && tabId !== null ? { tabId } : {}),
+          ...(canUpdateCurrent ? { tabSequence: requestSequence } : {}),
+          ...(closedTabs === undefined ? {} : { closedTabs }),
         });
         return { ...current, assignments };
       });
@@ -737,7 +865,14 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     return result;
   });
 
-  return PreviewAutomationBroker.of({ connect, focusHost, respond, invoke });
+  return PreviewAutomationBroker.of({
+    connect,
+    focusHost,
+    respond,
+    invoke,
+    releaseThread,
+    releaseProviderSession,
+  });
 }).pipe(Effect.withSpan("PreviewAutomationBroker.make"));
 
 export const layer = Layer.effect(PreviewAutomationBroker, make);

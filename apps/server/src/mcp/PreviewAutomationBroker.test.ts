@@ -20,7 +20,12 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { PreviewBrowserRootError } from "../preview/PreviewBrowserHost.ts";
+import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
@@ -1266,7 +1271,9 @@ it.effect("a late tab-not-found reply keeps a tab another call made current", ()
       const implicitSeen = yield* Deferred.make<void>();
       const releaseExplicit = yield* Deferred.make<void>();
       const releaseImplicit = yield* Deferred.make<void>();
-      const events = yield* broker.connect(makeHost());
+      const events = yield* broker.connect(
+        makeHost({ supportedOperations: ["status", "snapshot", "close"] }),
+      );
       yield* Stream.runForEach(events, (event) => {
         if (event.type === "connected") return Deferred.succeed(connected, undefined);
         const request = event.request;
@@ -1322,4 +1329,148 @@ it.effect("a late tab-not-found reply keeps a tab another call made current", ()
       expect(result.url).toBe("tab-b");
     }),
   ),
+);
+
+it.effect("a delayed snapshot of a closed tab never replaces the current live tab", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const tabA = PreviewTabId.make("tab-a");
+      const tabB = PreviewTabId.make("tab-b");
+      const connected = yield* Deferred.make<void>();
+      const snapBSeen = yield* Deferred.make<void>();
+      const releaseSnapB = yield* Deferred.make<void>();
+      const events = yield* broker.connect(
+        makeHost({ supportedOperations: ["status", "snapshot", "close"] }),
+      );
+      yield* Stream.runForEach(events, (event) => {
+        if (event.type === "connected") return Deferred.succeed(connected, undefined);
+        const request = event.request;
+        const reply = {
+          clientId: "client-1",
+          connectionId: event.connectionId,
+          requestId: request.requestId,
+        };
+        return Effect.gen(function* () {
+          if (request.operation === "snapshot" && request.tabId === tabB) {
+            yield* Deferred.succeed(snapBSeen, undefined);
+            yield* Deferred.await(releaseSnapB);
+            yield* broker.respond({ ...reply, ok: true, result: { url: "tab-b" } });
+            return;
+          }
+          if (request.operation === "status") {
+            yield* broker.respond({ ...reply, ok: true, result: { tabId: tabA } });
+            return;
+          }
+          yield* broker.respond({
+            ...reply,
+            ok: true,
+            result: { url: request.tabId ?? "none" },
+          });
+        }).pipe(Effect.forkScoped, Effect.asVoid);
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(connected);
+
+      yield* broker.invoke({ scope, operation: "status", input: {} });
+      const snapB = yield* broker
+        .invoke({ scope, operation: "snapshot", input: {}, tabId: tabB })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(snapBSeen);
+      yield* broker.invoke({ scope, operation: "close", input: {}, tabId: tabB });
+      yield* Deferred.succeed(releaseSnapB, undefined);
+      yield* Fiber.join(snapB);
+
+      const implicit = yield* broker.invoke<{ url: string }>({
+        scope,
+        operation: "snapshot",
+        input: {},
+      });
+      expect(implicit.url).toBe("tab-a");
+    }),
+  ),
+);
+
+it.effect(
+  "releases session assignments on McpSessionRegistry revocation and bounds idle entries",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registry = yield* McpSessionRegistry.make().pipe(
+          Effect.provideService(
+            HttpServer.HttpServer,
+            HttpServer.HttpServer.of({
+              address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+              serve: (() => Effect.void) as HttpServer.HttpServer["Service"]["serve"],
+            }),
+          ),
+          Effect.provideService(
+            ServerEnvironment.ServerEnvironment,
+            ServerEnvironment.ServerEnvironment.of({
+              getEnvironmentId: Effect.succeed(scope.environmentId),
+              getDescriptor: Effect.die("unused"),
+            }),
+          ),
+          Effect.provide(layerNodePlatform),
+        );
+        const broker = yield* PreviewAutomationBroker.make.pipe(
+          Effect.provideService(McpSessionRegistry.McpSessionRegistry, registry),
+          Effect.provide(layerNodePlatform),
+        );
+        const connected = yield* Deferred.make<void>();
+        const routedTabs: Array<PreviewTabId | undefined> = [];
+        const events = yield* broker.connect(makeHost());
+        yield* Stream.runForEach(events, (event) => {
+          if (event.type === "connected") return Deferred.succeed(connected, undefined);
+          routedTabs.push(event.request.tabId);
+          return broker.respond({
+            clientId: "client-1",
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: true,
+            result: { tabId: PreviewTabId.make("tab-bound") },
+          });
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+
+        const issued = yield* registry.issue({
+          threadId: ThreadId.make("thread-revoked-broker"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        });
+        const resolved = (yield* registry.resolve(
+          issued.config.authorizationHeader.slice("Bearer ".length),
+        ))!;
+        yield* broker.invoke({ scope: resolved, operation: "open", input: {} });
+        yield* broker.invoke({ scope: resolved, operation: "snapshot", input: {} });
+        expect(routedTabs).toEqual([undefined, PreviewTabId.make("tab-bound")]);
+
+        // Revoking the thread clears its stored tab assignment.
+        yield* registry.revokeThread(resolved.thread.threadId);
+        yield* broker.invoke({ scope: resolved, operation: "snapshot", input: {} });
+        expect(routedTabs.at(-1)).toBeUndefined();
+
+        // Exceeding 512 distinct sessions evicts old idle entries without breaking routing.
+        for (let i = 0; i < 520; i += 1) {
+          const s: McpInvocationContext.McpThreadInvocationScope = {
+            ...scope,
+            thread: {
+              ...scope.thread,
+              threadId: ThreadId.make(`thread-bulk-${i}`),
+              providerSessionId: `session-bulk-${i}`,
+            },
+          };
+          yield* broker.invoke({ scope: s, operation: "open", input: {} });
+        }
+        // First entry was evicted by LRU cap so its next implicit call carries no stale tabId.
+        const firstScope: McpInvocationContext.McpThreadInvocationScope = {
+          ...scope,
+          thread: {
+            ...scope.thread,
+            threadId: ThreadId.make("thread-bulk-0"),
+            providerSessionId: "session-bulk-0",
+          },
+        };
+        yield* broker.invoke({ scope: firstScope, operation: "snapshot", input: {} });
+        expect(routedTabs.at(-1)).toBeUndefined();
+      }),
+    ),
 );

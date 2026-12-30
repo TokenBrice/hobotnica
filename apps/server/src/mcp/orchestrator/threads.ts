@@ -12,12 +12,14 @@ import {
   type ThreadId,
   orchestratorMcpQueueSendNext,
 } from "@hobotnica/contracts";
+import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import {
   delegatedTaskReportRuns,
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
 } from "@hobotnica/provider-core/server/subagentProjection";
+import { checkDelegatedStopModes } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
@@ -26,10 +28,11 @@ import {
   assertSendableThread,
   assertTargetWithinLimits,
   callerTargetRequired,
+  hasFullAccess,
+  isSiblingWaveNotice,
   isUnsendableThreadError,
   type SiblingSeats,
   unsendableThreadFailure,
-  WAVE_NOTICE_MESSAGE_PREFIX,
 } from "../threadAccess.ts";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
@@ -83,9 +86,52 @@ type TimelinePage = Effect.Success<ReturnType<ThreadReads["getTimelinePage"]>>;
 /** `find` navigation holds at most this many entries, so a search page does too. */
 const FIND_PAGE_LIMIT = 17;
 
-const isSiblingWaveNotice = ({ waveIds }: SiblingSeats, messageId: MessageId | null) =>
-  messageId !== null &&
-  [...waveIds].some((waveId) => messageId.startsWith(`${WAVE_NOTICE_MESSAGE_PREFIX}${waveId}:`));
+const effectiveDynamicToolName = (
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>,
+): string | null => {
+  const direct = resolveHobotnicaMcpToolId(item.toolName);
+  if (
+    direct === "tool_call" &&
+    typeof item.input === "object" &&
+    item.input !== null &&
+    "name" in item.input &&
+    typeof item.input.name === "string"
+  ) {
+    return resolveHobotnicaMcpToolId(item.input.name);
+  }
+  return direct;
+};
+
+const outputWaveId = (output: unknown): string | undefined => {
+  if (output == null) return undefined;
+  if (typeof output === "object" && !Array.isArray(output)) {
+    const waveId = (output as Record<string, unknown>).waveId;
+    if (typeof waveId === "string" && waveId.length > 0) return waveId;
+    const structured = (output as Record<string, unknown>).structuredContent;
+    if (
+      typeof structured === "object" &&
+      structured !== null &&
+      typeof (structured as Record<string, unknown>).waveId === "string"
+    ) {
+      return (structured as Record<string, unknown>).waveId as string;
+    }
+  }
+  if (typeof output === "string") {
+    try {
+      const parsed: unknown = JSON.parse(output);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof (parsed as Record<string, unknown>).waveId === "string"
+      ) {
+        return (parsed as Record<string, unknown>).waveId as string;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+};
 
 /**
  * The dispatcher's timeline copies its seats' briefs and results into task rows, wave notices, and
@@ -102,9 +148,24 @@ const holdsSiblingWork = (siblings: SiblingSeats, item: OrchestrationV2TurnItem)
       return isSiblingWaveNotice(siblings, item.messageId);
     case "dynamic_tool": {
       const call = JSON.stringify([item.input, item.output]);
-      return [...siblings.waveIds, ...siblings.taskIds, ...siblings.threadIds].some((id) =>
-        call.includes(id),
-      );
+      if (
+        [...siblings.waveIds, ...siblings.taskIds, ...siblings.threadIds].some((id) =>
+          call.includes(id),
+        )
+      ) {
+        return true;
+      }
+      if (!siblings.exist) return false;
+      const tool = effectiveDynamicToolName(item);
+      if (tool === "delegate_wave") {
+        // In-flight, failed, or output-stripped wave calls hold sibling briefs in input.tasks.
+        const waveId = outputWaveId(item.output);
+        return waveId === undefined || siblings.waveIds.has(waveId);
+      }
+      if (tool === "task_status" || tool === "task_cancel") {
+        return item.output == null;
+      }
+      return false;
     }
     default:
       return false;
@@ -482,6 +543,7 @@ export const makeThreads = (
         .map((run) => threadRun(target, run));
       const waveRunLedgers = Object.fromEntries(
         Object.entries(target.waveRunLedgers ?? {})
+          .filter(([id]) => !hidesSiblings || !siblings.waveIds.has(id))
           .slice(0, THREAD_READ_WAVE_LEDGER_LIMIT)
           .filter(
             ([id, rollup]) =>
@@ -517,13 +579,18 @@ export const makeThreads = (
       ).pipe(Effect.mapError(threadManagementFailure));
       const header = headerFor(shell.visibleItemCount);
       const backwards = input.beforePosition !== undefined;
+      const maxSearchPosition = (page?.items ?? []).reduce(
+        (max, excerpt) => Math.max(max, excerpt.position),
+        0,
+      );
+      const budgetSearchPosition = maxSearchPosition > 9999 ? maxSearchPosition : null;
       const { items, start } = timelineItemsWithinBudget(
         {
           ...header,
           find,
-          nextPosition: null,
-          hasMore: page?.hasMore === true,
-          earlierPosition: null,
+          nextPosition: budgetSearchPosition,
+          hasMore: false,
+          earlierPosition: budgetSearchPosition,
         },
         (page?.items ?? []).map((excerpt) => ({ excerpt, maxChars })),
         backwards,
@@ -580,12 +647,14 @@ export const makeThreads = (
     );
     const messagesByThreadId = new Map(sourceMessages);
     const header = headerFor(timeline.totalItems);
+    const maxTimelinePosition = timeline.items.reduce((max, row) => Math.max(max, row.position), 0);
+    const budgetTimelinePosition = maxTimelinePosition > 9999 ? maxTimelinePosition : null;
     const { items, start } = timelineItemsWithinBudget(
       {
         ...header,
-        nextPosition: null,
-        hasMore: timeline.hasMore,
-        earlierPosition: null,
+        nextPosition: budgetTimelinePosition,
+        hasMore: false,
+        earlierPosition: budgetTimelinePosition,
       },
       timeline.items.map((row) => ({
         row,
@@ -886,6 +955,38 @@ export const makeThreads = (
     // A peer from before `stop` drops it when decoding, so it interrupts
     // the run instead, as this call did then.
     if (input.stop === true) {
+      // Pre-check descendant modes and remote children BEFORE stopping the parent thread.
+      const modeLimited = !hasFullAccess(limits);
+      const checkRemoteChildren = Effect.fnUntraced(function* (id: ThreadId) {
+        if (!modeLimited) return;
+        const { subagents } = yield* threadManagement
+          .getThreadRecords(id, ["subagents"])
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (
+          subagents.some((task) => task.origin === "app_owned" && task.remoteChild !== undefined)
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "Cannot verify stop authority over a delegated task in a linked environment.",
+          );
+        }
+      });
+      yield* checkRemoteChildren(input.threadId);
+      const directChildren = yield* threadManagement
+        .listAppOwnedChildThreadIds(input.threadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      yield* checkDelegatedStopModes(
+        directChildren,
+        (id) => threadManagement.getThreadShell(id).pipe(Effect.mapError(threadManagementFailure)),
+        (id) =>
+          threadManagement
+            .listAppOwnedChildThreadIds(id)
+            .pipe(Effect.mapError(threadManagementFailure)),
+        (id, descendant) =>
+          assertTargetWithinLimits(limits, { id, ...descendant }).pipe(
+            Effect.andThen(checkRemoteChildren(id)),
+          ),
+      );
       const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
       const reason = agentStopReason(input.reason);
       // The cause goes to the log; the caller learns only that the stop failed.
@@ -903,6 +1004,7 @@ export const makeThreads = (
           type: "thread.stop",
           commandId,
           threadId: input.threadId,
+          stopDelegatedTasks: false,
           reason,
         })
         .pipe(Effect.catch(stopFailed));

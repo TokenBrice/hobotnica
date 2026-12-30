@@ -336,12 +336,13 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
         const { title, body, labels, assignees, state } = input;
-        if (
-          title !== undefined ||
-          body !== undefined ||
-          labels !== undefined ||
-          assignees !== undefined
-        ) {
+        const updatedFields = [
+          title !== undefined ? "title" : undefined,
+          body !== undefined ? "body" : undefined,
+          labels !== undefined ? "labels" : undefined,
+          assignees !== undefined ? "assignees" : undefined,
+        ].filter((field): field is string => field !== undefined);
+        if (updatedFields.length > 0) {
           yield* issues.update({
             ...refOf(target),
             ...(title === undefined ? {} : { title }),
@@ -355,7 +356,18 @@ const make = Effect.gen(function* () {
             message: "Pass state, title, body, labels, or assignees.",
           });
         }
-        if (state !== undefined) yield* issues.setState({ ...refOf(target), state });
+        if (state !== undefined) {
+          yield* issues.setState({ ...refOf(target), state }).pipe(
+            Effect.mapError((error) =>
+              updatedFields.length === 0
+                ? error
+                : new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: `Applied ${updatedFields.join(", ")}, but setState failed: ${error.message} Re-read the issue before retrying only the state change.`,
+                  }),
+            ),
+          );
+        }
         return identityOf(target);
       }),
     ),

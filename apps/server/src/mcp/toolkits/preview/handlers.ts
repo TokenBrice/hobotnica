@@ -221,6 +221,21 @@ const handlers = {
         }),
       );
     }
+    if (
+      action === "press" &&
+      (input.locator !== undefined ||
+        input.selector !== undefined ||
+        input.x !== undefined ||
+        input.y !== undefined)
+    ) {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "press does not accept locator, selector, x, or y. Click or focus the target first, then press.",
+        }),
+      );
+    }
     return decodeActInput[action](input).pipe(
       Effect.mapError(
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
@@ -229,7 +244,7 @@ const handlers = {
         invokeTargeted<object>(
           action,
           withFollowUpSnapshot(decoded, snapshot),
-          "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
+          "timeoutMs" in decoded ? decoded.timeoutMs : input.timeoutMs,
         ),
       ),
       Effect.map(boundFollowUpSnapshot),

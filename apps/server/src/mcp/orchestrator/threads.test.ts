@@ -713,3 +713,152 @@ it.effect("a wave seat's search of its dispatcher neither shows nor counts sibli
     assert.isNull(earlier.earlierPosition);
   }).pipe(Effect.provide(layerDispatcherTimeline)),
 );
+
+it.effect("hides sibling waveRunLedgers and in-flight delegate_wave briefs from a wave seat", () =>
+  Effect.gen(function* () {
+    const inFlightWave = turnItemFixture({
+      ...itemBase("hidden-inflight-wave", 12),
+      type: "dynamic_tool",
+      toolName: "mcp__hobotnica__delegate_wave",
+      input: { tasks: [{ task: "Seat A brief" }, { task: "SECRET SEAT B BRIEF" }] },
+      output: null,
+    });
+    const proxiedInFlightWave = turnItemFixture({
+      ...itemBase("hidden-proxied-wave", 13),
+      type: "dynamic_tool",
+      toolName: "tool_call",
+      input: {
+        name: "delegate_wave",
+        arguments: { tasks: [{ task: "SECRET PROXIED BRIEF" }] },
+      },
+      output: null,
+    });
+    const inFlightStatus = turnItemFixture({
+      ...itemBase("hidden-inflight-status", 14),
+      type: "dynamic_tool",
+      toolName: "task_status",
+      input: { waveId: "client-req-alias" },
+      output: null,
+    });
+    const completedOtherWave = turnItemFixture({
+      ...itemBase("visible-other-wave", 15),
+      type: "dynamic_tool",
+      toolName: "delegate_wave",
+      input: { tasks: [{ task: "Other wave brief" }] },
+      output: { waveId: "wave:other" },
+    });
+    const ledgerRollup = {
+      runs: 2,
+      wallMs: 1000,
+      turnCount: 2,
+      inputTokens: 100,
+      cachedInputTokens: 0,
+      outputTokens: 50,
+      usageStatus: "complete" as const,
+      pausedCount: 0,
+      ackRuns: 0,
+    };
+    const allItems = [inFlightWave, proxiedInFlightWave, inFlightStatus, completedOtherWave].map(
+      (item, idx) => ({
+        position: idx,
+        visibility: "local" as const,
+        sourceThreadId: parentId,
+        sourceItemId: item.id,
+        item,
+      }),
+    );
+    const parentProjection = makeThreadProjection({
+      thread: { id: parentId },
+      waveRunLedgers: {
+        [waveId]: ledgerRollup,
+        "wave:other": ledgerRollup,
+      },
+    });
+    const layer = layerOrchestratorWithDefaultMocks({
+      ...waveReads,
+      getProjectThreadRecords: ({ threadId: id }) =>
+        Effect.succeed(
+          id === parentId ? parentProjection : makeThreadProjection({ thread: { id } }),
+        ),
+      getRunCount: () => Effect.succeed(0),
+      getTimelinePage: () =>
+        Effect.succeed({
+          items: allItems,
+          totalItems: allItems.length,
+          hasMore: false,
+          hasEarlier: false,
+        }),
+    });
+    const service = yield* OrchestratorMcpService.pipe(Effect.provide(layer));
+    const seatRead = yield* service.readThread(scopeOf(seatA.shell.id), {
+      threadId: parentId,
+      view: "activity",
+    });
+    assert.deepEqual(Object.keys(seatRead.waveRunLedgers ?? {}), ["wave:other"]);
+    assert.deepEqual(
+      seatRead.items.map(({ itemId }) => String(itemId)),
+      ["visible-other-wave"],
+    );
+    assert.notInclude(JSON.stringify(seatRead), "SECRET SEAT B BRIEF");
+    assert.notInclude(JSON.stringify(seatRead), "SECRET PROXIED BRIEF");
+    assert.notInclude(JSON.stringify(seatRead), waveId);
+
+    const parentRead = yield* service.readThread(scopeOf(parentId), {
+      threadId: parentId,
+      view: "activity",
+    });
+    assert.deepEqual(Object.keys(parentRead.waveRunLedgers ?? {}).sort(), [waveId, "wave:other"]);
+    assert.lengthOf(parentRead.items, 4);
+  }),
+);
+
+it.effect("keeps readThread within the 30,000-byte ceiling even with 5-digit positions", () =>
+  Effect.gen(function* () {
+    const bigText = "x".repeat(4_000);
+    const rows = Array.from({ length: 12 }, (_, index) => {
+      const position = 10_000 + index;
+      const messageId = MessageId.make(`message:pos-${position}`);
+      return {
+        position,
+        visibility: "local" as const,
+        sourceThreadId: parentId,
+        sourceItemId: TurnItemId.make(`item-${position}`),
+        item: turnItemFixture({
+          ...itemBase(`item-${position}`, index),
+          type: "user_message",
+          messageId,
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          text: bigText,
+          attachments: [],
+        }),
+      };
+    });
+    const messages = rows.map((row) => ({
+      id: (row.item as { readonly messageId: MessageId }).messageId,
+      text: bigText,
+      attachments: [],
+    }));
+    const layer = layerOrchestratorWithDefaultMocks({
+      getThreadShell: () => Effect.succeed(makeThreadShell({ id: parentId })),
+      getThreadRecords: () =>
+        Effect.succeed(makeThreadProjection({ thread: { id: parentId }, messages })),
+      getProjectThreadRecords: () =>
+        Effect.succeed(makeThreadProjection({ thread: { id: parentId }, messages })),
+      getRunCount: () => Effect.succeed(0),
+      getTimelinePage: () =>
+        Effect.succeed({
+          items: rows,
+          totalItems: 20_000,
+          hasMore: true,
+          hasEarlier: true,
+        }),
+    });
+    const service = yield* OrchestratorMcpService.pipe(Effect.provide(layer));
+    const page = yield* service.readThread(scope, { threadId: parentId, limit: 12 });
+    assert.isAtLeast(page.nextPosition ?? 0, 10_000);
+    assert.isAtLeast(page.earlierPosition ?? 0, 10_000);
+    assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
+  }),
+);

@@ -886,6 +886,7 @@ export const makeDelegation = (
   const resumeTask: OrchestratorMcpServiceShape["resumeTask"] = Effect.fn(
     "OrchestratorMcpService.resumeTask",
   )(function* (callerScope, input) {
+    yield* access.requireCapability(callerScope);
     const scope = yield* requireThreadScope(callerScope, "task_resume");
     yield* threadManagement
       .dispatch({

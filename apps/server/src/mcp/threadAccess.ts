@@ -6,6 +6,7 @@ import {
   CommandId,
   type EnvironmentId,
   isProviderNativeSubagentThread,
+  type MessageId,
   type NodeId,
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
@@ -112,6 +113,13 @@ type LineageReads = Pick<
 /** `WaveCoordinator` names each notice's message `message:<waveId>:<seat or final>`. */
 export const WAVE_NOTICE_MESSAGE_PREFIX = "message:";
 
+export const isSiblingWaveNotice = (
+  { waveIds }: Pick<SiblingSeats, "waveIds">,
+  messageId: MessageId | null,
+) =>
+  messageId !== null &&
+  [...waveIds].some((waveId) => messageId.startsWith(`${WAVE_NOTICE_MESSAGE_PREFIX}${waveId}:`));
+
 export interface SiblingSeats {
   /** Whether the caller works for a wave seat that has siblings. */
   readonly exist: boolean;
@@ -121,6 +129,10 @@ export interface SiblingSeats {
   /** Whether a thread is a sibling seat, or one of its forks and delegates. */
   readonly isSibling: (
     target: Pick<LineageThread, "id" | "lineage">,
+  ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
+  /** Whether a thread id belongs to a sibling seat, or one of its forks and delegates. */
+  readonly isSiblingThreadId: (
+    threadId: ThreadId,
   ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
 }
 
@@ -184,7 +196,30 @@ export const siblingSeats = Effect.fn("mcp.siblingSeats")(function* (
     }
     return false;
   });
-  return { exist: waveIds.size > 0, threadIds, taskIds, waveIds, isSibling } satisfies SiblingSeats;
+  const isSiblingThreadId = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (threadIds.size === 0) return false;
+    if (threadIds.has(threadId)) return true;
+    const seen = new Set<ThreadId>();
+    let current: ThreadId | null = threadId;
+    while (current !== null && !seen.has(current)) {
+      if (threadIds.has(current)) return true;
+      seen.add(current);
+      if (!parents.has(current)) {
+        const shell: OrchestrationV2ThreadShell | null = yield* loadShell(current);
+        parents.set(current, shell?.lineage.parentThreadId ?? null);
+      }
+      current = parents.get(current) ?? null;
+    }
+    return false;
+  });
+  return {
+    exist: waveIds.size > 0,
+    threadIds,
+    taskIds,
+    waveIds,
+    isSibling,
+    isSiblingThreadId,
+  } satisfies SiblingSeats;
 });
 
 /** A refused sibling reads as a thread that does not exist, near-miss suggestions included. */
@@ -479,7 +514,7 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
           : unavailable(),
       ),
     );
-  return { ...context, projection };
+  return { ...context, projection, siblings };
 });
 
 export const newCommandId = Effect.fn("mcp.newCommandId")(function* () {

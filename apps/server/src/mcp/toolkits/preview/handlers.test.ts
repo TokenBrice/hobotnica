@@ -22,6 +22,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import * as PreviewSnapshotBounds from "../../previewSnapshotBounds.ts";
 import { layerSnapshot, layerStandard } from "./handlers.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./tools.ts";
 import { configTest, layerNodePlatform } from "../../../testUtils/layers.ts";
@@ -254,3 +255,77 @@ it.effect.each([
     });
   }).pipe(Effect.provide(previewLayer)),
 );
+
+it.effect("rejects element targets on preview_act press and forwards timeoutMs", () =>
+  Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const connected = yield* Deferred.make<void>();
+    const requests: PreviewAutomationRequest[] = [];
+    const events = yield* broker.connect({
+      clientId: "press-target-client",
+      environmentId: scope.environmentId,
+    });
+    yield* Stream.runForEach(events, (event) => {
+      if (event.type === "connected") return Deferred.succeed(connected, undefined);
+      requests.push(event.request);
+      return broker.respond({
+        clientId: "press-target-client",
+        connectionId: event.connectionId,
+        requestId: event.request.requestId,
+        ok: true,
+        result: {},
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Deferred.await(connected);
+    const toolkit = yield* PreviewStandardToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+    );
+    const callAct = (args: Record<string, unknown>) =>
+      toolkit.handle("preview_act", args as never).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((rows) => rows.at(-1)!.result),
+      );
+
+    for (const target of [{ selector: "#btn" }, { locator: "text=Submit" }, { x: 10, y: 20 }]) {
+      const rejected = yield* callAct({ action: "press", key: "Enter", ...target }).pipe(
+        Effect.flip,
+      );
+      expect(rejected).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("press does not accept"),
+      });
+    }
+    expect(requests).toHaveLength(0);
+
+    yield* callAct({ action: "press", key: "Enter", timeoutMs: 2_500 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.timeoutMs).toBe(2_500);
+  }).pipe(Effect.provide(previewLayer)),
+);
+
+it("refills a truncated ARIA tree near the 20 KB ceiling instead of leaving it halved", () => {
+  const lines = Array.from(
+    { length: 450 },
+    (_, i) => `- button "Action ${i}" [ref=hobotnica-snapshot-e${i}]`,
+  );
+  const accessibilityTree = lines.join("\n");
+  expect(accessibilityTree.length).toBeGreaterThan(19_500);
+  const bounded = PreviewSnapshotBounds.boundSnapshotMetadata({
+    url: "http://example.test",
+    title: "Example",
+    visibleText: "Hello",
+    accessibilityTree,
+    consoleEntries: [],
+    networkEntries: [],
+    actionTimeline: [],
+  });
+  expect(Buffer.byteLength(bounded.text, "utf8")).toBeLessThanOrEqual(
+    PreviewSnapshotBounds.MAX_SNAPSHOT_TEXT_BYTES,
+  );
+  const tree = bounded.value.accessibilityTree as string;
+  // Without binary-search refill, halveToFloor cuts a ~20k tree in half (~10k).
+  expect(tree.length).toBeGreaterThan(16_000);
+  expect(tree.endsWith("…")).toBe(true);
+});

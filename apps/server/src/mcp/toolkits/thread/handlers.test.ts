@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  ContextTransferId,
   EnvironmentId,
   MessageId,
   NodeId,
@@ -382,5 +383,215 @@ it.effect("a wave seat cannot use, read or search its sibling seats", () =>
     expect(searches).toMatchObject([{ hidden }, { hidden }]);
     yield* invoke("hobotnica_thread_search", { query: "secret" }, waveFixture.dispatcher.id);
     expect(searches.at(-1)).not.toHaveProperty("hidden");
+  }),
+);
+
+it.effect(
+  "hides sibling wave notices and sibling transfers when a forked wave seat reads its dispatcher",
+  () =>
+    Effect.gen(function* () {
+      const seatAForkId = ThreadId.make("thread:seat-a-fork");
+      const seatAFork = {
+        ...liveThreadShell(seatAForkId),
+        lineage: {
+          parentThreadId: waveFixture.caller.id,
+          rootThreadId: waveFixture.dispatcher.id,
+          relationshipToParent: "fork" as const,
+        },
+      };
+      const ownRunId = RunId.make("run:own-queued");
+      const ownMsgId = MessageId.make("message:user-1");
+      const siblingWaveRunId = RunId.make("run:sibling-wave-notice");
+      const siblingWaveMsgId = MessageId.make(`message:${waveFixture.waveId}:seat-1`);
+      const fetchedIds: Array<ReadonlyArray<MessageId>> = [];
+      const dispatcherProjection = {
+        ...idleThreadProjection(waveFixture.dispatcher),
+        runs: [
+          {
+            id: ownRunId,
+            status: "queued" as const,
+            userMessageId: ownMsgId,
+            ordinal: 1,
+            requestedAt: waveFixture.dispatcher.createdAt,
+          },
+          {
+            id: siblingWaveRunId,
+            status: "queued" as const,
+            userMessageId: siblingWaveMsgId,
+            ordinal: 2,
+            requestedAt: waveFixture.dispatcher.createdAt,
+          },
+        ],
+        contextTransfers: [
+          {
+            id: ContextTransferId.make("transfer:own"),
+            sourceThreadId: waveFixture.dispatcher.id,
+            targetThreadId: waveFixture.caller.id,
+            status: "consumed" as const,
+          },
+          {
+            id: ContextTransferId.make("transfer:sibling"),
+            sourceThreadId: waveFixture.dispatcher.id,
+            targetThreadId: waveFixture.sibling.id,
+            status: "consumed" as const,
+          },
+          {
+            id: ContextTransferId.make("transfer:sibling-fork"),
+            sourceThreadId: waveFixture.dispatcher.id,
+            targetThreadId: waveFixture.siblingFork.id,
+            status: "consumed" as const,
+          },
+        ],
+      };
+      const toolkit = yield* ThreadToolkit.pipe(Effect.provide(HandlersLayer.layer(layer)));
+      const services = Layer.mergeAll(
+        Layer.mock(ThreadManagementService)({
+          ...waveFixtureReads,
+          getThreadShell: (id) =>
+            id === seatAForkId ? Effect.succeed(seatAFork) : waveFixtureReads.getThreadShell(id),
+          getProjectThreadRecords: () => Effect.succeed(dispatcherProjection as never),
+          getMessagesById: (_threadId, messageIds) => {
+            fetchedIds.push(messageIds);
+            return Effect.succeed(
+              new Map(
+                messageIds.map((id) => [
+                  id,
+                  {
+                    id,
+                    text: id === siblingWaveMsgId ? "SIBLING SECRET" : "Normal message",
+                    attachments: [],
+                  },
+                ]),
+              ) as never,
+            );
+          },
+        }),
+        Layer.mock(ThreadSearch.ThreadSearch)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        NodeCrypto.layer,
+      );
+      const invoke = (name: "hobotnica_queue" | "hobotnica_thread_transfer", params: Schema.Json) =>
+        toolkit.handle(name, params as never).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)!.result),
+          Effect.provideService(McpInvocationContext, {
+            environmentId: EnvironmentId.make("test"),
+            requestNamespace: "test",
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 0,
+            client: undefined,
+            thread: {
+              threadId: seatAForkId,
+              providerSessionId: "test",
+              providerInstanceId: seatAFork.providerInstanceId,
+              subagent: false,
+            },
+          }),
+          Effect.provide(services),
+        );
+
+      const listResult = (yield* invoke("hobotnica_queue", {
+        action: "list",
+        threadId: waveFixture.dispatcher.id,
+      })) as {
+        readonly items: ReadonlyArray<{ readonly queuedRunId: RunId; readonly text: string }>;
+      };
+      expect(listResult.items.map((item) => item.queuedRunId)).toEqual([ownRunId]);
+      expect(JSON.stringify(listResult)).not.toContain("SIBLING SECRET");
+
+      const hiddenRead = yield* invoke("hobotnica_queue", {
+        action: "read",
+        threadId: waveFixture.dispatcher.id,
+        queuedRunId: siblingWaveRunId,
+      });
+      expect(hiddenRead).toMatchObject({ code: "invalid_request" });
+
+      // Reading a visible queued message fetches ONLY that single message ID.
+      fetchedIds.length = 0;
+      const ownRead = yield* invoke("hobotnica_queue", {
+        action: "read",
+        threadId: waveFixture.dispatcher.id,
+        queuedRunId: ownRunId,
+      });
+      expect(ownRead).toMatchObject({ queuedRunId: ownRunId, text: "Normal message" });
+      expect(fetchedIds).toEqual([[ownMsgId]]);
+
+      const transfers = (yield* invoke("hobotnica_thread_transfer", {
+        action: "status",
+        threadId: waveFixture.dispatcher.id,
+      })) as { readonly transfers: ReadonlyArray<{ readonly id: string }> };
+      expect(transfers.transfers.map((t) => t.id)).toEqual(["transfer:own"]);
+      expect(JSON.stringify(transfers)).not.toContain(waveFixture.sibling.id);
+      expect(JSON.stringify(transfers)).not.toContain(waveFixture.siblingFork.id);
+    }),
+);
+
+it.effect("caps total hobotnica_queue list page bytes and advances nextCursor", () =>
+  Effect.gen(function* () {
+    const runs = Array.from({ length: 60 }, (_, index) => ({
+      id: RunId.make(`run:q-${index}`),
+      status: "queued" as const,
+      userMessageId: MessageId.make(`message:q-${index}`),
+      ordinal: index + 1,
+      requestedAt: shell.createdAt,
+    }));
+    const toolkit = yield* ThreadToolkit.pipe(Effect.provide(HandlersLayer.layer(layer)));
+    const list = (cursor?: number) =>
+      toolkit
+        .handle("hobotnica_queue", {
+          action: "list",
+          limit: 60,
+          ...(cursor === undefined ? {} : { cursor }),
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map(
+            (results) =>
+              results.at(-1)!.result as {
+                readonly items: ReadonlyArray<{ readonly queuedRunId: RunId }>;
+                readonly nextCursor: number | null;
+              },
+          ),
+          Effect.provideService(McpInvocationContext, {
+            environmentId: EnvironmentId.make("test"),
+            requestNamespace: "test",
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 0,
+            client: undefined,
+            thread: {
+              threadId,
+              providerSessionId: "test",
+              providerInstanceId: shell.providerInstanceId,
+            },
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(shell),
+                getProjectThreadRecords: () =>
+                  Effect.succeed({ ...idleThreadProjection(shell), runs } as never),
+                getMessagesById: (_threadId, messageIds) =>
+                  Effect.succeed(
+                    new Map(
+                      messageIds.map((id) => [
+                        id,
+                        { id, text: "a".repeat(1_000), attachments: [] },
+                      ]),
+                    ) as never,
+                  ),
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+    const first = yield* list();
+    expect(first.items.length).toBeGreaterThan(0);
+    expect(first.items.length).toBeLessThan(60);
+    expect(first.nextCursor).toBe(first.items.length);
+    expect(Buffer.byteLength(JSON.stringify(first.items), "utf8")).toBeLessThanOrEqual(32_500);
+    const second = yield* list(first.nextCursor!);
+    expect(second.items[0]?.queuedRunId).toBe(runs[first.items.length]!.id);
   }),
 );

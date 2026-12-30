@@ -10,14 +10,16 @@ import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
 const handlers = {
-  hobotnica_worktree_cleanup: McpToolAccess.writesEnvironment((input, check) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* WorktreeMcpService.WorktreeMcpService;
-      return yield* input.threadId !== undefined
-        ? service.cleanup(scope, check, { ...input, threadId: input.threadId })
-        : service.cleanupBatch(scope, check, input);
-    }),
+  hobotnica_worktree_cleanup: McpToolAccess.writesEnvironment(
+    (input, check) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        return yield* input.threadId !== undefined
+          ? service.cleanup(scope, check, { ...input, threadId: input.threadId })
+          : service.cleanupBatch(scope, check, input);
+      }),
+    { allowSubagents: false },
   ),
   hobotnica_worktree_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -48,12 +50,14 @@ const handlers = {
         .pipe(Effect.mapError(unavailable));
     }),
   ),
-  hobotnica_worktree_handoff: McpToolAccess.actsAsCaller((input, activeRunId) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* WorktreeMcpService.WorktreeMcpService;
-      return yield* service.handoff(scope, input, activeRunId);
-    }),
+  hobotnica_worktree_handoff: McpToolAccess.actsAsCaller(
+    (input, activeRunId) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        return yield* service.handoff(scope, input, activeRunId);
+      }),
+    { allowSubagents: false },
   ),
   hobotnica_worktree_status: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {

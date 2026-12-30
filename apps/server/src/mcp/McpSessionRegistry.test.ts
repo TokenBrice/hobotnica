@@ -111,9 +111,7 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
 
     const resolved = yield* registry.resolve(token);
     expect(resolved?.thread.threadId).toBe(threadId);
-    expect(resolved?.capabilities).toEqual(
-      new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
-    );
+    expect(resolved?.capabilities).toEqual(new Set(["preview"]));
 
     yield* registry.revokeThread(threadId);
     expect(yield* registry.resolve(token)).toBeUndefined();
@@ -122,38 +120,59 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
   }),
 );
 
-it.effect("always grants pull-requests and gates preview access", () =>
-  Effect.gen(function* () {
-    const registry = yield* makeRegistry(() => 1_000);
-    const withPreview = yield* registry.issue({
-      threadId: ThreadId.make("thread-preview"),
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      capabilities: new Set(["preview"]),
-    });
-    const withoutPreview = yield* registry.issue({
-      threadId: ThreadId.make("thread-no-preview"),
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      capabilities: new Set(),
-    });
-    const capabilitiesOf = (issued: typeof withPreview) =>
-      registry
-        .resolve(issued.config.authorizationHeader.replace(/^Bearer\s+/, ""))
-        .pipe(Effect.map((scope) => [...(scope?.capabilities ?? [])].sort()));
+it.effect(
+  "respects narrowed capabilities, browserToolsAvailable=false, and defaults when omitted",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* makeRegistry(() => 1_000);
+      const defaultFull = yield* registry.issue({
+        threadId: ThreadId.make("thread-default-full"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      });
+      const defaultNoPreview = yield* registry.issue({
+        threadId: ThreadId.make("thread-default-no-preview"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        browserToolsAvailable: false,
+      });
+      const previewOnly = yield* registry.issue({
+        threadId: ThreadId.make("thread-preview"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["preview"]),
+      });
+      const strippedPreview = yield* registry.issue({
+        threadId: ThreadId.make("thread-stripped-preview"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        browserToolsAvailable: false,
+        capabilities: new Set(["preview", "issues"]),
+      });
+      const empty = yield* registry.issue({
+        threadId: ThreadId.make("thread-empty"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(),
+      });
+      const capabilitiesOf = (issued: typeof defaultFull) =>
+        registry
+          .resolve(issued.config.authorizationHeader.replace(/^Bearer\s+/, ""))
+          .pipe(Effect.map((scope) => [...(scope?.capabilities ?? [])].sort()));
 
-    expect(yield* capabilitiesOf(withPreview)).toEqual([
-      "issues",
-      "orchestration",
-      "preview",
-      "pull-requests",
-      "worktree",
-    ]);
-    expect(yield* capabilitiesOf(withoutPreview)).toEqual([
-      "issues",
-      "orchestration",
-      "pull-requests",
-      "worktree",
-    ]);
-  }),
+      expect(yield* capabilitiesOf(defaultFull)).toEqual([
+        "issues",
+        "orchestration",
+        "preview",
+        "pull-requests",
+        "worktree",
+      ]);
+      expect(yield* capabilitiesOf(defaultNoPreview)).toEqual([
+        "issues",
+        "orchestration",
+        "pull-requests",
+        "worktree",
+      ]);
+      expect(yield* capabilitiesOf(previewOnly)).toEqual(["preview"]);
+      expect(yield* capabilitiesOf(strippedPreview)).toEqual(["issues"]);
+      expect(strippedPreview.config.browserToolsAvailable).toBe(false);
+      expect(yield* capabilitiesOf(empty)).toEqual([]);
+    }),
 );
 
 // regression: #3114 use bound host for MCP endpoint

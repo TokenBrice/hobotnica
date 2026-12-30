@@ -579,4 +579,28 @@ describe("issue toolkit handlers", () => {
       expect(unlinked.wasLinked).toBe(true);
     }),
   );
+
+  it.effect("reports applied update fields when set_issue_state fails on setState", () =>
+    Effect.gen(function* () {
+      const layer = Layer.mock(IssueService.IssueService)({
+        projectScope: () =>
+          Effect.succeed({
+            projectId: PROJECT_ID,
+            tracker: GITHUB,
+            host: "github.com",
+            scope: "t3tools/t3code",
+          }),
+        update: () => Effect.void,
+        setState: () => Effect.fail(new Error("state transition denied") as never),
+      });
+      const harness = yield* makeHarness([], layer);
+      const err = yield* Effect.flip(
+        harness.call("set_issue_state", { key: "7", title: "Renamed", state: "closed" }),
+      );
+      expect(err).toMatchObject({ code: "orchestration_error" });
+      expect(err.message).toContain("Applied title");
+      expect(err.message).toContain("setState failed");
+      expect(err.message).toContain("Re-read the issue");
+    }),
+  );
 });
