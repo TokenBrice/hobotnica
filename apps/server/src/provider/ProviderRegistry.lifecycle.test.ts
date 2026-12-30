@@ -25,8 +25,6 @@ import {
   ServerProvider,
   ServerSettings,
   ServerSettingsError,
-  type ServerProviderUpdateState,
-  type ServerProviderVersionAdvisoryStatus,
   type ServerSettings as ContractServerSettings,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -39,10 +37,8 @@ import type {
   ProviderWorkspaceSnapshot,
 } from "@hobotnica/provider-core/server/driver";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
-import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import { COMPACT_SLASH_COMMAND } from "@hobotnica/provider-core/server/snapshotProbe";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -278,64 +274,6 @@ const awaitPersistedProvider = (
     Stream.runDrain,
     Effect.forkScoped,
   );
-
-const codexUpdateSnapshot = (advisory: ServerProviderVersionAdvisoryStatus) =>
-  ({
-    instanceId: ProviderInstanceId.make("codex"),
-    driver: ProviderDriverKind.make("codex"),
-    status: "ready",
-    enabled: true,
-    installed: true,
-    auth: { status: "authenticated" },
-    checkedAt: "2026-06-10T00:00:00.000Z",
-    version: "1.0.0",
-    models: [],
-    slashCommands: [],
-    skills: [],
-    versionAdvisory: {
-      status: advisory,
-      currentVersion: "1.0.0",
-      latestVersion: advisory === "unknown" ? null : advisory === "current" ? "1.0.0" : "2.0.0",
-      updateCommand: null,
-      canUpdate: true,
-      checkedAt: "2026-06-10T00:00:00.000Z",
-      message: null,
-    },
-  }) as const satisfies ServerProvider;
-
-const makeUpdateState = (status: ServerProviderUpdateState["status"]) =>
-  ({
-    status,
-    startedAt: "2026-06-10T00:00:00.000Z",
-    finishedAt: status === "queued" || status === "running" ? null : "2026-06-10T00:01:00.000Z",
-    message: `update ${status}`,
-    output: null,
-  }) satisfies ServerProviderUpdateState;
-
-// One Codex instance whose probe returns whatever `snapshot` currently holds.
-const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(function* (
-  snapshot: Ref.Ref<ServerProvider>,
-) {
-  const driver = ProviderDriverKind.make("codex");
-  const instance = makeProviderInstance(
-    ProviderInstanceId.make("codex"),
-    driver,
-    "codex:instance:codex",
-    Ref.get(snapshot),
-  );
-  const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
-  const scope = yield* Scope.make();
-  yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-  return yield* Layer.build(
-    ProviderRegistry.layer.pipe(
-      Layer.provide(layerUnusedMutator),
-      Layer.provideMerge(layerInstanceRegistry),
-      Layer.provideMerge(configTest("t3-provider-registry-update-state-")),
-      Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
-      Layer.provideMerge(layerNodePlatform),
-    ),
-  ).pipe(Scope.provide(scope));
-});
 
 // A registry over a mutable instance list, closed by the test to observe shutdown.
 const makeLifecycleHarness = Effect.fnUntraced(function* (
@@ -673,16 +611,10 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
             status: "warning",
           });
           const h = yield* makeLifecycleHarness([codex.instance]);
-          yield* h.registry.setProviderMaintenanceActionState({
-            instanceId: codex.instance.instanceId,
-            action: "update",
-            state: makeUpdateState("failed"),
-          });
           yield* h.reconcile([acp.instance], ([provider]) => provider?.driver === "acpRegistry");
 
           const [published] = yield* h.registry.getProviders;
           assert.deepStrictEqual(published?.models, []);
-          assert.strictEqual(published?.updateState, undefined);
           const cached = yield* readProviderStatusCache(
             yield* h.cachePath(codex.instance.instanceId),
           ).pipe(Effect.provide(NodeServices.layer));
@@ -833,7 +765,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
             } as const satisfies ServerProvider;
             const invalidations = yield* Ref.make(0);
             const probes = yield* Ref.make(0);
-            const maintenanceReads = yield* Ref.make<ReadonlyArray<boolean | "afterUpdate">>([]);
             const instance = makeProviderInstance(
               instanceId,
               driver,
@@ -845,13 +776,10 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
                     Ref.update(updateEvents, (events) => [...events, `invalidate:${name}`]),
                   ),
                 ),
-                afterUpdate: Ref.update(maintenanceReads, (reads) => [
-                  ...reads,
-                  "afterUpdate" as const,
+                afterUpdate: Ref.update(updateEvents, (events) => [
+                  ...events,
+                  `afterUpdate:${name}`,
                 ]).pipe(
-                  Effect.andThen(
-                    Ref.update(updateEvents, (events) => [...events, `afterUpdate:${name}`]),
-                  ),
                   Effect.andThen(Ref.get(hookFails)),
                   Effect.flatMap((fails) =>
                     fails
@@ -860,46 +788,16 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
                   ),
                 ),
                 snapshot: {
-                  resolveMaintenance: (options) =>
-                    Ref.update(maintenanceReads, (reads) => [
-                      ...reads,
-                      options?.fresh === true,
-                    ]).pipe(
-                      Effect.as(
-                        makeManualOnlyProviderMaintenanceCapabilities({
-                          provider: driver,
-                          packageName: `${name}-package`,
-                        }),
-                      ),
-                    ),
                   refresh: Ref.update(probes, (count) => count + 1).pipe(Effect.as(provider)),
                 },
               },
             );
-            const takeMaintenanceReads = Ref.getAndSet(maintenanceReads, []);
-            return { instance, invalidations, probes, takeMaintenanceReads };
+            return { instance, invalidations, probes };
           });
         const first = yield* makeInstance("codex_first");
         const second = yield* makeInstance("codex_second");
         const instances = [first.instance, second.instance];
         const layerInstanceRegistry = layerStaticInstanceRegistry(instances);
-        const cachedVersions = new Map<string, string | null>([
-          ["codex_first-package", "1.0.0"],
-          ["codex_second-package", "1.0.0"],
-        ]);
-        const layerLatestVersions = Layer.succeed(ProviderLatestVersions.ProviderLatestVersions, {
-          cached: (key, lookup) =>
-            cachedVersions.has(key)
-              ? Effect.succeed(cachedVersions.get(key) ?? null)
-              : lookup.pipe(
-                  Effect.tap((value) => Effect.sync(() => void cachedVersions.set(key, value))),
-                ),
-          invalidate: (key) => Effect.sync(() => void cachedVersions.delete(key)),
-        });
-        const readCachedVersion = (key: string, latest = "2.0.0") =>
-          ProviderLatestVersions.ProviderLatestVersions.use((latestVersions) =>
-            latestVersions.cached(key, Effect.succeed(latest)),
-          );
 
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
@@ -907,40 +805,21 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
           yield* registry.refreshInstance(first.instance.instanceId);
           yield* registry.refresh();
           assert.strictEqual(yield* Ref.get(first.invalidations), 0);
-          assert.strictEqual(yield* readCachedVersion("codex_first-package"), "1.0.0");
-          yield* first.takeMaintenanceReads;
 
           yield* registry.invalidateModelCaches({ instanceId: first.instance.instanceId });
-          // The instance refresh that follows resolves installer metadata fresh itself.
-          assert.deepStrictEqual(yield* first.takeMaintenanceReads, [false]);
           assert.strictEqual(yield* Ref.get(first.invalidations), 1);
           assert.strictEqual(yield* Ref.get(second.invalidations), 0);
-          assert.strictEqual(yield* readCachedVersion("codex_first-package"), "2.0.0");
-          assert.strictEqual(yield* readCachedVersion("codex_second-package"), "1.0.0");
 
           yield* registry.invalidateModelCaches({});
           assert.strictEqual(yield* Ref.get(first.invalidations), 2);
           assert.strictEqual(yield* Ref.get(second.invalidations), 1);
-          assert.strictEqual(yield* readCachedVersion("codex_second-package"), "2.0.0");
-          yield* first.takeMaintenanceReads;
 
-          // Only a cached workspace refresh leaves the fresh resolution to this call.
-          const workspace = { instanceId: first.instance.instanceId, cwd: process.cwd() };
-          yield* registry.invalidateModelCaches(workspace);
-          assert.deepStrictEqual(yield* first.takeMaintenanceReads, [true]);
-          yield* registry.invalidateModelCaches({ ...workspace, fresh: true });
-          assert.deepStrictEqual(yield* first.takeMaintenanceReads, [false]);
-
-          yield* first.takeMaintenanceReads;
           yield* Ref.set(updateEvents, []);
           yield* registry.refreshAfterUpdate(first.instance.driverKind, first.instance.instanceId);
-          assert.deepStrictEqual((yield* first.takeMaintenanceReads).slice(0, 2), [
-            "afterUpdate",
-            true,
-          ]);
-          assert.notInclude(yield* second.takeMaintenanceReads, "afterUpdate");
           // Instances sharing the replaced service must not cache its old version.
-          assert.strictEqual((yield* Ref.get(updateEvents))[0], "afterUpdate:codex_first");
+          const events = yield* Ref.get(updateEvents);
+          assert.strictEqual(events[0], "afterUpdate:codex_first");
+          assert.notInclude(events, "afterUpdate:codex_second");
 
           // A failed hook leaves the probe to report what is running.
           yield* Ref.set(hookFails, true);
@@ -959,7 +838,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
             ProviderRegistry.layer.pipe(
               Layer.provideMerge(layerInstanceRegistry),
               Layer.provideMerge(ModelManifest.layerBundledOnly),
-              Layer.provideMerge(layerLatestVersions),
               Layer.provide(layerUnusedMutator),
               Layer.provideMerge(
                 ServerConfig.layerTest(process.cwd(), {
@@ -2512,7 +2390,7 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
       }),
     );
 
-    it.effect("streams the terminal update state when it lands during a slow cache write", () =>
+    it.effect("streams a workspace snapshot that lands during a slow cache write", () =>
       Effect.gen(function* () {
         const claudeDriver = ProviderDriverKind.make("claude");
         const claudeInstanceId = ProviderInstanceId.make("claude");
@@ -2531,13 +2409,18 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
         } as const satisfies ServerProvider;
         const verifyingProvider = { ...initialProvider, checkedAt: "2026-04-14T00:01:00.000Z" };
         const laterProvider = { ...initialProvider, checkedAt: "2026-04-14T00:02:00.000Z" };
+        const workspaceCwd = "/workspace/slow-cache-write";
+        const workspaceSkill = { name: "scoped", path: "/scoped", enabled: true };
         const changes = yield* PubSub.unbounded<ServerProvider>();
         const instance = makeProviderInstance(
           claudeInstanceId,
           claudeDriver,
           "claude:instance:claude",
           Effect.succeed(initialProvider),
-          { snapshot: { streamChanges: Stream.fromPubSub(changes) } },
+          {
+            snapshot: { streamChanges: Stream.fromPubSub(changes) },
+            snapshotForCwd: () => Effect.succeed({ ...initialProvider, skills: [workspaceSkill] }),
+          },
         );
         const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const writeStarted = yield* Deferred.make<void>();
@@ -2573,7 +2456,7 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
             Layer.provideMerge(layerInstanceRegistry),
             Layer.provideMerge(
               ServerConfig.layerTest(process.cwd(), {
-                prefix: "t3-provider-registry-update-state-race-",
+                prefix: "t3-provider-registry-publish-race-",
               }),
             ),
             Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
@@ -2585,25 +2468,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
           const config = yield* ServerConfig.ServerConfig;
-          const running = {
-            status: "running",
-            startedAt: "2026-04-14T00:00:30.000Z",
-            finishedAt: null,
-            message: "Verifying the installed version",
-            output: null,
-          } as const;
-          const unchanged = {
-            ...running,
-            status: "unchanged",
-            finishedAt: "2026-04-14T00:01:30.000Z",
-            message:
-              "Update command completed, but T3 Code still detects an outdated provider version.",
-          } as const;
-          yield* registry.setProviderMaintenanceActionState({
-            instanceId: claudeInstanceId,
-            action: "update",
-            state: running,
-          });
           const streamed = yield* registry.streamChanges.pipe(
             Stream.takeUntil((providers) =>
               providers.some((provider) => provider.checkedAt === laterProvider.checkedAt),
@@ -2621,23 +2485,24 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
           );
           yield* PubSub.publish(changes, verifyingProvider);
           yield* Deferred.await(writeStarted);
-          yield* registry.setProviderMaintenanceActionState({
+          yield* registry.refreshWorkspaceSnapshot({
             instanceId: claudeInstanceId,
-            action: "update",
-            state: unchanged,
+            cwd: workspaceCwd,
           });
           yield* Deferred.succeed(releaseWrite, undefined);
           // The snapshot stream is consumed in order, so this lands after the slow write publishes.
           yield* PubSub.publish(changes, laterProvider);
 
-          const updateStateOf = (providers: ReadonlyArray<ServerProvider> | undefined) =>
-            providers?.find((provider) => provider.instanceId === claudeInstanceId)?.updateState;
+          const workspaceSkillsOf = (providers: ReadonlyArray<ServerProvider> | undefined) =>
+            providers
+              ?.find((provider) => provider.instanceId === claudeInstanceId)
+              ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === workspaceCwd)?.skills;
           const beforeLater = (yield* Fiber.join(streamed)).slice(0, -1);
-          assert.deepStrictEqual(updateStateOf(yield* registry.getProviders), unchanged);
+          assert.deepStrictEqual(workspaceSkillsOf(yield* registry.getProviders), [workspaceSkill]);
           assert.deepStrictEqual(
-            updateStateOf(beforeLater.at(-1)),
-            unchanged,
-            "the last streamed providers before the next snapshot should carry the terminal update state",
+            workspaceSkillsOf(beforeLater.at(-1)),
+            [workspaceSkill],
+            "the last streamed providers before the next snapshot should carry the workspace scan",
           );
         }).pipe(Effect.provide(runtimeServices));
       }),
@@ -2810,67 +2675,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
       }),
     );
 
-    describe("update results across refreshes", () => {
-      const instanceId = ProviderInstanceId.make("codex");
-
-      it.effect.each([
-        { status: "unchanged", advisory: "current", retired: true },
-        { status: "failed", advisory: "current", retired: true },
-        { status: "unchanged", advisory: "behind_latest", retired: false },
-        { status: "failed", advisory: "behind_latest", retired: false },
-        // The probe publishes `unknown` until the latest-version check lands.
-        { status: "unchanged", advisory: "unknown", retired: false },
-        { status: "queued", advisory: "current", retired: false },
-        { status: "running", advisory: "current", retired: false },
-        { status: "succeeded", advisory: "current", retired: false },
-        { status: "failed", advisory: "unknown", retired: false },
-      ] as const)(
-        "a $status update result is retired: $retired when a refresh reports the provider $advisory",
-        ({ status, advisory, retired }) =>
-          Effect.gen(function* () {
-            const snapshot = yield* Ref.make<ServerProvider>(codexUpdateSnapshot("behind_latest"));
-            const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
-
-            yield* Effect.gen(function* () {
-              const registry = yield* ProviderRegistry.ProviderRegistry;
-              const state = makeUpdateState(status);
-              yield* registry.setProviderMaintenanceActionState({
-                instanceId,
-                action: "update",
-                state,
-              });
-              yield* Ref.set(snapshot, codexUpdateSnapshot(advisory));
-
-              const [refreshed] = yield* registry.refresh(ProviderDriverKind.make("codex"));
-
-              expect(refreshed?.updateState).toEqual(retired ? undefined : state);
-            }).pipe(Effect.provide(runtimeServices));
-          }),
-      );
-
-      it.effect.each(["failed", "unchanged"] as const)(
-        "keeps a %s recommended-version install after a current refresh",
-        (status) =>
-          Effect.gen(function* () {
-            const snapshot = yield* Ref.make<ServerProvider>(codexUpdateSnapshot("current"));
-            const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
-            yield* Effect.gen(function* () {
-              const registry = yield* ProviderRegistry.ProviderRegistry;
-              const state = makeUpdateState(status);
-              const input = {
-                instanceId,
-                action: "update" as const,
-                state,
-                targetVersion: "0.9.0",
-              };
-              yield* registry.setProviderMaintenanceActionState(input);
-              const [refreshed] = yield* registry.refresh(ProviderDriverKind.make("codex"));
-              expect(refreshed?.updateState).toEqual(state);
-            }).pipe(Effect.provide(runtimeServices));
-          }),
-      );
-    });
-
     it.effect("re-probes when settings change the codex binaryPath", () =>
       Effect.gen(function* () {
         const firstMissing = `t3code_codex_first_`;
@@ -2933,7 +2737,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
               ProviderEventLoggers.NoOpProviderEventLoggers,
             ),
           ),
-          Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(ModelManifestTestkit.layerTest),
           Layer.updateService(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
@@ -3062,7 +2865,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
               ProviderEventLoggers.NoOpProviderEventLoggers,
             ),
           ),
-          Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(ModelManifestTestkit.layerTest),
           Layer.provideMerge(layerNodePlatform),
@@ -3154,7 +2956,6 @@ it.layer(layerProviderRegistryTestEnv)("ProviderRegistry.lifecycle", (it) => {
               ProviderEventLoggers.NoOpProviderEventLoggers,
             ),
           ),
-          Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
         ),

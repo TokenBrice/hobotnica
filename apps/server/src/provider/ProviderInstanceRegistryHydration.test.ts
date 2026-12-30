@@ -32,6 +32,7 @@ import {
   DEV_REPLAY_INSTANCE_ID,
   deriveProviderInstanceConfigMap,
   layerSettingsWatcher,
+  migrateRegistryCommandInstances,
   seedDevReplayInstance,
   seedLocalGlmInstance,
 } from "./ProviderInstanceRegistryHydration.ts";
@@ -978,6 +979,75 @@ describe("v0.3.3 GLM upgrade", () => {
         const decoded = decodeAcpRegistryConfig(upgraded?.config);
         assert.isUndefined(decoded.maxConcurrentDelegatedSessions);
       }).pipe(Effect.scoped, Effect.provide(layerWithSecrets)),
+  );
+});
+
+describe("migrateRegistryCommandInstances", () => {
+  const layerPersistedSettings = ServerSettingsModule.layer.pipe(
+    Layer.provideMerge(ServerSecretStore.layer),
+    Layer.provideMerge(Layer.fresh(SqliteTestkit.layerMemory)),
+    Layer.provideMerge(Layer.fresh(configTest("t3-registry-migration-"))),
+    Layer.provideMerge(layerNodePlatform),
+  );
+
+  effectIt.effect(
+    "saves registry rows with an executable as local, from a settings.json with retired keys",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const service = yield* ServerSettingsService;
+        const withCommand = ProviderInstanceId.make("devin-local");
+        const bare = ProviderInstanceId.make("devin-registry");
+        const otherDriver = ProviderInstanceId.make("codex-odd");
+        const bareConfig = { source: "registry", agentId: "devin", commandPath: "  " };
+        const otherConfig = { source: "registry", commandPath: "/opt/bin/codex" };
+        yield* fileSystem.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            enableProviderUpdateChecks: false,
+            defaultAutoPull: true,
+            providerInstances: {
+              [withCommand]: {
+                driver: "acpRegistry",
+                displayName: "Devin",
+                enabled: false,
+                config: {
+                  source: "registry",
+                  agentId: "devin",
+                  commandPath: "/opt/bin/devin",
+                  commandArgs: ["acp"],
+                },
+              },
+              [bare]: { driver: "acpRegistry", config: bareConfig },
+              [otherDriver]: { driver: "codex", config: otherConfig },
+            },
+          }),
+        );
+
+        yield* migrateRegistryCommandInstances();
+        const settings = yield* service.getSettings;
+        assert.isTrue(settings.defaultAutoPull);
+        assert.notProperty(settings, "enableProviderUpdateChecks");
+        assert.deepEqual(settings.providerInstances[withCommand], {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          displayName: "Devin",
+          enabled: false,
+          config: {
+            source: "local",
+            agentId: "devin",
+            commandPath: "/opt/bin/devin",
+            commandArgs: ["acp"],
+          },
+        });
+        assert.deepEqual(settings.providerInstances[bare]?.config, bareConfig);
+        assert.deepEqual(settings.providerInstances[otherDriver]?.config, otherConfig);
+
+        const saved = yield* fileSystem.readFileString(config.settingsPath);
+        assert.include(saved, '"local"');
+        yield* migrateRegistryCommandInstances();
+        assert.equal(yield* fileSystem.readFileString(config.settingsPath), saved);
+      }).pipe(Effect.scoped, Effect.provide(layerPersistedSettings)),
   );
 });
 

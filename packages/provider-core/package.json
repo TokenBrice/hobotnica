@@ -61,14 +61,6 @@
       "types": "./src/server/instanceIdentity.ts",
       "import": "./src/server/instanceIdentity.ts"
     },
-    "./server/maintenance": {
-      "types": "./src/server/maintenance.ts",
-      "import": "./src/server/maintenance.ts"
-    },
-    "./server/maintenanceResolver": {
-      "types": "./src/server/maintenanceResolver.ts",
-      "import": "./src/server/maintenanceResolver.ts"
-    },
     "./server/managedProvider": {
       "types": "./src/server/managedProvider.ts",
       "import": "./src/server/managedProvider.ts"
@@ -128,10 +120,6 @@
     "./server/ProviderHost": {
       "types": "./src/server/ProviderHost.ts",
       "import": "./src/server/ProviderHost.ts"
-    },
-    "./server/ProviderLatestVersions": {
-      "types": "./src/server/ProviderLatestVersions.ts",
-      "import": "./src/server/ProviderLatestVersions.ts"
     },
     "./server/randomUuid": {
       "types": "./src/server/randomUuid.ts",

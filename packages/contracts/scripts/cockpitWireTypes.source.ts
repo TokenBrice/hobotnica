@@ -337,9 +337,7 @@ import type {
   ServerProviderState,
   ServerProviderSubProvider,
   ServerProviderUpdateRequiredModel,
-  ServerProviderUpdateState,
   ServerProviderUpdatedPayload,
-  ServerProviderVersionAdvisory,
   ServerProviderWorkspaceSnapshot,
 } from "../src/server.ts";
 import type {
@@ -1200,8 +1198,6 @@ export type WireServerProviderCompatibilityStatus = JsonEmitted<
 export type WireServerProviderCompatibilityAdvisory = JsonEmitted<
   typeof ServerProviderCompatibilityAdvisory
 >;
-export type WireServerProviderVersionAdvisory = JsonEmitted<typeof ServerProviderVersionAdvisory>;
-export type WireServerProviderUpdateState = JsonEmitted<typeof ServerProviderUpdateState>;
 export type WireProviderStatus = ElementOf<WireServerConfig["providers"]>;
 export type WireProviderStatusDelta = ElementOf<
   WithType<WireServerConfigStreamEvent, "providerStatusDeltas">["payload"]["providers"]

@@ -54,7 +54,6 @@ export function makeSettings(overrides: Partial<WireServerSettings> = {}): WireS
     worktreesDirectory: "/home/dev/.hobotnica/worktrees",
     previousWorktreesDirectories: [],
     responseStreamingMode: "turn",
-    enableProviderUpdateChecks: true,
     continueThreadsAfterServerUpdate: true,
     keepAwakeWhileAgentsWork: false,
     enableAgentBrowserAccess: false,

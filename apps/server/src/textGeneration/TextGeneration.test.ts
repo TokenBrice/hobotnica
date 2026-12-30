@@ -64,7 +64,6 @@ const setup = Effect.fn("Test.setupCleanup")(function* (overrides: Partial<Serve
         getSnapshot,
         refresh: getSnapshot,
         streamChanges: Stream.empty,
-        resolveMaintenance: () => Effect.die("unused"),
         applyUsageLimits: () => Effect.void,
       },
       textGeneration: {
@@ -256,7 +255,6 @@ it.effect("directs disabled text-generation provider errors to Settings → Prov
           getSnapshot,
           refresh: getSnapshot,
           streamChanges: Stream.empty,
-          resolveMaintenance: () => Effect.die("unused"),
           applyUsageLimits: () => Effect.void,
         },
         textGeneration: unsupportedTextGeneration("unused"),

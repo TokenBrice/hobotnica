@@ -255,7 +255,6 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
           auth: { status: "authenticated", endpoint: "http://hub.test:8317" },
         } as ServerProvider),
         refresh: Effect.die("unused"),
-        resolveMaintenance: () => Effect.die("unused"),
         applyUsageLimits: () => Effect.die("unused"),
         streamChanges: Stream.empty,
       },

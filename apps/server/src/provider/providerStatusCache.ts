@@ -161,10 +161,8 @@ export const readProviderStatusCache = Effect.fn("providerStatusCache.readProvid
 export const writeProviderStatusCache = (input: {
   readonly filePath: string;
   readonly provider: ServerProvider;
-}) => {
-  const { updateState: _updateState, ...cacheableProvider } = input.provider;
-  return writeFileStringAtomically({
+}) =>
+  writeFileStringAtomically({
     filePath: input.filePath,
-    contents: `${JSON.stringify(cacheableProvider, null, 2)}\n`,
+    contents: `${JSON.stringify(input.provider, null, 2)}\n`,
   });
-};

@@ -39,7 +39,6 @@ import {
   providerModelsFromSettings,
   providerProbeEnvironment,
 } from "@hobotnica/provider-core/server/snapshotProbe";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
@@ -109,8 +108,8 @@ export function acpRegistryProbedCacheEntry(input: {
   readonly now: number;
 }): NonNullable<AcpRegistryEnrichmentCache["entry"]> {
   const { previous, provider, now } = input;
-  // A new version starts its own backoff. A local agent's version is only known from the probe
-  // itself, so compare the probed versions rather than the inspected one.
+  // A new version starts its own backoff. An agent's version is only known from the probe itself,
+  // so compare the probed versions.
   const sameRuntime = previous?.provider.version === provider.version;
   const provisionalProbes = hasProvisionalCatalog(provider)
     ? (sameRuntime ? (previous?.provisionalProbes ?? 0) : 0) + 1
@@ -124,13 +123,12 @@ export function acpRegistryProbedCacheEntry(input: {
 
 export function isAcpRegistryCacheValid(
   entry: NonNullable<AcpRegistryEnrichmentCache["entry"]>,
-  inspectedVersion: string | null,
-  local: boolean,
+  reportedVersion: string | null,
   now: number,
 ): boolean {
   return (
     entry.expiresAt > now &&
-    ((local && inspectedVersion === null) || entry.provider.version === inspectedVersion)
+    (reportedVersion === null || entry.provider.version === reportedVersion)
   );
 }
 
@@ -186,10 +184,6 @@ export function updateAcpRegistryEnrichmentCache(input: {
   };
 }
 const EMPTY_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
-const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: DRIVER_KIND,
-  packageName: null,
-});
 
 function modelsFromDiscovery(
   discovery:
@@ -929,8 +923,6 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       );
       return { provider, modelsFromModelSelect: yield* Ref.get(modelsFromSelectRef) };
     });
-    const hasRegistryAgent =
-      effectiveConfig.enabled && !isLocalAgent && effectiveConfig.agentId.trim().length > 0;
     const clearLiveState = (
       Option.isSome(runtimeCoordinator)
         ? runtimeCoordinator.value
@@ -958,17 +950,10 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         readonly runtimeChanged: boolean;
       }) => Effect.Effect<void>,
     ) {
-      const currentInspection = hasRegistryAgent
-        ? yield* catalog.inspect(effectiveConfig, processEnvironment).pipe(Effect.option)
-        : Option.none();
-      const inspectedVersion =
-        Option.isSome(currentInspection) && currentInspection.value.status === "ready"
-          ? currentInspection.value.version
-          : baseSnapshot.version;
       const now = yield* Clock.currentTimeMillis;
       const cacheState = yield* Ref.get(enrichmentCache);
       const cached = cacheState.entry;
-      if (cached !== null && isAcpRegistryCacheValid(cached, inspectedVersion, isLocalAgent, now)) {
+      if (cached !== null && isAcpRegistryCacheValid(cached, baseSnapshot.version, now)) {
         return {
           provider: { ...cached.provider, checkedAt: baseSnapshot.checkedAt },
           generation: cacheState.generation,
@@ -981,18 +966,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       const probeStartLiveRevision = Option.isSome(runtimeCoordinator)
         ? (yield* runtimeCoordinator.value.getLiveConfigurationWithRevision(instanceId)).revision
         : 0;
-      const runtimeChanged =
-        (cached !== null && cached.provider.version !== inspectedVersion) ||
-        (inspectedVersion !== null &&
-          baseSnapshot.version !== null &&
-          inspectedVersion !== baseSnapshot.version);
+      const runtimeChanged = cached !== null && cached.provider.version !== baseSnapshot.version;
       const remember = Effect.fn("AcpRegistryDriver.rememberEnrichment")(function* (
         enriched: ServerProvider,
       ) {
-        if (isLocalAgent && enriched.status === "ready") {
-          yield* Ref.set(reportedLocalVersion, enriched.version);
-        }
         if (enriched.status === "ready") {
+          yield* Ref.set(reportedLocalVersion, enriched.version);
           const completedAt = yield* Clock.currentTimeMillis;
           yield* Ref.update(enrichmentCache, (current) =>
             current.generation === cacheState.generation
@@ -1038,7 +1017,6 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const snapshot = yield* makeManagedServerProvider<
       ProviderSnapshotSettings<AcpRegistrySettings>
     >({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

@@ -16,7 +16,6 @@ import type { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
 import { makeCodexTextGeneration } from "../../textGeneration/CodexTextGeneration.ts";
-import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
@@ -42,12 +41,6 @@ import type { ProviderDriver, ProviderInstance } from "@hobotnica/provider-core/
 import { withInstanceIdentity } from "@hobotnica/provider-core/server/instanceIdentity";
 import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import {
-  enrichProviderSnapshotWithVersionAdvisory,
-  makeCachedProviderMaintenanceResolution,
-  makePackageManagedProviderMaintenanceResolver,
-  resolveProviderMaintenanceCapabilitiesEffect,
-} from "@hobotnica/provider-core/server/maintenanceResolver";
-import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
@@ -67,40 +60,6 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
-const CODEX_STANDALONE_HOME_PATTERN = /^(.*)\/packages\/standalone\//is;
-
-function codexStandaloneHome(commandPath: string): string | null {
-  // Slash replacement preserves indices; Unicode lowercasing can change the path length.
-  const match = CODEX_STANDALONE_HOME_PATTERN.exec(commandPath.replaceAll("\\", "/"));
-  if (!match) {
-    return null;
-  }
-  const home = match[1]!;
-  // Keep root separators: `C:` is drive-relative, and an empty home is not `/`.
-  const isRoot = home === "" || /^[a-z]:$/i.test(home);
-  return commandPath.slice(0, home.length + (isRoot ? 1 : 0));
-}
-
-// Standalone updates locate their install through CODEX_HOME. Account and auth-overlay
-// homes can share an executable, so only the updater uses the executable's owning home.
-function makeCodexMaintenanceResolver(sharedHomePath: string) {
-  return makePackageManagedProviderMaintenanceResolver({
-    provider: DRIVER_KIND,
-    npmPackageName: "@openai/codex",
-    mise: { tool: "codex" },
-    nativeUpdate: {
-      args: ["update"],
-      isCommandPath: (commandPath) => codexStandaloneHome(commandPath) !== null,
-      requiresCommandPath: true,
-      env: (context) => ({
-        CODEX_HOME:
-          codexStandaloneHome(context.realCommandPath) ??
-          codexStandaloneHome(context.resolvedCommandPath) ??
-          sharedHomePath,
-      }),
-    },
-  });
-}
 
 export type CodexDriverEnv =
   | CodexAdapterV2DriverEnv
@@ -111,7 +70,6 @@ export type CodexDriverEnv =
   | Signature.Signature
   | FileSystem.FileSystem
   | HttpClient.HttpClient
-  | ProviderLatestVersions.ProviderLatestVersions
   | ModelCatalog.ModelCatalog
   | Path.Path
   | ProviderEventLoggers.ProviderEventLoggers
@@ -149,8 +107,6 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
-    const host = yield* ProviderHost.ProviderHost;
-    const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
@@ -190,20 +146,6 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
       homePath: homeLayout.effectiveHomePath ?? "",
       launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
     } satisfies CodexSettings;
-    const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
-      resolveProviderMaintenanceCapabilitiesEffect(
-        makeCodexMaintenanceResolver(homeLayout.sharedHomePath),
-        {
-          binaryPath: effectiveConfig.binaryPath,
-          env: processEnv,
-          npmCacheDir: pathService.join(host.paths.providerStatusCacheDir, "npm"),
-        },
-      ).pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, pathService),
-      ),
-    );
 
     const orchestrationAdapter = yield* createCodexAdapterV2(
       {
@@ -249,7 +191,6 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
     );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CodexSettings>>({
-      resolveMaintenance,
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
@@ -266,16 +207,6 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         codexSettings: effectiveConfig,
         environment: processEnv,
       }),
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
-        resolveMaintenance().pipe(
-          Effect.flatMap((maintenanceCapabilities) =>
-            enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
-              enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
-            }),
-          ),
-          Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
-          Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
-        ),
     }).pipe(
       Effect.mapError(
         (cause) =>

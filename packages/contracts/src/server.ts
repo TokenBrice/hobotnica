@@ -177,50 +177,11 @@ export const ServerProviderCompatibilityStatus = Schema.Literals([
 ]);
 export const ServerProviderCompatibilityAdvisory = Schema.Struct({
   status: ServerProviderCompatibilityStatus,
-  latestVersionStatus: Schema.optionalKey(ServerProviderCompatibilityStatus),
   message: Schema.NullOr(TrimmedNonEmptyString),
   recommendedVersion: Schema.NullOr(TrimmedNonEmptyString),
   recommendedRange: Schema.NullOr(TrimmedNonEmptyString),
 });
 export type ServerProviderCompatibilityAdvisory = typeof ServerProviderCompatibilityAdvisory.Type;
-
-export const ServerProviderVersionAdvisoryStatus = Schema.Literals([
-  "unknown",
-  "current",
-  "behind_latest",
-]);
-export type ServerProviderVersionAdvisoryStatus = typeof ServerProviderVersionAdvisoryStatus.Type;
-
-export const ServerProviderVersionAdvisory = Schema.Struct({
-  status: ServerProviderVersionAdvisoryStatus,
-  currentVersion: Schema.NullOr(TrimmedNonEmptyString),
-  latestVersion: Schema.NullOr(TrimmedNonEmptyString),
-  updateCommand: Schema.NullOr(TrimmedNonEmptyString),
-  canUpdate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  canInstallVersion: Schema.optionalKey(Schema.Boolean),
-  checkedAt: Schema.NullOr(IsoDateTime),
-  message: Schema.NullOr(TrimmedNonEmptyString),
-});
-export type ServerProviderVersionAdvisory = typeof ServerProviderVersionAdvisory.Type;
-
-export const ServerProviderUpdateStatus = Schema.Literals([
-  "idle",
-  "queued",
-  "running",
-  "succeeded",
-  "failed",
-  "unchanged",
-]);
-export type ServerProviderUpdateStatus = typeof ServerProviderUpdateStatus.Type;
-
-export const ServerProviderUpdateState = Schema.Struct({
-  status: ServerProviderUpdateStatus,
-  startedAt: Schema.NullOr(IsoDateTime),
-  finishedAt: Schema.NullOr(IsoDateTime),
-  message: Schema.NullOr(TrimmedNonEmptyString),
-  output: Schema.NullOr(Schema.String.check(Schema.isMaxLength(10_000))),
-});
-export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
 export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
@@ -299,9 +260,7 @@ export const ServerProvider = Schema.Struct({
   dashboardUsageLimits: Schema.optionalKey(ServerProviderUsageLimits),
   /** Display-only prepaid balance from the same dashboard cache, kept apart from `usageLimits`. */
   dashboardBalance: Schema.optionalKey(ServerProviderDashboardBalance),
-  versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
-  updateState: Schema.optionalKey(ServerProviderUpdateState),
   /**
    * Stands for the machine slash commands and skills, which are then left out. Sent to clients
    * that ask for catalog digests; they load both lists with their next cwd snapshot.

@@ -10,7 +10,6 @@ import {
 } from "@hobotnica/provider-core/server/driver";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import { withInstanceIdentity } from "@hobotnica/provider-core/server/instanceIdentity";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -43,12 +42,6 @@ const decodeSettings = Schema.decodeSync(DeepSeekSettings);
 const decodeContextWindow = Schema.decodeUnknownOption(
   Schema.Struct({ contextWindowTokens: Schema.Int.check(Schema.isGreaterThan(0)) }),
 );
-const maintenance = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: driverKind,
-  packageName: null,
-  manualCommand: "npm install -g @deepseek-ai/dsh",
-});
-
 const textGeneration = unsupportedTextGeneration(
   "DeepSeek does not support background text generation.",
 );
@@ -113,7 +106,6 @@ const create = Effect.fn("DeepSeekDriver.create")(
     const context = yield* Effect.context<Effect.Services<typeof checkProvider>>();
     const snapshot = yield* makeManagedServerProvider({
       ...snapshotSettings,
-      resolveMaintenance: () => Effect.succeed(maintenance),
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       refreshOnInterval: false,
       initialSnapshot: () => deepSeekSnapshot(config, offline).pipe(Effect.map(stampIdentity)),

@@ -1,7 +1,6 @@
 import { resolveProviderProbeTimeoutMs } from "@hobotnica/provider-core/server/snapshotProbe";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
-  ProviderDriverKind,
   type AntigravitySettings,
   type ProviderSetupError,
   type RuntimeMode,
@@ -28,10 +27,6 @@ import {
   DeferringFailedCheck,
   makeManagedServerProvider,
 } from "@hobotnica/provider-core/server/managedProvider";
-import {
-  makeManualOnlyProviderMaintenanceCapabilities,
-  type ProviderMaintenanceCapabilities,
-} from "@hobotnica/provider-core/server/maintenanceResolver";
 import {
   buildServerProvider,
   isCommandMissingCause,
@@ -207,7 +202,6 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
-  readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
   readonly resolveAccountEmail?: () => Effect.Effect<string | undefined>;
   /** Modes the last session advertised, saved because initialize alone does not report them. */
@@ -427,14 +421,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     return yield* options.stampIdentity(next.draft);
   });
 
-  const maintenanceCapabilities =
-    options.maintenanceCapabilities ??
-    makeManualOnlyProviderMaintenanceCapabilities({
-      provider: ProviderDriverKind.make("antigravity"),
-      packageName: null,
-    });
   const managed = yield* makeManagedServerProvider({
-    resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
     getSettings: Effect.succeed(settings),
     streamSettings: Stream.empty,
     haveSettingsChanged: () => false,

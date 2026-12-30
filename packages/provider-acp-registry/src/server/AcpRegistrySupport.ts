@@ -63,7 +63,8 @@ export class AcpRegistryCatalog extends Context.Service<
 const OFFLINE_REGISTRY_DETAIL =
   'Online ACP Registry downloads are disabled. Configure a local ACP executable (source: "local") instead.';
 
-// Persisted `source: "registry"` rows with a commandPath still resolve as local executables.
+// Hydration rewrites `source: "registry"` rows with a commandPath to `local`; a row saved after boot
+// still resolves the same way.
 export function resolveEffectiveSource(settings: AcpRegistrySettings): "local" | "registry" {
   return settings.source === "local" || settings.commandPath.trim().length > 0
     ? "local"

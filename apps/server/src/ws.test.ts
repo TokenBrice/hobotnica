@@ -135,8 +135,8 @@ it.effect("resends late editors without rolling back updates already sent", () =
   Effect.gen(function* () {
     const settingsSent = yield* Deferred.make<void>();
     const events = yield* withLateConfigDiscovery(
-      snapshotConfig({ settings: { enableProviderUpdateChecks: true } as never }),
-      Stream.make(settingsUpdated({ enableProviderUpdateChecks: false })),
+      snapshotConfig({ settings: { continueThreadsAfterServerUpdate: true } as never }),
+      Stream.make(settingsUpdated({ continueThreadsAfterServerUpdate: false })),
       {
         resolveAvailableEditors: () => Effect.succeed(["file-manager"]),
         resolveFileManagerRevealKind: () =>
@@ -156,7 +156,9 @@ it.effect("resends late editors without rolling back updates already sent", () =
     if (second?.type === "snapshot") {
       assert.deepEqual(second.config.availableEditors, ["file-manager"]);
       assert.equal(second.config.shellRevealInFileManagerKind, "file-explorer");
-      assert.deepEqual(second.config.settings, { enableProviderUpdateChecks: false } as never);
+      assert.deepEqual(second.config.settings, {
+        continueThreadsAfterServerUpdate: false,
+      } as never);
     }
   }),
 );
@@ -1338,7 +1340,9 @@ it.effect.each([false, true])("buffers config until ACK (overflow: %s)", (overfl
     }
 
     // Later updates expose a dropped buffered event as a value mismatch, not a timeout.
-    const latestSettings = yield* settings.updateSettings({ enableProviderUpdateChecks: false });
+    const latestSettings = yield* settings.updateSettings({
+      continueThreadsAfterServerUpdate: false,
+    });
     const expectedSettings = [duringDiscovery, duringAck, latestSettings].map((value) =>
       ServerSettings.redactServerSettingsForClient(value, { secretReferences: true }),
     );

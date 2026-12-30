@@ -32,14 +32,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as ModelManifestTestkit from "../ModelManifest.testkit.ts";
-import {
-  createProviderVersionAdvisory,
-  resolveLatestProviderVersion,
-} from "@hobotnica/provider-core/server/maintenanceResolver";
 import { codexAppServerArgs } from "../codexLaunchArgs.ts";
 import { CodexDriver } from "./CodexDriver.ts";
 import {
@@ -53,14 +48,14 @@ import * as ProviderHostLive from "../ProviderHostLive.ts";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const layerDeps = ServerConfig.layerTest(process.cwd(), {
-  prefix: "hobotnica-codex-driver-maintenance-",
+  prefix: "hobotnica-codex-driver-",
 }).pipe(
   Layer.provideMerge(layerNodePlatform),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
   Layer.provideMerge(
     Layer.mock(CodexAppServerClientFactory)({
-      open: () => Effect.die("Maintenance resolution must not open a Codex session"),
+      open: () => Effect.die("Disabled Codex must not open a session"),
     }),
   ),
   Layer.provideMerge(
@@ -93,7 +88,6 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
       ProviderEventLoggers.NoOpProviderEventLoggers,
     ),
   ),
-  Layer.provideMerge(ProviderLatestVersions.layer),
   Layer.provideMerge(
     Layer.succeed(
       HttpClient.HttpClient,
@@ -394,44 +388,6 @@ it.layer(layerTest)("CodexDriver", (it) => {
     checkManagedAccount,
   );
 
-  it.effect.skipIf(windowsHost)(
-    "runs the standalone updater against the shared home, not the shadow home",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "hobotnica-codex-driver-" })
-          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-        const sharedHome = NodePath.join(tempDir, "codex-home");
-        const shadowHome = NodePath.join(tempDir, "codex-shadow");
-        const binaryPath = NodePath.join(sharedHome, "packages", "standalone", "bin", "codex");
-        yield* fs.makeDirectory(NodePath.dirname(binaryPath), { recursive: true });
-        yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
-        yield* fs.chmod(binaryPath, 0o755);
-
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-shadow"),
-          displayName: "Codex test",
-          enabled: false,
-          environment: [],
-          config: {
-            ...CodexDriver.defaultConfig(),
-            binaryPath,
-            homePath: sharedHome,
-            shadowHomePath: shadowHome,
-          },
-        });
-
-        const capabilities = yield* instance.snapshot.resolveMaintenance();
-        expect(capabilities.update).toMatchObject({
-          executable: binaryPath,
-          args: ["update"],
-          lockKey: "codex-native",
-          env: { CODEX_HOME: sharedHome },
-        });
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
-  );
-
   const checkStandaloneHome = (mode: "direct" | "overlay") =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -524,171 +480,6 @@ it.layer(layerTest)("CodexDriver", (it) => {
     checkStandaloneHome,
   );
 
-  it.effect.skipIf(windowsHost)(
-    "runs the standalone updater against the home that holds a shared install",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "hobotnica-codex-driver-" })
-          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-        // One standalone install, linked onto PATH and used by two account homes.
-        // `İ` gets longer when lowercased, so the home must not be sliced from a
-        // lowercased copy of the path.
-        const installHome = NodePath.join(tempDir, "codex-İnstall");
-        const realBinaryPath = NodePath.join(
-          installHome,
-          "packages",
-          "standalone",
-          "releases",
-          "0.162.1-x86_64-unknown-linux-musl",
-          "bin",
-          "codex",
-        );
-        const binaryPath = NodePath.join(tempDir, "bin", "codex");
-        yield* fs.makeDirectory(NodePath.dirname(realBinaryPath), { recursive: true });
-        yield* fs.makeDirectory(NodePath.dirname(binaryPath), { recursive: true });
-        yield* fs.writeFileString(realBinaryPath, "#!/bin/sh\n");
-        yield* fs.chmod(realBinaryPath, 0o755);
-        yield* fs.symlink(realBinaryPath, binaryPath);
-
-        const updates = yield* Effect.forEach(["codex-p", "codex-vm"], (account) =>
-          Effect.gen(function* () {
-            const homePath = NodePath.join(tempDir, `home-${account}`);
-            yield* fs.makeDirectory(homePath, { recursive: true });
-            const instance = yield* CodexDriver.create({
-              instanceId: ProviderInstanceId.make(account),
-              displayName: account,
-              enabled: false,
-              environment: [],
-              config: { ...CodexDriver.defaultConfig(), binaryPath, homePath },
-            });
-            return (yield* instance.snapshot.resolveMaintenance()).update;
-          }),
-        );
-
-        for (const update of updates) {
-          expect(update).toMatchObject({
-            command: `${binaryPath} update`,
-            args: ["update"],
-            lockKey: "codex-native",
-            env: { CODEX_HOME: installHome },
-          });
-        }
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
-  );
-
-  it.effect.skipIf(windowsHost)("derives the standalone update home from either command path", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const tempDir = yield* fs
-        .makeTempDirectoryScoped({ prefix: "hobotnica-codex-update-home-" })
-        .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-      const linkedInstallHome = NodePath.join(tempDir, "install");
-      const fixtures = [
-        { binary: "codex", realPath: "/packages/standalone/bin/codex", home: "/" },
-        { binary: "codex", realPath: "C:\\Packages\\Standalone\\bin\\codex.exe", home: "C:\\" },
-        // The standalone tree itself is a symlink, so only the resolved path names its home.
-        {
-          binary: NodePath.join("install", "packages", "standalone", "bin", "codex"),
-          realPath: "/disk/codex/releases/0.163.0/bin/codex",
-          home: linkedInstallHome,
-        },
-      ];
-
-      for (const fixture of fixtures) {
-        const binaryPath = NodePath.join(tempDir, fixture.binary);
-        yield* fs.makeDirectory(NodePath.dirname(binaryPath), { recursive: true });
-        yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
-        yield* fs.chmod(binaryPath, 0o755);
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-update-home"),
-          displayName: "Codex update home",
-          enabled: false,
-          environment: [],
-          config: { ...CodexDriver.defaultConfig(), binaryPath, homePath: tempDir },
-        }).pipe(
-          // Virtualize only the executable target: these trees do not belong to this test.
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            realPath: (path) =>
-              path === binaryPath ? Effect.succeed(fixture.realPath) : fs.realPath(path),
-          }),
-        );
-        expect((yield* instance.snapshot.resolveMaintenance()).update?.env).toEqual({
-          CODEX_HOME: fixture.home,
-        });
-      }
-    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
-  );
-
-  // regression: #23937 `codex update` installs the native channel's release, which can lag npm.
-  it.effect.skipIf(windowsHost)(
-    "does not advertise npm's latest Codex to a standalone install",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "hobotnica-codex-driver-" })
-          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-        const home = NodePath.join(tempDir, "codex-home");
-        const binaryPath = NodePath.join(home, "packages", "standalone", "current", "bin", "codex");
-        yield* fs.makeDirectory(NodePath.dirname(binaryPath), { recursive: true });
-        yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
-        yield* fs.chmod(binaryPath, 0o755);
-        // npm's latest tag is ahead of the native channel, as during a staggered release.
-        const npmView = ChildProcessSpawner.make((command) => {
-          if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "view") {
-            return Effect.die("Version lookup must not run a provider or updater");
-          }
-          return Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(1),
-              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.drain,
-              stdout: Stream.encodeText(Stream.make('"0.164.0"')),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            }),
-          );
-        });
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-standalone-latest"),
-          displayName: "Codex standalone",
-          enabled: false,
-          environment: [],
-          config: { ...CodexDriver.defaultConfig(), binaryPath, homePath: home },
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, npmView),
-          Effect.provideService(
-            HttpClient.HttpClient,
-            HttpClient.make(() => Effect.die("Codex maintenance must not make remote HTTP calls")),
-          ),
-        );
-        const capabilities = yield* instance.snapshot.resolveMaintenance();
-        expect(capabilities.update?.lockKey).toBe("codex-native");
-
-        const latestVersion = yield* resolveLatestProviderVersion(capabilities).pipe(
-          Effect.provide(ProviderLatestVersions.layer),
-        );
-        expect(latestVersion).toBeNull();
-        expect(
-          createProviderVersionAdvisory({
-            driver: CodexDriver.driverKind,
-            currentVersion: "0.163.0",
-            latestVersion,
-            maintenanceCapabilities: capabilities,
-          }).status,
-        ).toBe("unknown");
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
-  );
-
   it.effect("uses each instance's environment CODEX_HOME for continuation", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -734,239 +525,6 @@ it.layer(layerTest)("CodexDriver", (it) => {
           NodePath.join(codexHome, "sessions"),
         );
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
-  );
-
-  for (const fixture of [
-    {
-      name: "leaves mise npm-backend installations manual-only",
-      installSegments: ["mise", "installs", "npm-openai-codex", "0.110.0"],
-      npmOwned: false,
-    },
-    {
-      name: "leaves mise tool aliases backed by npm manual-only",
-      installSegments: ["mise", "installs", "codex", "0.110.0"],
-      npmOwned: false,
-    },
-    {
-      name: "keeps npm updates for globals in a mise Node installation",
-      installSegments: ["mise", "installs", "node", "24.0.0"],
-      npmOwned: true,
-    },
-    {
-      name: "keeps npm updates for ordinary global installations",
-      installSegments: ["npm-global"],
-      npmOwned: true,
-    },
-  ] as const) {
-    it.effect.skipIf(windowsHost)(fixture.name, () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "hobotnica-codex-installer-" })
-          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-        const installPath = NodePath.join(tempDir, ...fixture.installSegments);
-        const realBinaryPath = NodePath.join(
-          installPath,
-          "lib",
-          "node_modules",
-          "@openai",
-          "codex",
-          "bin",
-          "codex.js",
-        );
-        const binaryPath = NodePath.join(tempDir, "bin", "codex");
-        yield* fs.makeDirectory(NodePath.dirname(realBinaryPath), { recursive: true });
-        yield* fs.makeDirectory(NodePath.dirname(binaryPath), { recursive: true });
-        yield* fs.writeFileString(realBinaryPath, "#!/bin/sh\n");
-        yield* fs.chmod(realBinaryPath, 0o755);
-        yield* fs.symlink(realBinaryPath, binaryPath);
-
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-installer"),
-          displayName: "Codex installer test",
-          enabled: false,
-          environment: [],
-          config: {
-            ...CodexDriver.defaultConfig(),
-            binaryPath,
-            homePath: NodePath.join(tempDir, "codex-home"),
-          },
-        });
-
-        const update = (yield* instance.snapshot.resolveMaintenance()).update;
-        if (fixture.npmOwned) {
-          expect(update).toMatchObject({
-            executable: "npm",
-            args: [
-              "install",
-              "-g",
-              "--prefix",
-              installPath,
-              "--allow-scripts=@openai/codex",
-              "@openai/codex@latest",
-            ],
-          });
-        } else {
-          expect(update).toBeNull();
-        }
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
-    );
-  }
-
-  it.effect.each([
-    {
-      name: "conventional shim",
-      dataRoot: "mise",
-      commandName: "codex",
-      version: "0.153.4",
-      nodeFirst: false,
-    },
-    {
-      name: "custom data directory",
-      dataRoot: "custom-tool-data",
-      commandName: "codex",
-      version: "0.153.4",
-      nodeFirst: false,
-    },
-    {
-      name: "renamed configured command",
-      dataRoot: "mise",
-      commandName: "custom-codex",
-      version: "0.153.4",
-      nodeFirst: false,
-    },
-    {
-      name: "outdated provider",
-      dataRoot: "mise",
-      commandName: "codex",
-      version: "0.153.3",
-      nodeFirst: false,
-    },
-    {
-      name: "npm before shim",
-      dataRoot: "mise",
-      commandName: "codex",
-      version: "0.153.4",
-      nodeFirst: true,
-    },
-  ])(
-    "does not mistake Homebrew mise for Codex's installer: $name",
-    (fixture) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "hobotnica-codex-mise-shim-" })
-          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-        const brewPrefix = NodePath.join(tempDir, "homebrew");
-        const brewPath = NodePath.join(brewPrefix, "bin", "brew");
-        const misePath = NodePath.join(brewPrefix, "Cellar", "mise", "2026.9.1", "bin", "mise");
-        const shimDir = NodePath.join(tempDir, fixture.dataRoot, "shims");
-        const npmPrefix = NodePath.join(tempDir, "mise", "installs", "node", "24.13.0");
-        const npmBin = NodePath.join(npmPrefix, "bin");
-        const npmPath = NodePath.join(npmBin, "npm");
-        const npmEntry = NodePath.join(
-          npmPrefix,
-          "lib",
-          "node_modules",
-          "@openai",
-          "codex",
-          "bin",
-          "codex.js",
-        );
-        for (const file of [brewPath, misePath, npmPath, npmEntry]) {
-          yield* fs.makeDirectory(NodePath.dirname(file), { recursive: true });
-          yield* fs.writeFileString(file, "#!/bin/sh\n");
-          yield* fs.chmod(file, 0o755);
-        }
-        yield* fs.makeDirectory(shimDir, { recursive: true });
-        yield* fs.makeDirectory(npmBin, { recursive: true });
-        yield* fs.symlink(misePath, NodePath.join(shimDir, fixture.commandName));
-        yield* fs.symlink(npmEntry, NodePath.join(npmBin, fixture.commandName));
-        const lookupPath = [
-          ...(fixture.nodeFirst ? [npmBin, shimDir] : [shimDir, npmBin]),
-          NodePath.dirname(brewPath),
-        ].join(NodePath.delimiter);
-        const probes: Array<ReadonlyArray<string>> = [];
-        const metadataSpawner = ChildProcessSpawner.make((command) => {
-          const isNpmOutdated =
-            ChildProcess.isStandardCommand(command) &&
-            command.command === npmPath &&
-            command.args[0] === "outdated";
-          if (
-            !ChildProcess.isStandardCommand(command) ||
-            (command.command !== brewPath && !isNpmOutdated)
-          ) {
-            return Effect.die("Provider resolution must not execute a provider or updater");
-          }
-          if (!isNpmOutdated) probes.push(command.args.map(String));
-          const stdout = isNpmOutdated
-            ? JSON.stringify({ "@openai/codex": { latest: "0.153.4" } })
-            : command.args[0] === "--prefix"
-              ? brewPrefix
-              : JSON.stringify({ formulae: [{ versions: { stable: "2026.9.1" } }] });
-          return Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(1),
-              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.drain,
-              stdout: Stream.encodeText(Stream.make(stdout)),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            }),
-          );
-        });
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-mise-shim"),
-          displayName: "Codex shim test",
-          enabled: false,
-          environment: [{ name: "PATH", value: lookupPath, sensitive: false }],
-          config: {
-            ...CodexDriver.defaultConfig(),
-            binaryPath: fixture.commandName,
-            homePath: NodePath.join(tempDir, "codex-home"),
-          },
-        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, metadataSpawner));
-        const capabilities = yield* instance.snapshot
-          .resolveMaintenance()
-          .pipe(Effect.provideService(HostProcess.Environment, { PATH: "" }));
-        const latestVersion = yield* resolveLatestProviderVersion(capabilities).pipe(
-          Effect.provide(ProviderLatestVersions.layer),
-        );
-        expect(probes).toEqual([]);
-        expect(latestVersion).toBeNull();
-        expect(
-          createProviderVersionAdvisory({
-            driver: CodexDriver.driverKind,
-            currentVersion: fixture.version,
-            latestVersion,
-            maintenanceCapabilities: capabilities,
-          }),
-        ).toMatchObject({
-          status: "unknown",
-          currentVersion: fixture.version,
-          latestVersion: null,
-          canUpdate: fixture.nodeFirst,
-        });
-        if (fixture.nodeFirst) {
-          expect(capabilities.update).toMatchObject({
-            executable: "npm",
-            args: expect.arrayContaining([
-              "--prefix",
-              yield* fs.realPath(npmPrefix),
-              "@openai/codex@latest",
-            ]),
-          });
-        } else {
-          expect(capabilities.update).toBeNull();
-        }
-      }),
-    { skip: windowsHost },
   );
 
   it.effect.each(["auth", "missing", "replaced"] as const)(

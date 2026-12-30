@@ -35,20 +35,6 @@ interface TestSettings {
   readonly enabled: boolean;
 }
 
-const maintenanceCapabilities = {
-  provider: ProviderDriverKind.make("codex"),
-  packageName: "@openai/codex",
-  update: {
-    command: "npm install -g @openai/codex@latest",
-
-    executable: "npm",
-
-    args: ["install", "-g", "@openai/codex@latest"],
-
-    lockKey: "npm-global",
-  },
-} as const;
-
 const initialSnapshot: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex"),
   driver: ProviderDriverKind.make("codex"),
@@ -150,7 +136,6 @@ describe("makeManagedServerProvider", () => {
         Effect.gen(function* () {
           let checks = 0;
           const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.die("unexpected maintenance"),
             getSettings: Effect.succeed({ enabled: true }),
             streamSettings: Stream.empty,
             haveSettingsChanged: () => false,
@@ -210,7 +195,6 @@ describe("makeManagedServerProvider", () => {
         );
         const warmed = yield* Cache.get(cache, "claude");
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.die("usage refresh must not resolve maintenance"),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: () => false,
@@ -245,7 +229,6 @@ describe("makeManagedServerProvider", () => {
         const statusProbeStarted = yield* Deferred.make<void>();
         const releaseStatusProbe = yield* Deferred.make<void>();
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: () => false,
@@ -295,7 +278,6 @@ describe("makeManagedServerProvider", () => {
           const checkCalls = yield* Ref.make(0);
           const releaseCheck = yield* Deferred.make<void>();
           const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
             getSettings: Effect.succeed({ enabled: true }),
             streamSettings: Stream.empty,
             haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -339,7 +321,6 @@ describe("makeManagedServerProvider", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
             getSettings: Effect.succeed({ enabled: true }),
             streamSettings: Stream.empty,
             haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -380,7 +361,6 @@ describe("makeManagedServerProvider", () => {
         const checkCalls = yield* Ref.make(0);
         const initialCheckDone = yield* Deferred.make<void>();
         yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -417,7 +397,6 @@ describe("makeManagedServerProvider", () => {
         const releaseInitialCheck = yield* Deferred.make<void>();
         const failedSnapshot = { ...refreshedSnapshot, status: "error" as const };
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -460,7 +439,6 @@ describe("makeManagedServerProvider", () => {
           message: "Codex app-server provider probe failed: workspace routing discovery timed out.",
         };
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -504,7 +482,6 @@ describe("makeManagedServerProvider", () => {
         const releaseInitialCheck = yield* Deferred.make<void>();
         const releaseSettingsCheck = yield* Deferred.make<void>();
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Ref.get(settingsRef),
           streamSettings: Stream.fromPubSub(settingsChanges),
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -549,7 +526,6 @@ describe("makeManagedServerProvider", () => {
         const thirdCheckStarted = yield* Deferred.make<void>();
         const releaseRecoveredCheck = yield* Deferred.make<void>();
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.fromPubSub(settingsChanges),
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -622,7 +598,6 @@ describe("makeManagedServerProvider", () => {
           const provider = yield* makeManagedServerProvider<
             TestSettings & { readonly revision: number }
           >({
-            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
             getSettings: Effect.succeed({ enabled: true, revision: 0 }),
             streamSettings: Stream.fromPubSub(settingsChanges),
             haveSettingsChanged: (previous, next) => {
@@ -667,7 +642,6 @@ describe("makeManagedServerProvider", () => {
         const releaseEnrichment = yield* Deferred.make<void>();
         const releaseCheck = yield* Deferred.make<void>();
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -708,7 +682,6 @@ describe("makeManagedServerProvider", () => {
         const secondCallbackReady = yield* Deferred.make<void>();
         const allowFirstRefresh = yield* Deferred.make<void>();
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -764,7 +737,6 @@ describe("makeManagedServerProvider", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -839,7 +811,6 @@ describe("makeManagedServerProvider", () => {
           windows: [{ id: "primary", kind: "session", label: "Session", usedPercent: 10 }],
         } as const;
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -933,7 +904,6 @@ describe("makeManagedServerProvider", () => {
         const release = yield* Deferred.make<void>();
         const count = yield* Ref.make(0);
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -998,7 +968,6 @@ describe("makeManagedServerProvider", () => {
       const release = yield* Deferred.make<void>();
       let checks = 0;
       const provider = yield* makeManagedServerProvider<TestSettings>({
-        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
         getSettings: Effect.succeed({ enabled: true }),
         streamSettings: Stream.empty,
         haveSettingsChanged: () => false,
@@ -1054,7 +1023,6 @@ describe("makeManagedServerProvider", () => {
         const releaseLimits = yield* Deferred.make<void>();
         let checks = 0;
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: () => false,
@@ -1105,7 +1073,6 @@ describe("makeManagedServerProvider", () => {
       } as const;
       const weekly = { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 30 } as const;
       const provider = yield* makeManagedServerProvider<TestSettings>({
-        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
         getSettings: Effect.succeed({ enabled: true }),
         streamSettings: Stream.empty,
         haveSettingsChanged: () => false,
@@ -1152,7 +1119,6 @@ describe("makeManagedServerProvider", () => {
           windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 70 }],
         } as const;
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
@@ -1186,7 +1152,6 @@ describe("makeManagedServerProvider", () => {
           usageLimits: failedLimits,
         });
         const provider = yield* makeManagedServerProvider<TestSettings>({
-          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
           getSettings: Effect.succeed({ enabled: true }),
           streamSettings: Stream.empty,
           haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,

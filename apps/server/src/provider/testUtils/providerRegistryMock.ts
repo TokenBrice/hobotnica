@@ -3,7 +3,6 @@ import type { ServerProvider } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
 
 const makeProviderRegistryMock = (
   providers: ReadonlyArray<ServerProvider> = [],
@@ -18,9 +17,6 @@ const makeProviderRegistryMock = (
   refreshWorkspaceSnapshot: () => Effect.succeed(providers),
   runtimeModeLimits,
   invalidateModelCaches: () => Effect.void,
-  getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
-    Effect.succeed(makeManualOnlyProviderMaintenanceCapabilities({ provider, packageName: null })),
-  setProviderMaintenanceActionState: () => Effect.succeed(providers),
   streamChanges: Stream.empty,
   subscribeChanges: Effect.succeed(Stream.empty),
 });

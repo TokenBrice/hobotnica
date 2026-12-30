@@ -224,9 +224,6 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         type: method.type === "env_var" ? ("credentials" as const) : method.type,
       }));
 
-  let knownMethods:
-    | { readonly version: string | null; readonly methods: ReadonlyArray<ProviderAuthMethod> }
-    | undefined;
   const discoverMethods = Effect.scoped(
     Effect.gen(function* () {
       const inspected = yield* catalog
@@ -238,9 +235,6 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         );
       if (inspected.status !== "ready")
         return yield* failure("methods", "Prepare this ACP agent before signing in.");
-      // Path overrides can change in place; cache discovery only for registry versions.
-      if (inspected.version !== null && knownMethods?.version === inspected.version)
-        return knownMethods.methods;
       const probed = yield* options.probedMethods ?? Effect.undefined;
       if (probed !== undefined) return advertisedMethods(probed);
       const resolved = yield* resolve;
@@ -252,11 +246,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
             failure("methods", "Could not discover this agent's sign-in methods.", cause),
           ),
         );
-      const advertised = advertisedMethods(
-        normalizeAcpRegistryAuthMethods(initialized.authMethods),
-      );
-      knownMethods = { version: inspected.version, methods: advertised };
-      return advertised;
+      return advertisedMethods(normalizeAcpRegistryAuthMethods(initialized.authMethods));
     }),
   ).pipe(
     Effect.timeoutOrElse({

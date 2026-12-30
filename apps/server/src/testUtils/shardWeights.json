@@ -364,7 +364,6 @@
   "src/provider/Drivers/AntigravitySkills.test.ts": 0.24,
   "src/provider/Drivers/ClaudeExecutable.test.ts": 0.003,
   "src/provider/Drivers/ClaudeHome.test.ts": 0.003,
-  "src/provider/Drivers/ClaudeMaintenance.test.ts": 0.007,
   "src/provider/Drivers/ClaudeSkillDispatch.test.ts": 0.002,
   "src/provider/Drivers/ClaudeSkills.test.ts": 0.112,
   "src/provider/Drivers/CodexDriver.test.ts": 0.102,

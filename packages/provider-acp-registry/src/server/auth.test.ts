@@ -42,7 +42,7 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
     Effect.succeed({
       status: "ready",
       agentId: "test-agent",
-      version: "1.0.0",
+      version: null,
     }),
   resolve: () => Effect.succeed(resolved),
 };
@@ -67,7 +67,6 @@ const makeHarness = (
     const ended: string[] = [];
     const environments: Array<NodeJS.ProcessEnv | undefined> = [];
     let runtimes = 0;
-    let version = "1.0.0";
     let terminalSpawn: PtyAdapter.PtySpawnInput | undefined;
     let data: ((data: string) => void) | undefined;
     let exit: ((event: PtyAdapter.PtyExitEvent) => void) | undefined;
@@ -98,7 +97,7 @@ const makeHarness = (
           const initialized: AcpSchema.InitializeResponse = {
             protocolVersion: 2,
             agentCapabilities: { sessionCapabilities: { close: {} } },
-            authMethods: [{ ...method, name: `${method.name} ${version}` }],
+            authMethods: [method],
           };
           let elicitation:
             | Parameters<AcpSessionRuntime.AcpSessionRuntime["Service"]["handleElicitation"]>[0]
@@ -171,7 +170,7 @@ const makeHarness = (
           Effect.sync(() => ({
             status: "ready" as const,
             agentId: "test-agent",
-            version,
+            version: null,
           })),
       }),
       Effect.provideService(PtyAdapter.PtyAdapter, {
@@ -231,9 +230,6 @@ const makeHarness = (
       written,
       sizes,
       runtimes: () => runtimes,
-      setVersion: (value: string) => {
-        version = value;
-      },
       failResolve: (error: AcpRegistrySupport.AcpRegistryError) => {
         resolveFailure = error;
       },
@@ -288,7 +284,7 @@ it.effect(
       yield* h.phase("succeeded");
       assert.deepEqual(h.authenticated, ["browser"]);
       assert.deepEqual(h.changed, [true]);
-      assert.deepEqual(h.closed, [1, 2]);
+      assert.deepEqual(h.closed, [1, 2, 3]);
       yield* h.controller.logout(Effect.void);
       assert.deepEqual(h.changed, [true, false]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -339,7 +335,7 @@ it.effect(
       assert.deepEqual(h.authenticated, []);
       yield* Deferred.succeed(h.verify, undefined);
       yield* h.phase("succeeded");
-      assert.deepEqual(h.started, [3]);
+      assert.deepEqual(h.started, [4]);
       assert.deepEqual(h.changed, [true]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
@@ -373,7 +369,10 @@ it.effect("keeps a GLM sign-in check out of the user's session history", () =>
     yield* h.phase("waiting");
     h.exit(0);
     yield* h.phase("verifying");
-    const directories = h.environments.map((environment) => environment?.ACP_GLM_SESSION_DIR ?? "");
+    // Method discovery only initializes the agent, so it opens no session to keep out of history.
+    const [discovery, ...signIn] = h.environments;
+    assert.isUndefined(discovery?.ACP_GLM_SESSION_DIR);
+    const directories = signIn.map((environment) => environment?.ACP_GLM_SESSION_DIR ?? "");
     assert.lengthOf(directories, 2);
     for (const directory of directories) assert.isTrue(yield* fs.exists(directory));
     yield* Deferred.succeed(h.verify, undefined);

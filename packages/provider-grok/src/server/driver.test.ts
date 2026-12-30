@@ -22,7 +22,7 @@ const layerTest = layerDriverTest();
 const instanceId = ProviderInstanceId.make("grok-test");
 const defaultConfig = GrokDriver.defaultConfig();
 
-it.effect("starts disabled with manual-only maintenance and no text generation", () =>
+it.effect("starts disabled with no text generation", () =>
   Effect.gen(function* () {
     const instance = yield* GrokDriver.create({
       instanceId,
@@ -36,10 +36,6 @@ it.effect("starts disabled with manual-only maintenance and no text generation",
       status: "disabled",
       supportsTextGeneration: false,
       skills: [],
-    });
-    expect(yield* instance.snapshot.resolveMaintenance()).toMatchObject({
-      packageName: null,
-      update: null,
     });
     const { cwd } = (yield* ProviderHost.ProviderHost).paths;
     const failure = yield* instance.textGeneration

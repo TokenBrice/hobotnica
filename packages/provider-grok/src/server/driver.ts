@@ -5,7 +5,6 @@ import {
   type ProviderInstance,
 } from "@hobotnica/provider-core/server/driver";
 import { withInstanceIdentity } from "@hobotnica/provider-core/server/instanceIdentity";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import {
@@ -24,12 +23,6 @@ import { buildInitialGrokProviderSnapshot, checkGrokProviderStatus } from "./sta
 
 const { driverKind, label } = grokClient;
 const decodeSettings = Schema.decodeSync(GrokSettings);
-
-const maintenance = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: driverKind,
-  packageName: null,
-  manualCommand: "grok update",
-});
 
 const textGeneration = unsupportedTextGeneration(
   "Grok does not support background text generation.",
@@ -77,7 +70,6 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv> = {
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider({
       ...snapshotSettings,
-      resolveMaintenance: () => Effect.succeed(maintenance),
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       refreshOnInterval: false,
       initialSnapshot: ({ provider }) =>

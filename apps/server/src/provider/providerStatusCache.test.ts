@@ -9,7 +9,14 @@ import {
 import { createModelCapabilities } from "@hobotnica/shared/model";
 import { assert, it } from "@effect/vitest";
 
-import { hydrateCachedProvider, isCachedProviderCorrelated } from "./providerStatusCache.ts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+import {
+  hydrateCachedProvider,
+  isCachedProviderCorrelated,
+  readProviderStatusCache,
+} from "./providerStatusCache.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
@@ -93,6 +100,44 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       },
     );
   });
+
+  it.effect("reads a cache written before the update pipeline was retired", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const filePath = yield* fileSystem.makeTempFileScoped({ prefix: "t3-provider-cache-" });
+      const compatibilityAdvisory = {
+        status: "supported",
+        message: null,
+        recommendedVersion: null,
+        recommendedRange: null,
+      } as const;
+      const provider = makeProvider(CODEX_DRIVER, { compatibilityAdvisory });
+      yield* fileSystem.writeFileString(
+        filePath,
+        JSON.stringify({
+          ...provider,
+          compatibilityAdvisory: { ...compatibilityAdvisory, latestVersionStatus: "supported" },
+          versionAdvisory: {
+            status: "behind_latest",
+            currentVersion: "1.0.0",
+            latestVersion: "2.0.0",
+            updateCommand: "npm install -g @openai/codex@latest",
+            canUpdate: true,
+            checkedAt: "2026-04-11T00:00:00.000Z",
+            message: null,
+          },
+          updateState: {
+            status: "failed",
+            startedAt: null,
+            finishedAt: null,
+            message: null,
+            output: null,
+          },
+        }),
+      );
+      assert.deepStrictEqual(yield* readProviderStatusCache(filePath), provider);
+    }),
+  );
 
   it("does not resurrect cached custom models that settings no longer declare", () => {
     const builtIn = {

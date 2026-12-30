@@ -271,6 +271,34 @@ export const seedLocalGlmInstance = Effect.fn(
   return { updated, commandPath: discoveredPath as string | null };
 });
 
+/**
+ * Registry rows that name an executable already run it as a local agent, so they are saved as
+ * `local`. Rows without one keep `registry`, whose readiness check reports that downloads are off.
+ */
+export const migrateRegistryCommandInstances = Effect.fn(
+  "ProviderInstanceRegistryHydration.migrateRegistryCommandInstances",
+)(function* () {
+  const serverSettings = yield* Settings.ServerSettingsService;
+  const needsMigration = (instance: ProviderInstanceConfig | undefined) => {
+    if (instance?.driver !== "acpRegistry") return false;
+    const config = configRecord(instance);
+    return config?.source === "registry" && configCommandPath(config).length > 0;
+  };
+  const { providerInstances } = yield* serverSettings.getSettings;
+  for (const [rawInstanceId, saved] of Object.entries(providerInstances)) {
+    if (!needsMigration(saved)) continue;
+    const instanceId = rawInstanceId as ProviderInstanceId;
+    // Build from a fresh read so a concurrent edit or delete survives.
+    const current = (yield* serverSettings.getSettings).providerInstances[instanceId];
+    if (current === undefined || !needsMigration(current)) continue;
+    yield* serverSettings.updateProviderInstance({
+      operation: "upsert",
+      instanceId,
+      instance: { ...current, config: { ...configRecord(current), source: "local" } },
+    });
+  }
+});
+
 export const layerSettingsWatcher = (settingsChanges: Stream.Stream<ServerSettings>) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -304,6 +332,10 @@ export const layer: Layer.Layer<
     const serverSettings = yield* Settings.ServerSettingsService;
     yield* seedDevReplayInstance().pipe(
       Effect.catchCause((cause) => Effect.logWarning("Dev replay agent unavailable", cause)),
+    );
+    // Before GLM discovery, which repairs only `local` rows.
+    yield* migrateRegistryCommandInstances().pipe(
+      Effect.catchCause((cause) => Effect.logWarning("ACP Registry row migration failed", cause)),
     );
     yield* seedLocalGlmInstance().pipe(
       Effect.catchCause((cause) => Effect.logWarning("Local GLM ACP discovery failed", cause)),

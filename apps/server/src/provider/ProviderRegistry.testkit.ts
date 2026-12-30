@@ -16,8 +16,6 @@ import {
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { createModelCapabilities } from "@hobotnica/shared/model";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
-import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
@@ -74,13 +72,6 @@ export function makeProviderInstance(
     displayName: undefined,
     enabled: true,
     snapshot: {
-      resolveMaintenance: () =>
-        Effect.succeed(
-          makeManualOnlyProviderMaintenanceCapabilities({
-            provider: driverKind,
-            packageName: null,
-          }),
-        ),
       getSnapshot,
       refresh: getSnapshot,
       streamChanges: Stream.empty,
@@ -176,7 +167,6 @@ export const lifecycleSnapshot = (version: string, driver = "codex") =>
   }) satisfies ServerProvider;
 
 export const layerTestNodeServices = Layer.mergeAll(
-  ProviderLatestVersions.layer,
   NodeServices.layer,
   NodeCrypto.layer,
   Layer.mock(CodexManagedTokenBroker.CodexManagedTokenBroker)({

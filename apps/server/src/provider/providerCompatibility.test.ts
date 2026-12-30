@@ -9,11 +9,9 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
-import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
 import * as Schema from "effect/Schema";
 import {
   applyProviderCompatibility,
@@ -214,16 +212,11 @@ it.effect("the static policy classifies provider health after a refresh", () =>
         refresh: Ref.get(health),
         streamChanges: Stream.empty,
         applyUsageLimits: () => Effect.void,
-        resolveMaintenance: () =>
-          Effect.succeed(
-            makeManualOnlyProviderMaintenanceCapabilities({ provider: driver, packageName: null }),
-          ),
       },
       orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
       textGeneration: {} as ProviderInstance["textGeneration"],
     };
     const layerDependencies = Layer.mergeAll(
-      ProviderLatestVersions.layer,
       Layer.succeed(ModelManifest.ModelManifest, { current: manifest }),
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
         getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),

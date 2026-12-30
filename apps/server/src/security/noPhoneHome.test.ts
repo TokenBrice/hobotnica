@@ -4,7 +4,6 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderDriverKind } from "@hobotnica/contracts";
 import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
-import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -389,7 +388,7 @@ describe("zero-phone-home audit", () => {
     },
   );
 
-  it.effect("the bundled model catalog and ProviderLatestVersions make zero HTTP calls", () => {
+  it.effect("the bundled model catalog makes zero HTTP calls", () => {
     let httpCalls = 0;
     const trapHttp = Layer.succeed(
       HttpClient.HttpClient,
@@ -408,23 +407,11 @@ describe("zero-phone-home audit", () => {
         models?.map(({ slug }) => slug),
       );
 
-      const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-      let lookupExecuted = false;
-      const version = yield* latestVersions.cached(
-        "@openai/codex",
-        Effect.sync(() => {
-          lookupExecuted = true;
-          return "9.9.9";
-        }),
-      );
-      expect(version).toBeNull();
-      expect(lookupExecuted).toBe(false);
       expect(httpCalls).toBe(0);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
           ModelManifest.layerModelCatalog.pipe(Layer.provide(ModelManifest.layerBundledOnly)),
-          ProviderLatestVersions.layer,
           trapHttp,
         ),
       ),
