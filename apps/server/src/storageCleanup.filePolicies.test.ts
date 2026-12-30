@@ -5,6 +5,7 @@ import { makeAsyncRotatingFileSink } from "@hobotnica/shared/logging";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import type { PlatformError } from "effect/PlatformError";
 import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "./config.ts";
@@ -20,6 +21,7 @@ import {
   shell,
 } from "./storageCleanup.testkit.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { NON_INTERACTIVE_GIT_ENV } from "./vcs/GitVcsDriverCore.fetch.ts";
 
 describe("storage cleanup reports and local file policies", () => {
   it.live("removes a clean detached worktree only when every commit is on a branch", () =>
@@ -224,10 +226,11 @@ describe("storage cleanup reports and local file policies", () => {
     () =>
       runCleanupTest(
         Effect.gen(function* () {
-          const { service, fs, repo, worktree, command, setThreads } = yield* cleanupFixture({
-            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-            worktreeUnchanged: true,
-          });
+          const { service, fs, repo, worktree, command, setThreads, gitCommands } =
+            yield* cleanupFixture({
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              worktreeUnchanged: true,
+            });
           setThreads([
             shell({ branch: "feature", worktreePath: worktree, archivedAt: at(-DAY_MS) }),
           ]);
@@ -244,6 +247,12 @@ describe("storage cleanup reports and local file policies", () => {
             reason: "No commits beyond the default branch",
           });
           expect(yield* fs.exists(worktree)).toBe(false);
+          // A sweep has no one to answer a credential or passphrase prompt.
+          expect(
+            gitCommands()
+              .filter(({ args }) => args[0] === "ls-remote")
+              .map(({ env }) => env),
+          ).toEqual([NON_INTERACTIVE_GIT_ENV]);
         }),
       ),
   );
@@ -669,6 +678,149 @@ describe("storage cleanup reports and local file policies", () => {
           else expect(yield* fs.readFileString(expired)).toBe(change === "rotated" ? "new" : "old");
         }),
       ),
+  );
+  it.live.each(["lstat", "realPath", "remove"] as const)(
+    "removes the remaining expired artifacts when one vanishes before %s",
+    (operation) =>
+      runFileCleanupTest(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(config.browserArtifactsDir, { recursive: true });
+          const root = yield* fs.realPath(config.browserArtifactsDir);
+          const names = ["one.png", "two.png", "three.png"];
+          for (const name of names) {
+            yield* fs.writeFileString(`${root}/${name}`, "capture");
+            yield* fs.utimes(`${root}/${name}`, 1, 1);
+          }
+          const vanishing = `${root}/${(yield* fs.readDirectory(root))[0]}`;
+          const vanish = (target: string) =>
+            target === vanishing ? fs.remove(vanishing, { force: true }) : Effect.void;
+          const { service } = yield* fileCleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              [operation]: (target: string) =>
+                vanish(target).pipe(
+                  Effect.andThen<unknown, PlatformError, never>(fs[operation](target)),
+                ),
+            }),
+          );
+          const report = yield* service.sweepNow;
+          expect(report.entries.find((entry) => entry.kind === "browser-artifacts")).toMatchObject({
+            outcome: "removed",
+            files: 2,
+          });
+          expect(yield* fs.readDirectory(root)).toEqual([]);
+        }),
+      ),
+  );
+  it.live("stops the whole artifact sweep when its retention changes inside a thread folder", () =>
+    runFileCleanupTest(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const captures = ["a", "b"].map(
+          (digit) => `${config.browserArtifactsDir}/t-${digit.repeat(64)}/expired.png`,
+        );
+        for (const capture of captures) {
+          yield* fs.makeDirectory(capture.slice(0, -"/expired.png".length), { recursive: true });
+          yield* fs.writeFileString(capture, "capture");
+          yield* fs.utimes(capture, 1, 1);
+        }
+        let changeRetention = Effect.void;
+        const fixture = yield* fileCleanupFixture().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            lstat: (target) =>
+              fs
+                .lstat(target)
+                .pipe(
+                  Effect.tap(() =>
+                    target.endsWith("/expired.png") ? changeRetention : Effect.void,
+                  ),
+                ),
+          }),
+        );
+        const setRetention = (browserArtifactsAfterDays: number) =>
+          fixture.setSettings({
+            storageCleanup: {
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              worktreeAfterDays: null,
+              worktreeOnDelete: false,
+              browserArtifactsAfterDays,
+            },
+          });
+        // Only the first folder sees the new retention; a scan that went on would delete the rest.
+        let changes = 0;
+        changeRetention = Effect.sync(() => setRetention(changes++ === 0 ? 30 : 8));
+        const report = yield* fixture.service.sweepNow;
+        expect(changes).toBe(1);
+        expect(report.entries.find((entry) => entry.kind === "browser-artifacts")).toMatchObject({
+          outcome: "kept",
+        });
+        for (const capture of captures) expect(yield* fs.exists(capture)).toBe(true);
+      }),
+    ),
+  );
+  it.live("removes emptied and stale empty thread artifact folders, never a new one", () =>
+    runFileCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, config } = yield* fileCleanupFixture();
+        const folder = (digit: string) => `${config.browserArtifactsDir}/t-${digit.repeat(64)}`;
+        const [emptied, stale, fresh, unrelated] = [
+          folder("a"),
+          folder("b"),
+          folder("c"),
+          `${config.browserArtifactsDir}/other`,
+        ] as const;
+        for (const directory of [emptied, stale, fresh, unrelated])
+          yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFileString(`${emptied}/expired.png`, "capture");
+        yield* fs.utimes(`${emptied}/expired.png`, 1, 1);
+        yield* fs.utimes(stale, 1, 1);
+        yield* fs.utimes(unrelated, 1, 1);
+
+        const report = yield* service.sweepNow;
+        expect(report.entries.find((entry) => entry.kind === "browser-artifacts")).toMatchObject({
+          outcome: "removed",
+          files: 1,
+        });
+        expect(yield* fs.exists(emptied)).toBe(false);
+        expect(yield* fs.exists(stale)).toBe(false);
+        expect(yield* fs.exists(fresh)).toBe(true);
+        expect(yield* fs.exists(unrelated)).toBe(true);
+      }),
+    ),
+  );
+  it.live("keeps a capture written while its emptied thread folder is being removed", () =>
+    runFileCleanupTest(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        yield* fs.makeDirectory(config.browserArtifactsDir, { recursive: true });
+        const folder = `${yield* fs.realPath(config.browserArtifactsDir)}/t-${"a".repeat(64)}`;
+        yield* fs.makeDirectory(folder);
+        yield* fs.writeFileString(`${folder}/expired.png`, "capture");
+        yield* fs.utimes(`${folder}/expired.png`, 1, 1);
+        const { service } = yield* fileCleanupFixture().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readDirectory: (directory, options) =>
+              fs
+                .readDirectory(directory, options)
+                .pipe(
+                  Effect.tap((names) =>
+                    directory === folder && names.length === 0
+                      ? fs.writeFileString(`${folder}/new.png`, "capture")
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        );
+        yield* service.sweepNow;
+        expect(yield* fs.readDirectory(folder)).toEqual(["new.png"]);
+      }),
+    ),
   );
   it.live("keeps external rotated logs when a scanned directory is replaced by a symlink", () =>
     runFileCleanupTest(

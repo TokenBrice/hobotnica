@@ -5,22 +5,24 @@ import {
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
   StorageCleanupReportEntry,
+  ThreadId,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type {
+  GitManagerServiceError,
   OrchestrationV2ThreadShell,
   ProjectId,
   ServerSettings,
   ServerSettingsError,
   WorktreeCleanupRules,
-  ThreadId,
 } from "@hobotnica/contracts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import { withLogRotationLock } from "@hobotnica/shared/logging";
 import { resolveProjectSettings, resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
 import { resolveWorktreeHobotnicaHome } from "@hobotnica/shared/devHome";
 import { makeDrainableWorker } from "./lib/DrainableWorker.ts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
@@ -57,6 +59,7 @@ import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { NON_INTERACTIVE_GIT_ENV } from "./vcs/GitVcsDriverCore.fetch.ts";
 import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -77,6 +80,9 @@ const decodeCleanupThread = Schema.decodeUnknownEffect(
 );
 const decodeCleanupSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
+);
+const decodeWorktreePath = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ worktreePath: Schema.NullOr(Schema.String) })),
 );
 const WorktreeAdmin = Schema.Struct({
   adminDir: Schema.String,
@@ -115,7 +121,27 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
   }
 }
 
+class ArtifactFolderRemoveError extends Schema.TaggedError<ArtifactFolderRemoveError>()(
+  "ArtifactFolderRemoveError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not remove an empty browser artifact folder.";
+  }
+}
+
+class CleanupRowDecodeError extends Schema.TaggedError<CleanupRowDecodeError>()(
+  "CleanupRowDecodeError",
+  { record: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `The saved record of ${this.record} could not be read.`;
+  }
+}
+
 const DAY_MS = 86_400_000;
+// A client can still replay a cleanup request shortly after its thread is deleted.
+const CLEANUP_RECEIPT_RETENTION_MS = 7 * DAY_MS;
 const DEFAULT_PACKAGE_IDLE_DAYS = 7;
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
@@ -138,17 +164,26 @@ const worktreeCleanupEnabled = (rules: WorktreeCleanupRules) =>
   rules.worktreeOnDelete ||
   rules.worktreeUnchanged;
 
-function anyWorktreePolicy(
+const worktreePolicyScopes = (settings: ServerSettings): ReadonlyArray<ProjectId | null> => [
+  null,
+  ...(Object.keys(settings.projectSettingsOverrides) as ProjectId[]),
+];
+
+const anyWorktreePolicy = (
   settings: ServerSettings,
   predicate: (rules: WorktreeCleanupRules) => boolean,
-): boolean {
-  return (
-    predicate(resolveWorktreeCleanup(settings, null)) ||
-    Object.keys(settings.projectSettingsOverrides).some((projectId) =>
-      predicate(resolveWorktreeCleanup(settings, projectId as ProjectId)),
-    )
+): boolean =>
+  worktreePolicyScopes(settings).some((projectId) =>
+    predicate(resolveWorktreeCleanup(settings, projectId)),
   );
-}
+
+/** An unset policy still prunes idle packages, so only explicit ones turn a sweep off. */
+const worktreeCleanupOff = (settings: ServerSettings): boolean =>
+  worktreePolicyScopes(settings).every(
+    (projectId) =>
+      resolveProjectSettings(settings, projectId).settings.worktreeCleanup !== null &&
+      !worktreeCleanupEnabled(resolveWorktreeCleanup(settings, projectId)),
+  );
 
 function sameProjectWorktreePolicies(left: ServerSettings, right: ServerSettings): boolean {
   return [
@@ -1138,6 +1173,7 @@ export const make = Effect.gen(function* () {
   ) {
     let waiting = false;
     const kept: string[] = [];
+    if (worktreeCleanupOff(serverSettings)) return { waiting, kept };
     const roots: Array<string> = [];
     // A git worktree's dev home is seeded from real data, so its threads and any
     // copied settings can point at the developer's real worktrees.
@@ -1259,17 +1295,61 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-    const deletedRows = yield* sql<{ payload_json: string; workspaceRoot: string }>`
-          SELECT t.payload_json, p.workspace_root AS "workspaceRoot"
+    // Rows without a readable worktree path stay in, since their checkout is unknown.
+    const deletedRows = yield* sql<{
+      threadId: string;
+      projectId: string;
+      payload_json: string;
+      workspaceRoot: string;
+    }>`
+          SELECT t.thread_id AS "threadId", t.project_id AS "projectId",
+            t.payload_json, p.workspace_root AS "workspaceRoot"
           FROM orchestration_v2_projection_threads t
           JOIN projection_projects p ON p.project_id = t.project_id
           WHERE t.deleted_at IS NOT NULL
+            AND CASE WHEN json_valid(t.payload_json)
+              THEN COALESCE(json_type(t.payload_json, '$.worktreePath'), '') <> 'null'
+              ELSE 1 END
         `.pipe(NodeSqliteClient.readOnly);
-    const deletedThreads = (yield* Effect.forEach(deletedRows, (row) =>
-      decodeCleanupThread(row.payload_json).pipe(
-        Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
-      ),
-    )).filter((thread) => thread.worktreePath !== null && thread.branch !== null);
+    const deletedThreads: Array<
+      Effect.Success<ReturnType<typeof decodeCleanupThread>> & { readonly workspaceRoot: string }
+    > = [];
+    const unreadableThreads: Array<{
+      readonly threadId: string;
+      readonly projectId: string;
+      readonly worktreePath: string | null;
+    }> = [];
+    for (const row of deletedRows) {
+      const decoded = yield* Effect.exit(decodeCleanupThread(row.payload_json));
+      if (Exit.isSuccess(decoded)) {
+        const thread = decoded.value;
+        if (thread.worktreePath !== null && thread.branch !== null)
+          deletedThreads.push({ ...thread, workspaceRoot: row.workspaceRoot });
+        continue;
+      }
+      const { threadId, projectId } = row;
+      const worktreePath = Option.getOrNull(decodeWorktreePath(row.payload_json))?.worktreePath;
+      const error = new CleanupRowDecodeError({
+        record: `deleted thread ${threadId}`,
+        cause: Cause.squash(decoded.cause),
+      });
+      unreadableThreads.push({ threadId, projectId, worktreePath: worktreePath ?? null });
+      entries.push({
+        kind: "worktree",
+        outcome: "failed",
+        reason: error.message,
+        path: worktreePath ?? null,
+        projectPath: row.workspaceRoot,
+        threadId: ThreadId.make(threadId),
+        threadTitle: null,
+        bytes: null,
+        files: null,
+      });
+      yield* Effect.logWarning("storage cleanup could not read a deleted thread", {
+        threadId,
+        error,
+      });
+    }
     // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
     const shellSnapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
     const projects = yield* projectStore.listShells();
@@ -1278,6 +1358,25 @@ export const make = Effect.gen(function* () {
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
     const defaultBranches = new Map<string, string | null>();
+    // Subagents share parent branches, and each refresh asks the host.
+    const branchPullRequests = new Map<
+      string,
+      Exit.Exit<GitManager.GitBranchPullRequest | null, GitManagerServiceError>
+    >();
+    const branchPullRequest = Effect.fnUntraced(function* (worktreePath: string, branch: string) {
+      const key = `${yield* worktreeRepository(worktreePath)}\0${branch}`;
+      let lookup = branchPullRequests.get(key);
+      if (lookup === undefined) {
+        lookup = yield* Effect.exit(
+          gitManager.branchPullRequest(
+            { cwd: worktreePath, branch },
+            { refresh: true, includeHeadRepository: true },
+          ),
+        );
+        branchPullRequests.set(key, lookup);
+      }
+      return yield* lookup;
+    });
     // Threads may store one checkout through different symlinked spellings; compare real paths.
     // Keys are only compared, never opened, so they take pathKey's Windows case folding.
     const canonicalPaths = new Map<string, string>();
@@ -1399,6 +1498,18 @@ export const make = Effect.gen(function* () {
         );
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
+        for (const unreadable of unreadableThreads) {
+          // Without a path, the thread may own any checkout of its project.
+          if (
+            unreadable.worktreePath === null
+              ? unreadable.projectId === thread.projectId
+              : workspaceRootsOverlap(path, guardedPaths, [
+                  path.resolve(unreadable.worktreePath),
+                  yield* canonical(unreadable.worktreePath),
+                ])
+          )
+            return keep(`may belong to deleted thread ${unreadable.threadId}, which is unreadable`);
+        }
         if (members.length > 1 && worktreeOwner(members) === undefined)
           return keep(`shared by ${members.length} threads`);
         if (project === undefined) return keep("project is unavailable");
@@ -1582,12 +1693,21 @@ export const make = Effect.gen(function* () {
               return "parent settlement changed since check";
           }
           // Sessions can outlive their run and can be shared across app threads.
-          const sessionRows = yield* sql<{ payload_json: string }>`
-            SELECT payload_json FROM orchestration_v2_projection_provider_sessions
+          const sessionRows = yield* sql<{ sessionId: string; payload_json: string }>`
+            SELECT provider_session_id AS "sessionId", payload_json
+            FROM orchestration_v2_projection_provider_sessions
             WHERE status != 'stopped'
           `.pipe(NodeSqliteClient.readOnly);
           const sessions = yield* Effect.forEach(sessionRows, (row) =>
-            decodeCleanupSession(row.payload_json),
+            decodeCleanupSession(row.payload_json).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new CleanupRowDecodeError({
+                    record: `provider session ${row.sessionId}`,
+                    cause,
+                  }),
+              ),
+            ),
           );
           // Ready persisted sessions may have released their runtime; only live sessions protect the path.
           for (const session of sessions) {
@@ -1852,6 +1972,7 @@ export const make = Effect.gen(function* () {
                     operation: "StorageCleanup.resolveDefaultBranch",
                     cwd: repositoryCwd,
                     args: ["ls-remote", "--symref", "--", remote, "HEAD"],
+                    env: NON_INTERACTIVE_GIT_ENV,
                     timeoutMs: 20_000,
                   })
                   .pipe(
@@ -1911,10 +2032,7 @@ export const make = Effect.gen(function* () {
             removalReason = "work is on the default branch";
           }
           if (!eligible && remote !== null && settings.worktreeOnMerge && thread.branch !== null) {
-            const pullRequest = yield* gitManager.branchPullRequest(
-              { cwd: worktreePath, branch: thread.branch },
-              { refresh: true, includeHeadRepository: true },
-            );
+            const pullRequest = yield* branchPullRequest(worktreePath, thread.branch);
             eligible = storageCleanupPullRequestMerged(pullRequest, {
               branch: thread.branch,
               defaultBranch: branch,
@@ -1934,10 +2052,7 @@ export const make = Effect.gen(function* () {
               seen.add(parent.id);
               child = parent;
               if (parent.branch === null || parent.branch === thread.branch) continue;
-              const pullRequest = yield* gitManager.branchPullRequest(
-                { cwd: worktreePath, branch: parent.branch },
-                { refresh: true, includeHeadRepository: true },
-              );
+              const pullRequest = yield* branchPullRequest(worktreePath, parent.branch);
               const headSha = pullRequest?.headSha;
               if (
                 pullRequest?.state !== "merged" ||
@@ -2062,6 +2177,10 @@ export const make = Effect.gen(function* () {
     withLogRotationLock,
   );
 
+  // Agents and log rotation delete files while a sweep walks them.
+  const unlessMissing = <A>(effect: Effect.Effect<A, PlatformError>) =>
+    effect.pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+
   const cleanFiles = Effect.fn("StorageCleanup.cleanFiles")(function* (
     root: string,
     days: number | null,
@@ -2074,43 +2193,79 @@ export const make = Effect.gen(function* () {
     const realRoot = yield* fs.realPath(root);
     const realParent = yield* fs.realPath(path.dirname(root));
     if (realRoot !== path.join(realParent, path.basename(root))) return removed;
+    const cutoff = now - days * DAY_MS;
+    const modifiedBefore = (stat: FileSystem.File.Info) =>
+      Option.exists(stat.mtime, (mtime) => mtime.getTime() < cutoff);
+    const retentionChanged = settingsService.getSettings.pipe(
+      Effect.map(
+        ({ storageCleanup }) =>
+          (rotatedLogs
+            ? storageCleanup.logsAfterDays
+            : storageCleanup.browserArtifactsAfterDays) !== days,
+      ),
+    );
+    /** Returns false once the retention changed, which ends the whole scan. */
     const visit = Effect.fn("StorageCleanup.visitFiles")(function* (
       directory: string,
-    ): Effect.fn.Return<void, PlatformError | ServerSettingsError> {
-      for (const name of yield* fs.readDirectory(directory)) {
+    ): Effect.fn.Return<boolean, PlatformError | ServerSettingsError> {
+      for (const name of (yield* unlessMissing(fs.readDirectory(directory))) ?? []) {
         const target = path.join(directory, name);
         if (!inside(realRoot, target)) continue;
-        const stat = yield* rotatedLogs
-          ? fs
-              .lstat(target)
-              .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
-          : fs.lstat(target);
+        const stat = yield* unlessMissing(fs.lstat(target));
         if (stat === null || stat.type === "SymbolicLink") continue;
         // For logs the canonical path is checked under the rotation lock.
-        if ((!rotatedLogs || stat.type === "Directory") && (yield* fs.realPath(target)) !== target)
+        if (
+          (!rotatedLogs || stat.type === "Directory") &&
+          (yield* unlessMissing(fs.realPath(target))) !== target
+        )
           continue;
         if (
           stat.type === "Directory" &&
           (rotatedLogs || (directory === realRoot && isBrowserArtifactThreadDirectoryName(name)))
         ) {
-          yield* visit(target);
+          const removedBefore = removed.files;
+          if (!(yield* visit(target))) return false;
+          // A new empty folder may be waiting for the capture it was just created for.
+          if (rotatedLogs || (removed.files === removedBefore && !modifiedBefore(stat))) continue;
+          if ((yield* unlessMissing(fs.readDirectory(target)))?.length !== 0) continue;
+          if (yield* retentionChanged) return false;
+          // Unlike a recursive remove, rmdir refuses a folder that gained a file meanwhile.
+          yield* Effect.tryPromise({
+            try: () => NodeFSP.rmdir(target),
+            catch: (cause) => new ArtifactFolderRemoveError({ cause }),
+          }).pipe(Effect.ignore({ log: true }));
         } else if (stat.type === "File" && (!rotatedLogs || /\.(?:log|ndjson)\.\d+$/.test(name))) {
-          const modified = Option.getOrNull(stat.mtime);
-          if (modified !== null && modified.getTime() < now - days * DAY_MS) {
-            const current = (yield* settingsService.getSettings).storageCleanup;
-            if ((rotatedLogs ? current.logsAfterDays : current.browserArtifactsAfterDays) !== days)
-              return;
-            if (rotatedLogs) {
-              if (!(yield* removeRotatedLog(target, stat))) continue;
-            } else yield* fs.remove(target);
-            removed.files++;
-            removed.bytes += Number(stat.size);
-          }
+          if (!modifiedBefore(stat)) continue;
+          if (yield* retentionChanged) return false;
+          const deleted = rotatedLogs
+            ? yield* removeRotatedLog(target, stat)
+            : (yield* unlessMissing(fs.remove(target).pipe(Effect.as(true)))) !== null;
+          if (!deleted) continue;
+          removed.files++;
+          removed.bytes += Number(stat.size);
         }
       }
+      return true;
     });
     yield* visit(realRoot);
     return removed;
+  });
+
+  // Receipts have no timestamp, so they expire with the threads that can replay or repeat them.
+  const pruneCleanupReceipts = Effect.fn("StorageCleanup.pruneCleanupReceipts")(function* (
+    now: number,
+  ) {
+    const cutoff = DateTime.formatIso(DateTime.makeUnsafe(now - CLEANUP_RECEIPT_RETENTION_MS));
+    yield* sql`
+      DELETE FROM worktree_cleanup_requests
+      WHERE EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads AS thread
+        WHERE thread.thread_id IN (
+          worktree_cleanup_requests.caller_thread_id, worktree_cleanup_requests.target_thread_id
+        )
+          AND thread.deleted_at < ${cutoff}
+      )
+    `;
   });
 
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.
@@ -2124,6 +2279,7 @@ export const make = Effect.gen(function* () {
     const deletionsAtStart = deletions;
     const now = yield* Clock.currentTimeMillis;
     yield* patches.cleanup(now).pipe(Effect.ignore({ log: true }));
+    yield* pruneCleanupReceipts(now).pipe(Effect.ignore({ log: true }));
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
@@ -2293,7 +2449,6 @@ export const make = Effect.gen(function* () {
           )
             return Effect.void;
         }
-        if (event.type === "thread.deleted") return requestSweep;
         if (!anyWorktreePolicy(lastSettings, (rules) => rules.worktreeOnDelete)) return Effect.void;
         return event.type === "provider-session.updated" && event.payload.status === "error"
           ? providerSessions

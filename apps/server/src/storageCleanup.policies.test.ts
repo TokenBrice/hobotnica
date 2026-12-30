@@ -3,6 +3,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EventId,
   type OrchestrationV2DomainEvent,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -33,6 +34,16 @@ import {
   shell,
 } from "./storageCleanup.testkit.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+
+const NO_RULES = {
+  worktreeKeepWhen: "uncommitted-changes",
+  worktreeAfterDays: null,
+  worktreeSettledAfterDays: null,
+  worktreeOnMerge: false,
+  worktreeOnDelete: false,
+  worktreeUnchanged: false,
+} as const;
+const NO_STORAGE_CLEANUP = { ...DEFAULT_SERVER_SETTINGS.storageCleanup, ...NO_RULES };
 
 describe("storage cleanup reports and local file policies", () => {
   it.effect.each([true, false])(
@@ -130,9 +141,50 @@ describe("storage cleanup reports and local file policies", () => {
             occurredAt: at(0),
             payload: { ...shell({ deletedAt: at(0) }), lastVisitedAt: null },
           });
-          // Deletion always sweeps so the deleted thread's checkpoint refs are pruned.
-          expect(fixture.snapshotReads()).toBe(startupReads + 2 * Number(worktreeOnDelete) + 1);
+          expect(fixture.snapshotReads()).toBe(startupReads + 3 * Number(worktreeOnDelete));
           expect(fixture.sessionLiveChecks()).toBe(worktreeOnDelete ? 6 : 0);
+        }),
+      ),
+  );
+  it.effect.each([
+    ["every policy is off", { mode: "off" }, undefined, 0],
+    ["a custom policy has no rules", { mode: "custom", rules: NO_RULES }, undefined, 0],
+    ["one project still has rules", { mode: "off" }, { ...NO_RULES, worktreeAfterDays: 8 }, 1],
+    ["no policy is set", null, undefined, 1],
+  ] as const)(
+    "reads worktrees only when a sweep could act: %s",
+    ([, policy, projectRules, reads]) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fs = yield* FileSystem.FileSystem;
+          const resolved: string[] = [];
+          const fixture = yield* cleanupFixture(NO_STORAGE_CLEANUP).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              realPath: (target) =>
+                Effect.suspend(() => {
+                  resolved.push(target);
+                  return fs.realPath(target);
+                }),
+            }),
+          );
+          fixture.setSettings({
+            worktreeCleanup: policy,
+            projectSettingsOverrides:
+              projectRules === undefined
+                ? {}
+                : {
+                    [ProjectId.make("project-1")]: {
+                      worktreeCleanup: { mode: "custom", rules: projectRules },
+                    },
+                  },
+          });
+          resolved.length = 0;
+          yield* fixture.service.sweepNow;
+          expect(fixture.snapshotReads()).toBe(reads);
+          expect(resolved.includes(fixture.worktree)).toBe(reads > 0);
+          expect(yield* fs.exists(fixture.worktree)).toBe(projectRules === undefined);
         }),
       ),
   );

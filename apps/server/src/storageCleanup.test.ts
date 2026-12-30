@@ -1363,7 +1363,14 @@ describe("deleted thread worktrees", () => {
         const deletedAtMs = -DAY_MS;
         const owner = parent(fixture.worktree);
         fixture.setThreads([]);
-        deletedRows = [{ payload_json: encodeJson(owner), workspaceRoot: fixture.repo }];
+        deletedRows = [
+          {
+            threadId: owner.id,
+            projectId: owner.projectId,
+            payload_json: encodeJson(owner),
+            workspaceRoot: fixture.repo,
+          },
+        ];
         const createdAt = DateTime.formatIso(at(deletedAtMs + offsetMs));
         yield* database`
           INSERT INTO orchestration_v2_effect_outbox (
@@ -1479,5 +1486,148 @@ describe("deleted thread worktrees", () => {
       });
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
     }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  const insertThread = Effect.fnUntraced(function* (input: {
+    readonly id: string;
+    readonly projectId?: string;
+    readonly payload: string;
+    readonly deletedAt: DateTime.Utc | null;
+  }) {
+    const sql = yield* SqlClient.SqlClient;
+    const time = DateTime.formatIso(at(-30 * DAY_MS));
+    const deletedAt = input.deletedAt === null ? null : DateTime.formatIso(input.deletedAt);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, created_at, updated_at, deleted_at, payload_json
+      ) VALUES (
+        ${input.id}, ${input.projectId ?? "project-1"}, 'Thread', ${time}, ${time}, ${deletedAt}, ${input.payload}
+      )
+    `;
+  });
+
+  it.effect.each([
+    ["belongs elsewhere", "project-1", "other", "removed"],
+    ["may own this checkout", "project-1", "own", "kept"],
+    ["names no checkout in the same project", "project-1", "malformed", "kept"],
+    ["names no checkout in another project", "project-2", "malformed", "removed"],
+  ] as const)(
+    "names an unreadable deleted thread that %s and cleans only unrelated worktrees",
+    ([, projectId, record, outcome]) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const sql = yield* SqlClient.SqlClient;
+        const fixture = yield* cleanupFixture(undefined, sql);
+        for (const id of ["project-1", "project-2"])
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at
+            ) VALUES (${id}, 'Project', ${fixture.repo}, '[]', '2026-01-01', '2026-01-01')
+          `;
+        const owner = parent(fixture.worktree);
+        fixture.setThreads([]);
+        yield* insertThread({ id: owner.id, payload: encodeJson(owner), deletedAt: at(-DAY_MS) });
+        // A row that names no worktree cannot own one, so its damage does not matter.
+        yield* insertThread({
+          id: "without-worktree",
+          payload: encodeJson({ worktreePath: null }),
+          deletedAt: at(-DAY_MS),
+        });
+        const worktreePath = record === "own" ? fixture.worktree : `${fixture.worktree}-other`;
+        yield* insertThread({
+          id: "damaged",
+          projectId,
+          payload: record === "malformed" ? '{"worktreePath":' : encodeJson({ worktreePath }),
+          deletedAt: at(-DAY_MS),
+        });
+
+        const report = yield* fixture.service.sweepNow;
+        expect(report.entries).toMatchObject([
+          {
+            threadId: "damaged",
+            outcome: "failed",
+            reason: "The saved record of deleted thread damaged could not be read.",
+            path: record === "malformed" ? null : worktreePath,
+          },
+          {
+            threadId: owner.id,
+            outcome,
+            reason:
+              outcome === "removed"
+                ? "Thread was deleted"
+                : "May belong to deleted thread damaged, which is unreadable",
+          },
+        ]);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(outcome === "kept");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(cleanupTestLayer, SqliteTestkit.layerMemory)),
+      ),
+  );
+
+  it.effect("names the unreadable provider session that keeps a worktree", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const sql = yield* SqlClient.SqlClient;
+      const fixture = yield* cleanupFixture(undefined, sql);
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_sessions (
+          provider_session_id, provider, status, updated_at, payload_json
+        ) VALUES ('damaged-session', 'codex', 'ready', '2026-01-01', '{}')
+      `;
+      expect((yield* fixture.service.sweepNow).entries).toMatchObject([
+        {
+          outcome: "failed",
+          reason: "The saved record of provider session damaged-session could not be read.",
+        },
+      ]);
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(cleanupTestLayer, SqliteTestkit.layerMemory)),
+    ),
+  );
+
+  it.effect("prunes cleanup receipts a week after their caller or target is deleted", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const sql = yield* SqlClient.SqlClient;
+      const fixture = yield* cleanupFixture(undefined, sql);
+      fixture.setThreads([]);
+      for (const [id, deletedAt] of [
+        ["live", null],
+        ["live-child", null],
+        ["recent", at(-7 * DAY_MS)],
+        ["expired", at(-7 * DAY_MS - 1)],
+      ] as const)
+        yield* insertThread({ id, payload: encodeJson({ worktreePath: null }), deletedAt });
+      for (const [caller, target] of [
+        ["live", "live-child"],
+        ["live", "recent"],
+        ["recent", "live-child"],
+        ["live", "expired"],
+        ["expired", "live-child"],
+        // Without a thread row nothing proves the receipt is unused.
+        ["unknown", "live-child"],
+      ] as const)
+        yield* sql`
+          INSERT INTO worktree_cleanup_requests (
+            caller_thread_id, client_request_id, target_thread_id, delete_branch
+          ) VALUES (${caller}, ${`${caller}:${target}`}, ${target}, 0)
+        `;
+      yield* fixture.service.sweepNow;
+      const receipts = yield* sql<{ id: string }>`
+        SELECT client_request_id AS id FROM worktree_cleanup_requests ORDER BY id
+      `;
+      expect(receipts.map(({ id }) => id)).toEqual([
+        "live:live-child",
+        "live:recent",
+        "recent:live-child",
+        "unknown:live-child",
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(cleanupTestLayer, SqliteTestkit.layerMemory)),
+    ),
   );
 });

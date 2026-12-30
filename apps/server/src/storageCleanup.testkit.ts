@@ -161,6 +161,8 @@ export const cleanupFixture = (
     let onLiveCheck: Effect.Effect<void> = Effect.void;
     let outboxStatus: string | null = null;
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
+    const branchPullRequestLookups: string[] = [];
+    const gitCommands: Array<Parameters<GitVcsDriver.GitVcsDriver["Service"]["execute"]>[0]> = [];
     let fullStatusCalls = 0;
     let statusCommands = 0;
     let gitInspections = 0;
@@ -179,6 +181,7 @@ export const cleanupFixture = (
         execute: (input) =>
           Effect.gen(function* () {
             gitInspections++;
+            gitCommands.push(input);
             if (input.args[0] === "status") statusCommands++;
             // Before Git's own clean check: inside `git worktree remove`, or on
             // Windows the same status check the removal makes before deleting.
@@ -299,6 +302,7 @@ export const cleanupFixture = (
                     strings.join("").includes("projection_provider_sessions")
                   ? [
                       {
+                        sessionId: "session-1",
                         payload_json: toJson({
                           id: "session-1",
                           driver: "codex",
@@ -318,6 +322,8 @@ export const cleanupFixture = (
                     ? [{ status: outboxStatus }]
                     : strings.join("").includes("deleted_at IS NOT NULL")
                       ? deletedThreads.map((thread) => ({
+                          threadId: thread.id,
+                          projectId: thread.projectId,
                           payload_json: toJson(thread),
                           workspaceRoot: repo,
                         }))
@@ -333,7 +339,10 @@ export const cleanupFixture = (
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
         branchPullRequest: (input: { branch: string }) =>
-          Effect.sync(() => branchPullRequests[input.branch] ?? null),
+          Effect.sync(() => {
+            branchPullRequestLookups.push(input.branch);
+            return branchPullRequests[input.branch] ?? null;
+          }),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(ServerActivation, Deferred.await(activated)),
       Effect.provideService(TaskFolders.TaskFolders, {
@@ -390,6 +399,8 @@ export const cleanupFixture = (
       setBranchPullRequests: (next: typeof branchPullRequests) => {
         branchPullRequests = next;
       },
+      branchPullRequestLookups: () => branchPullRequestLookups,
+      gitCommands: () => gitCommands,
       threadBranches: () => threads.map((thread) => thread.branch),
       setOnLiveCheck: (hook: Effect.Effect<void>) => {
         onLiveCheck = hook;

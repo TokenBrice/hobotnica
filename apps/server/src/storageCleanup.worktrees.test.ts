@@ -211,6 +211,60 @@ describe("subagent worktree ownership", () => {
       }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("looks up a parent branch's pull request once for all its subagents", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnMerge: true,
+      });
+      const { repo, command, fs, config } = fixture;
+      const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+      yield* command(remote, ["init", "--bare", "-b", "main"]);
+      yield* command(repo, ["remote", "add", "origin", remote]);
+      yield* command(repo, ["push", "origin", "main"]);
+      const parent = shell({
+        branch: "parent-branch",
+        status: "completed",
+        settledAt: at(-DAY_MS),
+        updatedAt: at(-DAY_MS),
+      });
+      const children = [1, 2, 3].map((index) =>
+        shell({
+          id: ThreadId.make(`child-${index}`),
+          branch: `child-${index}`,
+          worktreePath: `${config.worktreesDir}/child-${index}`,
+          status: "completed",
+          updatedAt: at(-2 * DAY_MS),
+          lineage: {
+            parentThreadId: parent.id,
+            rootThreadId: parent.id,
+            relationshipToParent: "subagent",
+          },
+        }),
+      );
+      for (const { branch, worktreePath } of children) {
+        yield* command(repo, ["worktree", "add", "-b", branch!, worktreePath!]);
+        yield* command(worktreePath!, ["commit", "--allow-empty", "-m", "unshipped"]);
+      }
+      fixture.setThreads([parent, ...children]);
+
+      const report = yield* fixture.service.sweepNow;
+      expect(report.counts).toEqual({ removed: 0, kept: 3, failed: 0 });
+      expect(fixture.branchPullRequestLookups().toSorted()).toEqual([
+        "child-1",
+        "child-2",
+        "child-3",
+        "parent-branch",
+      ]);
+      // The next sweep asks again, since the pull request may have merged since.
+      yield* fixture.service.sweepNow;
+      expect(
+        fixture.branchPullRequestLookups().filter((branch) => branch === "parent-branch"),
+      ).toHaveLength(2);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect.each([
     "parent-unsettled",
     "parent-resettled",
