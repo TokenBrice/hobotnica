@@ -321,16 +321,44 @@ function replaceUnsafeControlCharacters(value: string): string {
   return sanitized.join("");
 }
 
+// The lookbehind starts one attempt per run. A pattern that can also start at every `-` inside a
+// long segment rescans its tail each time, which is quadratic in provider-controlled text.
+const DOTTED_BASE64URL_RUN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}/gu;
+const JWT_HEADER_START = /(?<![A-Za-z0-9_])e[wy3][A-Za-z0-9_-]{4}/u;
+const JWT_PAYLOAD_START = /^e[wy3][A-Za-z0-9_-]{4}/u;
+
+/** Redacts `header.payload.signature`, keeping any `prefix-` before the header. */
+function redactJwts(run: string): string {
+  const segments = run.split(".");
+  const redacted: Array<string> = [];
+  for (let index = 0; index < segments.length; index += 1) {
+    const header = segments[index]!;
+    const signature = segments[index + 2]?.replace(/(?<!-)-+$/u, "");
+    const start =
+      signature !== undefined &&
+      signature.length >= 6 &&
+      JWT_PAYLOAD_START.test(segments[index + 1]!)
+        ? header.search(JWT_HEADER_START)
+        : -1;
+    if (start === -1) {
+      redacted.push(header);
+      continue;
+    }
+    redacted.push(
+      `${header.slice(0, start)}[REDACTED]${segments[index + 2]!.slice(signature!.length)}`,
+    );
+    index += 2;
+  }
+  return redacted.join(".");
+}
+
 function redactStandaloneProviderSecrets(value: string): string {
   return value
     .replace(
       /\bsk-[A-Za-z0-9_-]{10,}|\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b/giu,
       "[REDACTED]",
     )
-    .replace(
-      /\be[wy3][A-Za-z0-9_-]{4,}\.e[wy3][A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\b/gu,
-      "[REDACTED]",
-    );
+    .replace(DOTTED_BASE64URL_RUN, redactJwts);
 }
 
 export function redactProviderFailureText(value: string): string {

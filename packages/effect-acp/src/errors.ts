@@ -433,6 +433,10 @@ export class AcpRequestError extends Schema.TaggedError<AcpRequestError>()("AcpR
     });
   }
 
+  static overloaded(message = "Too many requests are already active; retry later.") {
+    return new AcpRequestError({ code: -32001, errorMessage: message });
+  }
+
   toProtocolError() {
     return AcpSchema.Error.make({
       code: this.code,

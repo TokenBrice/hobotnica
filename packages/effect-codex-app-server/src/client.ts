@@ -154,6 +154,8 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
   stdio: Stdio.Stdio,
   options: CodexAppServerClientOptions = {},
   terminationError?: Effect.Effect<CodexError.CodexAppServerError>,
+  // Separate from terminationError because a replayed session has no process to watch.
+  watchTermination?: Effect.Effect<unknown>,
 ): Effect.fn.Return<CodexAppServerClient["Service"], never, Scope.Scope> {
   const requestHandlers = new Map<string, ServerRequestHandler>();
   const termination = yield* Deferred.make<never, CodexError.CodexAppServerError>();
@@ -232,32 +234,31 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
 
   const dispatchNotification = (
     notification: CodexProtocol.CodexAppServerIncomingNotification,
-  ): Effect.Effect<void, never> => {
+  ): Effect.Effect<void, CodexError.CodexAppServerError> => {
     const schema: Schema.Codec<unknown> | undefined =
       notification.method === "turn/completed"
         ? completedNotification
-        : notification.method in CodexRpc.SERVER_NOTIFICATION_PARAMS
+        : Object.hasOwn(CodexRpc.SERVER_NOTIFICATION_PARAMS, notification.method)
           ? CodexRpc.SERVER_NOTIFICATION_PARAMS[
               notification.method as CodexRpc.ServerNotificationMethod
             ]
           : undefined;
     const handlers = notificationHandlers.get(notification.method) ?? [];
+    // A typed failure costs only its own handler. A defect still retires the connection.
+    const deliver = (payload: unknown) =>
+      Effect.forEach(handlers, (handler) => Effect.ignore(handler(payload)), { discard: true });
 
     if (schema) {
       return decodeNotificationPayload(notification.method, schema, notification.params).pipe(
-        Effect.catch((error) => {
-          if (notification.method !== "turn/completed")
-            return warnUndecodableNotification(error).pipe(Effect.andThen(Effect.fail(error)));
-          const terminal = recoverTerminal(notification.params);
-          // Without an identity there is no safe owner to settle. Retire the session.
-          return terminal === undefined
-            ? Deferred.fail(termination, error).pipe(Effect.andThen(Effect.fail(error)))
-            : Effect.succeed(terminal);
+        Effect.matchEffect({
+          onFailure: (error) => {
+            if (notification.method !== "turn/completed") return warnUndecodableNotification(error);
+            const terminal = recoverTerminal(notification.params);
+            // Without an identity there is no safe owner to settle. Retire the connection.
+            return terminal === undefined ? Effect.fail(error) : deliver(terminal);
+          },
+          onSuccess: deliver,
         }),
-        Effect.flatMap((decoded) =>
-          Effect.forEach(handlers, (handler) => handler(decoded), { discard: true }),
-        ),
-        Effect.ignore,
       );
     }
 
@@ -269,7 +270,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
   const dispatchRequest = (
     request: CodexProtocol.CodexAppServerIncomingRequest,
   ): Effect.Effect<unknown, CodexError.CodexAppServerError> => {
-    if (request.method in CodexRpc.SERVER_REQUEST_PARAMS) {
+    if (Object.hasOwn(CodexRpc.SERVER_REQUEST_PARAMS, request.method)) {
       const method = request.method as CodexRpc.ServerRequestMethod;
       const payloadSchema = getServerRequestParamSchema(method);
       const responseSchema = getServerRequestResponseSchema(method);
@@ -289,6 +290,8 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
   const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
     stdio,
     ...(terminationError ? { terminationError } : {}),
+    ...(watchTermination ? { watchTermination } : {}),
+    discardUnreadMessages: true,
     ...(options.logIncoming !== undefined ? { logIncoming: options.logIncoming } : {}),
     ...(options.logOutgoing !== undefined ? { logOutgoing: options.logOutgoing } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
@@ -380,5 +383,6 @@ const makeChildProcessClient = Effect.fn(
     makeChildStdio(handle, stderrTail.awaitDrained),
     options,
     makeTerminationError(handle, stderrTail.read),
+    Effect.exit(handle.exitCode),
   );
 });

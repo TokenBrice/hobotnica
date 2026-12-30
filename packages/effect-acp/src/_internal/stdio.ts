@@ -20,30 +20,33 @@ export const makeChildStdio = (handle: ChildProcessSpawner.ChildProcessHandle) =
 
 type ChildProcessTerminationHandle = Pick<
   ChildProcessSpawner.ChildProcessHandle,
-  "exitCode" | "pid"
+  "exitCode" | "exitStatus" | "pid"
 >;
 
 export const makeTerminationError = (
   handle: ChildProcessTerminationHandle,
 ): Effect.Effect<AcpError.AcpError> =>
-  Effect.match(handle.exitCode, {
-    onFailure: (cause) => {
-      // The Node spawner reports signal exits as a platform error rather than an exit code.
-      const signal =
-        cause.reason.module === "ChildProcess" &&
-        cause.reason.method === "exitCode" &&
-        cause.reason.cause instanceof Error
-          ? /^Process interrupted due to receipt of signal: '(SIG[A-Z0-9]+)'$/.exec(
-              cause.reason.cause.message,
-            )?.[1]
-          : undefined;
-      return signal === undefined
-        ? new AcpError.AcpTransportError({
-            operation: "read-process-exit-status",
-            pid: handle.pid,
-            cause,
-          })
-        : new AcpError.AcpProcessExitedError({ signal, pid: handle.pid, cause });
-    },
-    onSuccess: (code) => new AcpError.AcpProcessExitedError({ code, pid: handle.pid }),
+  Effect.matchEffect(handle.exitStatus, {
+    onFailure: (cause) =>
+      Effect.succeed(
+        new AcpError.AcpTransportError({
+          operation: "read-process-exit-status",
+          pid: handle.pid,
+          cause,
+        }),
+      ),
+    onSuccess: (status) =>
+      status._tag === "Exited"
+        ? Effect.succeed(new AcpError.AcpProcessExitedError({ code: status.code, pid: handle.pid }))
+        : // `exitCode` fails for a signal, and that failure is kept as the diagnostic cause.
+          Effect.match(handle.exitCode, {
+            onFailure: (cause) =>
+              new AcpError.AcpProcessExitedError({
+                signal: status.signal,
+                pid: handle.pid,
+                cause,
+              }),
+            onSuccess: () =>
+              new AcpError.AcpProcessExitedError({ signal: status.signal, pid: handle.pid }),
+          }),
   });

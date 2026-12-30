@@ -47,18 +47,25 @@ export function makeUnavailableUsageLimits(input: {
   };
 }
 
+/** Windows upsert by id; `removedWindowIds` drops windows the provider explicitly cleared. */
+export type UsageLimitsUpdate = ProviderUsageLimitsUpdate & {
+  readonly removedWindowIds?: ReadonlyArray<string>;
+};
+
 export function applyUsageLimitsUpdate(input: {
   readonly previous: ServerProviderUsageLimits | undefined;
-  readonly update: ProviderUsageLimitsUpdate;
+  readonly update: UsageLimitsUpdate;
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
-    return previous;
-  }
+  if (previous?.unavailable?.reason === "unsupported") return previous;
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
   let changed = false;
+  for (const id of update.removedWindowIds ?? []) {
+    if (merged.delete(id)) changed = true;
+  }
+  if (update.windows.length === 0 && !changed) return previous;
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const next: ServerProviderUsageWindow = {
@@ -140,6 +147,11 @@ export function resolveUsageLimitsAfterProbe(input: {
       // Sparse updates retain the object identity of windows they did not change.
       const unchanged = new Set(input.sparseBase);
       const merged = new Map(probed.windows.map((window) => [window.id, window]));
+      const publishedIds = new Set(published.windows.map((window) => window.id));
+      // A window cleared while the probe ran must not return with the probe's older reading.
+      for (const window of input.sparseBase) {
+        if (!publishedIds.has(window.id)) merged.delete(window.id);
+      }
       for (const window of published.windows) {
         if (!unchanged.has(window)) merged.set(window.id, window);
       }

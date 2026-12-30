@@ -1,11 +1,13 @@
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
@@ -1248,6 +1250,199 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       yield* Deferred.succeed(exited, exitError);
 
       assert.strictEqual(yield* Deferred.await(termination), exitError);
+    }),
+  );
+
+  it.effect.each(["while connected", "while waiting for the exit status"])(
+    "fails an outer request when the scope closes %s",
+    (moment) =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const scope = yield* Scope.make();
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio,
+          terminationError: Effect.never,
+        }).pipe(Scope.provide(scope));
+        const pending = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+        yield* Queue.take(output);
+        if (moment !== "while connected") {
+          yield* Queue.end(input);
+          yield* TestClock.adjust("100 millis");
+        }
+        assert.isUndefined(pending.pollUnsafe());
+
+        yield* Scope.close(scope, Exit.void);
+
+        const failure = yield* Fiber.join(pending).pipe(Effect.asVoid, Effect.flip);
+        assert.instanceOf(failure, CodexError.CodexAppServerInputStreamEndedError);
+        assert.strictEqual(yield* transport.notify("initialized").pipe(Effect.flip), failure);
+      }),
+  );
+
+  it.effect("reports the exit when a descendant keeps stdout open", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const exitError = new CodexError.CodexAppServerProcessExitedError({ code: 1, pid: 123 });
+      const exited = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        terminationError: Deferred.await(exited),
+        watchTermination: Deferred.await(exited),
+      });
+      const answered = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+      const pending = yield* transport
+        .request("thread/list", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.take(output);
+      yield* Deferred.succeed(exited, exitError);
+
+      // Replies the process wrote before it exited are still read.
+      yield* TestClock.adjust("249 millis");
+      yield* Queue.offer(input, encodeJsonl({ id: 1, result: { ok: true } }));
+      assert.deepEqual(yield* Fiber.join(answered), { ok: true });
+      assert.isUndefined(pending.pollUnsafe());
+      yield* TestClock.adjust("1 millis");
+      assert.strictEqual(yield* Fiber.join(pending), exitError);
+    }),
+  );
+
+  const makeStalledStdio = Effect.gen(function* () {
+    const { stdio, input } = yield* makeInMemoryStdio();
+    const started = yield* Queue.unbounded<string>();
+    const release = yield* Deferred.make<void>();
+    return {
+      input,
+      started,
+      release,
+      stdio: Stdio.make({
+        ...stdio,
+        stdout: () =>
+          Sink.forEach((chunk: string | Uint8Array) =>
+            Queue.offer(started, String(chunk)).pipe(Effect.andThen(Deferred.await(release))),
+          ),
+      }),
+    };
+  });
+
+  it.effect.each([
+    { limit: "count", writes: 4096, params: undefined },
+    { limit: "bytes", writes: 4, params: { text: "x".repeat(300) } },
+  ])("fails the connection when a blocked sink reaches the $limit limit", ({ writes, params }) =>
+    Effect.gen(function* () {
+      const { stdio, started } = yield* makeStalledStdio;
+      const terminated = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        ...(params === undefined ? {} : { maxOutgoingBytes: 1_500 }),
+        onTermination: (error) => Deferred.succeed(terminated, error).pipe(Effect.asVoid),
+      });
+      for (let index = 0; index < writes; index += 1) {
+        yield* transport.notify("x/note", params);
+      }
+      yield* Queue.take(started);
+
+      const failure = yield* transport.notify("x/note", params).pipe(Effect.flip);
+      assert.instanceOf(failure, CodexError.CodexAppServerTransportError);
+      assert.equal(failure.operation, "write-output-stream");
+      assert.strictEqual(yield* Deferred.await(terminated), failure);
+    }),
+  );
+
+  it.effect("sends a frame over the byte limit when nothing else is waiting", () =>
+    Effect.gen(function* () {
+      const { stdio, output } = yield* makeInMemoryStdio();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        maxOutgoingBytes: 100,
+      });
+      yield* transport.notify("x/large", { text: "x".repeat(200) });
+      assert.include(yield* Queue.take(output), "x/large");
+    }),
+  );
+
+  it.effect("fails after a 30 second write stall that cancelled requests cannot extend", () =>
+    Effect.gen(function* () {
+      const { stdio, started, release } = yield* makeStalledStdio;
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({ stdio });
+      const blocked = yield* transport
+        .request("thread/read", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+      yield* Queue.take(started);
+      yield* TestClock.adjust("20 seconds");
+      const cancelled = yield* transport
+        .request("thread/list", {})
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Fiber.interrupt(cancelled);
+      yield* TestClock.adjust("9 seconds");
+      assert.isUndefined(blocked.pollUnsafe());
+      yield* TestClock.adjust("1 second");
+
+      const failure = yield* Fiber.join(blocked);
+      assert.instanceOf(failure, CodexError.CodexAppServerTransportError);
+      assert.equal(failure.operation, "write-output-stream");
+      yield* Deferred.succeed(release, undefined);
+      assert.equal(yield* Queue.size(started), 0);
+    }),
+  );
+
+  it.effect("keeps an idle connection open and writes nothing queued after it ends", () =>
+    Effect.gen(function* () {
+      const { stdio, input, started, release } = yield* makeStalledStdio;
+      const terminated = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onTermination: (error) => Deferred.succeed(terminated, error).pipe(Effect.asVoid),
+      });
+      yield* TestClock.adjust("1 minute");
+      yield* transport.notify("x/in-flight");
+      assert.include(yield* Queue.take(started), "x/in-flight");
+      yield* transport.notify("x/queued");
+
+      yield* Queue.end(input);
+      yield* Deferred.await(terminated);
+      yield* Deferred.succeed(release, undefined);
+      yield* TestClock.adjust("1 minute");
+      assert.equal(yield* Queue.size(started), 0);
+    }),
+  );
+
+  it.effect("does not settle a numeric request with a string ID", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({ stdio }).pipe(
+        Effect.provide(Logger.layer([])),
+      );
+      const response = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.offer(input, encodeJsonl({ id: "1", result: { wrong: true } }));
+      yield* Queue.offer(input, encodeJsonl({ id: "1", error: { message: "malformed" } }));
+      yield* Queue.offer(input, encodeJsonl({ id: 1, result: { ok: true } }));
+      assert.deepEqual(yield* Fiber.join(response), { ok: true });
+    }),
+  );
+
+  it.effect("keeps nothing for a raw stream that is not being read when told to discard", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const handled = yield* Queue.unbounded<string>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        discardUnreadMessages: true,
+        onNotification: ({ method }) => Queue.offer(handled, method),
+      });
+      yield* Queue.offer(input, encodeJsonl({ method: "x/unread" }));
+      yield* Queue.take(handled);
+      const reading = yield* Stream.runCollect(transport.incomingNotifications).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Queue.offer(input, encodeJsonl({ method: "x/read" }));
+      yield* Queue.take(handled);
+      yield* Queue.end(input);
+
+      assert.deepEqual(yield* Fiber.join(reading), [{ method: "x/read" }]);
+      // A reader that arrives after the end finishes instead of waiting.
+      assert.deepEqual(yield* Stream.runCollect(transport.incomingNotifications), []);
     }),
   );
 });

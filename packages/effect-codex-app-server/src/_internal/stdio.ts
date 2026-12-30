@@ -83,14 +83,14 @@ export const makeStderrTail = Effect.fn("makeStderrTail")(function* (
 
 type ChildProcessTerminationHandle = Pick<
   ChildProcessSpawner.ChildProcessHandle,
-  "exitCode" | "pid"
+  "exitStatus" | "pid"
 >;
 
 export const makeTerminationError = (
   handle: ChildProcessTerminationHandle,
   stderrTail: Effect.Effect<string>,
 ): Effect.Effect<CodexError.CodexAppServerError> =>
-  Effect.matchEffect(handle.exitCode, {
+  Effect.matchEffect(handle.exitStatus, {
     onFailure: (cause) =>
       Effect.succeed(
         new CodexError.CodexAppServerTransportError({
@@ -99,11 +99,11 @@ export const makeTerminationError = (
           cause,
         }),
       ),
-    onSuccess: (code) =>
+    onSuccess: (status) =>
       Effect.map(stderrTail, (tail) => {
         const stderr = stderrExcerpt(tail);
         return new CodexError.CodexAppServerProcessExitedError({
-          code,
+          ...(status._tag === "Exited" ? { code: status.code } : { signal: status.signal }),
           pid: handle.pid,
           ...(stderr ? { stderr } : {}),
         });

@@ -2091,3 +2091,153 @@ it.effect("returns method-not-found when SDK elicitation has no question handler
     assert.equal(response.error.code, -32601);
   }),
 );
+
+const updateFrame = (text: string) =>
+  encodeJsonl(SessionUpdateNotification, {
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "message-1",
+        content: { type: "text", text },
+      },
+    },
+  });
+const updateText = ({ update }: AcpCompat.SessionNotification) =>
+  update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+    ? update.content.text
+    : "";
+const pingFrame = (id: number) =>
+  encodeJsonl(jsonRpcRequest("x/ping", Schema.Unknown), {
+    jsonrpc: "2.0",
+    id,
+    headers: [],
+    method: "x/ping",
+    params: {},
+  });
+
+it.effect("delivers updates that arrive during a buffered replay after it", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    yield* acp.handleExtRequest("x/ping", Schema.Unknown, () => Effect.succeed({}));
+    // The reader answers a ping only after it has handled every earlier frame.
+    yield* Queue.offer(
+      input,
+      concatBytes([yield* updateFrame("1"), yield* updateFrame("2"), yield* pingFrame(1)]),
+    );
+    yield* Queue.take(output);
+
+    const seen: Array<string> = [];
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const registration = yield* acp
+      .handleSessionUpdate((notification) =>
+        Effect.gen(function* () {
+          const text = updateText(notification);
+          if (text === "1") {
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(release);
+          }
+          seen.push(text);
+        }),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(entered);
+    yield* Queue.offer(input, concatBytes([yield* updateFrame("3"), yield* pingFrame(2)]));
+    yield* Queue.take(output);
+    assert.deepEqual(seen, []);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(registration);
+    assert.deepEqual(seen, ["1", "2", "3"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps only the newest updates that arrive before a handler", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    yield* acp.handleExtRequest("x/ping", Schema.Unknown, () => Effect.succeed({}));
+    const frames = yield* Effect.forEach(
+      Array.from({ length: 1025 }, (_, index) => index),
+      (index) => updateFrame(String(index)),
+    );
+    yield* Queue.offer(input, concatBytes([...frames, yield* pingFrame(1)]));
+    yield* Queue.take(output);
+    const seen: Array<string> = [];
+    yield* acp.handleSessionUpdate((notification) =>
+      Effect.sync(() => void seen.push(updateText(notification))),
+    );
+    assert.lengthOf(seen, 1024);
+    assert.equal(seen[0], "1");
+    assert.equal(seen.at(-1), "1024");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("fails an acknowledged v2 prompt when the connection scope closes", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const connection = yield* Scope.make();
+    const acp = yield* AcpClient.make(stdio).pipe(Scope.provide(connection));
+    yield* acp.handleExtRequest("x/ping", Schema.Unknown, () => Effect.succeed({}));
+    const prompt = yield* acp.agent
+      .prompt({ sessionId: "session-1", prompt: [{ type: "text", text: "Hello" }] })
+      .pipe(Effect.flip, Effect.forkScoped);
+    const request = yield* decodePromptRequestLine(yield* Queue.take(output));
+    yield* Queue.offer(
+      input,
+      concatBytes([
+        yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+          jsonrpc: "2.0",
+          id: request.id,
+          result: { messageId: "message-1" },
+        }),
+        yield* pingFrame(1),
+      ]),
+    );
+    yield* Queue.take(output);
+    assert.isUndefined(prompt.pollUnsafe());
+
+    yield* Scope.close(connection, Exit.void);
+    assert.instanceOf(yield* Fiber.join(prompt), AcpError.AcpTransportError);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("rejects a v1 prompt reply without a valid stop reason", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    const respondTo = (line: string, result: unknown) =>
+      encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+        jsonrpc: "2.0",
+        id: (JSON.parse(line) as { id: number }).id,
+        result,
+      }).pipe(Effect.flatMap((frame) => Queue.offer(input, frame)));
+    const init = yield* acp.agent
+      .initialize({ protocolVersion: 2, clientCapabilities: {} })
+      .pipe(Effect.forkScoped);
+    yield* respondTo(yield* Queue.take(output), { protocolVersion: 1, agentCapabilities: {} });
+    yield* Fiber.join(init);
+    const promptWith = Effect.fnUntraced(function* (result: unknown) {
+      const prompt = yield* acp.agent
+        .prompt({ sessionId: "session-1", prompt: [{ type: "text", text: "Hello" }] })
+        .pipe(Effect.result, Effect.forkScoped);
+      yield* respondTo(yield* Queue.take(output), result);
+      return yield* Fiber.join(prompt);
+    });
+
+    for (const invalid of [{}, { stopReason: 32 }]) {
+      const result = yield* promptWith(invalid);
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure") {
+        assert.instanceOf(result.failure, AcpError.AcpProtocolParseError);
+      }
+    }
+    // Some v1 agents send a usage object without its counters.
+    const cancelled = yield* promptWith({ stopReason: "cancelled", usage: {} });
+    assert.equal(cancelled._tag, "Success");
+    if (cancelled._tag === "Success") assert.equal(cancelled.success.stopReason, "cancelled");
+  }).pipe(Effect.scoped),
+);

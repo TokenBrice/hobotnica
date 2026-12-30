@@ -243,14 +243,15 @@ const CompatDisableProviderRpc = Rpc.make(AGENT_METHODS.providers_disable, {
   error: AcpSchema.Error,
 });
 
+export const V1PromptResponse = Schema.Union([
+  AcpSchemaV1.PromptResponse,
+  // fx sends empty usage on cancellation; retain its stop reason when usage is invalid.
+  Schema.Struct({ stopReason: AcpSchemaV1.StopReason }),
+]);
+
 const CompatPromptRpc = Rpc.make(AGENT_METHODS.session_prompt, {
   payload: Schema.Union([AcpSchema.PromptRequest, AcpSchemaV1.PromptRequest]),
-  success: Schema.Union([
-    AcpSchemaV1.PromptResponse,
-    // fx sends empty usage on cancellation; retain its stop reason when usage is invalid.
-    Schema.Struct({ stopReason: AcpSchemaV1.StopReason }),
-    AcpSchema.PromptResponse,
-  ]),
+  success: Schema.Union([V1PromptResponse, AcpSchema.PromptResponse]),
   error: AcpSchema.Error,
 });
 

@@ -163,10 +163,41 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
     }),
   );
 
+  it.effect("isolates a failing notification handler and routes prototype names as unknown", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const client = yield* CodexClient.make(stdio);
+      const delivered = yield* Queue.unbounded<string>();
+      yield* client.handleServerNotification("item/agentMessage/delta", () =>
+        Effect.fail(CodexError.CodexAppServerRequestError.internalError("first handler failed")),
+      );
+      yield* client.handleServerNotification("item/agentMessage/delta", ({ delta }) =>
+        Queue.offer(delivered, delta),
+      );
+      yield* client.handleUnknownServerNotification((method) => Queue.offer(delivered, method));
+      yield* client.handleUnknownServerRequest(() => Effect.undefined);
+      const send = (message: unknown) =>
+        Queue.offer(input, new TextEncoder().encode(`${JSON.stringify(message)}\n`));
+
+      const params = { delta: "ok", itemId: "item-1", threadId: "thread-1", turnId: "turn-1" };
+      yield* send({ method: "item/agentMessage/delta", params });
+      assert.equal(yield* Queue.take(delivered), "ok");
+      yield* send({ method: "toString" });
+      assert.equal(yield* Queue.take(delivered), "toString");
+      // Codex waits for a result, so a handler without one still has to answer.
+      yield* send({ id: 9, method: "constructor" });
+      assert.deepEqual(JSON.parse(yield* Queue.take(output)), { id: 9, result: null });
+    }),
+  );
+
   it.effect("recovers turn terminals with unknown items and fails unidentifiable completions", () =>
     Effect.gen(function* () {
-      const { stdio, input } = yield* makeInMemoryStdio();
+      const { stdio, input, output } = yield* makeInMemoryStdio();
       const client = yield* CodexClient.make(stdio);
+      const pending = yield* client.raw
+        .request("thread/read", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+      yield* Queue.take(output);
       const delivered: unknown[] = [];
       yield* client.handleServerNotification("turn/completed", (payload) =>
         Effect.sync(() => {
@@ -188,6 +219,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       yield* send({ items: [] });
       const failure = yield* Effect.flip(client.awaitTermination);
       assert.equal(failure._tag, "CodexAppServerProtocolParseError");
+      assert.strictEqual(yield* Fiber.join(pending), failure);
       expect(delivered).toMatchObject([
         { threadId: "thread", turn: { id: "turn", status: "failed", items: [], error } },
         {

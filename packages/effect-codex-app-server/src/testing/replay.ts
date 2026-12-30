@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
@@ -422,6 +423,8 @@ const makeReplayClientWithState = Effect.fn(
   const ignoredThreadConfigKeys = recorderThreadConfigKeys(transcript);
   const input = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
   const state = driver.state;
+  const scope = yield* Effect.scope;
+  const outboundLock = yield* Semaphore.make(1);
   const outboundRemainder = yield* Ref.make("");
   const decoder = new TextDecoder();
 
@@ -571,7 +574,14 @@ const makeReplayClientWithState = Effect.fn(
   const stdio = Stdio.make({
     args: Effect.succeed([]),
     stdin: Stream.fromQueue(input),
-    stdout: () => Sink.forEach(processOutboundChunk),
+    // A scripted `afterMs` delay must not hold up stdin, or it looks like a stalled process.
+    stdout: () =>
+      Sink.forEach((chunk) =>
+        processOutboundChunk(chunk).pipe(
+          outboundLock.withPermits(1),
+          Effect.forkIn(scope, { startImmediately: true }),
+        ),
+      ),
     stderr: () => Sink.drain,
   });
 

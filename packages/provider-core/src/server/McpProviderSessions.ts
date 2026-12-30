@@ -223,13 +223,9 @@ const matchingToolResultIndex = (
 
 const make = Effect.gen(function* () {
   const sessions = yield* Ref.make(new Map<ThreadId, McpProviderSessionConfig>());
+  // Threads whose session ended without a replacement, as opposed to never having had one.
+  const clearedThreads = new Set<ThreadId>();
   const credentialWatchers = new Map<ThreadId, Set<() => void>>();
-  const invalidateCredential = (threadId: ThreadId) => {
-    const watchers = credentialWatchers.get(threadId);
-    if (watchers === undefined) return;
-    credentialWatchers.delete(threadId);
-    for (const invalidate of watchers) invalidate();
-  };
   const htmlRenders = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptHtmlRender>>());
   const toolResults = new Map<ThreadId, ReadonlyArray<KeptToolResult>>();
   const epochs = new Map<ThreadId, number>();
@@ -257,45 +253,53 @@ const make = Effect.gen(function* () {
         rest.length === 0 ? withoutThread(current, threadId) : new Map(current).set(threadId, rest),
       ];
     });
-  return McpProviderSessions.of({
-    set: Effect.fn("McpProviderSessions.set")(function* (config) {
-      const current = yield* Ref.get(sessions);
-      if (current.get(config.threadId)?.providerSessionId !== config.providerSessionId) {
-        yield* Ref.update(htmlRenders, (kept) => {
-          const next = new Map(kept);
-          next.delete(config.threadId);
-          return next;
-        });
-        yield* clearThreadToolResults(config.threadId);
-        yield* Ref.update(approvalRequests, (kept) => withoutThread(kept, config.threadId));
+  /**
+   * Commits the thread's session, then drops what the previous one left behind. Watchers run after
+   * the commit, so one that throws or reads the sessions cannot leave the old credential active.
+   */
+  const replaceSession = (threadId: ThreadId, config: McpProviderSessionConfig | undefined) =>
+    Ref.modify(sessions, (current) => {
+      const next = new Map(current);
+      if (config !== undefined) {
+        next.set(threadId, config);
+        clearedThreads.delete(threadId);
+      } else if (next.delete(threadId)) {
+        clearedThreads.add(threadId);
       }
-      yield* Ref.update(sessions, (current) => {
-        if (current.get(config.threadId)?.providerSessionId !== config.providerSessionId) {
-          invalidateCredential(config.threadId);
-        }
-        return new Map(current).set(config.threadId, config);
-      });
+      if (
+        config !== undefined &&
+        current.get(threadId)?.providerSessionId === config.providerSessionId
+      ) {
+        return [undefined, next];
+      }
+      const watchers = credentialWatchers.get(threadId) ?? new Set<() => void>();
+      credentialWatchers.delete(threadId);
+      return [watchers, next];
+    }).pipe(
+      Effect.flatMap((watchers) =>
+        watchers === undefined
+          ? Effect.void
+          : Ref.update(htmlRenders, (kept) => withoutThread(kept, threadId)).pipe(
+              Effect.andThen(clearThreadToolResults(threadId)),
+              Effect.andThen(Ref.update(approvalRequests, (kept) => withoutThread(kept, threadId))),
+              Effect.andThen(
+                Effect.sync(() => {
+                  for (const invalidate of watchers) invalidate();
+                }),
+              ),
+            ),
+      ),
+      Effect.uninterruptible,
+    );
+  return McpProviderSessions.of({
+    set: Effect.fn("McpProviderSessions.set")(function (config) {
+      return replaceSession(config.threadId, config);
     }),
     read: Effect.fn("McpProviderSessions.read")(function (threadId) {
       return Ref.get(sessions).pipe(Effect.map((current) => current.get(threadId)));
     }),
     clear: Effect.fn("McpProviderSessions.clear")(function (threadId) {
-      return Ref.update(sessions, (current) => {
-        invalidateCredential(threadId);
-        const next = new Map(current);
-        next.delete(threadId);
-        return next;
-      }).pipe(
-        Effect.andThen(
-          Ref.update(htmlRenders, (current) => {
-            const next = new Map(current);
-            next.delete(threadId);
-            return next;
-          }),
-        ),
-        Effect.andThen(clearThreadToolResults(threadId)),
-        Effect.andThen(Ref.update(approvalRequests, (kept) => withoutThread(kept, threadId))),
-      );
+      return replaceSession(threadId, undefined);
     }),
     watchCredential: (threadId, credentialId, onInvalidated) => {
       if (Ref.getUnsafe(sessions).get(threadId)?.providerSessionId !== credentialId) {
@@ -371,10 +375,11 @@ const make = Effect.gen(function* () {
         const providerSessionId = options?.providerSessionId;
         if (providerSessionId !== undefined) {
           const activeSession = (yield* Ref.get(sessions)).get(threadId);
-          // A handler finishing after session replacement must not populate the new session.
+          // A handler finishing after its session was cleared or replaced must not record a result.
           if (
-            activeSession !== undefined &&
-            activeSession.providerSessionId !== providerSessionId
+            activeSession === undefined
+              ? clearedThreads.has(threadId)
+              : activeSession.providerSessionId !== providerSessionId
           ) {
             return;
           }

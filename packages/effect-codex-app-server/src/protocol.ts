@@ -28,6 +28,10 @@ const MAX_BUFFERED_RAW_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_INCOMING_MESSAGE_BYTES = 128 * 1024 * 1024;
 export const MAX_CONSECUTIVE_STRAY_LINES = 100;
 const EXIT_STATUS_GRACE = "250 millis";
+// Queued and in-flight writes together. A frame over the byte budget is still sent when alone.
+const MAX_OUTGOING_WRITES = 4096;
+const MAX_OUTGOING_BYTES = 64 * 1024 * 1024;
+const WRITE_STALL_TIMEOUT = "30 seconds";
 
 export interface CodexAppServerProtocolLogEvent {
   readonly direction: "incoming" | "outgoing";
@@ -88,14 +92,27 @@ export const writeCodexAppServerFrame = (writable: NodeJS.WritableStream, frame:
 export interface CodexAppServerPatchedProtocolOptions {
   readonly stdio: Stdio.Stdio;
   readonly terminationError?: Effect.Effect<CodexError.CodexAppServerError>;
+  /**
+   * Completes when the process exits. A descendant can keep stdout open past that exit, so the
+   * reader stops shortly after it instead of waiting for the pipe to close.
+   */
+  readonly watchTermination?: Effect.Effect<unknown>;
+  /**
+   * Gives each raw stream reader only what arrives while it runs, and keeps nothing between
+   * readers. By default one backlog is kept for whoever reads next.
+   */
+  readonly discardUnreadMessages?: boolean;
   readonly logIncoming?: boolean;
   readonly logOutgoing?: boolean;
   // Test override; production uses MAX_INCOMING_MESSAGE_BYTES.
   readonly maxIncomingMessageBytes?: number;
+  // Test override; production uses MAX_OUTGOING_BYTES.
+  readonly maxOutgoingBytes?: number;
   readonly logger?: (event: CodexAppServerProtocolLogEvent) => Effect.Effect<void, never>;
+  /** A typed failure ends the connection with that error, as does a defect. */
   readonly onNotification?: (
     notification: CodexAppServerIncomingNotification,
-  ) => Effect.Effect<void, never>;
+  ) => Effect.Effect<void, CodexError.CodexAppServerError>;
   readonly onRequest?: (
     request: CodexAppServerIncomingRequest,
   ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
@@ -121,6 +138,14 @@ export interface CodexAppServerPatchedProtocol {
     requestId: string | number,
     error: CodexError.CodexAppServerRequestError,
   ) => Effect.Effect<void, CodexError.CodexAppServerError>;
+}
+
+interface CodexAppServerOutgoingWrite {
+  encoded: string;
+  readonly bytes: number;
+  readonly written?: ResponseWrite;
+  readonly requestId?: number;
+  started: boolean;
 }
 
 interface CodexAppServerPendingRequest {
@@ -210,45 +235,76 @@ const toProtocolMessage = (
   },
 ): { readonly [key: string]: unknown } => ({
   id: requestId,
-  ...(fields.result !== undefined ? { result: fields.result } : {}),
-  ...(fields.error !== undefined ? { error: fields.error } : {}),
+  // JSON drops an undefined result, and Codex keeps waiting on a response without one.
+  ...(fields.error !== undefined ? { error: fields.error } : { result: fields.result ?? null }),
 });
 
-/** A raw message stream bounded by message count and aggregate serialized size. */
-const makeRawMessageBuffer = <A>() =>
-  Effect.map(
+interface RawMessageReader<A> {
+  readonly queue: Queue.Queue<{ readonly message: A; readonly bytes: number }, Cause.Done<void>>;
+  bufferedBytes: number;
+}
+
+/** A raw message stream whose readers are bounded by message count and aggregate serialized size. */
+const makeRawMessageBuffer = Effect.fnUntraced(function* <A>(discardUnread: boolean) {
+  const makeReader = Effect.map(
     Queue.unbounded<{ readonly message: A; readonly bytes: number }, Cause.Done<void>>(),
-    (queue) => {
-      let bufferedBytes = 0;
-      return {
-        // Offer and eviction share one sync block, so readers never see more than the limits allow.
-        offer: (message: A, bytes: number) =>
-          Effect.sync(() => {
-            if (!Queue.offerUnsafe(queue, { message, bytes })) return;
-            bufferedBytes += bytes;
-            while (
-              Queue.sizeUnsafe(queue) > MAX_BUFFERED_RAW_MESSAGES ||
-              (Queue.sizeUnsafe(queue) > 1 && bufferedBytes > MAX_BUFFERED_RAW_MESSAGE_BYTES)
-            ) {
-              const dropped = Queue.takeUnsafe(queue);
-              if (dropped === undefined || Exit.isFailure(dropped)) break;
-              bufferedBytes -= dropped.value.bytes;
-            }
-          }),
-        end: Queue.end(queue),
-        stream: Stream.fromPull(
-          Effect.succeed(
-            Queue.take(queue).pipe(
-              Effect.map(({ message, bytes }) => {
-                bufferedBytes -= bytes;
-                return [message] as const;
-              }),
-            ),
-          ),
-        ),
-      };
-    },
+    (queue): RawMessageReader<A> => ({ queue, bufferedBytes: 0 }),
   );
+  const read = (reader: RawMessageReader<A>) =>
+    Stream.fromPull(
+      Effect.succeed(
+        Queue.take(reader.queue).pipe(
+          Effect.map(({ message, bytes }) => {
+            reader.bufferedBytes -= bytes;
+            return [message] as const;
+          }),
+        ),
+      ),
+    );
+  const backlog = discardUnread ? undefined : yield* makeReader;
+  const readers = new Set(backlog === undefined ? [] : [backlog]);
+  let ended = false;
+  return {
+    // Offer and eviction share one sync block, so readers never see more than the limits allow.
+    offer: (message: A, bytes: number) =>
+      Effect.sync(() => {
+        for (const reader of readers) {
+          if (!Queue.offerUnsafe(reader.queue, { message, bytes })) continue;
+          reader.bufferedBytes += bytes;
+          while (
+            Queue.sizeUnsafe(reader.queue) > MAX_BUFFERED_RAW_MESSAGES ||
+            (Queue.sizeUnsafe(reader.queue) > 1 &&
+              reader.bufferedBytes > MAX_BUFFERED_RAW_MESSAGE_BYTES)
+          ) {
+            const dropped = Queue.takeUnsafe(reader.queue);
+            if (dropped === undefined || Exit.isFailure(dropped)) break;
+            reader.bufferedBytes -= dropped.value.bytes;
+          }
+        }
+      }),
+    end: Effect.sync(() => {
+      ended = true;
+      for (const { queue } of readers) Queue.endUnsafe(queue);
+    }),
+    stream:
+      backlog !== undefined
+        ? read(backlog)
+        : Stream.unwrap(
+            Effect.acquireRelease(
+              Effect.tap(makeReader, (reader) =>
+                Effect.sync(() => {
+                  readers.add(reader);
+                  if (ended) Queue.endUnsafe(reader.queue);
+                }),
+              ),
+              (reader) =>
+                Effect.sync(() => {
+                  readers.delete(reader);
+                }),
+            ).pipe(Effect.map(read)),
+          ),
+  };
+});
 
 export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPatchedProtocol")(
   function* (
@@ -257,13 +313,18 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const protocolScope = yield* Scope.Scope;
     const requestHandlerScope = yield* Scope.fork(protocolScope, "parallel");
     const writeFrame = yield* CodexAppServerOutputWriter;
-    const outgoing = yield* Queue.unbounded<
-      { readonly encoded: string; readonly written?: ResponseWrite; readonly requestId?: string },
-      Cause.Done<void>
-    >();
-    const incomingNotifications = yield* makeRawMessageBuffer<CodexAppServerIncomingNotification>();
-    const incomingRequests = yield* makeRawMessageBuffer<CodexAppServerIncomingRequest>();
-    const pending = yield* Ref.make(new Map<string, CodexAppServerPendingRequest>());
+    const outgoing = yield* Queue.unbounded<CodexAppServerOutgoingWrite, Cause.Done<void>>();
+    // Holds a token whenever the write-stall deadline has to be reconsidered.
+    const writeProgress = yield* Queue.dropping<void>(1);
+    const outstandingWrites = new Set<CodexAppServerOutgoingWrite>();
+    let outstandingBytes = 0;
+    const maxOutgoingBytes = options.maxOutgoingBytes ?? MAX_OUTGOING_BYTES;
+    const discardUnread = options.discardUnreadMessages === true;
+    const incomingNotifications =
+      yield* makeRawMessageBuffer<CodexAppServerIncomingNotification>(discardUnread);
+    const incomingRequests =
+      yield* makeRawMessageBuffer<CodexAppServerIncomingRequest>(discardUnread);
+    const pending = yield* Ref.make(new Map<number, CodexAppServerPendingRequest>());
     const nextRequestId = yield* Ref.make(1);
     const maxIncomingMessageBytes = options.maxIncomingMessageBytes ?? MAX_INCOMING_MESSAGE_BYTES;
     const remainder: Array<string> = [];
@@ -300,31 +361,56 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         Effect.andThen(Ref.set(pending, new Map())),
       );
 
-    const handleTermination = (classify: () => Effect.Effect<CodexError.CodexAppServerError>) =>
-      Ref.modify(terminationHandled, (handled) => {
-        if (handled) {
-          return [Effect.void, true] as const;
-        }
-        return [
-          Effect.gen(function* () {
-            const error = yield* classify();
-            yield* Ref.set(terminationFailure, Option.some(error));
-            yield* failAllPending(error);
-            yield* incomingNotifications.end;
-            yield* incomingRequests.end;
-            yield* Queue.end(outgoing);
-            yield* Deferred.succeed(terminationSignal, undefined);
-            yield* Scope.close(requestHandlerScope, Exit.void).pipe(
-              Effect.forkIn(protocolScope, { startImmediately: true }),
-              Effect.asVoid,
-            );
-            if (options.onTermination) {
-              yield* options.onTermination(error);
-            }
-          }),
-          true,
-        ] as const;
-      }).pipe(Effect.flatten);
+    // Settles everything that waits on the connection; nothing queued is written after this.
+    const closeConnection = Effect.fnUntraced(function* (error: CodexError.CodexAppServerError) {
+      yield* Ref.set(terminationFailure, Option.some(error));
+      yield* failAllPending(error);
+      yield* incomingNotifications.end;
+      yield* incomingRequests.end;
+      yield* Queue.clear(outgoing);
+      for (const write of outstandingWrites) {
+        if (!write.started) outstandingWrites.delete(write);
+      }
+      yield* Queue.end(outgoing);
+      yield* Deferred.succeed(terminationSignal, undefined);
+    });
+
+    // Pending requests wait on this, so it settles them even when classification is interrupted.
+    const handleTermination = (
+      fallback: CodexError.CodexAppServerError,
+      classify: Effect.Effect<CodexError.CodexAppServerError> = Effect.succeed(fallback),
+    ) =>
+      Effect.uninterruptibleMask((restore) =>
+        Ref.modify(terminationHandled, (handled) => {
+          if (handled) {
+            return [Effect.void, true] as const;
+          }
+          return [
+            Effect.gen(function* () {
+              const classified = yield* Effect.exit(restore(classify));
+              const error = Exit.isSuccess(classified) ? classified.value : fallback;
+              yield* closeConnection(error);
+              const interrupted =
+                Exit.isFailure(classified) && Cause.hasInterruptsOnly(classified.cause);
+              if (options.onTermination) {
+                // The interrupted fiber cannot wait for the callback without holding up its scope.
+                yield* interrupted
+                  ? Effect.forkDetach(options.onTermination(error))
+                  : restore(options.onTermination(error));
+              }
+              if (interrupted) return yield* Effect.failCause(classified.cause);
+            }).pipe(
+              // A request handler may itself end the connection. Let it notify callers first.
+              Effect.ensuring(
+                Scope.close(requestHandlerScope, Exit.void).pipe(
+                  Effect.forkIn(protocolScope, { startImmediately: true }),
+                ),
+              ),
+            ),
+            true,
+          ] as const;
+        }).pipe(Effect.flatten),
+      );
 
     // Node ends stdout before it reports the exit of a crashed process, so wait briefly
     // for the exit status. Pipes can also close while the process keeps running, so the
@@ -353,7 +439,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         {
           written,
           requestId,
-        }: { readonly written?: ResponseWrite; readonly requestId?: string } = {},
+        }: { readonly written?: ResponseWrite; readonly requestId?: number } = {},
       ) {
         const failure = yield* Ref.get(terminationFailure);
         if (Option.isSome(failure)) return yield* failure.value;
@@ -369,24 +455,50 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
           stage: "raw",
           payload: encoded,
         });
-        const accepted = yield* Queue.offer(outgoing, {
-          encoded,
-          ...(written && writeFrame ? { written } : {}),
-          ...(requestId ? { requestId } : {}),
-        });
-        if (!accepted) {
-          const closed = yield* Ref.get(terminationFailure);
-          return yield* Option.getOrElse(
-            closed,
-            () => new CodexError.CodexAppServerInputStreamEndedError({}),
-          );
+        // Encoding and logging can yield, so admission checks again. Nothing below it yields.
+        const closed = yield* Ref.get(terminationFailure);
+        if (Option.isSome(closed)) return yield* closed.value;
+        const bytes = Buffer.byteLength(encoded, "utf8");
+        if (
+          outstandingWrites.size >= MAX_OUTGOING_WRITES ||
+          (outstandingWrites.size > 0 && outstandingBytes + bytes > maxOutgoingBytes)
+        ) {
+          const error = new CodexError.CodexAppServerTransportError({
+            operation: "write-output-stream",
+            cause: new Error("Codex App Server output exceeded the outstanding write limit."),
+          });
+          yield* handleTermination(error);
+          return yield* error;
         }
+        const write: CodexAppServerOutgoingWrite = {
+          encoded,
+          bytes,
+          started: false,
+          ...(written && writeFrame ? { written } : {}),
+          ...(requestId === undefined ? {} : { requestId }),
+        };
+        if (!Queue.offerUnsafe(outgoing, write)) {
+          return yield* new CodexError.CodexAppServerInputStreamEndedError({});
+        }
+        if (outstandingWrites.size === 0) Queue.offerUnsafe(writeProgress, undefined);
+        outstandingWrites.add(write);
+        outstandingBytes += bytes;
         if (writeFrame === undefined && written !== undefined) {
           yield* Deferred.succeed(written, undefined);
         }
       });
 
-    const removePending = (requestId: string) =>
+    // Only a finished write is progress. An abandoned one that was never sent resets the deadline
+    // just when nothing is left to wait for, so cancelled requests cannot hide a stalled sink.
+    const releaseWrite = (write: CodexAppServerOutgoingWrite) => {
+      if (!outstandingWrites.delete(write)) return;
+      outstandingBytes -= write.bytes;
+      if (write.started || outstandingWrites.size === 0) {
+        Queue.offerUnsafe(writeProgress, undefined);
+      }
+    };
+
+    const removePending = (requestId: number) =>
       Ref.update(pending, (current) => {
         if (!current.has(requestId)) {
           return current;
@@ -394,10 +506,20 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         const next = new Map(current);
         next.delete(requestId);
         return next;
-      });
+      }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            for (const write of outstandingWrites) {
+              if (write.requestId !== requestId || write.started) continue;
+              write.encoded = "";
+              releaseWrite(write);
+            }
+          }),
+        ),
+      );
 
     const resolvePending = (
-      requestId: string,
+      requestId: number,
       handler: (pendingRequest: CodexAppServerPendingRequest) => Effect.Effect<void>,
     ) =>
       Ref.modify(pending, (current) => {
@@ -419,7 +541,9 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     ) => offerOutgoing(toProtocolMessage(requestId, { error: error.toProtocolError() }));
 
     const handleResponse = (response: typeof JsonRpcResponseEnvelope.Type) => {
-      const requestId = String(response.id);
+      const requestId = response.id;
+      // Every ID sent is a number, so a string ID answers nothing here, even one like "1".
+      if (typeof requestId !== "number") return Effect.void;
       const protocolError = response.error;
       if (protocolError !== undefined) {
         return resolvePending(requestId, ({ deferred, method }) =>
@@ -428,7 +552,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             CodexError.CodexAppServerRequestError.fromProtocolError(
               protocolError,
               method,
-              requestId,
+              String(requestId),
             ),
           ),
         );
@@ -464,10 +588,9 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
                 Effect.catchDefect(() =>
                   Effect.logError("Codex request handler failed").pipe(
                     Effect.annotateLogs({
-                      method:
-                        request.method in CodexRpc.SERVER_REQUEST_PARAMS
-                          ? request.method
-                          : "unknown",
+                      method: Object.hasOwn(CodexRpc.SERVER_REQUEST_PARAMS, request.method)
+                        ? request.method
+                        : "unknown",
                     }),
                     Effect.andThen(
                       Effect.fail(CodexError.CodexAppServerRequestError.internalError()),
@@ -520,10 +643,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
                   Ref.update(activeRequestHandlers, (count) => Math.max(0, count - 1)),
                 ),
                 Effect.catch((error) =>
-                  handleTermination(() => Effect.succeed(error)).pipe(
-                    Effect.forkIn(protocolScope),
-                    Effect.asVoid,
-                  ),
+                  handleTermination(error).pipe(Effect.forkIn(protocolScope), Effect.asVoid),
                 ),
                 FiberMap.run(requestHandlers, request.id),
                 Effect.asVoid,
@@ -623,18 +743,37 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       const error = CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(value);
       if (
         responseShaped &&
-        error.requestId !== undefined &&
-        (yield* Ref.get(pending)).has(error.requestId)
+        isObject(value) &&
+        typeof value.id === "number" &&
+        (yield* Ref.get(pending)).has(value.id)
       ) {
         consecutiveStrayLines = 0;
-        return yield* resolvePending(error.requestId, ({ deferred }) =>
-          Deferred.fail(deferred, error),
-        );
+        return yield* resolvePending(value.id, ({ deferred }) => Deferred.fail(deferred, error));
       }
       return yield* skipStrayLine(error);
     });
 
-    yield* options.stdio.stdin.pipe(
+    // Closing the scope interrupts the reader and writer without a termination, so callers in an
+    // outer scope would wait forever. Registered before both fibers, so it runs after they stop.
+    yield* Effect.addFinalizer(() =>
+      Ref.getAndSet(terminationHandled, true).pipe(
+        Effect.flatMap((handled) =>
+          handled
+            ? Effect.void
+            : closeConnection(new CodexError.CodexAppServerInputStreamEndedError({})),
+        ),
+      ),
+    );
+
+    const input =
+      options.watchTermination === undefined
+        ? options.stdio.stdin
+        : options.stdio.stdin.pipe(
+            Stream.interruptWhen(
+              options.watchTermination.pipe(Effect.andThen(Effect.sleep(EXIT_STATUS_GRACE))),
+            ),
+          );
+    yield* input.pipe(
       Stream.interruptWhen(Deferred.await(terminationSignal)),
       Stream.decodeText(),
       Stream.runForEach(
@@ -664,10 +803,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         }),
       ),
       Effect.matchEffect({
-        onFailure: (error) =>
-          handleTermination(() =>
-            Effect.succeed(normalizeIncomingError(error, "read-input-stream")),
-          ),
+        onFailure: (error) => handleTermination(normalizeIncomingError(error, "read-input-stream")),
         onSuccess: () =>
           Effect.sync(() => {
             const line = remainder.join("");
@@ -678,64 +814,96 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
           }).pipe(
             Effect.flatMap(([line, lineBytes]) => handleLine(line, lineBytes, true)),
             Effect.matchEffect({
-              onFailure: (error) => handleTermination(() => Effect.succeed(error)),
-              onSuccess: () =>
-                handleTermination(() =>
-                  exitStatusOr(
-                    new CodexError.CodexAppServerInputStreamEndedError({}),
-                    "read-input-stream",
-                  ),
-                ),
+              onFailure: (error) => handleTermination(error),
+              onSuccess: () => {
+                const ended = new CodexError.CodexAppServerInputStreamEndedError({});
+                return handleTermination(ended, exitStatusOr(ended, "read-input-stream"));
+              },
             }),
           ),
       }),
       Effect.catchCause((cause) =>
-        handleTermination(() =>
-          Effect.succeed(
-            new CodexError.CodexAppServerTransportError({
-              operation: "read-input-stream",
-              cause: Cause.squash(cause),
-            }),
-          ),
+        handleTermination(
+          new CodexError.CodexAppServerTransportError({
+            operation: "read-input-stream",
+            cause: Cause.squash(cause),
+          }),
         ),
       ),
       Effect.forkScoped,
     );
 
-    const isPending = (requestId: string | undefined) =>
-      requestId === undefined || Ref.getUnsafe(pending).has(requestId);
+    // False for a write whose request was cancelled or whose response was already settled.
+    const beginWrite = (write: CodexAppServerOutgoingWrite) => {
+      if (
+        Option.isSome(Ref.getUnsafe(terminationFailure)) ||
+        !outstandingWrites.has(write) ||
+        (write.requestId !== undefined && !Ref.getUnsafe(pending).has(write.requestId)) ||
+        (write.written !== undefined && Deferred.isDoneUnsafe(write.written))
+      ) {
+        releaseWrite(write);
+        return false;
+      }
+      write.started = true;
+      return true;
+    };
+    const finishWrite = (write: CodexAppServerOutgoingWrite) =>
+      Effect.sync(() => releaseWrite(write));
+    // Pull one frame at a time so a blocked sink cannot pre-validate the next request.
+    const writes = Stream.fromEffectRepeat(Queue.take(outgoing));
     const writeOutgoing: Effect.Effect<
       void,
       CodexError.CodexAppServerError | PlatformError.PlatformError
     > =
       writeFrame === undefined
-        ? // Pull one frame at a time so a blocked sink cannot pre-validate the next request.
-          Stream.fromEffectRepeat(Queue.take(outgoing)).pipe(
-            Stream.filter(({ requestId }) => isPending(requestId)),
-            Stream.map(({ encoded }) => encoded),
+        ? writes.pipe(
+            Stream.flatMap((write) =>
+              beginWrite(write)
+                ? Stream.make(write.encoded).pipe(
+                    Stream.concat(Stream.fromEffect(finishWrite(write)).pipe(Stream.drain)),
+                  )
+                : Stream.empty,
+            ),
             Stream.run(options.stdio.stdout()),
           )
-        : Stream.runForEach(Stream.fromQueue(outgoing), ({ encoded, written, requestId }) =>
+        : Stream.runForEach(writes, (write) =>
             Effect.suspend(() => {
-              if (!isPending(requestId)) return Effect.void;
-              if (written === undefined) return writeFrame(encoded);
-              if (Deferred.isDoneUnsafe(written)) return Effect.void;
-              return writeFrame(encoded).pipe(
+              if (!beginWrite(write)) return Effect.void;
+              const { written } = write;
+              const sent = writeFrame(write.encoded).pipe(Effect.tap(() => finishWrite(write)));
+              if (written === undefined) return sent;
+              return sent.pipe(
                 Effect.tap(() => Deferred.succeed(written, undefined)),
                 Effect.tapError((error) => Deferred.fail(written, error)),
               );
             }),
           );
-    yield* writeOutgoing.pipe(
-      Effect.catchCause((cause) =>
-        handleTermination(() =>
-          // Writing to a process that already exited fails with EPIPE; report the exit.
-          exitStatusOr(
-            normalizeIncomingError(Cause.squash(cause), "write-output-stream"),
-            "write-output-stream",
+    // Only finished writes move the deadline, so more producers cannot hide a stalled sink.
+    const watchWrites = Effect.suspend(() =>
+      outstandingWrites.size === 0
+        ? Queue.take(writeProgress)
+        : Queue.take(writeProgress).pipe(
+            Effect.timeoutOrElse({
+              duration: WRITE_STALL_TIMEOUT,
+              orElse: () =>
+                Effect.fail(
+                  new CodexError.CodexAppServerTransportError({
+                    operation: "write-output-stream",
+                    cause: new Error(
+                      `Codex App Server did not accept output for ${WRITE_STALL_TIMEOUT}.`,
+                    ),
+                  }),
+                ),
+            }),
           ),
-        ),
-      ),
+    ).pipe(Effect.forever);
+    yield* writeOutgoing.pipe(
+      Effect.raceFirst(watchWrites),
+      Effect.catchCause((cause) => {
+        const error = normalizeIncomingError(Cause.squash(cause), "write-output-stream");
+        // Writing to a process that already exited fails with EPIPE; report the exit.
+        return handleTermination(error, exitStatusOr(error, "write-output-stream"));
+      }),
       Effect.forkScoped,
     );
 
@@ -755,9 +923,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       yield* Effect.annotateCurrentSpan(attributes);
       const deferred = yield* Deferred.make<unknown, CodexError.CodexAppServerError>();
       return yield* Effect.acquireUseRelease(
-        Ref.update(pending, (current) =>
-          new Map(current).set(String(requestId), { deferred, method }),
-        ),
+        Ref.update(pending, (current) => new Map(current).set(requestId, { deferred, method })),
         () =>
           Effect.gen(function* () {
             yield* offerOutgoing(
@@ -766,14 +932,14 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
                 method,
                 ...(payload !== undefined ? { params: payload } : {}),
               },
-              { requestId: String(requestId) },
+              { requestId },
             ).pipe(Effect.withSpan("CodexAppServerProtocol.request.enqueue", { attributes }));
             // Includes queue/stdin delivery, Codex work and response routing, not just T3 CPU.
             return yield* Deferred.await(deferred).pipe(
               Effect.withSpan("CodexAppServerProtocol.request.awaitResponse", { attributes }),
             );
           }),
-        () => removePending(String(requestId)),
+        () => removePending(requestId),
       );
     });
 

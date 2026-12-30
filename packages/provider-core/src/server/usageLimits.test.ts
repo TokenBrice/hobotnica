@@ -99,6 +99,43 @@ describe("applyUsageLimitsUpdate", () => {
     ).toBe(published);
   });
 
+  it("drops the windows an update clears and keeps the ones it omits", () => {
+    const exhausted = { checkedAt, windows: [{ ...session, usedPercent: 100 }, weekly] };
+    const later = "2026-09-03T12:00:05.000Z";
+    expect(
+      applyUsageLimitsUpdate({
+        previous: exhausted,
+        checkedAt: later,
+        update: {
+          windows: [{ ...weekly, usedPercent: 21 }],
+          removedWindowIds: [session.id],
+        },
+      }),
+    ).toEqual({ checkedAt: later, windows: [{ ...weekly, usedPercent: 21 }] });
+    expect(
+      applyUsageLimitsUpdate({
+        previous: exhausted,
+        checkedAt: later,
+        update: { windows: [], removedWindowIds: [session.id] },
+      }),
+    ).toEqual({ checkedAt: later, windows: [weekly] });
+    // Token ticks repeat the same clear, so one that removes nothing publishes nothing.
+    expect(
+      applyUsageLimitsUpdate({
+        previous: published,
+        checkedAt: later,
+        update: { windows: [], removedWindowIds: ["seven_day_opus"] },
+      }),
+    ).toBe(published);
+    expect(
+      applyUsageLimitsUpdate({
+        previous: undefined,
+        checkedAt: later,
+        update: { windows: [], removedWindowIds: [session.id] },
+      }),
+    ).toBeUndefined();
+  });
+
   it("marks a first sparse update as unavailable", () => {
     expect(
       applyUsageLimitsUpdate({ previous: undefined, checkedAt, update: { windows: [weekly] } }),
@@ -150,6 +187,20 @@ describe("resolveUsageLimitsAfterProbe", () => {
     const newer = { ...probed, checkedAt: "2026-09-03T12:00:06.000Z" };
     expect(resolveUsageLimitsAfterProbe({ published: live, probed: sameTime })).toEqual(sameTime);
     expect(resolveUsageLimitsAfterProbe({ published: live, probed: newer })).toEqual(newer);
+  });
+
+  it("keeps a window cleared while the probe was running cleared", () => {
+    const live = { checkedAt: "2026-09-03T12:00:05.000Z", windows: [weekly] };
+    const probed = {
+      ...published,
+      windows: [
+        { ...session, usedPercent: 100 },
+        { ...weekly, usedPercent: 25 },
+      ],
+    };
+    expect(
+      resolveUsageLimitsAfterProbe({ published: live, sparseBase: [session, weekly], probed }),
+    ).toEqual({ checkedAt: live.checkedAt, windows: [{ ...weekly, usedPercent: 25 }] });
   });
 
   it("keeps the last good windows through a failed probe but not an unsupported one", () => {

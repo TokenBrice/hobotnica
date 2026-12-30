@@ -12,7 +12,9 @@ import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 import {
   createProviderVersionAdvisory,
@@ -1584,6 +1586,63 @@ it.layer(layerTest)("providerMaintenance", (it) => {
         args: ["upgrade", "package-tool"],
         lockKey: "homebrew",
       });
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)("gives up on a package manager that ignores SIGTERM", () =>
+    Effect.gen(function* () {
+      const tempDir = yield* makeTempDir("t3-homebrew-ignores-sigterm");
+      const brewPath = NodePath.join(tempDir, "bin", "brew");
+      writeExecutable(brewPath);
+      const kegBinary = NodePath.join(tempDir, "Cellar", "package-tool", "1.0.0", "bin", "tool");
+      writeExecutable(kegBinary);
+      const answering = stdoutSpawner((_command, args) =>
+        args[0] === "--prefix" ? `${tempDir}\n` : "{}",
+      );
+      const hung = yield* Deferred.make<void>();
+      const killed: Array<unknown> = [];
+      let spawns = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          const handle = yield* answering.spawn(command);
+          spawns += 1;
+          if (spawns > 1) return handle;
+          const forceKillAfter = ChildProcess.isStandardCommand(command)
+            ? command.options.forceKillAfter
+            : undefined;
+          // Like the Node spawner: SIGTERM is ignored, so only the force kill ends the child.
+          const terminate = (delay: typeof forceKillAfter) =>
+            delay === undefined
+              ? Effect.never
+              : Effect.sleep(delay).pipe(Effect.andThen(Effect.sync(() => killed.push(delay))));
+          yield* Effect.addFinalizer(() => terminate(forceKillAfter));
+          yield* Deferred.succeed(hung, undefined);
+          return ChildProcessSpawner.makeHandle({
+            ...handle,
+            exitCode: Effect.never,
+            exitStatus: Effect.never,
+            kill: (options) => Effect.asVoid(terminate(options?.forceKillAfter)),
+            stdout: Stream.never,
+          });
+        }),
+      );
+      const resolve = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+        binaryPath: kegBinary,
+        env: { PATH: "" },
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+
+      const first = yield* Effect.forkChild(resolve, { startImmediately: true });
+      yield* Deferred.await(hung);
+      yield* TestClock.adjust("10 seconds");
+      expect(killed).toEqual([]);
+      yield* TestClock.adjust("1 second");
+      expect(killed).toEqual(["1 second"]);
+      yield* Fiber.join(first);
+
+      expect((yield* resolve).update).toMatchObject({ executable: brewPath });
     }),
   );
 

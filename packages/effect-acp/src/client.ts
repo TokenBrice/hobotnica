@@ -303,8 +303,23 @@ interface AcpNotificationHandlers {
 
 interface BufferedNotificationHandler<A> {
   readonly handlers: Array<(notification: A) => Effect.Effect<void, AcpError.AcpError>>;
-  readonly pending: Array<A>;
+  readonly pending: Array<{ readonly notification: A; readonly lineLength: number }>;
+  pendingLength: number;
+  /** Settles when the fiber delivering `pending` stops; undefined while nothing delivers it. */
+  draining: Deferred.Deferred<void> | undefined;
 }
+
+const makeBufferedNotificationHandler = <A>(): BufferedNotificationHandler<A> => ({
+  handlers: [],
+  pending: [],
+  pendingLength: 0,
+  draining: undefined,
+});
+
+// Notifications kept until a handler is registered. The oldest go first, and the newest always
+// stays. The length counts JSON line characters.
+const MAX_PENDING_NOTIFICATIONS = 1024;
+const MAX_PENDING_NOTIFICATION_LENGTH = 16 * 1024 * 1024;
 
 function normalizeContentBlock(content: AcpSchemaV2.ContentBlock): AcpSchema.ContentBlock {
   switch (content.type) {
@@ -789,6 +804,20 @@ function normalizePermissionRequest(
 }
 const decodeMessageMcpNotification = Schema.decodeUnknownEffect(AcpSchemaV2.MessageMcpNotification);
 
+const decodeV1PromptResult = Schema.decodeUnknownEffect(AcpRpcs.V1PromptResponse);
+// The RPC also admits the v2 acknowledgement, whose fields are all optional. In v1 the reply ends
+// the turn, so one without a valid stop reason must not pass for a completed turn.
+const decodeV1PromptResponse = (response: unknown) =>
+  decodeV1PromptResult(response).pipe(
+    Effect.mapError((cause) =>
+      AcpError.AcpProtocolParseError.fromSchemaError(
+        "decode-wire-message",
+        AGENT_METHODS.session_prompt,
+        cause,
+      ),
+    ),
+  );
+
 export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
   stdio: AcpProtocol.AcpStdio,
   options: AcpClientOptions = {},
@@ -796,8 +825,8 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
 ): Effect.fn.Return<AcpClient["Service"], never, Scope.Scope> {
   const coreHandlers: AcpCoreRequestHandlers = {};
   const notificationHandlers: AcpNotificationHandlers = {
-    sessionUpdate: { handlers: [], pending: [] },
-    elicitationComplete: { handlers: [], pending: [] },
+    sessionUpdate: makeBufferedNotificationHandler(),
+    elicitationComplete: makeBufferedNotificationHandler(),
   };
   const promptCompletions = new Map<
     string,
@@ -832,22 +861,57 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
       { discard: true },
     );
 
-  const flushBufferedNotifications = <A>(registration: BufferedNotificationHandler<A>) =>
+  // One fiber at a time delivers, so arrivals during a flush keep their place behind it.
+  const drainNotifications = <A>(registration: BufferedNotificationHandler<A>) =>
     Effect.suspend(() => {
-      if (registration.handlers.length === 0 || registration.pending.length === 0) {
+      if (registration.draining !== undefined || registration.handlers.length === 0) {
         return Effect.void;
       }
-      const pending = registration.pending.splice(0, registration.pending.length);
-      return Effect.forEach(
-        pending,
-        (notification) => runNotificationHandlers(registration, notification),
-        {
-          discard: true,
+      const draining = Deferred.makeUnsafe<void>();
+      registration.draining = draining;
+      return Effect.whileLoop({
+        while: () => registration.pending.length > 0,
+        body: () => {
+          const next = registration.pending.shift()!;
+          registration.pendingLength -= next.lineLength;
+          return runNotificationHandlers(registration, next.notification);
         },
+        step: () => undefined,
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            registration.draining = undefined;
+            Deferred.doneUnsafe(draining, Effect.void);
+          }),
+        ),
       );
     });
 
-  const dispatchNotification = (notification: AcpProtocol.AcpIncomingNotification) => {
+  const deliverNotification = <A>(
+    registration: BufferedNotificationHandler<A>,
+    notification: A,
+    lineLength: number,
+  ) =>
+    Effect.suspend(() => {
+      const { pending } = registration;
+      pending.push({ notification, lineLength });
+      registration.pendingLength += lineLength;
+      const isOverLimit = () =>
+        pending.length > MAX_PENDING_NOTIFICATIONS ||
+        (pending.length > 1 && registration.pendingLength > MAX_PENDING_NOTIFICATION_LENGTH);
+      if (registration.draining !== undefined) {
+        // A registered handler loses nothing, so the reader waits for one that falls this far behind.
+        return isOverLimit() ? Deferred.await(registration.draining) : Effect.void;
+      }
+      if (registration.handlers.length > 0) return drainNotifications(registration);
+      while (isOverLimit()) registration.pendingLength -= pending.shift()!.lineLength;
+      return Effect.void;
+    });
+
+  const dispatchNotification = (
+    notification: AcpProtocol.AcpIncomingNotification,
+    lineLength: number,
+  ) => {
     switch (notification._tag) {
       case "SessionUpdate": {
         const normalized = notification.params as AcpSchema.SessionNotification;
@@ -870,25 +934,17 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
                 }).pipe(Effect.asVoid);
               })
             : Effect.void;
-        if (notificationHandlers.sessionUpdate.handlers.length === 0) {
-          notificationHandlers.sessionUpdate.pending.push(normalized);
-          return completePrompt;
-        }
-        return Effect.all(
-          [completePrompt, runNotificationHandlers(notificationHandlers.sessionUpdate, normalized)],
-          { discard: true },
+        return Effect.andThen(
+          completePrompt,
+          deliverNotification(notificationHandlers.sessionUpdate, normalized, lineLength),
         );
       }
-      case "ElicitationComplete": {
-        if (notificationHandlers.elicitationComplete.handlers.length === 0) {
-          notificationHandlers.elicitationComplete.pending.push(notification.params);
-          return Effect.void;
-        }
-        return runNotificationHandlers(
+      case "ElicitationComplete":
+        return deliverNotification(
           notificationHandlers.elicitationComplete,
           notification.params,
+          lineLength,
         );
-      }
       case "ExtNotification": {
         const handler = extNotificationHandlers.get(notification.method);
         if (handler) {
@@ -915,6 +971,26 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
       : Effect.fail(AcpError.AcpRequestError.methodNotFound(method));
   };
 
+  const failPrompts = (error: AcpError.AcpError) =>
+    Effect.suspend(() => {
+      const completions = [...promptCompletions.values()];
+      promptCompletions.clear();
+      return Effect.forEach(completions, (completion) => Deferred.fail(completion, error), {
+        discard: true,
+      });
+    });
+
+  // An acknowledged v2 prompt waits for an idle update, and closing the scope reports no
+  // termination. Registered before the transport, so it runs once nothing can complete a prompt.
+  yield* Effect.addFinalizer(() =>
+    failPrompts(
+      new AcpError.AcpTransportError({
+        detail: "The ACP connection was closed",
+        cause: "Connection scope closed",
+      }),
+    ),
+  );
+
   const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
     stdio: stdio,
     ...(terminationError ? { terminationError } : {}),
@@ -924,21 +1000,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
     onTermination: (error) =>
-      Effect.all(
-        [
-          ...Array.from(promptCompletions.values(), (completion) =>
-            Deferred.fail(completion, error).pipe(Effect.asVoid),
-          ),
-          options.onTermination?.(error) ?? Effect.void,
-        ],
-        { discard: true },
-      ).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            promptCompletions.clear();
-          }),
-        ),
-      ),
+      Effect.andThen(failPrompts(error), options.onTermination?.(error) ?? Effect.void),
     ...(options.onOutgoingResponseFailure
       ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
       : {}),
@@ -1308,7 +1370,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
           ? callRpc(
               AGENT_METHODS.session_prompt,
               rpc[AGENT_METHODS.session_prompt](payload as AcpSchemaV1.PromptRequest),
-            ).pipe(Effect.map((response) => response as AcpSchema.PromptResponse))
+            ).pipe(Effect.flatMap(decodeV1PromptResponse))
           : Effect.gen(function* () {
               const existing = promptCompletions.get(payload.sessionId);
               if (existing !== undefined) {
@@ -1412,13 +1474,13 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
     handleSessionUpdate: Effect.fn("AcpClient.handleSessionUpdate")(function (handler) {
       return Effect.suspend(() => {
         notificationHandlers.sessionUpdate.handlers.push(handler);
-        return flushBufferedNotifications(notificationHandlers.sessionUpdate);
+        return drainNotifications(notificationHandlers.sessionUpdate);
       });
     }),
     handleElicitationComplete: Effect.fn("AcpClient.handleElicitationComplete")(function (handler) {
       return Effect.suspend(() => {
         notificationHandlers.elicitationComplete.handlers.push(handler);
-        return flushBufferedNotifications(notificationHandlers.elicitationComplete);
+        return drainNotifications(notificationHandlers.elicitationComplete);
       });
     }),
     handleUnknownExtRequest: Effect.fn("AcpClient.handleUnknownExtRequest")(function (handler) {

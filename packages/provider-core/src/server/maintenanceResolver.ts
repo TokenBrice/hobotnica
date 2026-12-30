@@ -33,6 +33,9 @@ import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 
 const PROBE_TIMEOUT_MS = 10_000;
 const PROBE_MAX_BYTES = 256 * 1_024;
+// Closing the probe's scope waits for the child to exit, so a tool that ignores SIGTERM would
+// otherwise hold the caller past its timeout.
+const PROBE_FORCE_KILL_AFTER = "1 second";
 const WRAPPER_SCRIPT_MAX_BYTES = 16 * 1_024;
 const PROVIDER_UPDATE_ACTION_TOAST_MESSAGE = "Install the update now or review provider settings.";
 
@@ -350,9 +353,9 @@ const runProbe = Effect.fn("runProbe")(function* (
         env,
         extendEnv: true,
         shell: resolved.shell,
+        forceKillAfter: PROBE_FORCE_KILL_AFTER,
       }),
     );
-    yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
     // stderr is drained so a chatty tool cannot block on a full pipe.
     const [stdout, exitCode] = yield* Effect.all(
       [

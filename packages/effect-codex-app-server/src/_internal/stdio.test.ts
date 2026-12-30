@@ -35,7 +35,10 @@ describe("Codex App Server child process termination", () => {
         terminationError: makeTerminationError(
           {
             pid: ChildProcessSpawner.ProcessId(55),
-            exitCode: Deferred.await(exited),
+            exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+              _tag: "Exited" as const,
+              code,
+            })),
           },
           tail.read,
         ),
@@ -74,7 +77,7 @@ describe("Codex App Server child process termination", () => {
       const error = yield* makeTerminationError(
         {
           pid: ChildProcessSpawner.ProcessId(52),
-          exitCode: Effect.fail(cause),
+          exitStatus: Effect.fail(cause),
         },
         Effect.succeed(""),
       );
@@ -95,7 +98,10 @@ describe("Codex App Server child process termination", () => {
       const error = yield* makeTerminationError(
         {
           pid: ChildProcessSpawner.ProcessId(53),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(1),
+          }),
         },
         Effect.succeed("Error: Missing optional dependency @openai/codex-darwin-arm64.\n"),
       );
@@ -109,12 +115,35 @@ describe("Codex App Server child process termination", () => {
     }),
   );
 
+  it.effect("keeps the signal and stderr when the process is killed", () =>
+    Effect.gen(function* () {
+      const error = yield* makeTerminationError(
+        {
+          pid: ChildProcessSpawner.ProcessId(56),
+          exitStatus: Effect.succeed({ _tag: "Signaled", signal: "SIGKILL" }),
+        },
+        Effect.succeed("Error: EPERM: operation not permitted, open '/Users/me/Documents'\n"),
+      );
+
+      assert.instanceOf(error, CodexError.CodexAppServerProcessExitedError);
+      assert.equal(error.signal, "SIGKILL");
+      assert.isUndefined(error.code);
+      assert.equal(
+        error.message,
+        "Codex App Server process exited after signal SIGKILL: Error: EPERM: operation not permitted, open '/Users/me/Documents'",
+      );
+    }),
+  );
+
   it.effect("keeps the bare exit message when stderr is empty", () =>
     Effect.gen(function* () {
       const error = yield* makeTerminationError(
         {
           pid: ChildProcessSpawner.ProcessId(54),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(1),
+          }),
         },
         Effect.succeed(" \n\n"),
       );

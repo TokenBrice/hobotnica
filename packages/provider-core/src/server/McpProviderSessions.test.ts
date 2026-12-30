@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 import * as McpProviderSessions from "./McpProviderSessions.ts";
 
@@ -180,6 +181,65 @@ describe("McpProviderSessions tool results", () => {
       );
       assert.isUndefined(yield* sessions.takeToolResult(threadId, "send_to_user", {}));
     }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+});
+
+describe("McpProviderSessions session replacement", () => {
+  const threadId = ThreadId.make("thread-session-replacement");
+  const session = {
+    environmentId: EnvironmentId.make("env-session-replacement"),
+    threadId,
+    providerSessionId: "session-1",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    endpoint: "http://127.0.0.1/mcp",
+    authorizationHeader: "Bearer token",
+    browserToolsAvailable: false,
+  };
+
+  it.effect("drops a result that arrives after its session was cleared, without an epoch", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set(session);
+      yield* sessions.clear(threadId);
+      yield* sessions.recordToolResult(
+        threadId,
+        "send_to_user",
+        { message: "Late" },
+        { sentMessage: "Late" },
+        { providerSessionId: "session-1" },
+      );
+      assert.isUndefined(
+        yield* sessions.takeToolResult(threadId, "send_to_user", { message: "Late" }),
+      );
+    }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+
+  it.effect.each(["clear", "replace"] as const)(
+    "invalidates credential watchers once the %s is committed, even when one throws",
+    (action) =>
+      Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set(session);
+        const reusable: Array<boolean> = [];
+        sessions.watchCredential(threadId, "session-1", () => {
+          // Watching again succeeds only while the old credential is still the active one.
+          reusable.push(
+            sessions.watchCredential(threadId, "session-1", () => undefined) !== undefined,
+          );
+          throw new Error("watcher failed");
+        });
+        const exit = yield* Effect.exit(
+          action === "clear"
+            ? sessions.clear(threadId)
+            : sessions.set({ ...session, providerSessionId: "session-2" }),
+        );
+        assert.isTrue(Exit.isFailure(exit));
+        assert.deepEqual(reusable, [false]);
+        assert.strictEqual(
+          (yield* sessions.read(threadId))?.providerSessionId,
+          action === "clear" ? undefined : "session-2",
+        );
+      }).pipe(Effect.provide(McpProviderSessions.layer)),
   );
 });
 

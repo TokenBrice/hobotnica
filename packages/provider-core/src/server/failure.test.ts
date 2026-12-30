@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import {
   knownProviderFailureMessage,
   makeProviderFailure,
+  redactProviderFailureText,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
@@ -56,6 +57,26 @@ it("redacts credentials whose key names end in a credential word", () => {
   assert.equal(
     failure.message,
     'oauth refresh failed: client_secret=[REDACTED] refresh_token=[REDACTED] {"client_secret":"[REDACTED]"} clientSecret: [REDACTED] X-Auth-Token: [REDACTED] max_tokens=4096',
+  );
+});
+
+it("redacts JSON web tokens without touching the text around them", () => {
+  const token = "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl";
+  assert.equal(
+    redactProviderFailureText(
+      `bad ${token}, session-${token}- and a1b2c3.${token}.tail; keep pkg.eyJhbGciOiJI.name eyJhbGciOiJI.eyJzdWIiOiIx.short`,
+    ),
+    "bad [REDACTED], session-[REDACTED]- and a1b2c3.[REDACTED].tail; keep pkg.eyJhbGciOiJI.name eyJhbGciOiJI.eyJzdWIiOiIx.short",
+  );
+});
+
+// Each `-` starts another header candidate. Rescanning the tail from every one of them takes
+// minutes at this size, past the project timeout; a single pass takes milliseconds.
+it("scans a long run of token headers in linear time", () => {
+  const headers = "ey3aaaa-".repeat(128 * 1024);
+  assert.equal(
+    redactProviderFailureText(`${headers} eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl`),
+    `${headers} [REDACTED]`,
   );
 });
 
@@ -173,16 +194,21 @@ it("names how the provider process exited and the stage it failed in, without it
     makeProviderFailure({ cause: { _tag: "AcpProcessExitedError", code: 1 } }).message,
     "The provider process exited with code 1. Check the server logs for the provider's output, then retry the turn.",
   );
-  const denied = makeProviderFailure({
-    cause: {
-      _tag: "CodexAppServerProcessExitedError",
-      code: 1,
-      stderr: "Error: Operation not permitted (os error 1) at /Users/private/Desktop",
-    },
-  }).message;
-  assert.include(denied, "The provider process exited with code 1. It was denied access");
-  assert.include(denied, "Files and Folders");
-  assert.notInclude(denied, "/Users/private");
+  for (const [exit, status] of [
+    [{ code: 1 }, "with code 1"],
+    [{ signal: "SIGKILL" }, "after signal SIGKILL"],
+  ] as const) {
+    const denied = makeProviderFailure({
+      cause: {
+        _tag: "CodexAppServerProcessExitedError",
+        ...exit,
+        stderr: "Error: Operation not permitted (os error 1) at /Users/private/Desktop",
+      },
+    }).message;
+    assert.include(denied, `The provider process exited ${status}. It was denied access`);
+    assert.include(denied, "Files and Folders");
+    assert.notInclude(denied, "/Users/private");
+  }
 });
 
 it("tells the user to sign in only when an ACP agent answers auth_required", () => {
