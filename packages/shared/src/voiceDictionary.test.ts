@@ -2,6 +2,8 @@ import { expect, it } from "vite-plus/test";
 import {
   applyVoiceDictionary,
   buildVoiceSttPrompt,
+  compileVoiceDictionary,
+  findVoiceDictionaryCollisions,
   mergeVoiceDictionaries,
 } from "./voiceDictionary.ts";
 
@@ -77,4 +79,103 @@ it("puts context hints first, skips oversized terms and ends the prompt as a sen
   const prompt = buildVoiceSttPrompt(dictionary, undefined, hints);
   expect(prompt?.startsWith("Hobotnica, feat/voice-live, term0, ")).toBe(true);
   expect(prompt?.length).toBeLessThanOrEqual(200);
+});
+
+it("reuses compiled rules across partials without mutating or re-reading the source", () => {
+  const entries = [{ term: "Hobotnica", aliases: ["octopus"] }];
+  const compiled = compileVoiceDictionary(entries);
+  entries[0]!.aliases.push("squid");
+  expect(applyVoiceDictionary("octopus", compiled)).toBe("Hobotnica");
+  expect(applyVoiceDictionary("octopus squid octopus", compiled)).toBe("Hobotnica squid Hobotnica");
+  expect(applyVoiceDictionary("octopus squid", entries)).toBe("Hobotnica Hobotnica");
+});
+
+it("preserves prompt-only hints through project precedence without rewriting terms or aliases", () => {
+  const project = [{ term: "Effect", aliases: ["affect"], promptOnly: true }];
+  const merged = mergeVoiceDictionaries(
+    [{ term: "Affect" }, { term: "Go", promptOnly: true }, { term: "TypeScript" }],
+    project,
+  );
+  expect(merged).toEqual([...project, { term: "Go", promptOnly: true }, { term: "TypeScript" }]);
+  expect(buildVoiceSttPrompt(merged)).toBe("Effect, Go, TypeScript.");
+  for (const entries of [merged, compileVoiceDictionary(merged)]) {
+    expect(applyVoiceDictionary("go affect effect typescript", entries)).toBe(
+      "go affect effect TypeScript",
+    );
+  }
+});
+
+it("keeps flags, paths, URLs and dotted identifiers intact except for exact dotted entries", () => {
+  const entries = [
+    { term: "Effect", aliases: ["effect"] },
+    { term: "F" },
+    { term: "Hobotnica" },
+    { term: "Effect.fn", aliases: ["effect.func"] },
+    { term: "UseEffect", aliases: ["use effect"] },
+  ];
+  expect(
+    applyVoiceDictionary("use effect in src/effect/index.ts with --effect and obj.effect", [
+      entries[0]!,
+    ]),
+  ).toBe("use Effect in src/effect/index.ts with --effect and obj.effect");
+  const code = [
+    "--use-effect -f --effect=effect --effect.fn (--effect) ./hobotnica/foo",
+    "src/effect.fn effect/index.ts https://host/effect?q=effect#effect",
+    "hobotnica.json obj.effect.fn effect.fn.extra obj.effect-name my-effect.json .effect",
+    "use effect/file use --effect use effect.json",
+  ].join(" ");
+  expect(applyVoiceDictionary(code, entries)).toBe(code);
+  expect(applyVoiceDictionary("effect.fn(), effect.func. use effect. effect!", entries)).toBe(
+    "Effect.fn(), Effect.fn. UseEffect. Effect!",
+  );
+});
+
+it("joins phrases across spaces, hyphens and fragment periods without losing punctuation", () => {
+  const entries = [
+    { term: "WhisperLiveKit", aliases: ["whisper live kit", "whisper live"] },
+    { term: "Claude Code" },
+  ];
+  expect(
+    applyVoiceDictionary("whisper. Live-kit, whisper--live\tkit. CLAUDE - code!", entries),
+  ).toBe("WhisperLiveKit, WhisperLiveKit. Claude Code!");
+  expect(applyVoiceDictionary("whisper.live kit, whisper, live kit", entries)).toBe(
+    "whisper.live kit, whisper, live kit",
+  );
+});
+
+it("matches both apostrophes, decomposed French accents and Serbian Cyrillic", () => {
+  const entries = [
+    { term: "L’École" },
+    { term: "Aujourd’hui", aliases: ["au jourd'hui"] },
+    { term: "Љубљана", aliases: ["љуб љана"] },
+  ];
+  expect(
+    applyVoiceDictionary("l'e\u0301cole L’ÉCOLE au jourd’hui ЉУБ. ЉАНА љубљанама", entries),
+  ).toBe("L’École L’École Aujourd’hui Љубљана љубљанама");
+});
+
+it("reports normalized cross-entry collisions once and ignores self aliases and unrelated projects", () => {
+  const personal = [
+    { term: "L’École", aliases: ["l’école", "CLAUDE-code"] },
+    { term: "Claude Code", aliases: ["L'E\u0301COLE", "љуб"], promptOnly: true },
+  ];
+  expect(findVoiceDictionaryCollisions(personal)).toEqual(["claude code", "l'école"]);
+  expect(
+    findVoiceDictionaryCollisions(personal, [
+      { term: "ЉУБ", aliases: ["other", "claude. code"] },
+      { term: "Other" },
+    ]),
+  ).toEqual(["claude code", "l'école", "љуб"]);
+  expect(
+    findVoiceDictionaryCollisions([{ term: "Effect", aliases: ["effect", "EFFECT"] }]),
+  ).toEqual([]);
+});
+
+it("supports a full dictionary of long overlapping phrases", () => {
+  const prefix = "a ".repeat(60);
+  const entries = Array.from({ length: 100 }, (_, index) => ({
+    term: "Term" + index,
+    aliases: Array.from({ length: 8 }, (_, alias) => prefix + index + "x" + alias),
+  }));
+  expect(applyVoiceDictionary(prefix + "99x7", compileVoiceDictionary(entries))).toBe("Term99");
 });

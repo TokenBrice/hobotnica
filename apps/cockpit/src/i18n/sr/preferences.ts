@@ -32,7 +32,12 @@ export default {
     "Унесите жељени запис и до 8 изговорених варијанти по појму. Сваки унос може имати до 128 знакова.",
   Term: "Појам",
   "Aliases (comma-separated)": "Варијанте (одвојене зарезима)",
-  "This term is already in your dictionary.": "Овај појам је већ у вашем речнику.",
+  "Prompt only": "Само за препознавање",
+  "Prompt only helps recognition without replacing words in the transcript.":
+    "Опција „Само за препознавање“ помаже при препознавању говора без замене речи у транскрипту.",
+  "Another dictionary entry already uses {words}.":
+    "У другом уносу у речнику већ се користи {words}.",
+  "Edit {term}": "Уреди појам „{term}“",
   "Remove {term}": "Уклони појам „{term}“",
   "{project} · hobotnica.json": "{project} · hobotnica.json",
   "Transcript cleanup (optional)": "Сређивање транскрипта (опционо)",

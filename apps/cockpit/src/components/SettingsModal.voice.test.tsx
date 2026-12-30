@@ -230,6 +230,82 @@ describe("SettingsModal voice", () => {
     });
   });
 
+  it("adds prompt-only hints and edits them in place with draft-safe cancel and non-blocking warnings", async () => {
+    const settings = voiceSettings();
+    const first = { term: "TypeScript", aliases: ["type script"] };
+    const updateSettings = vi.fn(async ({ patch }: WireServerUpdateSettingsInput) => {
+      const next = {
+        ...settings,
+        voice: { ...settings.voice!, customWords: patch.voice!.customWords! },
+      };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    useCockpitStore.setState({
+      settings: { ...settings, voice: { ...settings.voice!, customWords: [first] } },
+      updateSettings,
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const dictionary = container.querySelector("#settings-group-voice-dictionary")!;
+    const term = () => dictionary.querySelector<HTMLInputElement>('[aria-label="Term"]')!;
+    const aliases = () =>
+      dictionary.querySelector<HTMLInputElement>('[aria-label="Aliases (comma-separated)"]')!;
+    const toggle = () => dictionary.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const warning = () => dictionary.querySelector('[data-tone="warn"]');
+    const edit = () =>
+      dictionary.querySelector<HTMLButtonElement>('[aria-label="Edit Go"]')!.click();
+
+    act(() => setInputValue(term(), "type-script"));
+    expect(warning()?.textContent).toContain("type script");
+    act(() => {
+      setInputValue(term(), "Go");
+      setInputValue(aliases(), "go lang");
+      toggle().click();
+    });
+    expect(warning()).toBeNull();
+    await act(async () => findButtonByText(dictionary, "Add")!.click());
+    const go = { term: "Go", aliases: ["go lang"], promptOnly: true };
+    expect(updateSettings).toHaveBeenCalledWith({ patch: { voice: { customWords: [first, go] } } });
+    expect(dictionary.querySelector("[data-nested] .stg-stamp")?.textContent).toBe("Prompt only");
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+    act(() => setInputValue(term(), "Unfinished"));
+    act(edit);
+    expect([term().value, aliases().value, toggle().getAttribute("aria-checked")]).toEqual([
+      "Go",
+      "go lang",
+      "true",
+    ]);
+    expect(warning()).toBeNull();
+    act(() => setInputValue(term(), "Discard"));
+    act(() => findButtonByText(dictionary, "Cancel")!.click());
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(term().value).toBe("Unfinished");
+    act(() => setInputValue(term(), ""));
+    act(edit);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+    act(() => {
+      setInputValue(term(), "Golang");
+      setInputValue(aliases(), "go, TYPE SCRIPT");
+      toggle().click();
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    expect(warning()?.textContent).toContain("type script");
+    await act(async () => findButtonByText(dictionary, "Save")!.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {
+        voice: { customWords: [first, { term: "Golang", aliases: ["go", "TYPE SCRIPT"] }] },
+      },
+    });
+    expect(dictionary.querySelector("[data-nested] .stg-stamp")).toBeNull();
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+    expect(warning()).toBeNull();
+  });
+
   it("probes local capture, validates speech settings and controls the independent dictation bridge in Voice", async () => {
     const settings = voiceSettings();
     const local = settings.voice!.local;
@@ -526,7 +602,7 @@ describe("SettingsModal voice", () => {
             workspaceRoot: "/home/dev/git/active",
             defaultModelSelection: null,
             scripts: [],
-            voiceDictionary: [{ term: "ActiveTerm" }],
+            voiceDictionary: [{ term: "ActiveTerm", aliases: ["active word"] }],
             createdAt: T0,
             updatedAt: T0,
           },
@@ -557,6 +633,15 @@ describe("SettingsModal voice", () => {
     expect(dictionary.textContent).toContain("ActiveTerm");
     expect(dictionary.textContent).not.toContain("Archived Repo");
     expect(dictionary.textContent).not.toContain("ArchivedTerm");
+
+    const [term, aliases] = dictionary.querySelectorAll("input");
+    act(() => setInputValue(term!, "archivedterm"));
+    expect(dictionary.querySelector('[data-tone="warn"]')).toBeNull();
+    act(() => setInputValue(aliases!, "ACTIVE-word, activeterm"));
+    const warning = dictionary.querySelector('[data-tone="warn"]')!;
+    expect(warning.textContent).toContain("active word");
+    expect(warning.textContent).toContain("activeterm");
+    expect(findButtonByText(dictionary, "Add")!.disabled).toBe(false);
 
     const addSpy = vi.spyOn(window, "addEventListener");
     const removeSpy = vi.spyOn(window, "removeEventListener");

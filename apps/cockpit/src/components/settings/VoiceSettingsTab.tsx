@@ -5,6 +5,7 @@ import type {
   WireModelSelection,
   WireVoiceTestEndpointResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { findVoiceDictionaryCollisions } from "@hobotnica/shared/voiceDictionary";
 import { isValidLoopbackSttBaseUrl } from "@hobotnica/shared/hostClassification";
 import {
   DEFAULT_VOICE_SHORTCUT,
@@ -736,31 +737,131 @@ function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
   );
 }
 
+const emptyWord = { word: "", alternatives: "", promptOnly: false };
+
 function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceGroupProps) {
   const t = useT("preferences");
   const projects = useCockpitStore((state) => state.shell.projectsById);
-  const [word, setWord] = useState("");
-  const [alternatives, setAlternatives] = useState("");
-  useSettingsDraft(word.trim() !== "" || alternatives.trim() !== "");
+  const activeProjects = Object.values(projects).filter(
+    (project) => project.archivedAt == null && project.voiceDictionary?.length,
+  );
+  const occurrences = new Map<string, number>();
+  const rows = customWords.map((entry) => {
+    const count = occurrences.get(entry.term) ?? 0;
+    occurrences.set(entry.term, count + 1);
+    return { ...entry, key: `${count}:${entry.term}` };
+  });
+  const [addition, setAddition] = useState(emptyWord);
+  const [editing, setEdit] = useState<(typeof emptyWord & { key: string }) | null>(null);
+  const editIndex = rows.findIndex((row) => row.key === editing?.key);
+  const edit = editIndex >= 0 ? editing : null;
+  const { word, alternatives, promptOnly } = edit ?? addition;
+  const change = (patch: Partial<typeof emptyWord>) => {
+    if (edit) setEdit({ ...edit, ...patch });
+    else setAddition({ ...addition, ...patch });
+  };
+  const original = customWords[editIndex];
+  const changed =
+    word.trim() !== (original?.term ?? "") ||
+    alternatives.trim() !== (original?.aliases?.join(", ") ?? "") ||
+    promptOnly !== !!original?.promptOnly;
+  useSettingsDraft(
+    changed || !!addition.word.trim() || !!addition.alternatives.trim() || addition.promptOnly,
+  );
   const term = word.trim().normalize("NFC");
   const aliases = alternatives
     .split(",")
     .map((alias) => alias.trim().normalize("NFC"))
     .filter(Boolean);
-  const full = customWords.length >= VOICE_DICTIONARY_MAX_ENTRIES;
+  const entry = {
+    term,
+    ...(aliases.length ? { aliases } : {}),
+    ...(promptOnly ? { promptOnly } : {}),
+  };
+  const collisions =
+    term || aliases.length
+      ? findVoiceDictionaryCollisions(
+          [entry],
+          [
+            ...customWords.filter((_, index) => index !== editIndex),
+            ...activeProjects.flatMap((project) => project.voiceDictionary ?? []),
+          ],
+        )
+      : [];
+  const disabled = saving || (!edit && customWords.length >= VOICE_DICTIONARY_MAX_ENTRIES);
   const invalid =
     aliases.length > VOICE_DICTIONARY_MAX_ALIASES ||
     aliases.some((alias) => alias.length > VOICE_DICTIONARY_MAX_TERM_LENGTH);
-  const duplicate = customWords.some(
-    (entry) => entry.term.normalize("NFC").toLowerCase() === term.toLowerCase(),
-  );
-  const canAdd =
-    !saving &&
-    !full &&
+  const canSave =
+    !disabled &&
+    changed &&
     !invalid &&
-    !duplicate &&
     term.length > 0 &&
     term.length <= VOICE_DICTIONARY_MAX_TERM_LENGTH;
+  const editor = (
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!canSave) return;
+        const next = edit
+          ? customWords.map((current, index) => (index === editIndex ? entry : current))
+          : [...customWords, entry];
+        void runPatch(
+          "voice",
+          { voice: { customWords: next } },
+          { onSuccess: () => (edit ? setEdit(null) : setAddition(emptyWord)) },
+        );
+      }}
+    >
+      <input
+        className="stg-input"
+        disabled={disabled}
+        aria-label={t("Term")}
+        placeholder={t("Term")}
+        maxLength={VOICE_DICTIONARY_MAX_TERM_LENGTH}
+        value={word}
+        onChange={(event) => change({ word: event.target.value })}
+      />
+      <input
+        className="stg-input"
+        disabled={disabled}
+        aria-label={t("Aliases (comma-separated)")}
+        placeholder={t("Aliases (comma-separated)")}
+        value={alternatives}
+        aria-invalid={invalid}
+        onChange={(event) => change({ alternatives: event.target.value })}
+      />
+      <label className="stg-switch-wrap">
+        <button
+          type="button"
+          className="stg-switch"
+          role="switch"
+          aria-label={t("Prompt only")}
+          aria-checked={promptOnly}
+          aria-describedby="settings-voice-prompt-only-desc"
+          disabled={disabled}
+          onClick={() => change({ promptOnly: !promptOnly })}
+        >
+          <span aria-hidden="true" className="stg-switch-knob" />
+        </button>
+        {t("Prompt only")}
+      </label>
+      <button type="submit" className="stg-btn" disabled={!canSave}>
+        {edit ? t("Save") : t("Add")}
+      </button>
+      {edit && (
+        <button type="button" className="stg-btn" disabled={saving} onClick={() => setEdit(null)}>
+          {t("Cancel")}
+        </button>
+      )}
+      {collisions.length > 0 && (
+        <p className="stg-note w-full" data-tone="warn" role="status">
+          {t("Another dictionary entry already uses {words}.", { words: collisions.join(", ") })}
+        </p>
+      )}
+    </form>
+  );
   return (
     <SettingsGroup
       id="settings-group-voice-dictionary"
@@ -775,91 +876,80 @@ function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceG
       <SettingsRow
         stacked
         label={t("Personal words")}
-        description={t(
-          "Add preferred spellings and up to 8 spoken aliases per term. Each can have up to 128 characters.",
-        )}
-        control={
-          <form
-            className="flex flex-wrap gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!canAdd) return;
-              const entry = aliases.length ? { term, aliases } : { term };
-              void runPatch(
-                "voice",
-                { voice: { customWords: [...customWords, entry] } },
-                {
-                  onSuccess: () => {
-                    setWord("");
-                    setAlternatives("");
-                  },
-                },
-              );
-            }}
-          >
-            <input
-              className="stg-input"
-              disabled={saving || full}
-              aria-label={t("Term")}
-              placeholder={t("Term")}
-              maxLength={VOICE_DICTIONARY_MAX_TERM_LENGTH}
-              value={word}
-              onChange={(event) => setWord(event.target.value)}
-            />
-            <input
-              className="stg-input"
-              disabled={saving || full}
-              aria-label={t("Aliases (comma-separated)")}
-              placeholder={t("Aliases (comma-separated)")}
-              value={alternatives}
-              aria-invalid={invalid}
-              onChange={(event) => setAlternatives(event.target.value)}
-            />
-            <button type="submit" className="stg-btn" disabled={!canAdd}>
-              {t("Add")}
-            </button>
-          </form>
+        description={
+          <>
+            {t(
+              "Add preferred spellings and up to 8 spoken aliases per term. Each can have up to 128 characters.",
+            )}{" "}
+            <span id="settings-voice-prompt-only-desc">
+              {t("Prompt only helps recognition without replacing words in the transcript.")}
+            </span>
+          </>
         }
-        footer={
-          duplicate && (
-            <p className="stg-note" data-tone="warn">
-              {t("This term is already in your dictionary.")}
-            </p>
-          )
-        }
+        control={!edit && editor}
       />
-      {customWords.map(({ term, aliases }, index) => (
+      {rows.map(({ key, term, aliases, promptOnly }, index) => (
         <SettingsRow
-          key={term}
+          key={key}
           nested
-          label={term}
-          description={aliases?.join(", ")}
+          stacked={editIndex === index}
+          label={
+            <>
+              {term}{" "}
+              {promptOnly && (
+                <span className="stg-stamp" data-tone="info">
+                  {t("Prompt only")}
+                </span>
+              )}
+            </>
+          }
+          description={editIndex === index ? null : aliases?.join(", ")}
           control={
-            <button
-              type="button"
-              className="stg-btn"
-              disabled={saving}
-              aria-label={t("Remove {term}", { term })}
-              onClick={() =>
-                void runPatch("voice", {
-                  voice: { customWords: customWords.filter((_, i) => i !== index) },
-                })
-              }
-            >
-              {t("Remove")}
-            </button>
+            editIndex === index ? (
+              editor
+            ) : (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="stg-btn"
+                  disabled={saving || edit !== null}
+                  aria-label={t("Edit {term}", { term })}
+                  onClick={() =>
+                    setEdit({
+                      key,
+                      word: term,
+                      alternatives: aliases?.join(", ") ?? "",
+                      promptOnly: !!promptOnly,
+                    })
+                  }
+                >
+                  {t("Edit")}
+                </button>
+                <button
+                  type="button"
+                  className="stg-btn"
+                  disabled={saving || edit !== null}
+                  aria-label={t("Remove {term}", { term })}
+                  onClick={() =>
+                    void runPatch("voice", {
+                      voice: { customWords: customWords.filter((_, i) => i !== index) },
+                    })
+                  }
+                >
+                  {t("Remove")}
+                </button>
+              </div>
+            )
           }
         />
       ))}
-      {Object.values(projects).map((project) =>
-        project.archivedAt == null && project.voiceDictionary?.length ? (
-          <SettingsRow
-            key={project.id}
-            label={t("{project} · hobotnica.json", { project: project.title })}
-            description={project.voiceDictionary.map((entry) => entry.term).join(", ")}
-          />
-        ) : null,
-      )}
+      {activeProjects.map((project) => (
+        <SettingsRow
+          key={project.id}
+          label={t("{project} · hobotnica.json", { project: project.title })}
+          description={project.voiceDictionary?.map((entry) => entry.term).join(", ")}
+        />
+      ))}
     </SettingsGroup>
   );
 }

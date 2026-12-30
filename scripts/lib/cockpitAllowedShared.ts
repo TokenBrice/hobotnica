@@ -15,6 +15,7 @@ export const COCKPIT_ALLOWED_SHARED_SOURCES = [
   "pinOrderKey.ts",
   "rosterMatch.ts",
   "usageWindows.ts",
+  "voiceDictionary.ts",
   "wireConstants.ts",
 ] as const;
 
