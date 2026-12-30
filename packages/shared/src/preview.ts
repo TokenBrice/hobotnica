@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { isLocalLoopbackHost, isLoopbackHostname } from "./hostClassification.ts";
+import { isLocalLoopbackHost } from "./hostClassification.ts";
 
 const TAB_ID_PREFIX = "tab_";
 let nextPreviewTabSequence = 0;
@@ -21,10 +21,6 @@ export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
 ]);
 
 const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
-
-export function isLoopbackHost(host: string): boolean {
-  return isLoopbackHostname(host) || host === "0.0.0.0";
-}
 
 export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlNormalizationError>()(
   "PreviewUrlNormalizationError",

@@ -2872,14 +2872,14 @@ export function lastMarkdownBlock(markdown: string) {
   };
 }
 
-/** Reads a destination from `extractMarkdownLinkHrefs` as the markdown parser does. */
-export function decodeMarkdownLinkEscapes(href: string): string {
+/** Reads a destination from `extractMarkdownLinkHrefsForTest` as the markdown parser does. */
+export function decodeMarkdownLinkEscapesForTest(href: string): string {
   if (isWindowsAbsolutePath(href)) return decodeEntities(href);
   return href.includes("&") ? unescapeString(href) : href.replace(/\\([!-/:-@[-`{-~])/g, "$1");
 }
 
 /** Codex's inline citation and follow-up directives as the markdown they render to. */
-export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string {
+export function renderCodexInlineDirectivesAsMarkdownForTest(markdown: string): string {
   if (!markdown.includes(FILE_CITATION) && !markdown.includes(FOLLOW_UP)) return markdown;
   const code = markdownCodeBlocks(markdown);
   let rendered = "";

@@ -6,7 +6,7 @@ import {
   isLocalLoopbackHost,
   isLoopbackHostname,
   isLoopbackIpAddress,
-  isValidLoopbackSttBaseUrl,
+  isValidLoopbackSttBaseUrlForTest,
   isWildcardHost,
   listensOnLoopback,
   normalizeHostname,
@@ -87,8 +87,8 @@ describe("hostClassification", () => {
     ] as const;
 
     for (const [url, expected] of cases) {
-      expect(isValidLoopbackSttBaseUrl(url), url).toBe(expected);
-      expect(isValidLoopbackSttBaseUrl(url), `contract parity: ${url}`).toBe(
+      expect(isValidLoopbackSttBaseUrlForTest(url), url).toBe(expected);
+      expect(isValidLoopbackSttBaseUrlForTest(url), `contract parity: ${url}`).toBe(
         contractIsValidLoopbackSttBaseUrl(url),
       );
     }

@@ -58,6 +58,19 @@ describe("provider test env", () => {
     expect(process.env.GOOGLE_CLOUD_PROJECT).toBe("unrelated");
   });
 
+  it("keeps the opt-in test log switches and scrubs other Hobotnica variables", async () => {
+    await loadWith({
+      HOBOTNICA_TEST_KEEP_PROVIDER_ENV: "0",
+      HOBOTNICA_TEST_VERBOSE_LOGS: "1",
+      HOBOTNICA_TRANSFER_BUDGET_REPORT: "1",
+      HOBOTNICA_TEST_UNLISTED: "1",
+    });
+
+    expect(process.env.HOBOTNICA_TEST_VERBOSE_LOGS).toBe("1");
+    expect(process.env.HOBOTNICA_TRANSFER_BUDGET_REPORT).toBe("1");
+    expect(process.env).not.toHaveProperty("HOBOTNICA_TEST_UNLISTED");
+  });
+
   it("matches provider names case-insensitively on Windows", async () => {
     pretendWindows();
     await loadWith({

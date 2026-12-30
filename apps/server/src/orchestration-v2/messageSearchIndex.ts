@@ -9,7 +9,16 @@ export { stripMarkdownLinkTargets as stripSearchLinkTargets } from "@hobotnica/s
 const BOOTSTRAP_PREFIX_WHITESPACE =
   "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
 
-export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "messages") =>
+/**
+ * How a condition reads JSON. One unreadable row must not fail a query over every other row, so
+ * queries read `guarded`. Migration 001 creates the triggers with `stored`, so that SQL is frozen.
+ */
+type JsonRead = (payload: string, path: string) => string;
+const stored: JsonRead = (payload, path) => `json_extract(${payload}, '${path}')`;
+const guarded: JsonRead = (payload, path) =>
+  `CASE WHEN json_valid(${payload}) THEN ${stored(payload, path)} END`;
+
+const nonPlaceholder = (sql: SqlClient.SqlClient, row: string) =>
   sql.literal(`
   CASE
     WHEN substr(json_extract(${row}.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
@@ -18,12 +27,16 @@ export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "
   END COLLATE BINARY <> '${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.replaceAll("'", "''")}'
 `);
 
+/** False for a message whose stored row is unreadable. */
+export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "messages") =>
+  sql`CASE WHEN json_valid(${sql.literal(`${row}.payload_json`)}) THEN ${nonPlaceholder(sql, row)} ELSE 0 END`;
+
 /**
  * Exclude attachment placeholders, generated notices and subagent threads. ACP subagents
  * rewrite their finished answer while it streams.
  * Migration triggers, backfill, rebuild and scans share this predicate; `row` may be `new`.
  */
-export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "messages") =>
+const indexedCondition = (sql: SqlClient.SqlClient, row: string, read: JsonRead) =>
   sql`
   ${sql.literal(`
   ${row}.streaming = 0
@@ -37,18 +50,23 @@ export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "message
   AND NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_threads AS subagent_threads
     WHERE subagent_threads.thread_id = ${row}.thread_id
-      AND json_extract(subagent_threads.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      AND ${read("subagent_threads.payload_json", "$.lineage.relationshipToParent")} = 'subagent'
   )
 `)}
-  AND ${nonPlaceholderMessageCondition(sql, row)}
+  AND ${nonPlaceholder(sql, row)}
 `;
+
+/** False for a message whose stored row is unreadable. Thread search drops unreadable threads. */
+export const indexedMessageCondition = (sql: SqlClient.SqlClient) =>
+  sql`CASE WHEN json_valid(messages.payload_json)
+    THEN ${indexedCondition(sql, "messages", guarded)} ELSE 0 END`;
 
 // Curly apostrophes straight, as search folds a query, since iOS keyboards
 // type "’" and others type "'".
 const foldApostrophes = (text: string) => `replace(replace(${text}, '’', ''''), '‘', '''')`;
 
-const readableText = (row: string) =>
-  `COALESCE(${row}.search_text, json_extract(${row}.payload_json, '$.text'))`;
+const readableText = (row: string, read: JsonRead) =>
+  `COALESCE(${row}.search_text, ${read(`${row}.payload_json`, "$.text")})`;
 
 // A file mention stores `__init__.py` as `[\_\_init\_\_.py](...)`; the index
 // holds the label as it reads, so search can find the name as typed.
@@ -95,41 +113,38 @@ export const readableSearchText = (text: string) => {
 
 /** A message's text as it reads, for thread search. */
 export const messageSearchText = (sql: SqlClient.SqlClient) =>
-  sql.literal(readableText("messages"));
+  sql.literal(readableText("messages", guarded));
 
 /** What the index stores for a message, so a scan matches the folded query as the index does. */
-export const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "messages") =>
-  sql.literal(foldApostrophes(readableText(row)));
-
-/**
- * A message's stored text with apostrophes folded, for databases without the
- * `search_text` column. `payload` is the message's JSON column.
- */
-const indexedMessageText = (sql: SqlClient.SqlClient, payload: string) =>
-  sql.literal(foldApostrophes(`json_extract(${payload}, '$.text')`));
+export const foldedMessageSearchText = (sql: SqlClient.SqlClient) =>
+  sql.literal(foldApostrophes(readableText("messages", guarded)));
 
 // What the index stores: a message's readable text with apostrophes folded.
 // `hobotnica doctor` can rebuild an old database copy without `search_text`, so
 // that falls back to the stored text.
 const indexedText = Effect.fn("MessageSearchIndex.indexedText")(function* (
   sql: SqlClient.SqlClient,
+  read: JsonRead,
 ) {
   const column = yield* sql`
     SELECT 1 FROM pragma_table_info('orchestration_v2_projection_messages')
     WHERE name = 'search_text'
   `;
-  return column.length > 0
-    ? (row: string) => foldedMessageSearchText(sql, row)
-    : (row: string) => indexedMessageText(sql, `${row}.payload_json`);
+  return (row: string) =>
+    sql.literal(
+      foldApostrophes(
+        column.length > 0 ? readableText(row, read) : read(`${row}.payload_json`, "$.text"),
+      ),
+    );
 });
 
 export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createTriggers")(
   function* (sql: SqlClient.SqlClient) {
-    const text = yield* indexedText(sql);
+    const text = yield* indexedText(sql, stored);
     yield* sql`
       CREATE TRIGGER orchestration_v2_message_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
-      WHEN ${indexedMessageCondition(sql, "new")}
+      WHEN ${indexedCondition(sql, "new", stored)}
       BEGIN
         INSERT INTO orchestration_v2_message_search (rowid, text)
         SELECT new.rowid, ${text("new")}
@@ -155,7 +170,7 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
         DELETE FROM orchestration_v2_message_search WHERE rowid = old.rowid AND old.streaming = 0;
         INSERT INTO orchestration_v2_message_search (rowid, text)
         SELECT new.rowid, ${text("new")}
-        WHERE ${indexedMessageCondition(sql, "new")}
+        WHERE ${indexedCondition(sql, "new", stored)}
           AND json_extract(new.payload_json, '$.text') IS NOT NULL;
       END
     `;
@@ -183,7 +198,7 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
     SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'
   `;
   if (index.length === 0) return;
-  const text = yield* indexedText(sql);
+  const text = yield* indexedText(sql, guarded);
   // One transaction: an interrupt between clear and refill would leave an
   // empty index that nothing repairs, since search only checks the table exists.
   yield* sql.withTransaction(
@@ -197,7 +212,7 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
         SELECT messages.rowid, ${text("messages")}
         FROM orchestration_v2_projection_messages AS messages
         WHERE ${indexedMessageCondition(sql)}
-          AND json_extract(messages.payload_json, '$.text') IS NOT NULL
+          AND ${sql.literal(guarded("messages.payload_json", "$.text"))} IS NOT NULL
       `;
     }),
   );

@@ -1231,6 +1231,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
   });
+  /**
+   * Wakes owed after a command commits. A crash or interrupt can land between the commit and these,
+   * so a replayed receipt runs them too. Each one rereads current state, so repeating it is safe.
+   */
+  const runCommittedFollowUps = Effect.fn("orchestrationV2.dispatch.committedFollowUps")(function* (
+    command: ReceiptCommand,
+    storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+  ) {
+    if (
+      command.type === "notification.delivery.accept" ||
+      // A steer restart that settled a wake can reserve the next one for its siblings.
+      ((command.type === "message.dispatch" ||
+        command.type === "queued-message.promote-to-steer") &&
+        storedEvents.some(
+          ({ event }) =>
+            event.type === "subagent.updated" &&
+            event.payload.completionDelivery?.state === "claimed",
+        ))
+    ) {
+      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.threadId));
+    }
+    if (
+      command.type === "delegated_task.wake-policy" ||
+      command.type === "delegated_task.remote.complete" ||
+      command.type === "delegated_task.completion-delivery.acknowledge" ||
+      command.type === "delegated_task.completion-delivery.dispose"
+    ) {
+      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.parentThreadId));
+    }
+    if (
+      command.type === "wave.member.launch" &&
+      storedEvents.some(({ event }) => event.type === "wave.member.settled")
+    ) {
+      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.parentThreadId));
+    }
+    if (
+      command.type === "subagent.stop" &&
+      storedEvents.some(
+        ({ event }) => event.type === "wave.member.settled" || event.type === "wake-group.updated",
+      )
+    ) {
+      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.threadId));
+    }
+    if (command.type === "wave.stop") {
+      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.threadId));
+    }
+    if (command.type === "delegated_task.wake-policy") {
+      const { subagents } = yield* projectionStore
+        .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
+        .pipe(mapDispatchError(command));
+      const task = subagents.find((task) => task.id === command.taskId);
+      if (task !== undefined && decodeDelegatedTaskRow(task)._tag === "Paused")
+        yield* offerPausedTaskWake(task);
+    }
+    if (
+      command.type === "thread.delegatedTask.resume" ||
+      command.type === "wave.stop" ||
+      (command.type === "delegated_task.wake-policy" && command.observedPauseRunId !== undefined)
+    ) {
+      yield* mapDispatchError(command)(
+        readCommandProjection(commandThreadId(command)).pipe(Effect.flatMap(cancelStaleTaskWakes)),
+      );
+    }
+  });
   const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
     command: ReceiptCommand,
     receipt: CommandReceiptV2,
@@ -1247,6 +1311,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
       });
     }
+    yield* runCommittedFollowUps(command, storedEvents);
     return {
       sequence: receipt.resultSequence,
       storedEvents,
@@ -1606,69 +1671,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
       });
     }
-    if (
-      command.type === "notification.delivery.accept" ||
-      // A steer restart that settled a wake can reserve the next one for its siblings.
-      ((command.type === "message.dispatch" ||
-        command.type === "queued-message.promote-to-steer") &&
-        committed.storedEvents.some(
-          ({ event }) =>
-            event.type === "subagent.updated" &&
-            event.payload.completionDelivery?.state === "claimed",
-        ))
-    ) {
-      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.threadId));
-    }
-    if (
-      command.type === "delegated_task.wake-policy" ||
-      command.type === "delegated_task.remote.complete" ||
-      command.type === "delegated_task.completion-delivery.acknowledge" ||
-      command.type === "delegated_task.completion-delivery.dispose"
-    ) {
-      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.parentThreadId));
-    }
-
+    yield* runCommittedFollowUps(command, committed.storedEvents);
     if (
       command.type === "message.dispatch" &&
       (command.steerFollowUpOfRunId !== undefined ||
         command.steerFollowUpAfterRunOrdinal !== undefined)
     ) {
       yield* startNextQueuedRun(command.threadId, { latestRunEnded: true });
-    }
-
-    if (
-      command.type === "wave.member.launch" &&
-      committed.storedEvents.some(({ event }) => event.type === "wave.member.settled")
-    ) {
-      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.parentThreadId));
-    }
-    if (
-      command.type === "subagent.stop" &&
-      committed.storedEvents.some(
-        ({ event }) => event.type === "wave.member.settled" || event.type === "wake-group.updated",
-      )
-    ) {
-      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.threadId));
-    }
-    if (command.type === "wave.stop") {
-      yield* mapDispatchError(command)(offerDelegatedCompletionDeliveries(command.threadId));
-    }
-    if (command.type === "delegated_task.wake-policy") {
-      const { subagents } = yield* projectionStore
-        .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
-        .pipe(mapDispatchError(command));
-      const task = subagents.find((task) => task.id === command.taskId);
-      if (task !== undefined && decodeDelegatedTaskRow(task)._tag === "Paused")
-        yield* offerPausedTaskWake(task);
-    }
-    if (
-      command.type === "thread.delegatedTask.resume" ||
-      command.type === "wave.stop" ||
-      (command.type === "delegated_task.wake-policy" && command.observedPauseRunId !== undefined)
-    ) {
-      yield* mapDispatchError(command)(
-        readCommandProjection(commandThreadId(command)).pipe(Effect.flatMap(cancelStaleTaskWakes)),
-      );
     }
     const createdWave = committed.storedEvents.find(
       ({ event }) => event.type === "wave.created",

@@ -7,19 +7,19 @@ import goldenFixture from "./__fixtures__/markdownText.golden.json" with { type:
 import { collectComposerContextReferences } from "./composerContextReferences.ts";
 import { appendGeneratedImageEmbeds } from "./generatedImageMarkdown.ts";
 import {
-  extractMarkdownLinkHrefs,
+  extractMarkdownLinkHrefsForTest,
   parseMarkdownFileLink,
   stripMarkdownLinkTargets,
 } from "./markdownLinks.ts";
 import { MARKDOWN_CORPUS } from "./testing/markdownTextCorpus.ts";
 import {
   chatMarkdownImageSources,
-  decodeMarkdownLinkEscapes,
+  decodeMarkdownLinkEscapesForTest,
   lastMarkdownBlock,
   markdownCodeBlocks,
   markdownTree,
   type MarkdownNode,
-  renderCodexInlineDirectivesAsMarkdown,
+  renderCodexInlineDirectivesAsMarkdownForTest,
 } from "./markdownText.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
 
@@ -60,7 +60,7 @@ function corpusOutputs(text: string, cwd: string | undefined) {
     plan: searchablePlanSegments(text, cwd),
     generated: appendGeneratedImageEmbeds(text, ["/tmp/shot.png", "/tmp/new.png"]),
     contextRefs: collectComposerContextReferences(text).map(({ start, end }) => [start, end]),
-    inlineDirectives: renderCodexInlineDirectivesAsMarkdown(text),
+    inlineDirectives: renderCodexInlineDirectivesAsMarkdownForTest(text),
   };
 }
 
@@ -287,10 +287,10 @@ describe("markdown parser correctness", () => {
 
   it("respects exact backtick run lengths and paragraph boundaries in Codex directives", () => {
     const codeSpan = '`a ``` :codex-file-citation{path="foo.ts"} b`';
-    expect(renderCodexInlineDirectivesAsMarkdown(codeSpan)).toBe(codeSpan);
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(codeSpan)).toBe(codeSpan);
     const acrossParagraphs =
       'Unclosed [bracket\n\n:codex-file-citation{path="outputs/report.xlsx"}';
-    expect(renderCodexInlineDirectivesAsMarkdown(acrossParagraphs)).toBe(
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(acrossParagraphs)).toBe(
       "Unclosed [bracket\n\n[report.xlsx](<outputs/report.xlsx>)",
     );
   });
@@ -346,13 +346,13 @@ describe("codex directives", () => {
     ":codex-followup[Prepare print version]",
     ':codex-followup[ ]{prompt="Prepare the document for printing."}',
   ])("keeps unrelated and malformed colon syntax literal: %s", (markdown) => {
-    expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(markdown);
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(markdown)).toBe(markdown);
     expect(findElement(markdownTree(markdown), "a")).toBeUndefined();
   });
 
   it("renders follow-up suggestions as their label Markdown", () => {
     expect(
-      renderCodexInlineDirectivesAsMarkdown(
+      renderCodexInlineDirectivesAsMarkdownForTest(
         `- ${FOLLOW_UP}\n- :codex-followup[Review **document**]{prompt="Review it."}`,
       ),
     ).toBe("- Prepare print version\n- Review **document**");
@@ -365,12 +365,12 @@ describe("codex directives", () => {
     `\`\`\`\n${FILE_CITATION}\n\`\`\``,
     `    ${FILE_CITATION}`,
   ])("does not render excluded citation syntax: %s", (markdown) => {
-    expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(markdown);
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(markdown)).toBe(markdown);
   });
 
   it("renders a directive between and after code blocks", () => {
     const fence = `\`\`\`\n${FILE_CITATION}\n\`\`\``;
-    const rendered = renderCodexInlineDirectivesAsMarkdown(
+    const rendered = renderCodexInlineDirectivesAsMarkdownForTest(
       `${fence}\n\n${FOLLOW_UP}\n\n${fence}\n\n${FOLLOW_UP}`,
     );
     expect(rendered).toBe(`${fence}\n\nPrepare print version\n\n${fence}\n\nPrepare print version`);
@@ -379,7 +379,7 @@ describe("codex directives", () => {
   it("leaves a directive inside a multi-line code span as written", () => {
     // The replaced pipeline rendered the follow-up label inside this code span.
     const markdown = '```\n:codex-followup[z]{prompt="w"}\n```';
-    expect(renderCodexInlineDirectivesAsMarkdown(`and ${markdown}`)).toBe(`and ${markdown}`);
+    expect(renderCodexInlineDirectivesAsMarkdownForTest(`and ${markdown}`)).toBe(`and ${markdown}`);
   });
 
   // regression: #12243 copied Codex citations keep their backslashes
@@ -392,11 +392,11 @@ describe("codex directives", () => {
     ["./reports/draft.md", "./reports/draft.md"],
     ["/tmp/a&amp;copy;.txt", "/tmp/a&copy;.txt"],
   ])("round-trips the citation path and line: %s", (path, linkPath) => {
-    const markdown = renderCodexInlineDirectivesAsMarkdown(
+    const markdown = renderCodexInlineDirectivesAsMarkdownForTest(
       `:codex-file-citation{path="${path}" line_range_start="7"}`,
     );
-    const [href] = extractMarkdownLinkHrefs(markdown);
-    expect(parseMarkdownFileLink(decodeMarkdownLinkEscapes(href ?? ""))).toEqual({
+    const [href] = extractMarkdownLinkHrefsForTest(markdown);
+    expect(parseMarkdownFileLink(decodeMarkdownLinkEscapesForTest(href ?? ""))).toEqual({
       path: linkPath,
       line: 7,
     });

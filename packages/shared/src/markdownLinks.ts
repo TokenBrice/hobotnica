@@ -471,7 +471,7 @@ const FENCED_CODE_SEGMENT_PATTERN = /(```[\s\S]*?(?:```|$))/;
 
 const BACKTICK_RUN_PATTERN = /`+/g;
 
-export function extractInlineCodeSpans(text: string): string[] {
+export function extractInlineCodeSpansForTest(text: string): string[] {
   const spans: string[] = [];
   const segments = text.split(FENCED_CODE_SEGMENT_PATTERN);
   for (let index = 0; index < segments.length; index += 2) {
@@ -620,7 +620,7 @@ function* markdownInlineLinks(markdown: string) {
   }
 }
 
-export function extractMarkdownLinkHrefs(markdown: string): string[] {
+export function extractMarkdownLinkHrefsForTest(markdown: string): string[] {
   const hrefs: string[] = [];
   for (const { hrefStart, hrefEnd } of markdownInlineLinks(markdown)) {
     const href = markdown.slice(hrefStart, hrefEnd).trim();
@@ -745,6 +745,3 @@ export function absoluteFilePathMatches(text: string): Array<{ index: number; pa
   }
   return paths;
 }
-
-// A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.
-export const UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;

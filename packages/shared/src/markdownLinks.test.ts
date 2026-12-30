@@ -1,8 +1,8 @@
 import { workspaceRelativeFilePath } from "./path.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  extractInlineCodeSpans,
-  extractMarkdownLinkHrefs,
+  extractInlineCodeSpansForTest,
+  extractMarkdownLinkHrefsForTest,
   resolveMarkdownFileLink,
 } from "./markdownLinks.ts";
 
@@ -198,7 +198,7 @@ describe("workspaceRelativeFilePath", () => {
   });
 });
 
-describe("extractInlineCodeSpans", () => {
+describe("extractInlineCodeSpansForTest", () => {
   it.each([
     ["``./a/shared.ts`` and `./b/shared.ts`", ["./a/shared.ts", "./b/shared.ts"]],
     ["``a ` b`` and `./b/shared.ts`", ["a ` b", "./b/shared.ts"]],
@@ -207,11 +207,11 @@ describe("extractInlineCodeSpans", () => {
     ["`a\\` and `./b/shared.ts`", ["a\\", "./b/shared.ts"]],
     ["`unclosed\n`./b/shared.ts`", ["./b/shared.ts"]],
   ])("matches complete backtick delimiter runs in %s", (markdown, spans) => {
-    expect(extractInlineCodeSpans(markdown)).toEqual(spans);
+    expect(extractInlineCodeSpansForTest(markdown)).toEqual(spans);
   });
 });
 
-describe("extractMarkdownLinkHrefs", () => {
+describe("extractMarkdownLinkHrefsForTest", () => {
   it.each([
     ["[".repeat(32_000), []],
     ["[a](<foo)bar> invalid [b](ok)", ["<foo", "ok"]],
@@ -226,7 +226,7 @@ describe("extractMarkdownLinkHrefs", () => {
     ["[a [b]\n\nc](src/a.ts) [outer [inner]()](src/b.ts)", []],
     ["See [&#91;id&#93;.tsx](pages/posts/%5Bid%5D.tsx) now", ["pages/posts/%5Bid%5D.tsx"]],
   ])("extracts links from incomplete and nested text", (markdown, hrefs) => {
-    expect(extractMarkdownLinkHrefs(markdown)).toEqual(hrefs);
+    expect(extractMarkdownLinkHrefsForTest(markdown)).toEqual(hrefs);
   });
 
   it.each([
@@ -268,7 +268,7 @@ describe("extractMarkdownLinkHrefs", () => {
     ["[a](" + "(".repeat(32) + "x" + ")".repeat(32) + ")", ["(".repeat(32) + "x" + ")".repeat(32)]],
     ["[a](" + "(".repeat(33) + "x" + ")".repeat(33) + ") [b](ok)", ["ok"]],
   ])("keeps balanced parentheses in a destination like the parser: %s", (markdown, hrefs) => {
-    expect(extractMarkdownLinkHrefs(markdown)).toEqual(hrefs);
+    expect(extractMarkdownLinkHrefsForTest(markdown)).toEqual(hrefs);
   });
 });
 

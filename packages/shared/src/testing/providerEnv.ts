@@ -23,6 +23,9 @@ const PROVIDER_ENV = [
 ];
 
 const KEPT_ENV = new Set([
+  // Opt-in: print the transfer budget report, and the replay harness error logs.
+  "HOBOTNICA_TRANSFER_BUDGET_REPORT",
+  "HOBOTNICA_TEST_VERBOSE_LOGS",
   // CI sets these so the transfer budget integration test writes its report for the job summary.
   "HOBOTNICA_TRANSFER_BUDGET_REPORT_PATH",
   "HOBOTNICA_TRANSFER_BUDGET_RESULT_PATH",
