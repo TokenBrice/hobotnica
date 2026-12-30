@@ -70,13 +70,14 @@ const SCRIPT_EXTENSIONS = new Set([".ts", ".mjs", ".sh"]);
 const SERVER_SCRIPT_EXTENSIONS = new Set([".ts"]);
 const TEST_FILE_PATTERN = /\.(?:test|testkit)\.[^.]+$/u;
 const WEB_SOURCE_FILE = /\.(?:css|html)$/i;
-const WEB_URL = /(?:https?:\/\/|(?<=[\s"'(=])\/\/)([^/\s"'<>\x60)]+)/gi;
-const EXTERNAL_URL = /https?:\/\/(\[[^\]]+\]|[^/\s"'`<>(),;\\]+)(?:\/[^\s"'`<>(),;\\]*)?/gi;
+const WEB_URL = /(?:(?:https?|wss?):\/\/|(?<=[\s"'(=])\/\/)([^/\s"'<>\x60)]+)/gi;
+const EXTERNAL_URL =
+  /(?:https?|wss?):\/\/(\[[^\]]+\]|[^/\s"'`<>(),;\\]+)(?:\/[^\s"'`<>(),;\\]*)?/gi;
 const LOOPBACK_AUTHORITY = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
 const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])$/i;
 
 /**
- * Explicit allowlist of external HTTP(S) hosts permitted in scanned non-test production source files.
+ * Explicit allowlist of external HTTP(S) and WS(S) hosts permitted in scanned non-test production source files.
  * Adding any new external host requires documenting why it is requested or non-networked here.
  */
 const ALLOWED_EXTERNAL_HOSTS: ReadonlySet<string> = new Set([
@@ -287,6 +288,18 @@ describe("zero-phone-home audit", () => {
       "rogue.example.net",
       "[2001:db8::1]",
       "rogue.example.net",
+    ]);
+
+    const sockets =
+      '"ws://unexpected.example.net/feed" "wss://beacon.example.org:443/events" "ws://[::1]/ws"';
+    expect(findUnlistedExternalHosts(sockets).map(({ host }) => host)).toEqual([
+      "unexpected.example.net",
+      "beacon.example.org",
+    ]);
+    expect(Array.from(sockets.matchAll(WEB_URL), (match) => match[1])).toEqual([
+      "unexpected.example.net",
+      "beacon.example.org:443",
+      "[::1]",
     ]);
 
     // File-scoped fixture hosts must still be caught outside their owning fixture file.

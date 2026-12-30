@@ -1,5 +1,6 @@
 import { it, expect } from "@effect/vitest";
 import { VOICE_DEFAULT_BASE_URL, VOICE_DEFAULT_MODEL } from "@hobotnica/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -108,8 +109,8 @@ const service = (
   const deps = wsConstructor
     ? Layer.merge(base, Layer.succeed(Socket.WebSocketConstructor, wsConstructor))
     : base;
-  return Effect.service(VoiceTranscription.VoiceTranscription).pipe(
-    Effect.provide(VoiceTranscription.layer.pipe(Layer.provide(deps))),
+  return Layer.build(VoiceTranscription.layer.pipe(Layer.provide(deps))).pipe(
+    Effect.map((context) => Context.get(context, VoiceTranscription.VoiceTranscription)),
   );
 };
 
@@ -119,7 +120,10 @@ it.effect.each(["auto", " ", "sr"])("sends WAV multipart with language %s", (lan
       HttpClient.make((request) =>
         Effect.gen(function* () {
           expect(yield* Effect.serviceOption(FetchHttpClient.RequestInit)).toMatchObject({
-            value: { redirect: "error" },
+            value: {
+              redirect: "error",
+              dispatcher: expect.objectContaining({ dispatch: expect.any(Function) }),
+            },
           });
           expect(yield* HttpClient.TracerPropagationEnabled).toBe(false);
           expect(request.method).toBe("POST");
@@ -230,7 +234,10 @@ it.effect.each([200, 302, 404])(
         HttpClient.make((request) =>
           Effect.gen(function* () {
             expect(yield* Effect.serviceOption(FetchHttpClient.RequestInit)).toMatchObject({
-              value: { redirect: "error" },
+              value: {
+                redirect: "error",
+                dispatcher: expect.objectContaining({ dispatch: expect.any(Function) }),
+              },
             });
             expect(yield* HttpClient.TracerPropagationEnabled).toBe(false);
             expect(request.method).toBe("GET");
@@ -277,6 +284,7 @@ it.effect("streams PCM over vLLM /v1/realtime dialect and emits live partials an
           (payload, sock) => {
             if (payload.type === "input_audio_buffer.append") {
               appendCount += 1;
+              sock.pushJson({ type: "transcription.done", text: "premature" });
               sock.pushJson({
                 type: "transcription.delta",
                 delta: appendCount === 1 ? "Hel" : "lo world",
@@ -442,24 +450,9 @@ it.effect("uses 16 kHz top-level session.update with language and prompt for Whi
   }),
 );
 
-it.effect("rejects non-loopback realtime URLs and times out stalled post-commit responses", () =>
+it.effect("rejects non-loopback realtime URLs", () =>
   Effect.gen(function* () {
-    const committed = Promise.withResolvers<void>();
-    const speech = yield* service(
-      HttpClient.make(() => Effect.die("Unexpected HTTP call")),
-      (url) =>
-        new FakeRealtimeSocket(
-          url,
-          (payload) => {
-            if (payload.type === "input_audio_buffer.commit" && payload.final === true) {
-              committed.resolve();
-            }
-          },
-          (sock) => {
-            sock.pushJson({ type: "session.created", id: "sess-timeout" });
-          },
-        ),
-    );
+    const speech = yield* service(HttpClient.make(() => Effect.die("Unexpected HTTP call")));
     expect(
       (yield* Effect.flip(
         Stream.runDrain(
@@ -472,21 +465,244 @@ it.effect("rejects non-loopback realtime URLs and times out stalled post-commit 
         ),
       )).code,
     ).toBe("invalid_endpoint");
+  }),
+);
 
-    const stalled = yield* Effect.forkChild(
-      Effect.flip(
-        Stream.runDrain(
-          speech.streamTranscribe({
-            baseUrl: VOICE_DEFAULT_BASE_URL,
-            model: VOICE_DEFAULT_MODEL,
-            language: "en",
-            pcmChunks: Stream.make(new Uint8Array(4)),
-          }),
-        ),
+const realtime = Effect.fnUntraced(function* (
+  onCommit: (socket: FakeRealtimeSocket) => void,
+  onOpen: (socket: FakeRealtimeSocket) => void = (socket) =>
+    socket.pushJson({ type: "session.created" }),
+) {
+  const speech = yield* service(
+    HttpClient.make(() => Effect.die("Unexpected HTTP call")),
+    (url) =>
+      new FakeRealtimeSocket(
+        url,
+        (payload, socket) => {
+          if (payload.type === "input_audio_buffer.commit" && payload.final === true)
+            onCommit(socket);
+        },
+        onOpen,
+      ),
+  );
+  return speech.streamTranscribe({ ...input, pcmChunks: Stream.make(new Uint8Array(4)) });
+});
+
+it.effect.each([1000, 1011])("rejects a partial transcript on post-commit close %i", (code) =>
+  Effect.gen(function* () {
+    const stream = yield* realtime((socket) => {
+      socket.pushJson({ type: "transcription.delta", delta: "truncated" });
+      socket.close(code);
+    });
+    const seen: VoiceTranscription.StreamTranscriptionEvent[] = [];
+    const failure = yield* Effect.flip(
+      Stream.runForEach(stream, (event) =>
+        Effect.sync(() => {
+          seen.push(event);
+        }),
       ),
     );
-    yield* Effect.promise(() => committed.promise);
-    yield* TestClock.adjust("30 seconds");
-    expect((yield* Fiber.join(stalled)).code).toBe("timeout");
+    expect(failure.code).toBe("network_error");
+    expect(seen).toEqual([{ type: "partial", text: "truncated" }]);
   }),
+);
+
+it.effect("ignores premature done and replaces earlier segments with the full terminal text", () =>
+  Effect.gen(function* () {
+    const stream = yield* realtime(
+      (socket) => socket.pushJson({ type: "transcription.done", text: "One two" }),
+      (socket) => {
+        socket.pushJson({ type: "session.created" });
+        socket.pushJson({ type: "transcription.done", text: "premature" });
+        socket.pushJson({
+          type: "conversation.item.input_audio_transcription.completed",
+          transcript: "One",
+        });
+      },
+    );
+    expect(yield* Stream.runCollect(stream)).toEqual([
+      { type: "partial", text: "One" },
+      { type: "final", text: "One two" },
+    ]);
+  }),
+);
+
+it.effect.each([
+  [{ type: "transcription.done", text: " " }, "empty_transcript"],
+  [
+    { type: "conversation.item.input_audio_transcription.completed", transcript: "" },
+    "empty_transcript",
+  ],
+  [{ type: "error", error: "  CUDA out of memory " }, "http_error"],
+] as const)("rejects terminal failure %j even after a partial", ([frame, code]) =>
+  Effect.gen(function* () {
+    const stream = yield* realtime((socket) => {
+      socket.pushJson({ type: "transcription.delta", delta: "partial" });
+      socket.pushJson(frame);
+    });
+    const failure = yield* Effect.flip(Stream.runDrain(stream));
+    expect(failure.code).toBe(code);
+    if (frame.type === "error") expect(failure.detail).toBe("CUDA out of memory");
+  }),
+);
+
+it.effect("times out the handshake after four seconds despite keepalives", () =>
+  Effect.gen(function* () {
+    const opened = Promise.withResolvers<FakeRealtimeSocket>();
+    const stream = yield* realtime(() => {
+      throw new Error("Unexpected commit");
+    }, opened.resolve);
+    const fiber = yield* Effect.forkChild(Effect.flip(Stream.runDrain(stream)));
+    const socket = yield* Effect.promise(() => opened.promise);
+    yield* TestClock.adjust("2 seconds");
+    socket.pushJson({ type: "keepalive" });
+    yield* TestClock.adjust("1999 millis");
+    expect(socket.closed).toBe(false);
+    yield* TestClock.adjust("1 millis");
+    expect(socket.closed).toBe(true);
+    expect((yield* Fiber.join(fiber)).code).toBe("timeout");
+  }),
+);
+
+it.effect.each([0, 1, 2])("bounds the wait after commit with %i late deltas", (deltas) =>
+  Effect.gen(function* () {
+    const committed = Promise.withResolvers<FakeRealtimeSocket>();
+    const stream = yield* realtime(committed.resolve);
+    const fiber = yield* Effect.forkChild(Effect.flip(Stream.runDrain(stream)));
+    const socket = yield* Effect.promise(() => committed.promise);
+    for (let i = 0; i < deltas; i++) {
+      yield* TestClock.adjust("4 seconds");
+      socket.pushJson({ type: "transcription.delta", delta: "more" });
+    }
+    yield* TestClock.adjust(deltas === 2 ? "3999 millis" : "4999 millis");
+    expect(socket.closed).toBe(false);
+    socket.pushJson({ type: "keepalive" });
+    yield* TestClock.adjust("1 millis");
+    expect(socket.closed).toBe(true);
+    expect((yield* Fiber.join(fiber)).code).toBe("timeout");
+  }),
+);
+
+it.effect.each(["malformed JSON", "oversized frame", "oversized UTF-8 text"])(
+  "rejects %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const stream = yield* realtime((socket) => {
+        if (kind === "malformed JSON") socket.pushRaw("{");
+        else if (kind === "oversized frame")
+          socket.pushJson({ type: "keepalive", padding: "x".repeat(65536) });
+        else {
+          for (let i = 0; i < 2; i++)
+            socket.pushJson({ type: "transcription.delta", delta: "ћ".repeat(16385) });
+        }
+        socket.pushJson({ type: "transcription.done", text: "done" });
+      });
+      expect((yield* Effect.flip(Stream.runDrain(stream))).code).toBe("invalid_response");
+    }),
+);
+
+it.effect.each([20, 70])(
+  "bounds cumulative wire bytes independently of text for %i frames",
+  (frames) =>
+    Effect.gen(function* () {
+      const frame = JSON.stringify({
+        type: "transcription.delta",
+        delta: "a",
+        padding: "x".repeat(60 * 1024),
+      });
+      let socket: FakeRealtimeSocket;
+      const stream = yield* realtime((connected) => {
+        socket = connected;
+        socket.pushRaw(frame);
+      });
+      const result = yield* Effect.result(
+        stream.pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type !== "partial") return;
+              if (event.text.length < frames) socket.pushRaw(frame);
+              else socket.pushJson({ type: "transcription.done", text: event.text });
+            }),
+          ),
+          Stream.runCollect,
+        ),
+      );
+      if (frames === 20) {
+        expect(result._tag === "Success" && result.success.at(-1)).toEqual({
+          type: "final",
+          text: "a".repeat(frames),
+        });
+      } else expect(result._tag === "Failure" && result.failure.code).toBe("invalid_response");
+    }),
+);
+
+it.effect.each([200, 400])(
+  "retries without prompt once and caches only a successful retry (%i)",
+  (status) =>
+    Effect.gen(function* () {
+      const prompts: Array<ReturnType<FormData["get"]>> = [];
+      const speech = yield* service(
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.body._tag !== "FormData") throw new Error("Expected multipart");
+            const prompt = request.body.formData.get("prompt");
+            prompts.push(prompt);
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({ text: "ok" }, { status: prompt ? 400 : status }),
+            );
+          }),
+        ),
+      );
+      const prompted = { ...input, prompt: "hint" };
+      for (const baseUrl of [input.baseUrl, input.baseUrl.slice(0, -1)]) {
+        const result = yield* Effect.result(speech.transcribe({ ...prompted, baseUrl }));
+        expect(result._tag).toBe(status === 200 ? "Success" : "Failure");
+      }
+      expect(prompts).toEqual(status === 200 ? ["hint", null, null] : ["hint", null, "hint", null]);
+    }),
+);
+
+it.effect(
+  "remembers pre-audio context rejection across transports for only that endpoint and model",
+  () =>
+    Effect.gen(function* () {
+      const wsPrompts: unknown[] = [];
+      const httpPrompts: unknown[] = [];
+      const speech = yield* service(
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.body._tag !== "FormData") throw new Error("Expected multipart");
+            httpPrompts.push(request.body.formData.get("prompt"));
+            return HttpClientResponse.fromWeb(request, Response.json({ text: "ok" }));
+          }),
+        ),
+        (url) =>
+          new FakeRealtimeSocket(
+            url,
+            (payload, socket) => {
+              if (payload.type === "session.update") {
+                wsPrompts.push(payload.prompt);
+                if (payload.prompt)
+                  socket.pushJson({ type: "error", error: "Context unsupported" });
+              }
+              if (payload.final === true)
+                socket.pushJson({ type: "transcription.done", text: "ok" });
+            },
+            (socket) => socket.pushJson({ type: "session.created", id: "wlk", session: {} }),
+          ),
+      );
+      const prompted = { ...input, prompt: "hint", pcmChunks: Stream.make(new Uint8Array(4)) };
+      const disabled = { ...prompted, sendPrompt: false };
+      yield* Stream.runDrain(speech.streamTranscribe(disabled));
+      yield* speech.transcribe(disabled);
+      const failure = yield* Effect.flip(Stream.runDrain(speech.streamTranscribe(prompted)));
+      expect(failure.detail).toBe("Context unsupported");
+      yield* speech.transcribe(prompted);
+      yield* Stream.runDrain(speech.streamTranscribe(prompted));
+      yield* speech.transcribe({ ...prompted, baseUrl: VOICE_DEFAULT_BASE_URL });
+      yield* speech.transcribe({ ...prompted, model: "other" });
+      expect(wsPrompts).toEqual([undefined, "hint", undefined]);
+      expect(httpPrompts).toEqual([null, null, "hint", "hint"]);
+    }),
 );

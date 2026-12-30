@@ -1,12 +1,15 @@
+import * as NodeDns from "node:dns";
+import type * as NodeNet from "node:net";
+
 import {
   isValidLoopbackSttBaseUrl,
   VoiceTranscriptionError,
   type VoiceTestEndpointResult,
 } from "@hobotnica/contracts";
+import { isLoopbackIpAddress } from "@hobotnica/shared/hostClassification";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -16,19 +19,19 @@ import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { Agent, WebSocket } from "undici";
 
-interface TranscriptionInput {
-  readonly wavBytes: Uint8Array;
+interface SpeechInput {
   readonly baseUrl: string;
   readonly model: string;
   readonly language: string;
   readonly prompt?: string;
+  readonly sendPrompt?: boolean;
 }
-export interface StreamTranscriptionInput {
-  readonly baseUrl: string;
-  readonly model: string;
-  readonly language: string;
-  readonly prompt?: string;
+interface TranscriptionInput extends SpeechInput {
+  readonly wavBytes: Uint8Array;
+}
+export interface StreamTranscriptionInput extends SpeechInput {
   readonly pcmChunks: Stream.Stream<Uint8Array>;
 }
 export type StreamTranscriptionEvent =
@@ -53,13 +56,26 @@ export class VoiceTranscription extends Context.Service<
 >()("hobotnica/voice/VoiceTranscription") {}
 
 const MAX_TRANSCRIPT_BYTES = 1024 * 1024;
+const MAX_WS_FRAME_BYTES = 64 * 1024;
+const MAX_TRANSCRIPT_TEXT_BYTES = 64 * 1024;
+const MAX_WS_WIRE_BYTES = 4 * 1024 * 1024;
+const MAX_PROMPT_REJECTIONS = 64;
+const COMMIT_IDLE_MS = 5000;
+const COMMIT_MAX_MS = 12000;
+const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 // 100 ms of 16 kHz mono s16le PCM per realtime WebSocket frame.
 const REALTIME_CHUNK_BYTES = 3200;
 const decodeTranscript = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ text: Schema.String })),
 );
 const decodeRealtimeFrame = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
-const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+const emptyTranscript = () =>
+  new VoiceTranscriptionError({ code: "empty_transcript", detail: "No speech was detected." });
+const oversized = () =>
+  new VoiceTranscriptionError({
+    code: "invalid_response",
+    detail: "The local speech service returned an oversized transcript.",
+  });
 const timedOut = () =>
   Effect.fail(
     new VoiceTranscriptionError({ code: "timeout", detail: "The local speech service timed out." }),
@@ -101,13 +117,52 @@ function extractErrorDetail(event: Record<string, unknown>): string {
     event.error.message.trim()
   )
     return event.error.message.trim();
+  if (typeof event.error === "string" && event.error.trim()) return event.error.trim();
   if (typeof event.message === "string" && event.message.trim()) return event.message.trim();
   return "The local realtime speech service returned an error.";
 }
 
+const lookupLoopback: NodeNet.LookupFunction = (hostname, options, callback) => {
+  NodeDns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error, "");
+    const local = addresses.filter(({ address }) => isLoopbackIpAddress(address));
+    const first = local[0];
+    if (!first) return callback(new Error("No loopback address for speech service"), "");
+    if (options.all) return callback(null, local);
+    callback(null, first.address, first.family);
+  });
+};
+
 const make = Effect.gen(function* () {
   const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-  const wsConstructor = yield* Effect.serviceOption(Socket.WebSocketConstructor);
+  const dispatcher = yield* Effect.acquireRelease(
+    Effect.sync(() => new Agent({ allowH2: false, connect: { lookup: lookupLoopback } })),
+    (agent) => Effect.promise(() => agent.destroy()),
+  );
+  // Effect's global constructor rejects options objects. Only replace that implementation.
+  const globalConstructor = yield* Effect.service(Socket.WebSocketConstructor).pipe(
+    Effect.provide(Socket.layerWebSocketConstructorGlobal),
+  );
+  const wsConstructor = Option.map(
+    yield* Effect.serviceOption(Socket.WebSocketConstructor),
+    (construct) =>
+      construct === globalConstructor
+        ? (url: string) => new WebSocket(url, { dispatcher })
+        : construct,
+  );
+  const rejectedPrompts = new Set<string>();
+  const promptFor = (input: SpeechInput) => {
+    const key = JSON.stringify([URL.parse(input.baseUrl)?.href.replace(/\/+$/, ""), input.model]);
+    const prompt =
+      input.sendPrompt !== false && !rejectedPrompts.has(key) ? input.prompt?.trim() : undefined;
+    return { key, prompt };
+  };
+  const rememberRejection = (key: string) => {
+    rejectedPrompts.add(key);
+    if (rejectedPrompts.size > MAX_PROMPT_REJECTIONS) {
+      rejectedPrompts.delete(rejectedPrompts.values().next().value!);
+    }
+  };
   const request = Effect.fn("VoiceTranscription.request")(function* (
     baseUrl: string,
     path: string,
@@ -123,7 +178,11 @@ const make = Effect.gen(function* () {
       ? HttpClientRequest.post(url).pipe(HttpClientRequest.bodyFormData(form))
       : HttpClientRequest.get(url);
     const response = yield* client.execute(req).pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.provideService(FetchHttpClient.RequestInit, {
+        redirect: "error",
+        // Node fetch and the installed Undici share the dispatcher protocol.
+        dispatcher: dispatcher as unknown as NonNullable<RequestInit["dispatcher"]>,
+      }),
       Effect.provideService(HttpClient.TracerPropagationEnabled, false),
       Effect.mapError(
         (cause) =>
@@ -136,6 +195,7 @@ const make = Effect.gen(function* () {
     );
     if (response.status < 200 || response.status >= 300) {
       if (path === "/v1/models" && response.status === 404) return response;
+      if (response.status === 400 && form?.has("prompt")) return response;
       return yield* new VoiceTranscriptionError({
         code: "http_error",
         detail: `The local speech service returned HTTP ${response.status}.`,
@@ -155,8 +215,14 @@ const make = Effect.gen(function* () {
       form.set("response_format", "json");
       const language = input.language.trim();
       if (language && language !== "auto") form.set("language", language);
-      if (input.prompt?.trim()) form.set("prompt", input.prompt.trim());
-      const response = yield* request(input.baseUrl, "/v1/audio/transcriptions", form);
+      const { key, prompt } = promptFor(input);
+      if (prompt) form.set("prompt", prompt);
+      let response = yield* request(input.baseUrl, "/v1/audio/transcriptions", form);
+      const retry = response.status === 400 && !!prompt;
+      if (retry) {
+        form.delete("prompt");
+        response = yield* request(input.baseUrl, "/v1/audio/transcriptions", form);
+      }
       let bytes = 0;
       const body = yield* response.stream.pipe(
         Stream.tap((chunk) => {
@@ -178,11 +244,8 @@ const make = Effect.gen(function* () {
         ),
       );
       const text = body.text.trim();
-      if (!text)
-        return yield* new VoiceTranscriptionError({
-          code: "empty_transcript",
-          detail: "No speech was detected.",
-        });
+      if (!text) return yield* emptyTranscript();
+      if (retry) rememberRejection(key);
       return { text };
     },
     Effect.scoped,
@@ -216,6 +279,7 @@ const make = Effect.gen(function* () {
         const run = Effect.gen(function* () {
           const socket = yield* Socket.makeWebSocket(realtimeUrl(input.baseUrl), {
             openTimeout: "3 seconds",
+            highWaterMark: 256 * 1024,
           }).pipe(Effect.provideService(Socket.WebSocketConstructor, wsConstructor.value));
           const pull = yield* Socket.readerString(socket).pipe(
             Effect.mapError(
@@ -223,6 +287,16 @@ const make = Effect.gen(function* () {
                 new VoiceTranscriptionError({
                   code: "network_error",
                   detail: "Could not open the local realtime speech stream.",
+                  cause,
+                }),
+            ),
+          );
+          const readFrames = pull.pipe(
+            Effect.mapError(
+              (cause) =>
+                new VoiceTranscriptionError({
+                  code: "network_error",
+                  detail: "The local realtime speech stream closed unexpectedly.",
                   cause,
                 }),
             ),
@@ -239,10 +313,24 @@ const make = Effect.gen(function* () {
                   }),
               ),
             );
-          const commitSent = yield* Deferred.make<void>();
           let committed = false;
           let configured = false;
-          let sender: Fiber.Fiber<void, VoiceTranscriptionError> | undefined;
+          let idleDeadline = 0;
+          let audioSent = false;
+          let promptSent = false;
+          const { key, prompt } = promptFor(input);
+          const handshake = yield* Effect.sleep("4 seconds").pipe(
+            Effect.andThen(
+              Queue.fail(
+                events,
+                new VoiceTranscriptionError({
+                  code: "timeout",
+                  detail: "The local realtime speech handshake timed out.",
+                }),
+              ),
+            ),
+            Effect.forkScoped,
+          );
 
           const startSender = Effect.fn("VoiceTranscription.realtimeSend")(function* (
             openAiDialect: boolean,
@@ -251,6 +339,7 @@ const make = Effect.gen(function* () {
             let staged = 0;
             const flush = Effect.fnUntraced(function* (bytes: Uint8Array) {
               if (!bytes.byteLength) return;
+              audioSent = true;
               yield* sendJson({ type: "input_audio_buffer.append", audio: encodeBase64(bytes) });
             });
             yield* input.pcmChunks.pipe(
@@ -275,48 +364,46 @@ const make = Effect.gen(function* () {
               yield* flush(staging.subarray(0, staged));
               staged = 0;
             }
+            const now = yield* monotonicMillis;
+            const hardDeadline = now + COMMIT_MAX_MS;
+            idleDeadline = now + COMMIT_IDLE_MS;
             committed = true;
-            yield* Deferred.succeed(commitSent, undefined);
             yield* sendJson(
               openAiDialect
                 ? { type: "input_audio_buffer.commit" }
                 : { type: "input_audio_buffer.commit", final: true },
             );
+            while (true) {
+              const remaining = Math.min(idleDeadline, hardDeadline) - (yield* monotonicMillis);
+              if (remaining <= 0) return yield* timedOut();
+              yield* Effect.sleep(remaining);
+            }
           });
-
-          // Fail cleanly if the server stops responding after the final commit.
-          yield* Deferred.await(commitSent).pipe(
-            Effect.andThen(Effect.sleep("30 seconds")),
-            Effect.andThen(
-              Queue.fail(
-                events,
-                new VoiceTranscriptionError({
-                  code: "timeout",
-                  detail: "The local speech service timed out.",
-                }),
-              ),
-            ),
-            Effect.forkScoped,
-          );
 
           const committedSegments: string[] = [];
           let activeBuffer = "";
           let receivedBytes = 0;
           let lastEmitted = "";
+          const renderedText = Effect.fnUntraced(function* () {
+            const text = joinTranscriptParts(committedSegments, activeBuffer);
+            if (
+              Buffer.byteLength(activeBuffer) > MAX_TRANSCRIPT_TEXT_BYTES ||
+              Buffer.byteLength(text) > MAX_TRANSCRIPT_TEXT_BYTES
+            )
+              return yield* oversized();
+            return text.trim();
+          });
           const emitPartial = Effect.fnUntraced(function* () {
-            const text = joinTranscriptParts(committedSegments, activeBuffer).trim();
+            const text = yield* renderedText();
             if (text && text !== lastEmitted) {
               lastEmitted = text;
               yield* Queue.offer(events, { type: "partial", text });
             }
           });
           const finalize = Effect.fnUntraced(function* () {
-            const text = joinTranscriptParts(committedSegments, activeBuffer).trim();
+            const text = yield* renderedText();
             if (!text) {
-              return yield* new VoiceTranscriptionError({
-                code: "empty_transcript",
-                detail: "No speech was detected.",
-              });
+              return yield* emptyTranscript();
             }
             yield* Queue.offer(events, { type: "final", text });
             yield* Queue.end(events);
@@ -327,8 +414,9 @@ const make = Effect.gen(function* () {
           ) {
             if (configured) return;
             configured = true;
+            yield* Fiber.interrupt(handshake);
             const language = input.language.trim();
-            const prompt = input.prompt?.trim();
+            promptSent = dialect !== "vllm" && !!prompt;
             if (dialect === "openai") {
               const transcription: Record<string, string> = { model: input.model };
               if (language && language !== "auto") transcription.language = language;
@@ -354,49 +442,18 @@ const make = Effect.gen(function* () {
               yield* sendJson(update);
               yield* sendJson({ type: "input_audio_buffer.commit" });
             }
-            sender = yield* startSender(dialect === "openai").pipe(
-              Effect.tapError((error) => Queue.fail(events, error)),
+            yield* startSender(dialect === "openai").pipe(
+              Effect.catch((error) => Queue.fail(events, error)),
               Effect.forkScoped,
             );
           });
 
           while (true) {
-            const pullEffect = configured
-              ? pull
-              : pull.pipe(
-                  Effect.timeoutOrElse({
-                    duration: "3 seconds",
-                    orElse: () =>
-                      Effect.fail(
-                        new VoiceTranscriptionError({
-                          code: "timeout",
-                          detail: "The local realtime speech handshake timed out.",
-                        }),
-                      ),
-                  }),
-                );
-            const batchResult = yield* Effect.result(pullEffect);
-            if (batchResult._tag === "Failure") {
-              const failure = batchResult.failure;
-              if (isVoiceTranscriptionError(failure)) return yield* failure;
-              if (committed && joinTranscriptParts(committedSegments, activeBuffer).trim()) {
-                yield* finalize();
-                return;
-              }
-              return yield* new VoiceTranscriptionError({
-                code: "network_error",
-                detail: "The local realtime speech stream closed unexpectedly.",
-                cause: failure,
-              });
-            }
-            for (const frame of batchResult.success) {
-              receivedBytes += Buffer.byteLength(frame, "utf8");
-              if (receivedBytes > MAX_TRANSCRIPT_BYTES) {
-                return yield* new VoiceTranscriptionError({
-                  code: "invalid_response",
-                  detail: "The local speech service returned an oversized transcript.",
-                });
-              }
+            for (const frame of yield* readFrames) {
+              const frameBytes = Buffer.byteLength(frame);
+              receivedBytes += frameBytes;
+              if (frameBytes > MAX_WS_FRAME_BYTES || receivedBytes > MAX_WS_WIRE_BYTES)
+                return yield* oversized();
               const parsed = yield* decodeRealtimeFrame(frame).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -424,20 +481,23 @@ const make = Effect.gen(function* () {
                 case "response.audio_transcript.delta":
                   if (!configured) yield* configureSession("vllm");
                   if (typeof parsed.delta === "string" && parsed.delta) {
+                    if (committed) idleDeadline = (yield* monotonicMillis) + COMMIT_IDLE_MS;
                     activeBuffer += parsed.delta;
                     yield* emitPartial();
                   }
                   break;
                 case "transcription.done":
-                  if (typeof parsed.text === "string" && parsed.text.trim()) {
-                    activeBuffer = parsed.text;
-                  }
+                  if (!committed) break;
+                  committedSegments.length = 0;
+                  activeBuffer = typeof parsed.text === "string" ? parsed.text : "";
                   yield* finalize();
                   return;
                 case "conversation.item.input_audio_transcription.completed":
                   if (typeof parsed.transcript === "string" && parsed.transcript.trim()) {
                     committedSegments.push(parsed.transcript.trim());
                     activeBuffer = "";
+                  } else if (committed) {
+                    return yield* emptyTranscript();
                   }
                   if (committed) {
                     yield* finalize();
@@ -445,22 +505,12 @@ const make = Effect.gen(function* () {
                   }
                   yield* emitPartial();
                   break;
-                case "error":
-                  return yield* new VoiceTranscriptionError({
-                    code: "http_error",
-                    detail: extractErrorDetail(parsed),
-                  });
-              }
-            }
-            if (sender) {
-              const exit = yield* Fiber.await(sender).pipe(
-                Effect.timeoutOrElse({
-                  duration: "0 millis",
-                  orElse: () => Effect.succeed(null),
-                }),
-              );
-              if (exit && exit._tag === "Failure") {
-                return yield* Effect.failCause(exit.cause);
+                case "error": {
+                  const detail = extractErrorDetail(parsed);
+                  if (promptSent && !audioSent && /prompt|context/i.test(detail))
+                    rememberRejection(key);
+                  return yield* new VoiceTranscriptionError({ code: "http_error", detail });
+                }
               }
             }
           }
