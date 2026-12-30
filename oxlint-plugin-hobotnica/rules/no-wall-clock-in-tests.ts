@@ -2,7 +2,7 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
 import {
-  TEST_FILE_PATTERN,
+  DETERMINISTIC_TEST_FILE_PATTERN,
   getStaticPropertyName,
   isIdentifier,
   unwrapExpression,
@@ -83,7 +83,7 @@ export default defineRule({
     },
   },
   create(context) {
-    if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+    if (!DETERMINISTIC_TEST_FILE_PATTERN.test(context.filename)) return {};
     const text = context.sourceCode.text;
     if (!text.includes("Date") && !text.includes("performance") && !text.includes("hrtime")) {
       return {};

@@ -83,6 +83,26 @@ describe("hobotnica/no-wall-clock-in-tests", () => {
   );
 });
 
+for (const filename of [
+  "fixture.testkit.ts",
+  "testkit/OrchestratorScenario.ts",
+  "fixture.integration.ts",
+]) {
+  const widenedRule = createOxlintRuleHarness("hobotnica/no-wall-clock-in-tests", {
+    filename,
+  });
+
+  widenedRule.invalid(
+    `reports wall-clock readings in ${filename}`,
+    `
+      export const startedAt = performance.now();
+    `,
+    (output) => {
+      assert.match(output, /Wall-clock reading in a test/);
+    },
+  );
+}
+
 const productionRule = createOxlintRuleHarness("hobotnica/no-wall-clock-in-tests");
 
 productionRule.valid(

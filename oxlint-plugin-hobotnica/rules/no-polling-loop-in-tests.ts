@@ -2,11 +2,12 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
 import {
+  DETERMINISTIC_TEST_FILE_PATTERN,
   FUNCTION_TYPES,
-  TEST_FILE_PATTERN,
   isAstNode,
   isIdentifier,
   isMember,
+  memberName,
   someDescendant,
   unwrapExpression,
 } from "../utils.ts";
@@ -53,8 +54,11 @@ const thunkReturnsTick = (node: unknown): boolean => {
   return last?.type === "ReturnStatement" && isTickPromise(last.argument);
 };
 
+const isYieldNow = (node: ESTree.Node): boolean =>
+  node.type === "MemberExpression" && isMember(node, "Effect", "yieldNow");
+
 const isWait = (node: ESTree.Node): boolean => {
-  if (node.type === "MemberExpression") return isMember(node, "Effect", "yieldNow");
+  if (isYieldNow(node)) return true;
   if (node.type === "AwaitExpression") return isTickPromise(node.argument);
   if (node.type === "NewExpression") return isTickPromise(node);
   if (node.type !== "CallExpression") return false;
@@ -64,19 +68,75 @@ const isWait = (node: ESTree.Node): boolean => {
   return false;
 };
 
-const hasConditionalExit = (body: ESTree.Node): boolean =>
-  someDescendant(
-    body,
-    (node) =>
-      node.type === "IfStatement" &&
-      someDescendant(
-        [node.consequent, node.alternate],
-        (child) =>
-          child.type === "ReturnStatement" ||
-          child.type === "BreakStatement" ||
-          child.type === "ThrowStatement",
-      ),
+const isExitStatement = (node: ESTree.Node): boolean =>
+  node.type === "ReturnStatement" ||
+  node.type === "BreakStatement" ||
+  node.type === "ThrowStatement";
+
+const isConditionalExit = (node: ESTree.Node): node is ESTree.IfStatement =>
+  node.type === "IfStatement" && someDescendant([node.consequent, node.alternate], isExitStatement);
+
+const hasConditionalExit = (body: ESTree.Node): boolean => someDescendant(body, isConditionalExit);
+
+const isUnconditionalBreak = (node: ESTree.Statement): boolean => {
+  if (node.type === "BreakStatement") return node.label === null;
+  return (
+    node.type === "BlockStatement" &&
+    node.body.length === 1 &&
+    node.body[0]?.type === "BreakStatement" &&
+    node.body[0].label === null
   );
+};
+
+const shortPageBatchName = (node: ESTree.IfStatement): string | undefined => {
+  if (node.alternate !== null || !isUnconditionalBreak(node.consequent)) return undefined;
+  const test = unwrapExpression(node.test);
+  if (Option.isNone(test) || test.value.type !== "BinaryExpression") return undefined;
+  const { operator, left, right } = test.value;
+  const check = (lengthExpr: unknown, boundExpr: unknown, op: string) => {
+    const member = memberName(lengthExpr);
+    if (Option.isNone(member) || member.value[1] !== "length") return undefined;
+    if (op === "<" && isNumericBound(boundExpr)) return member.value[0];
+    const bound = unwrapExpression(boundExpr);
+    if (
+      (op === "===" || op === "<=") &&
+      Option.isSome(bound) &&
+      bound.value.type === "Literal" &&
+      bound.value.value === 0
+    ) {
+      return member.value[0];
+    }
+    return undefined;
+  };
+  return (
+    check(left, right, operator) ??
+    (operator === ">" ? check(right, left, "<") : undefined) ??
+    (operator === ">=" ? check(right, left, "<=") : undefined) ??
+    (operator === "===" ? check(right, left, "===") : undefined)
+  );
+};
+
+// A paginated batch drain breaks on a short/empty page and only yields cooperatively between full
+// pages (`for (const row of page) ... if (page.length < pageSize) break; yield* Effect.yieldNow`).
+const isCooperativePageDrain = (loop: LoopNode): boolean => {
+  if (loop.test != null && !isTrueLiteral(loop.test)) return false;
+  if (someDescendant(loop.body, (node) => isWait(node) && !isYieldNow(node))) return false;
+  let sawShortPageBreak = false;
+  const hasNonPageExit = someDescendant(loop.body, (node) => {
+    if (!isConditionalExit(node)) return false;
+    const batch = shortPageBatchName(node);
+    if (batch === undefined) return true;
+    const iteratesBatch = someDescendant(
+      loop.body,
+      (child) =>
+        child.type === "ForOfStatement" && isIdentifier(unwrapExpression(child.right), batch),
+    );
+    if (!iteratesBatch) return true;
+    sawShortPageBreak = true;
+    return false;
+  });
+  return sawShortPageBreak && !hasNonPageExit;
+};
 
 const isNumericBound = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
@@ -138,7 +198,7 @@ const hasPredicateExit = (loop: LoopNode): boolean =>
   (loop.test != null && !isTrueLiteral(loop.test) && !isCounterTest(loop));
 
 const isPollingLoop = (loop: LoopNode) =>
-  someDescendant(loop.body, isWait) && hasPredicateExit(loop);
+  someDescendant(loop.body, isWait) && hasPredicateExit(loop) && !isCooperativePageDrain(loop);
 
 export default defineRule({
   meta: {
@@ -150,7 +210,7 @@ export default defineRule({
     schema: [],
   },
   create(context) {
-    if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+    if (!DETERMINISTIC_TEST_FILE_PATTERN.test(context.filename)) return {};
     if (!/\b(?:for|while)\b/u.test(context.sourceCode.text)) return {};
 
     const check = (loop: LoopNode) => {

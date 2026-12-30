@@ -486,6 +486,65 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
   );
 });
 
+for (const filename of [
+  "fixture.testkit.ts",
+  "testkit/OrchestratorScenario.ts",
+  "fixture.integration.ts",
+]) {
+  const widenedRule = createOxlintRuleHarness("hobotnica/no-real-time-wait-in-tests", {
+    filename,
+  });
+
+  widenedRule.invalid(
+    `reports promise-wrapped setTimeout in ${filename}`,
+    `
+      export const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
+    `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+    },
+  );
+
+  widenedRule.invalid(
+    `reports looping Effect.sleep in ${filename}`,
+    `
+      import * as Effect from "effect/Effect";
+
+      export const poll = (done: () => boolean) =>
+        Effect.gen(function* () {
+          while (!done()) {
+            yield* Effect.sleep("10 millis");
+          }
+        });
+    `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+    },
+  );
+
+  widenedRule.valid(
+    `allows caller-driven Effect.sleep helpers in test-free ${filename}`,
+    `
+      import * as Effect from "effect/Effect";
+
+      export const delayed = (ms: number) => Effect.sleep(ms);
+    `,
+  );
+
+  widenedRule.invalid(
+    `reports undriven Effect.sleep when ${filename} defines tests`,
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+
+      it.effect("hangs", () => Effect.sleep("1 minute"));
+    `,
+    (output) => {
+      assert.match(output, UNDRIVEN);
+    },
+  );
+}
+
 const productionRule = createOxlintRuleHarness("hobotnica/no-real-time-wait-in-tests");
 
 productionRule.valid(

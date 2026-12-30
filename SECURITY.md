@@ -40,7 +40,7 @@ It is **not a sandbox**: it intentionally launches coding agents (every driver i
 
 ## Auth and loopback
 
-`/mcp`, `/api/cockpit/focus`, and the bridge routes accept only loopback peers, even with `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.
+`/mcp`, `/api/cockpit/focus`, and the bridge routes accept only loopback peers, even with `HOBOTNICA_ALLOW_NON_LOOPBACK=1`. `LoopbackGuard` matches `/mcp` and `/ws` with the HTTP router's own normalized path matcher, and `/mcp` rechecks the loopback guard on the matched route so alternate path spellings cannot bypass peer, `Origin`, or cookie checks. Binding to a non-default `127.0.0.0/8` IP admits only that actively-bound loopback literal in `Host` and `Origin` (shared with CORS), never arbitrary hostnames.
 
 On Linux, `POST /api/auth/session` streams `/proc/net/tcp` and `/proc/net/tcp6` to verify that the connecting TCP socket belongs to the server's UID **before** consuming a launch nonce or checking an owner token. A missing or unverifiable peer fails closed. This check is skipped with `HOBOTNICA_ALLOW_NON_LOOPBACK=1` and on WSL, where a Windows browser may have no matching Linux socket.
 
@@ -53,6 +53,8 @@ Local-owner session cookies are host-scoped. Port-specific names keep each Hobot
 On Unix, `hobotnica open` and `hobotnica focus` send owner credentials over the `0600` control socket in the `0700` state directory, under the regular HTTP Host and authentication checks. The CLI requires root- or user-owned socket ancestors, with sticky permissions on any shared writable directory, and HTTPS is its only TCP transport for owner credentials. The desktop shell and the headless `hobotnica focus` helper verify the socket peer's UID and PID before the owner token is read or sent. The desktop then sends its nonce only to the runtime record's exact advertised browser origin; HTTPS setups, such as a server behind a TLS proxy, authenticate in a browser (`HOBOTNICA_LAUNCHER=chrome`). Request rules for the socket and `POST /api/cockpit/focus` are in [Environment authentication](docs/internals/04_environment-auth.md#loopback-guard-and-local-sessions).
 
 Logout invalidates the browser session in memory before rewriting the persisted session file. If persistence fails, the server returns an error and keeps the cookie so the browser can retry. Until the rewrite succeeds, a restart can reload the revoked session from the last saved file.
+
+On load and write, `LocalAuth` trusts `sessions.json` only as a server-owned, single-link, `0600` regular file within 64 KiB. An owned regular file that fails those checks is quarantined to `sessions.json.rejected-*` without trusting its sessions so login stays unblocked and affected browsers must sign in again; symlinks, special files, and other users' files are refused outright.
 
 ## Signed assets
 

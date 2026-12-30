@@ -7,18 +7,24 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
 
 - **Loopback-only binding.** By default, the server binds strictly to `127.0.0.1` (default port
   `3873`) and refuses non-loopback `--host` / `HOBOTNICA_HOST` values unless
-  `HOBOTNICA_ALLOW_NON_LOOPBACK=1` is explicitly set.
+  `HOBOTNICA_ALLOW_NON_LOOPBACK=1` is explicitly set. Other `127.0.0.0/8` loopback addresses are
+  allowed without the opt-in.
 - **Request-level loopback guard.** [`LoopbackGuard.ts`](../../apps/server/src/security/LoopbackGuard.ts)
   checks every HTTP and WebSocket request:
+  - Matches guarded routes (`/mcp`, `/mcp/*`, `/ws`) using `HttpRouter`'s own `FindMyWay` path
+    matcher so case, extra slashes, percent-encoding, or path parameters cannot bypass `/mcp`
+    loopback/header enforcement or `/ws` cookie-auth `Origin` requirements.
   - Rejects non-loopback peer addresses (`403`) unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1`. `/mcp`,
     `/api/cockpit/focus`, and the bridge routes reject them even then.
   - Requires a loopback `Host` header matching the server's bound port (or configured dev ports),
-    rejecting DNS-rebinding attempts with `421 Misdirected Request`. The non-loopback opt-in adds
-    only the IP literal the server is bound to (for a wildcard bind, each current local interface
-    address) to the accepted `Host` and `Origin` values. Hostnames stay refused, because a rebound
-    name is exactly what a malicious page would send.
+    rejecting DNS-rebinding attempts with `421 Misdirected Request`. An actively-bound
+    `127.0.0.0/8` IP literal is admitted without `HOBOTNICA_ALLOW_NON_LOOPBACK=1`; the non-loopback
+    opt-in adds only the IP literal the server is bound to (for a wildcard bind, each current local
+    interface address) to the accepted `Host` and `Origin` values. Hostnames stay refused, because
+    a rebound name is exactly what a malicious page would send.
   - Validates `Origin` against allowed loopback origins (plus `HOBOTNICA_DEV_ALLOWED_ORIGINS` in
-    dev), rejecting `null` origins and requiring `Origin` on cookie-authenticated WebSocket
+    dev) via `LoopbackGuard.isAllowedOrigin` (shared with HTTP CORS so guard and CORS never
+    diverge), rejecting `null` origins and requiring `Origin` on cookie-authenticated WebSocket
     upgrades and mutating HTTP methods.
 - **Local owner token and browser sessions.** [`LocalAuth.ts`](../../apps/server/src/security/LocalAuth.ts)
   and [`localAuthHttp.ts`](../../apps/server/src/security/localAuthHttp.ts) manage two credential
@@ -31,7 +37,12 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
      by startup or `hobotnica open`) or the owner token via the auth endpoint. Launch nonces are
      consumed atomically on first use and stripped from the URL fragment. Session hashes are
      persisted atomically (`0600`) under `userdata/secrets/sessions.json` so server restarts preserve
-     active browser sessions without storing raw session tokens on disk.
+     active browser sessions without storing raw session tokens on disk. Before reading or writing,
+     `LocalAuth` verifies `sessions.json` via `lstat` as a server-owned, single-link, `0600` regular
+     file of at most 64 KiB. An owned regular file that fails those checks is renamed aside to
+     `sessions.json.rejected-<timestamp>` (with a directory sync) and treated as absent so browser
+     login is never blocked permanently; symlinks, non-regular files, and files owned by another
+     user are refused outright.
 
 - **Owner-private control channel.** On Unix, the server listens on `local-control.sock` in its
   `0700` state directory and publishes the `0600` socket path in `server-runtime.json`. The
@@ -51,8 +62,9 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
 
 ## MCP clients (`/mcp`)
 
-`/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before it
-evaluates bearer credentials. Inside-thread agents use per-session credentials from
+`/mcp` re-runs `LoopbackGuard` (`allowNonLoopback: false`) on the matched route itself as
+defense-in-depth and rejects any request carrying a browser `Origin` header or a session cookie
+(`403`) before it evaluates bearer credentials. Inside-thread agents use per-session credentials from
 `McpSessionRegistry`; outside host tools use the owner bearer. Per-tool access declarations,
 visibility annotations, and exposure rules are owned by
 [Authoring MCP tools](./08_mcp-tools.md); the principals and their limits by

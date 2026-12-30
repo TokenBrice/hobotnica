@@ -95,6 +95,9 @@ export function isIdentifier(node: Option.Option<AstNode>, name?: string): boole
 
 export const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 
+export const DETERMINISTIC_TEST_FILE_PATTERN =
+  /(?:\.(?:test|spec|testkit|integration)|(?:^|[/\\])testkit[/\\].*)\.[cm]?[jt]sx?$/u;
+
 export const TEST_RUNNER_MODULES: ReadonlySet<string> = new Set([
   "@effect/vitest",
   "vitest",

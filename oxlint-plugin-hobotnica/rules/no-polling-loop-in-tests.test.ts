@@ -217,12 +217,112 @@ describe("hobotnica/no-polling-loop-in-tests", () => {
       };
     `,
   );
+  rule.valid(
+    "allows a cooperative paginated batch drain that breaks on a short page",
+    `
+      import * as Effect from "effect/Effect";
+
+      export const replay = (readPage: (cursor: number) => Effect.Effect<ReadonlyArray<number>>) =>
+        Effect.gen(function* () {
+          const pageSize = 500;
+          let cursor = 0;
+          while (true) {
+            const page = yield* readPage(cursor);
+            for (const row of page) {
+              cursor = row;
+            }
+            if (page.length < pageSize) break;
+            yield* Effect.yieldNow;
+          }
+        });
+    `,
+  );
+
+  rule.invalid(
+    "reports a paginated loop that uses Effect.sleep instead of yieldNow",
+    `
+      import * as Effect from "effect/Effect";
+
+      export const replay = (readPage: (cursor: number) => Effect.Effect<ReadonlyArray<number>>) =>
+        Effect.gen(function* () {
+          const pageSize = 500;
+          let cursor = 0;
+          while (true) {
+            const page = yield* readPage(cursor);
+            for (const row of page) {
+              cursor = row;
+            }
+            if (page.length < pageSize) break;
+            yield* Effect.sleep("10 millis");
+          }
+        });
+    `,
+  );
+
+  rule.invalid(
+    "reports a paginated loop that also exits early on a predicate",
+    `
+      import * as Effect from "effect/Effect";
+
+      export const waitForRow = (
+        readPage: (cursor: number) => Effect.Effect<ReadonlyArray<number>>,
+      ) =>
+        Effect.gen(function* () {
+          const pageSize = 500;
+          let cursor = 0;
+          while (true) {
+            const page = yield* readPage(cursor);
+            for (const row of page) {
+              if (row === 42) return row;
+              cursor = row;
+            }
+            if (page.length < pageSize) break;
+            yield* Effect.yieldNow;
+          }
+        });
+    `,
+  );
 });
+
+for (const filename of [
+  "fixture.testkit.ts",
+  "testkit/OrchestratorScenario.ts",
+  "fixture.integration.ts",
+]) {
+  const widenedRule = createOxlintRuleHarness("hobotnica/no-polling-loop-in-tests", {
+    filename,
+  });
+
+  widenedRule.invalid(
+    `reports polling loops in ${filename}`,
+    `
+      import * as Effect from "effect/Effect";
+
+      export const wait = (done: () => boolean) =>
+        Effect.gen(function* () {
+          while (!done()) yield* Effect.yieldNow;
+        });
+    `,
+  );
+}
 
 const productionRule = createOxlintRuleHarness("hobotnica/no-polling-loop-in-tests");
 
 productionRule.valid(
   "ignores non-test files",
+  `
+    export const waitFor = async (done: () => boolean) => {
+      while (!done()) await Promise.resolve();
+    };
+  `,
+);
+
+const lookalikeDirRule = createOxlintRuleHarness("hobotnica/no-polling-loop-in-tests", {
+  filename: "mytestkit/fixture.ts",
+});
+
+lookalikeDirRule.valid(
+  "ignores files in directories that merely end in testkit",
   `
     export const waitFor = async (done: () => boolean) => {
       while (!done()) await Promise.resolve();

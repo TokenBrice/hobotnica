@@ -60,19 +60,29 @@ The per-window layout stores IDs and requested width in panes. Draft content rem
 
 ## Drafts and launches
 
-- **Drafts persist per thread.** [`localPersistence.ts`](../../apps/cockpit/src/state/localPersistence.ts)
+- **Drafts and board state persist per key.** [`localPersistence.ts`](../../apps/cockpit/src/state/localPersistence.ts)
   stores each composer draft under its own `hobotnica.cockpit.v2.draft:<threadId>` key, prunes by
   `updatedAtMs` rather than insertion order, and migrates the legacy single-record key without
   replacing per-key drafts. Empty drafts with no explicit choices are not persisted. Reset keeps
-  persisted drafts and drops queued writes. Enforced by
+  persisted drafts and drops queued writes. Board selections (`hobotnica.cockpit.v2.boardSelection:<boardKey>`)
+  and operator notes (`hobotnica.cockpit.v2.boardNote:<boardKey>`) follow the same per-key LRU
+  pattern (writing only dirty keys, migrating legacy single-record maps without overwriting per-key
+  edits or clears, and mirroring a `perKey: true` snapshot for older windows) so concurrent windows
+  editing different boards never clobber each other. Enforced by
   [`localPersistence.test.ts`](../../apps/cockpit/src/state/localPersistence.test.ts).
-- **Launches are idempotent and replayable.** A new-thread launch is remembered per project before
-  `orchestration.launchThread` is sent with retry. A retry marks the launch `mayHaveCommitted`; only
-  a pre-acceptance error forgets it. Remembered launches replay after reconnect once the shell is
-  ready, and [`ThreadLaunchService.ts`](../../apps/server/src/orchestration-v2/ThreadLaunchService.ts)
-  answers a repeated launch with `resumed: true` instead of creating a second thread. The new-thread
-  draft is cleared only when it still matches what was launched, so edits made meanwhile survive.
-  Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
+- **Launches are idempotent, replayable, and recoverable.** A new-thread launch is remembered per
+  project before `orchestration.launchThread` is sent with retry. A retry marks the launch
+  `mayHaveCommitted`; only a pre-acceptance error before `mayHaveCommitted` forgets it. Remembered
+  launches without a rejection replay after reconnect once the shell is ready, and
+  [`ThreadLaunchService.ts`](../../apps/server/src/orchestration-v2/ThreadLaunchService.ts)
+  answers a repeated launch with `resumed: true` instead of creating a second thread. When the
+  server rejects a replay (or a pre-acceptance error lands after `mayHaveCommitted`), the receipt
+  records `rejection`, stops auto-replaying, and surfaces in `failedLaunches` so the user can
+  explicitly invoke `retryFailedLaunch` or `discardFailedLaunch`; removing a project drops its
+  receipt. The new-thread draft is cleared only when it still matches what was launched, so edits
+  made meanwhile survive. Covered by
+  [`launchSlice.test.ts`](../../apps/cockpit/src/state/store/launchSlice.test.ts) and
+  [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
 
 ## Bundle and lazy chunks
 

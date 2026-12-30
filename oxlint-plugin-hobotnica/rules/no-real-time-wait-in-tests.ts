@@ -2,6 +2,7 @@ import { defineRule, type ESTree, type Variable } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
 import {
+  DETERMINISTIC_TEST_FILE_PATTERN,
   TEST_FILE_PATTERN,
   TEST_RUNNER_MODULES,
   findAncestor,
@@ -131,7 +132,8 @@ export default defineRule({
     },
   },
   create(context) {
-    if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+    if (!DETERMINISTIC_TEST_FILE_PATTERN.test(context.filename)) return {};
+    const isTestFile = TEST_FILE_PATTERN.test(context.filename);
     const { sourceCode } = context;
     const clockDrivers: Array<ESTree.Node> = [];
     // Every node that contains a test.
@@ -408,7 +410,9 @@ export default defineRule({
             continue;
           }
           const { hasRealClockCaller, effectCallerTests } = analyzeHelperCallers(node);
-          if (hasRealClockCaller || clockDrivers.length === 0) {
+          // Testkit helper modules without local tests rely on callers in *.test.ts to drive TestClock.
+          const requiresLocalClockDriver = isTestFile || suites.size > 0;
+          if (hasRealClockCaller || (requiresLocalClockDriver && clockDrivers.length === 0)) {
             context.report({ node, message: REAL_CLOCK_MESSAGE });
             continue;
           }
