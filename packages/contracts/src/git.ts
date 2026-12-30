@@ -38,20 +38,6 @@ export const VcsStatusInput = Schema.Struct({
 });
 export type VcsStatusInput = typeof VcsStatusInput.Type;
 
-export const VcsBranchStatus = Schema.Struct({
-  refName: Schema.NullOr(Schema.String),
-  /** Absent from older servers, where a removed checkout looks like a detached HEAD. */
-  isRepo: Schema.optional(Schema.Boolean),
-});
-export type VcsBranchStatus = typeof VcsBranchStatus.Type;
-
-export const VcsStatusSubscriptionInput = Schema.Struct({
-  ...VcsStatusInput.fields,
-  /** Passive observers receive cached remote status without retaining its refresh loop. */
-  includeRemote: Schema.optional(Schema.Boolean),
-});
-export type VcsStatusSubscriptionInput = typeof VcsStatusSubscriptionInput.Type;
-
 export const VcsListRefsInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
   query: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(256))),

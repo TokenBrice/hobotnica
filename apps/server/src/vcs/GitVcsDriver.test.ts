@@ -325,20 +325,6 @@ it.effect("finds a name among the refs of every namespace", () =>
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("reads no HEAD path from a removed worktree without spawning Git", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-removed-wt-" });
-    const driver = yield* GitVcsDriver.make.pipe(
-      Effect.provideService(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make(() => Effect.die("spawned Git")),
-      ),
-    );
-    assert.strictEqual(yield* driver.headPath(`${parent}/removed`), null);
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
-);
-
 it.effect("tells a missing commit from a missing repository", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

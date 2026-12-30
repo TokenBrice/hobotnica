@@ -1,4 +1,3 @@
-import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -9,7 +8,6 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
@@ -58,31 +56,18 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const context = yield* Layer.build(
           VcsStatusBroadcaster.layer.pipe(
             Layer.provide(Layer.succeed(GitManager.GitManager, manager)),
-            Layer.provide(
-              Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-                shouldRunScopeWork: () => Effect.succeed(true),
-              }),
-            ),
           ),
         );
         const broadcaster = Context.get(context, VcsStatusBroadcaster.VcsStatusBroadcaster);
-        const initial = yield* broadcaster.getStatus({ cwd: repoDir });
+        const initial = yield* broadcaster.refreshStatus(repoDir);
         expect(initial.refName).toBe("release");
         expect(initial.pr?.number).toBe(613);
 
-        const subscribed = yield* Deferred.make<void>();
-        const published = yield* Deferred.make<void>();
-        yield* broadcaster.streamStatus({ cwd: repoDir, includeRemote: false }).pipe(
-          Stream.runForEach((event) => {
-            if (event._tag === "snapshot") return Deferred.succeed(subscribed, undefined);
-            if (event._tag === "localUpdated" && event.local.hasWorkingTreeChanges) {
-              return Deferred.succeed(published, undefined);
-            }
-            return Effect.void;
-          }),
-          Effect.forkScoped,
+        const branchChanged = yield* Deferred.make<string | null>();
+        yield* broadcaster.streamBranchChanges.pipe(
+          Stream.runForEach((event) => Deferred.succeed(branchChanged, event.refName)),
+          Effect.forkScoped({ startImmediately: true }),
         );
-        yield* Deferred.await(subscribed);
         const gate = {
           started: yield* Deferred.make<void>(),
           release: yield* Deferred.make<void>(),
@@ -95,12 +80,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           .refreshStatus(repoDir)
           .pipe(Effect.ensuring(Deferred.succeed(completed, undefined)), Effect.forkScoped);
         yield* Deferred.await(gate.started);
-        const pending = Option.getOrThrow(
-          yield* Stream.runHead(broadcaster.streamStatus({ cwd: repoDir, includeRemote: false })),
-        );
-        expect(pending._tag).toBe("snapshot");
-        if (pending._tag === "snapshot") expect(pending.local.hasWorkingTreeChanges).toBe(true);
-        yield* Deferred.await(published);
+        const pending = yield* broadcaster.refreshStatus(repoDir, { localOnly: true });
+        expect(pending.hasWorkingTreeChanges).toBe(true);
         expect(yield* Deferred.isDone(completed)).toBe(false);
 
         yield* runGit(repoDir, ["checkout", "-b", "heads/release"]);
@@ -110,17 +91,14 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(refreshed.refName).toBe("heads/release");
         expect(refreshed.hasWorkingTreeChanges).toBe(true);
         expect(refreshed.pr).toBeNull();
-        const snapshot = Option.getOrThrow(
-          yield* Stream.runHead(broadcaster.streamStatus({ cwd: repoDir, includeRemote: false })),
-        );
-        expect(snapshot._tag).toBe("snapshot");
-        if (snapshot._tag === "snapshot") expect(snapshot.remote).toBeNull();
+        expect(yield* Deferred.await(branchChanged)).toBe("heads/release");
 
         delete providerScenario.prListGate;
-        const recovered = yield* broadcaster.getStatus({ cwd: repoDir });
-        expect(recovered.refName).toBe("heads/release");
-        expect(recovered.pr?.number).toBe(614);
-        expect((yield* broadcaster.getStatus({ cwd: repoDir })).pr?.number).toBe(614);
+        const recovered = yield* broadcaster.refreshPullRequestStatus(repoDir);
+        expect(recovered?.pr?.number).toBe(614);
+        expect((yield* broadcaster.refreshStatus(repoDir, { localOnly: true })).pr?.number).toBe(
+          614,
+        );
       }),
   );
 

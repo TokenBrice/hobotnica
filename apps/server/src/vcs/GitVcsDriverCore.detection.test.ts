@@ -220,10 +220,8 @@ describe("Git repository detection", () => {
           assert.instanceOf(failure.cause, VcsUnsupportedOperationError, name);
         }
         const statusReads: Record<string, Effect.Effect<unknown>> = {
-          headPath: driver.headPath(subDir),
           readStatusRefreshRefs: driver.readStatusRefreshRefs(subDir),
           readBranchTip: driver.readStatusRefreshRefs(subDir, { branch: "main" }),
-          readStatusPoll: driver.readStatusPoll(subDir, "main", true),
           readRefSnapshot: driver.readRefSnapshot(subDir),
         };
         for (const [name, read] of Object.entries(statusReads)) {

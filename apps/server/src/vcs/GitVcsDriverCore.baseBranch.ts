@@ -15,9 +15,9 @@ export const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merg
  * Where T3 kept that record before it had a key of its own, for every host alike: the GitHub
  * CLI's key, which branches cut before then still carry instead.
  */
-export const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge-base`;
+const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge-base`;
 const BASE_BRANCH_CACHE_TTL = Duration.minutes(5);
-export const DEFAULT_BASE_BRANCH_CANDIDATES = ["main", "master"] as const;
+const DEFAULT_BASE_BRANCH_CANDIDATES = ["main", "master"] as const;
 
 class BaseBranchCacheKey extends Data.Class<{
   cwd: string;
@@ -418,7 +418,6 @@ export const makeBaseBranch = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsD
   });
   return {
     resolveComparisonBaseRef,
-    findBaseBranchForNoUpstream,
     resolveBaseBranchForNoUpstream,
     computeAheadCountAgainstBase,
     readBranchBase,
@@ -426,7 +425,6 @@ export const makeBaseBranch = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsD
   } satisfies Pick<
     GitVcsDriverCoreOps,
     | "resolveComparisonBaseRef"
-    | "findBaseBranchForNoUpstream"
     | "resolveBaseBranchForNoUpstream"
     | "computeAheadCountAgainstBase"
     | "readBranchBase"

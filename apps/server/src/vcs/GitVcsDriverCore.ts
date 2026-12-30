@@ -58,7 +58,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     repositoryRoot,
     detectRepository,
     listRemotes,
-    headPath,
     currentBranch,
     hasCommit,
     hasRefNamed,
@@ -67,7 +66,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     statusDetails,
     statusDetailsLocal,
     statusDetailsRemote,
-    readStatusPoll,
     readBranchPickerRefs,
     readRefSnapshot,
     pushHooks,
@@ -131,7 +129,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     repositoryRoot,
     detectRepository,
     listRemotes,
-    headPath: gitOnlyOrNull("headPath", headPath),
     currentBranch: gitOnly("currentBranch", currentBranch),
     hasCommit: gitOnly("hasCommit", hasCommit),
     hasRefNamed: gitOnly("hasRefNamed", hasRefNamed),
@@ -139,7 +136,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     statusDetails,
     statusDetailsLocal,
     statusDetailsRemote,
-    readStatusPoll: gitOnlyOrNull("readStatusPoll", readStatusPoll),
     readStatusRefreshRefs: gitOnlyOrNull("readStatusRefreshRefs", (cwd, options) =>
       options === undefined
         ? readBranchPickerRefs(cwd)

@@ -269,8 +269,6 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
     ) => Effect.Effect<GitRepositoryLocation | null, GitCommandError>;
     readonly listRemotes: (cwd: string) => Effect.Effect<VcsListRemotesResult, GitCommandError>;
-    /** The checkout's own HEAD file, inside a linked worktree's admin directory when there is one. */
-    readonly headPath: (cwd: string) => Effect.Effect<string | null>;
     /** Null on a detached HEAD and outside a repository. */
     readonly currentBranch: (cwd: string) => Effect.Effect<string | null, GitCommandError>;
     readonly hasCommit: (input: GitRefInput) => Effect.Effect<boolean, GitCommandError>;
@@ -300,15 +298,6 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       options?: { readonly branch: string },
     ) => Effect.Effect<string | null>;
-    readonly readStatusPoll: (
-      cwd: string,
-      branch: string | null,
-      refreshUpstream: boolean,
-    ) => Effect.Effect<{
-      readonly inputStamp: string;
-      readonly inputStampAfterLookup: Effect.Effect<string | null>;
-      readonly details: GitRemoteStatusDetails;
-    } | null>;
     /** Branch-picker digest input, including worktree paths. */
     readonly readRefSnapshot: (cwd: string, refs?: string) => Effect.Effect<string | null>;
     readonly pushCurrentBranch: (

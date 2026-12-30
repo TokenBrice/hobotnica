@@ -6,7 +6,7 @@ import type { GitVcsDriverCoreOps, GitVcsDriverCoreSession } from "./GitVcsDrive
 
 type DriverService = GitVcsDriver.GitVcsDriver["Service"];
 
-export function makeBranches({ ctx, ops }: GitVcsDriverCoreSession) {
+export function makeBranches({ ops }: GitVcsDriverCoreSession) {
   const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> =>
     ops
       .executeGit(
@@ -73,22 +73,6 @@ export function makeBranches({ ctx, ops }: GitVcsDriverCoreSession) {
       return stdout.trim().length > 0;
     },
   );
-
-  const headPath: DriverService["headPath"] = Effect.fn("GitVcsDriver.headPath")(function* (cwd) {
-    // Clients keep watching threads whose worktree was removed; spawning there fails noisily.
-    if (!(yield* ctx.fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
-    return yield* ops
-      .runGitStdout("GitVcsDriver.headPath", cwd, [
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "HEAD",
-      ])
-      .pipe(
-        Effect.map((stdout) => stdout.trim() || null),
-        Effect.orElseSucceed(() => null),
-      );
-  });
 
   const resolveAvailableBranchName = Effect.fn("resolveAvailableBranchName")(function* (
     cwd: string,
@@ -291,7 +275,6 @@ export function makeBranches({ ctx, ops }: GitVcsDriverCoreSession) {
     currentBranch,
     hasCommit,
     hasRefNamed,
-    headPath,
     createBranchAt,
     resolveBranchName,
     deleteLocalBranch,
@@ -303,7 +286,6 @@ export function makeBranches({ ctx, ops }: GitVcsDriverCoreSession) {
     | "currentBranch"
     | "hasCommit"
     | "hasRefNamed"
-    | "headPath"
     | "createBranchAt"
     | "resolveBranchName"
     | "deleteLocalBranch"

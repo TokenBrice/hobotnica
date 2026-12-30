@@ -160,12 +160,6 @@ export interface GitVcsDriverCoreOps extends Omit<DriverService, "readStatusRefr
     cwd: string,
     baseRef: string,
   ) => Effect.Effect<{ baseRef: string; comparisonRef: string } | null, GitCommandError>;
-  readonly findBaseBranchForNoUpstream: (
-    cwd: string,
-    refName: string,
-    options?: { readonly allowRemoteOfCurrent?: boolean } | undefined,
-    trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean } | undefined,
-  ) => Effect.Effect<{ baseRef: string; comparisonRef: string } | null, GitCommandError>;
   readonly resolveBaseBranchForNoUpstream: (
     cwd: string,
     refName: string,
