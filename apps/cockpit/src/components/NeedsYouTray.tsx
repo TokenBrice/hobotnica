@@ -69,6 +69,7 @@ import {
 } from "../state/approvalSubmissions.ts";
 import { clipboardFiles, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
+import { registerSessionTeardown } from "../state/store/sessionTeardown.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { triggerHudImpulse } from "../state/hudImpulse.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
@@ -263,12 +264,8 @@ export function resetNeedsYouTrayDecisions(): void {
   approvalFeedbackDrafts.clear();
 }
 
-useCockpitStore.subscribe((state, previous) => {
-  const signedOut =
-    state.authStatus !== previous.authStatus && state.authStatus !== "authenticated";
-  if (signedOut || (state.session !== previous.session && previous.session !== null)) {
-    resetNeedsYouTrayDecisions();
-  }
+registerSessionTeardown(() => {
+  approvalFeedbackDrafts.clear();
 });
 
 const useSubmission = (key: string) =>

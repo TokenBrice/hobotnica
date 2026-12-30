@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { getT } from "../i18n/index.ts";
+import { makeStoreHarness } from "../testUtils/cockpitStoreHarness.ts";
+import { CockpitHttpError } from "../wire/httpClient.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import {
   computeReportContentHash,
@@ -13,6 +15,7 @@ import {
   readCouncilScopeMemory,
   resolveCouncilScopeKey,
   resolveRecordedSeatIndex,
+  subscribeCouncilScopeMemory,
   writeCachedCouncilReport,
 } from "./councilSessionCache.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
@@ -248,5 +251,120 @@ describe("councilSessionCache", () => {
       ),
     ).toBeNull();
     expect(readCachedCouncilReport("thread-auth", "seat-1", "item-1", "fp-1")).toBeNull();
+  });
+
+  it("advances generation and notifies listeners exactly once on authenticated reset, auth loss, and failed bootstrap", async () => {
+    const seedAndMeasure = async (trigger: () => Promise<void> | void) => {
+      writeCachedCouncilReport("thread-once", "seat-1", {
+        turnItemId: "item-1",
+        metaFp: "fp-1",
+        text: "Cached review",
+        review: undefined,
+        structuredResult: null,
+      });
+      patchCouncilScopeMemory("wave:thread-once:w1", { topicKey: "topic-a" });
+      const genBefore = getCouncilCacheGeneration();
+      let notifications = 0;
+      const unsubscribe = subscribeCouncilScopeMemory(() => {
+        notifications += 1;
+      });
+      try {
+        await trigger();
+      } finally {
+        unsubscribe();
+      }
+      expect(getCouncilCacheGeneration() - genBefore).toBe(1);
+      expect(notifications).toBe(1);
+      expect(readCachedCouncilReport("thread-once", "seat-1", "item-1", "fp-1")).toBeNull();
+      expect(readCouncilScopeMemory("wave:thread-once:w1")).toBeNull();
+      expect(
+        writeCachedCouncilReport(
+          "thread-once",
+          "seat-1",
+          {
+            turnItemId: "item-1",
+            metaFp: "fp-1",
+            text: "Late result",
+            review: undefined,
+            structuredResult: null,
+          },
+          genBefore,
+        ),
+      ).toBeNull();
+    };
+
+    // 1. Authenticated store reset.
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      session: { authenticated: true, mode: "local" },
+    });
+    await seedAndMeasure(() => {
+      useCockpitStore.getState().reset();
+    });
+    expect(useCockpitStore.getState().authStatus).toBe("unknown");
+
+    // 2. Auth loss over WebSocket (4401).
+    const authLossHarness = makeStoreHarness();
+    const authLossStore = authLossHarness.createStore();
+    try {
+      const ws = await authLossHarness.initialize(authLossStore);
+      await seedAndMeasure(() => {
+        ws.dropConnection(4401);
+      });
+      expect(authLossStore.getState().authStatus).toBe("unauthenticated");
+    } finally {
+      authLossStore.getState().reset();
+    }
+
+    // 3a. Failed bootstrap returning { authenticated: false } while authenticated.
+    const bootstrapRefused = vi
+      .fn<() => Promise<{ readonly authenticated: boolean; readonly mode: "local" }>>()
+      .mockResolvedValueOnce({ authenticated: true, mode: "local" })
+      .mockResolvedValueOnce({ authenticated: false, mode: "local" });
+    const refusedHarness = makeStoreHarness({ bootstrapLocalAuth: bootstrapRefused });
+    const refusedStore = refusedHarness.createStore();
+    try {
+      await refusedHarness.initialize(refusedStore);
+      await seedAndMeasure(async () => {
+        await refusedStore.getState().initialize();
+      });
+      expect(refusedStore.getState().authStatus).toBe("unauthenticated");
+    } finally {
+      refusedStore.getState().reset();
+    }
+
+    // 3b. Failed bootstrap throwing a non-401 error while authenticated.
+    const bootstrapNetworkError = vi
+      .fn<() => Promise<{ readonly authenticated: boolean; readonly mode: "local" }>>()
+      .mockResolvedValueOnce({ authenticated: true, mode: "local" })
+      .mockRejectedValueOnce(new Error("offline"));
+    const errorHarness = makeStoreHarness({ bootstrapLocalAuth: bootstrapNetworkError });
+    const errorStore = errorHarness.createStore();
+    try {
+      await errorHarness.initialize(errorStore);
+      await seedAndMeasure(async () => {
+        await expect(errorStore.getState().initialize()).rejects.toThrow("offline");
+      });
+      expect(errorStore.getState().authStatus).toBe("unauthenticated");
+    } finally {
+      errorStore.getState().reset();
+    }
+
+    // 3c. Failed bootstrap throwing a 401 error while authenticated.
+    const bootstrap401 = vi
+      .fn<() => Promise<{ readonly authenticated: boolean; readonly mode: "local" }>>()
+      .mockResolvedValueOnce({ authenticated: true, mode: "local" })
+      .mockRejectedValueOnce(new CockpitHttpError({ status: 401, message: "Expired" }));
+    const unauthHarness = makeStoreHarness({ bootstrapLocalAuth: bootstrap401 });
+    const unauthStore = unauthHarness.createStore();
+    try {
+      await unauthHarness.initialize(unauthStore);
+      await seedAndMeasure(async () => {
+        await expect(unauthStore.getState().initialize()).rejects.toThrow("Expired");
+      });
+      expect(unauthStore.getState().authStatus).toBe("unauthenticated");
+    } finally {
+      unauthStore.getState().reset();
+    }
   });
 });

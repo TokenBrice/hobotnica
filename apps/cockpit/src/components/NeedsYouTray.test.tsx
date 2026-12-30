@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { runSessionTeardown } from "../state/store/sessionTeardown.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CockpitRpcError } from "../wire/rpcClient.ts";
 import { CommandRow } from "./CommandRow.tsx";
@@ -1571,13 +1572,38 @@ describe("NeedsYouTray card stability", () => {
     expect(alertText()).toBe("Connection lost");
   });
 
-  it("forgets failures on sign-out and drops a reply that lands afterwards", async () => {
+  it("forgets failures and feedback drafts on sign-out and drops a reply that lands afterwards", async () => {
     useCockpitStore.setState({ authStatus: "authenticated" });
     show(["req-a"], [approval("req-a")]);
+    useCockpitStore.setState((state) => ({
+      activeThread: {
+        ...state.activeThread,
+        projection: {
+          ...state.activeThread.projection!,
+          runtimeRequests: state.activeThread.projection!.runtimeRequests.map((entry) => ({
+            ...entry,
+            responseCapability: {
+              type: "live" as const,
+              providerSessionId: "sess-1",
+              supportsFeedback: true,
+            },
+          })),
+        },
+      },
+    }));
     await renderTray();
+    const feedback = () =>
+      container.querySelector<HTMLInputElement>('input[aria-label="Approval feedback"]')!;
+    act(() => setNativeValue(feedback(), "Hold on"));
+    expect(feedback().value).toBe("Hold on");
     await failApprove();
-    act(() => useCockpitStore.setState({ authStatus: "unauthenticated" }));
+    act(() => {
+      runSessionTeardown();
+      useCockpitStore.setState({ authStatus: "unauthenticated" });
+    });
     expect(alertText()).toBeUndefined();
+    await act(async () => root.render(<NeedsYouTray key="after-teardown" threadId="thread-1" />));
+    expect(feedback().value).toBe("");
 
     const reply = Promise.withResolvers<{ sequence: number }>();
     act(() =>
@@ -1587,7 +1613,10 @@ describe("NeedsYouTray card stability", () => {
       }),
     );
     act(() => button("Approve").click());
-    act(() => useCockpitStore.setState({ authStatus: "unknown" }));
+    act(() => {
+      runSessionTeardown();
+      useCockpitStore.setState({ authStatus: "unknown" });
+    });
     reply.reject(new Error("Socket closed"));
     await flushMicrotasks();
     expect(alertText()).toBeUndefined();

@@ -9,7 +9,7 @@ import {
   GLM_REGISTRY_AGENT_ID,
   isGlmAcpConfig,
 } from "@hobotnica/shared/glmConfig";
-import { isLocalLoopbackHost } from "@hobotnica/shared/hostClassification";
+import { isLoopbackHostname } from "@hobotnica/shared/hostClassification";
 import {
   AGY_CLI_IMPORT_METHOD_ID,
   MAX_CONCURRENT_DELEGATED_SESSIONS,
@@ -502,7 +502,7 @@ function parseCommandArgsInput(raw: string): string[] {
 
 function isLoopbackHost(): boolean {
   const hostname = globalThis.window?.location?.hostname ?? "";
-  return hostname === "" || isLocalLoopbackHost(hostname);
+  return hostname === "" || isLoopbackHostname(hostname);
 }
 
 export function readProviderConfig(config: unknown): Readonly<Record<string, unknown>> {

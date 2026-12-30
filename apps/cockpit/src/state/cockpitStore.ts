@@ -566,10 +566,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }));
     };
 
-    function handleHttpAuthError(error: unknown): boolean {
-      if (!(error instanceof CockpitHttpError) || error.status !== 401) return false;
+    const endAuthenticatedSession = () => {
       if (runtime.rpcClient !== null) runtime.rpcClient.markUnauthenticated();
       else markUnauthenticated();
+    };
+
+    function handleHttpAuthError(error: unknown): boolean {
+      if (!(error instanceof CockpitHttpError) || error.status !== 401) return false;
+      endAuthenticatedSession();
       return true;
     }
 
@@ -1534,6 +1538,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           try {
             const session = await bootstrapLocalAuth();
             if (epoch !== runtime.epoch) return session;
+            if (!session.authenticated && get().authStatus === "authenticated") {
+              endAuthenticatedSession();
+            }
             if (session.pendingThreadId) {
               pendingThreadLink ??= { threadId: session.pendingThreadId, warm: false };
             } else if (session.pendingAttention) {
@@ -1545,13 +1552,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               ...(session.authenticated ? {} : { serverTheme: null }),
               lastError: null,
             });
-            if (epoch !== runtime.epoch) return session;
-            if (session.authenticated) ensureRpcClient().connect();
-            else syncServerTheme(null, { storage });
+            if (session.authenticated) {
+              if (epoch !== runtime.epoch) return session;
+              ensureRpcClient().connect();
+            } else {
+              syncServerTheme(null, { storage });
+            }
             return session;
           } catch (error) {
             if (epoch === runtime.epoch) {
-              handleHttpAuthError(error);
+              if (!handleHttpAuthError(error) && get().authStatus === "authenticated") {
+                endAuthenticatedSession();
+              }
               set({ authStatus: "unauthenticated", lastError: errorMessageOf(error) });
             }
             throw error;

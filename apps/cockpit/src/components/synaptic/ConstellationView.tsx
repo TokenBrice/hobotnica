@@ -17,6 +17,7 @@ import "../../styles/synaptic-constellation.css";
 import { useT } from "../../i18n/index.ts";
 import { deriveAttentionInbox } from "../../state/attentionInbox.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { registerSessionTeardown } from "../../state/store/sessionTeardown.ts";
 import {
   fiberCurvePath,
   fiberStrokeWidth,
@@ -745,13 +746,11 @@ let rememberedUnownedTaskId: string | null = null;
 let rememberedScope: SettledScope = "live";
 let rememberedCardsScrollTop = 0;
 
-useCockpitStore.subscribe((state, previous) => {
-  if (state.session !== previous.session || state.authStatus !== previous.authStatus) {
-    rememberedSelection = null;
-    rememberedUnownedTaskId = null;
-    rememberedScope = "live";
-    rememberedCardsScrollTop = 0;
-  }
+registerSessionTeardown(() => {
+  rememberedSelection = null;
+  rememberedUnownedTaskId = null;
+  rememberedScope = "live";
+  rememberedCardsScrollTop = 0;
 });
 
 type ReviewTarget = ConstellationLocateWave;

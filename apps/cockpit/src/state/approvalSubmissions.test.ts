@@ -63,3 +63,31 @@ it("ignores a batch release that lands after the session ended", async () => {
   next.resolve();
   await attempt;
 });
+
+it("preserves an active submitApprovalOnce entry when holdApprovalSubmissions overlaps", async () => {
+  const inFlight = Promise.withResolvers<void>();
+  const attempt = submitApprovalOnce("a", () => inFlight.promise);
+
+  const release = holdApprovalSubmissions(["a", "b"]);
+  expect(approvalSubmissions.getState().a?.busy).toBe(true);
+  expect(approvalSubmissions.getState().b?.busy).toBe(true);
+
+  release();
+  expect(approvalSubmissions.getState().b).toBeUndefined();
+  expect(approvalSubmissions.getState().a?.busy).toBe(true);
+
+  // Releasing the batch did not replace or release submitApprovalOnce's attempt identity.
+  const duplicate = vi.fn(async () => undefined);
+  await submitApprovalOnce("a", duplicate);
+  expect(duplicate).not.toHaveBeenCalled();
+
+  inFlight.reject(new Error("denied"));
+  await attempt;
+  expect(approvalSubmissions.getState().a).toEqual({ busy: false, error: "denied" });
+
+  // Once settled (busy: false), a later batch hold can lock and release the key cleanly.
+  const releaseLater = holdApprovalSubmissions(["a"]);
+  expect(approvalSubmissions.getState().a).toEqual({ busy: true, error: null });
+  releaseLater();
+  expect(approvalSubmissions.getState().a).toBeUndefined();
+});

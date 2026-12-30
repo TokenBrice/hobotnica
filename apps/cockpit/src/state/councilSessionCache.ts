@@ -1,7 +1,7 @@
 import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { Translator } from "../i18n/index.ts";
-import { registerSessionTeardown, useCockpitStore } from "./cockpitStore.ts";
+import { registerSessionTeardown } from "./store/sessionTeardown.ts";
 import type { CouncilDigestSeat } from "./councilCompareHelpers.ts";
 import { clearParsedCouncilReports } from "./councilReport.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
@@ -290,12 +290,6 @@ function resetCouncilSessionCache(): void {
 }
 
 registerSessionTeardown(resetCouncilSessionCache);
-// A failed or refused bootstrap signs out without ending the store session.
-useCockpitStore.subscribe((state, previous) => {
-  if (previous.authStatus === "authenticated" && state.authStatus !== "authenticated") {
-    resetCouncilSessionCache();
-  }
-});
 
 export function resetCouncilSessionCacheForTest(): void {
   reportCache.clear();

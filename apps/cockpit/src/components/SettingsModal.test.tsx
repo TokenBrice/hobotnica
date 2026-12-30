@@ -26,6 +26,7 @@ import {
   requestProviderSettings,
   requestGridSettings,
 } from "./providerSettingsTarget.ts";
+import { AntigravityAuthControls } from "./ProviderInstanceConfigForm.tsx";
 import { RemoveProjectConfirm } from "./RemoveProjectConfirm.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 import { SaveRosterDialog } from "./SaveRosterDialog.tsx";
@@ -5715,5 +5716,72 @@ describe("provider settings target navigation", () => {
     expect(grokWorkInput.value).toBe("/custom/grok-work");
     expect(dsKeyInput.value).toBe("sk-primary-draft");
     expect(dsWorkKeyInput.value).toBe("sk-work-draft");
+  });
+
+  it.each([
+    ["localhost", "openExternal"],
+    ["127.0.0.1", "openExternal"],
+    ["::1", "openExternal"],
+    ["[::1]", "openExternal"],
+    ["127.0.0.2", "window.open"],
+    ["[::ffff:7f00:1]", "window.open"],
+    ["localhost.", "window.open"],
+  ] as const)("routes Google sign-in on hostname %s via %s", async (hostname, expectedRoute) => {
+    const authUrl = "https://accounts.google.com/o/oauth2/v2/auth?client_id=loopback-check";
+    const provider = makeSettingsProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      status: "warning",
+      auth: { status: "unauthenticated" },
+      models: [],
+    });
+    const authState: WireProviderAuthState = {
+      instanceId: "antigravity",
+      phase: "waiting",
+      flowId: "flow-loopback-1",
+      authorizationUrl: authUrl,
+      expiresAt: T0,
+      message: "Open Google sign-in.",
+      interaction: {
+        type: "credentials",
+        id: "flow-loopback-1",
+        fields: [{ name: "code", label: "Authorization code", secret: false }],
+      },
+    };
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    const windowOpenSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    useCockpitStore.setState({ openExternal });
+
+    const originalLocation = window.location;
+    vi.stubGlobal("location", { ...originalLocation, hostname });
+    try {
+      act(() => {
+        root.render(
+          <AntigravityAuthControls
+            instanceId="antigravity"
+            provider={provider}
+            authState={authState}
+          />,
+        );
+      });
+      const openLinkBtn = findButtonByText(container, "Open Google sign-in")!;
+      await act(async () => {
+        openLinkBtn.click();
+      });
+      if (expectedRoute === "openExternal") {
+        expect(openExternal).toHaveBeenCalledTimes(1);
+        expect(openExternal).toHaveBeenCalledWith(authUrl);
+        expect(windowOpenSpy).not.toHaveBeenCalled();
+      } else {
+        expect(windowOpenSpy).toHaveBeenCalledTimes(1);
+        expect(windowOpenSpy).toHaveBeenCalledWith(authUrl, "_blank", "noopener,noreferrer");
+        expect(openExternal).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      windowOpenSpy.mockRestore();
+    }
   });
 });

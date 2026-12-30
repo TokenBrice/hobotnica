@@ -38,15 +38,17 @@ export async function submitApprovalOnce(key: string, work: () => Promise<unknow
 /** Locks a batch whose caller reports failures itself, until the returned release runs. */
 export function holdApprovalSubmissions(keys: ReadonlyArray<string>): () => void {
   const hold: ApprovalSubmission = { busy: true, error: null };
-  approvalSubmissions.setState(
-    (state) => ({ ...state, ...Object.fromEntries(keys.map((key) => [key, hold])) }),
-    true,
-  );
+  approvalSubmissions.setState((state) => {
+    const held = keys.filter((key) => state[key]?.busy !== true);
+    if (held.length === 0) return state;
+    return { ...state, ...Object.fromEntries(held.map((key) => [key, hold])) };
+  }, true);
   return () =>
-    approvalSubmissions.setState(
-      (state) => Object.fromEntries(Object.entries(state).filter(([, entry]) => entry !== hold)),
-      true,
-    );
+    approvalSubmissions.setState((state) => {
+      const entries = Object.entries(state);
+      const kept = entries.filter(([, entry]) => entry !== hold);
+      return kept.length === entries.length ? state : Object.fromEntries(kept);
+    }, true);
 }
 
 /** Forgets failures the caller proves gone. A decision in flight keeps its lock. */

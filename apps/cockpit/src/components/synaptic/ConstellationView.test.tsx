@@ -719,11 +719,9 @@ describe("ConstellationView", () => {
     });
     expect(selectThreadSpy).toHaveBeenCalledWith("alpha-run");
 
-    // Auth session rotation resets remembered selection & scope on remount.
+    // Session teardown resets remembered selection & scope on remount.
     act(() => {
-      useCockpitStore.setState({
-        session: { authenticated: true, mode: "local", environmentId: "env-rotated" },
-      });
+      runSessionTeardown();
       root.render(<ConstellationView key="after-auth-reset" onStartDraft={vi.fn()} />);
     });
     expect(container.querySelector('[data-slot="constellation-inspector"]')).toBeNull();
@@ -1082,5 +1080,53 @@ describe("ConstellationView", () => {
 
     act(runSessionTeardown);
     expect(placement()).not.toBe(first);
+  });
+
+  it("clears remembered scope, unowned selection, and cards scroll on session teardown", () => {
+    const unownedSeat = makeTelemetryEntry({
+      key: "seat-unowned",
+      subagentId: "seat-unowned",
+      owningThreadId: "missing-owner",
+      childThreadId: null,
+      title: "orphan-seat",
+      role: "reviewer",
+      phase: "thinking",
+      providerDriver: "codex",
+      providerInstanceId: "codex",
+    });
+    seedFleet({ seats: [unownedSeat] });
+    renderView();
+
+    const scopeButton = (label: string) =>
+      Array.from(
+        container.querySelector('[data-slot="constellation-scope"]')!.querySelectorAll("button"),
+      ).find((btn) => btn.textContent?.trim() === label)!;
+
+    // Switch scope to "All" and select the unowned seat.
+    act(() => {
+      scopeButton("All").click();
+    });
+    expect(scopeButton("All").getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-slot="constellation-unowned-pill"]')!
+        .click();
+    });
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).not.toBeNull();
+
+    // Remount within the same session preserves both scope and unowned inspector selection.
+    act(() => {
+      root.render(<ConstellationView key="same-session" onStartDraft={vi.fn()} />);
+    });
+    expect(scopeButton("All").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).not.toBeNull();
+
+    // Session teardown clears remembered scope and unowned selection on next mount.
+    act(() => {
+      runSessionTeardown();
+      root.render(<ConstellationView key="next-session" onStartDraft={vi.fn()} />);
+    });
+    expect(scopeButton("Live").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).toBeNull();
   });
 });

@@ -157,6 +157,52 @@ describe("cockpitStore auth, bootstrap, themes, and lifecycle RPCs", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("runs session teardown exactly once on failed authenticated bootstrap transitions", async () => {
+    const seen: string[] = [];
+    const bootstrapLocalAuth = vi
+      .fn<() => Promise<{ readonly authenticated: boolean; readonly mode: "local" }>>()
+      // Initial cold unauthenticated bootstrap does not tear down an active session.
+      .mockResolvedValueOnce({ authenticated: false, mode: "local" })
+      // Authenticated -> bootstrap returns { authenticated: false }.
+      .mockResolvedValueOnce({ authenticated: true, mode: "local" })
+      .mockResolvedValueOnce({ authenticated: false, mode: "local" })
+      // Authenticated -> bootstrap rejects with non-401 error.
+      .mockResolvedValueOnce({ authenticated: true, mode: "local" })
+      .mockRejectedValueOnce(new Error("Gateway timeout"))
+      // Authenticated -> bootstrap rejects with 401 CockpitHttpError.
+      .mockResolvedValueOnce({ authenticated: true, mode: "local" })
+      .mockRejectedValueOnce(new CockpitHttpError({ status: 401, message: "Expired" }));
+
+    const { createStore, initialize } = makeStoreHarness({ bootstrapLocalAuth });
+    const store = createStore();
+    const unregister = registerSessionTeardown(() => seen.push(store.getState().authStatus));
+    try {
+      await store.getState().initialize();
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(seen).toEqual([]);
+
+      await initialize(store);
+      await store.getState().initialize();
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(seen).toEqual(["authenticated"]);
+
+      await initialize(store);
+      await expect(store.getState().initialize()).rejects.toThrow("Gateway timeout");
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(store.getState().lastError).toBe("Gateway timeout");
+      expect(seen).toEqual(["authenticated", "authenticated"]);
+
+      await initialize(store);
+      await expect(store.getState().initialize()).rejects.toThrow("Expired");
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(store.getState().lastError).toBe("Expired");
+      expect(seen).toEqual(["authenticated", "authenticated", "authenticated"]);
+    } finally {
+      unregister();
+      store.getState().reset();
+    }
+  });
+
   it.each([false, true])("shares pending auth bootstrap (reset: %s)", async (reset) => {
     const session = { authenticated: true, mode: "local" } as const;
     const bootstrap = Promise.withResolvers<typeof session>();
