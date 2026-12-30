@@ -51,6 +51,7 @@ it.effect("releases only the threads that did not reopen the shared session", ()
     const writes: unknown[] = [];
     const records = makeReleaseRecords({
       sessionOpen: yield* KeyedLock.make<ProviderSessionId>(),
+      statusLock: yield* KeyedLock.make<ProviderSessionId>(),
       sessions,
       idAllocator: { allocate: { event: () => Effect.succeed("event") } },
       eventSink: {
@@ -88,6 +89,7 @@ it.effect("guards the first release write while opening the same session ID", ()
     const finish = yield* Deferred.make<void>();
     const records = makeReleaseRecords({
       sessionOpen,
+      statusLock: yield* KeyedLock.make<ProviderSessionId>(),
       sessions,
       idAllocator: { allocate: { event: () => Effect.succeed("event") } },
       eventSink: {
