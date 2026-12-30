@@ -86,6 +86,7 @@ function sanitizeTranscript(text: string): string {
 
 // Keep headroom above VoiceTranscription's 12 s post-commit cap for PCM drain; silent stalls still fail at 5 s inside VoiceTranscription.
 const REALTIME_FINAL_TIMEOUT = Duration.millis(VoiceTranscription.REALTIME_COMMIT_MAX_MS + 3_000);
+const FINAL_PASS_TIMEOUT = Duration.seconds(15);
 
 /** Cleanup may send text to a remote model, so every gate must be open. */
 function permittedCleanup({ cleanup }: VoiceSettings) {
@@ -432,6 +433,7 @@ const make = Effect.gen(function* () {
     // The draft goes only to the consented cleanup model, never to the speech service.
     const prompt = buildVoiceSttPrompt(entries, undefined, contextHints);
     const language = input.language ?? voice.language;
+    const { finalPass, baseUrl, model } = voice.local;
     const { maxDurationMs } = voice;
     const session = claimed ?? (yield* claimForStream(ownerConnection));
     const { captureId, startedAtMs, levels, pcmChunks, result } = yield* capture.startCapture({
@@ -467,11 +469,13 @@ const make = Effect.gen(function* () {
       Extract<VoiceCaptureSessionEvent, { type: "partial" }>,
       Cause.Done
     >(1);
+    const normalize = (text: string) => sanitizeTranscript(applyVoiceDictionary(text, entries));
     const realtimeFinal = yield* Deferred.make<RealtimeFinal>();
     let lastPartialText = "";
     const realtime = yield* Stream.suspend(() =>
       speech.streamTranscribe({
-        ...voice.local,
+        baseUrl,
+        model,
         language,
         pcmChunks,
         ...(prompt === undefined ? {} : { prompt }),
@@ -488,10 +492,10 @@ const make = Effect.gen(function* () {
             return;
           }
           // Dictionary terms can add length and hidden characters, so sanitize after expanding them.
-          const text = sanitizeTranscript(applyVoiceDictionary(event.text, entries));
+          const text = normalize(event.text);
           if (!text.trim()) return;
           settlement.firstPartialAtMs ??= yield* Clock.currentTimeMillis;
-          lastPartialText = event.text;
+          lastPartialText = text;
           yield* Queue.offer(partials, { type: "partial", captureId, text });
         }),
       ),
@@ -532,6 +536,90 @@ const make = Effect.gen(function* () {
       levels.pipe(Stream.ensuring(Queue.end(partials))),
       Stream.fromQueue(partials),
     );
+    const finalize = Effect.fnUntraced(function* (wavBytes: Uint8Array) {
+      const audio = { wavBytes, language, ...(prompt === undefined ? {} : { prompt }) };
+      const emptyTranscript = () =>
+        new VoiceTranscriptionError({
+          code: "empty_transcript",
+          detail: "No speech was detected.",
+        });
+      const finalBaseUrl = finalPass.baseUrl ?? baseUrl;
+      let finalError: VoiceTranscriptionError | undefined;
+      if (finalPass.enabled) {
+        // Start the full recording immediately. Realtime can finish in parallel as a fallback.
+        const offline = Effect.gen(function* () {
+          if (!isValidLoopbackSttBaseUrl(finalBaseUrl)) {
+            return yield* new VoiceTranscriptionError({
+              code: "invalid_endpoint",
+              detail: "Choose an HTTP or HTTPS loopback URL.",
+            });
+          }
+          const result = yield* speech.transcribe({
+            ...audio,
+            baseUrl: finalBaseUrl,
+            model: finalPass.model ?? model,
+            sendPrompt: finalPass.sendPrompt,
+          });
+          const text = normalize(result.text);
+          if (!text.trim()) return yield* emptyTranscript();
+          return text;
+        });
+        const [duration, result] = yield* offline.pipe(
+          Effect.timeoutOrElse({
+            duration: FINAL_PASS_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new VoiceTranscriptionError({
+                  code: "timeout",
+                  detail: "The local speech service timed out.",
+                }),
+              ),
+          }),
+          Effect.result,
+          Effect.timed,
+        );
+        settlement.batchMs = Duration.toMillis(duration);
+        if (result._tag === "Success") {
+          yield* Fiber.interrupt(realtime);
+          return { text: result.success, path: "dual_pass" as const };
+        }
+        finalError = result.failure;
+        settlement.fallbackReason = finalError.code;
+      }
+
+      const streamed = yield* Deferred.await(realtimeFinal).pipe(
+        Effect.timeoutOrElse({
+          duration: REALTIME_FINAL_TIMEOUT,
+          orElse: () => Effect.succeed<RealtimeFinal>({ ok: false, reason: "stalled" }),
+        }),
+      );
+      yield* Fiber.interrupt(realtime);
+      if (streamed.ok) {
+        const text = normalize(streamed.text);
+        if (text.trim()) return { text, path: "realtime" as const };
+        if (!finalPass.enabled) return yield* emptyTranscript();
+      } else {
+        settlement.fallbackReason ??= streamed.reason;
+      }
+
+      // Don't upload the same audio twice to a failed endpoint.
+      if (!finalError || finalBaseUrl !== baseUrl) {
+        const batchStartedAt = yield* Clock.currentTimeMillis;
+        const batch = yield* Effect.result(speech.transcribe({ ...audio, baseUrl, model }));
+        if (batch._tag === "Success") {
+          settlement.batchMs = Math.max(0, (yield* Clock.currentTimeMillis) - batchStartedAt);
+          const text = normalize(batch.success.text);
+          if (text.trim()) return { text, path: "batch" as const };
+          if (!finalPass.enabled) return yield* emptyTranscript();
+          finalError = emptyTranscript();
+        } else {
+          finalError = batch.failure;
+        }
+      }
+      // The words already shown live are better than losing the dictation.
+      if (lastPartialText) return { text: lastPartialText, path: "realtime" as const };
+      return yield* finalError;
+    });
     const finish = Stream.unwrap(
       Effect.map(result, (recording) => {
         if (!recording) {
@@ -552,46 +640,8 @@ const make = Effect.gen(function* () {
         });
         const completed = Stream.unwrap(
           Effect.gen(function* () {
-            const streamed = yield* Deferred.await(realtimeFinal).pipe(
-              Effect.timeoutOrElse({
-                duration: REALTIME_FINAL_TIMEOUT,
-                orElse: () => Effect.succeed<RealtimeFinal>({ ok: false, reason: "stalled" }),
-              }),
-            );
-            // Release the socket and the speech model before the batch request or cleanup starts.
-            yield* Fiber.interrupt(realtime);
-            if (!streamed.ok) settlement.fallbackReason = streamed.reason;
-            const transcript = streamed.ok
-              ? { text: streamed.text, path: "realtime" as const }
-              : yield* Effect.gen(function* () {
-                  const batchStartedAt = yield* Clock.currentTimeMillis;
-                  const batch = yield* speech.transcribe({
-                    ...voice.local,
-                    wavBytes,
-                    language,
-                    ...(prompt === undefined ? {} : { prompt }),
-                  });
-                  settlement.batchMs = Math.max(
-                    0,
-                    (yield* Clock.currentTimeMillis) - batchStartedAt,
-                  );
-                  return { text: batch.text, path: "batch" as const };
-                }).pipe(
-                  // The words already shown live are better than losing the dictation.
-                  Effect.catch((error) =>
-                    lastPartialText.trim()
-                      ? Effect.succeed({ text: lastPartialText, path: "realtime" as const })
-                      : Effect.fail(error),
-                  ),
-                );
-            const rawText = sanitizeTranscript(applyVoiceDictionary(transcript.text, entries));
-            if (!rawText.trim()) {
-              return yield* new VoiceTranscriptionError({
-                code: "empty_transcript",
-                detail: "No speech was detected.",
-              });
-            }
-            settlement.path = transcript.path;
+            const { text: rawText, path } = yield* finalize(wavBytes);
+            settlement.path = path;
             settlement.finalAtMs = yield* Clock.currentTimeMillis;
             const complete = (text: string): VoiceCaptureSessionEvent => {
               settlement.finalChars = text.length;
@@ -735,7 +785,13 @@ const make = Effect.gen(function* () {
             audioMs: settlement.audioMs,
             finalChars: settlement.finalChars,
             cleanupMs: settlement.cleanupMs,
-          }),
+          }).pipe(
+            Effect.annotateLogs(
+              finalPass.enabled && settlement.batchMs !== null
+                ? { batchMs: settlement.batchMs }
+                : {},
+            ),
+          ),
         ),
       ),
     );

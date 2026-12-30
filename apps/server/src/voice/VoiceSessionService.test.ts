@@ -10,8 +10,10 @@ import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import type { TranscriptCleanupInput } from "@hobotnica/provider-core/server/textGeneration";
 import {
   VoiceCaptureError,
+  VoiceTranscriptionError,
   type VoiceCaptureSessionEvent,
   type VoiceSettingsPatch,
+  type VoiceFinalPassSettings,
   type OrchestrationV2AppThread,
   ProjectId,
   ThreadId,
@@ -24,6 +26,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
+import { CurrentLogAnnotations } from "effect/References";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse, type HttpClientRequest } from "effect/http";
 import * as ServerConfig from "../config.ts";
@@ -40,6 +43,7 @@ const setup = Effect.fn("VoiceTest.session")(function* (
     voice?: VoiceSettingsPatch;
     clean?: TextGeneration["Service"]["cleanTranscript"];
     branch?: string | null;
+    transcribe?: VoiceTranscription.VoiceTranscription["Service"]["transcribe"];
     streamTranscribe?: VoiceTranscription.VoiceTranscription["Service"]["streamTranscribe"];
     text?: string;
     capture?: Layer.Layer<VoiceCapture.VoiceCapture>;
@@ -55,6 +59,12 @@ const setup = Effect.fn("VoiceTest.session")(function* (
         Response.json({ text: options.text ?? " Hello " }, { status }),
       );
     }),
+  );
+  const speech = Context.get(
+    yield* Layer.build(
+      VoiceTranscription.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
+    ),
+    VoiceTranscription.VoiceTranscription,
   );
   const calls: TranscriptCleanupInput[] = [];
   const entered = yield* Deferred.make<void>();
@@ -116,31 +126,11 @@ const setup = Effect.fn("VoiceTest.session")(function* (
                 );
               }),
           }),
-          options.streamTranscribe
-            ? Layer.mock(VoiceTranscription.VoiceTranscription)({
-                transcribe: (input) =>
-                  Effect.service(VoiceTranscription.VoiceTranscription).pipe(
-                    Effect.provide(
-                      VoiceTranscription.layer.pipe(
-                        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-                      ),
-                    ),
-                    Effect.flatMap((svc) => svc.transcribe(input)),
-                  ),
-                testEndpoint: (input) =>
-                  Effect.service(VoiceTranscription.VoiceTranscription).pipe(
-                    Effect.provide(
-                      VoiceTranscription.layer.pipe(
-                        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-                      ),
-                    ),
-                    Effect.flatMap((svc) => svc.testEndpoint(input)),
-                  ),
-                streamTranscribe: options.streamTranscribe,
-              })
-            : VoiceTranscription.layer.pipe(
-                Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-              ),
+          Layer.succeed(VoiceTranscription.VoiceTranscription, {
+            ...speech,
+            transcribe: options.transcribe ?? speech.transcribe,
+            streamTranscribe: options.streamTranscribe ?? speech.streamTranscribe,
+          }),
           Layer.succeed(ServerSettings.ServerSettingsService, {
             ...settings,
             subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),
@@ -870,6 +860,181 @@ it.effect.each([
     expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "completed", text: "Hello" });
     expect(requests).toHaveLength(1);
   }),
+);
+
+const liveEndpoint = { baseUrl: "http://localhost:8888", model: "whisper" };
+const offlineEndpoint = { baseUrl: "http://127.0.0.1:8001", model: "large-v3" };
+const dualPassVoice = (overrides: Partial<VoiceFinalPassSettings> = {}) => ({
+  local: { ...liveEndpoint, finalPass: { enabled: true, ...overrides } },
+  customWords: [{ term: "Hobotnica", aliases: ["octopus"] }],
+});
+
+const stopWithFinalPass = Effect.fnUntraced(function* (
+  options: NonNullable<Parameters<typeof setup>[2]>,
+) {
+  const { session, owner, stream, next, requests } = yield* setup(true, 200, {
+    voice: dualPassVoice(),
+    ...options,
+  });
+  const settlements: unknown[] = [];
+  const logger = Logger.make(({ message, fiber }) => {
+    if (Array.isArray(message) && message[0] === "voice.capture.settled") {
+      settlements.push({ ...message[1], ...fiber.getRef(CurrentLogAnnotations) });
+    }
+  });
+  const worker = yield* Stream.runCollect(stream).pipe(
+    Effect.provide(Logger.layer([logger])),
+    Effect.forkChild,
+  );
+  expect((yield* next).type).toBe("ready");
+  yield* session.stopCapture(owner);
+  return { worker, requests, settlements };
+});
+
+it.effect("starts the final pass on stop and releases pending realtime on offline success", () =>
+  Effect.gen(function* () {
+    const entered =
+      yield* Deferred.make<
+        Parameters<VoiceTranscription.VoiceTranscription["Service"]["transcribe"]>[0]
+      >();
+    const released = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    const { worker, settlements } = yield* stopWithFinalPass({
+      streamTranscribe: () =>
+        Stream.never.pipe(Stream.ensuring(Deferred.succeed(released, undefined))),
+      transcribe: (input) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(entered, input);
+          yield* Deferred.await(finish);
+          return { text: "octopus\u202e offline" };
+        }),
+    });
+    const input = yield* Deferred.await(entered);
+    expect(input).toMatchObject({
+      ...liveEndpoint,
+      language: "sr",
+      prompt: "Hobotnica.",
+      sendPrompt: true,
+    });
+    expect(input.wavBytes.byteLength).toBeGreaterThan(44);
+    expect(yield* Deferred.isDone(released)).toBe(false);
+    yield* TestClock.adjust("250 millis");
+    yield* Deferred.succeed(finish, undefined);
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+      type: "completed",
+      text: "Hobotnica offline",
+    });
+    expect(yield* Deferred.isDone(released)).toBe(true);
+    expect(settlements).toMatchObject([{ path: "dual_pass", batchMs: 250, fallbackCode: null }]);
+  }),
+);
+
+it.effect("uses separate offline settings and suppresses only the final pass prompt", () =>
+  Effect.gen(function* () {
+    const live: VoiceTranscription.StreamTranscriptionInput[] = [];
+    const { worker, requests } = yield* stopWithFinalPass({
+      voice: dualPassVoice({ ...offlineEndpoint, sendPrompt: false }),
+      streamTranscribe: (input) => {
+        live.push(input);
+        return Stream.succeed({ type: "final", text: "live" });
+      },
+    });
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({ type: "completed", text: "Hello" });
+    expect(live).toMatchObject([{ ...liveEndpoint, prompt: "Hobotnica.", language: "sr" }]);
+    expect(requests.map(({ url }) => url)).toEqual([
+      offlineEndpoint.baseUrl + "/v1/audio/transcriptions",
+    ]);
+    const body = requests[0]!.body;
+    if (body._tag !== "FormData") return yield* Effect.die("Expected WAV upload");
+    expect(body.formData.get("model")).toBe(offlineEndpoint.model);
+    expect(body.formData.get("prompt")).toBeNull();
+  }),
+);
+
+const offlineFailure = new VoiceTranscriptionError({
+  code: "http_error",
+  detail: "Offline failed.",
+});
+
+it.effect.each(["http_error", "empty_transcript", "timeout"] as const)(
+  "uses realtime after final pass %s",
+  (code) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const { worker, settlements } = yield* stopWithFinalPass({
+        streamTranscribe: () => Stream.succeed({ type: "final", text: "live octopus\u202e" }),
+        transcribe: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined);
+            if (code === "timeout") return yield* Effect.never;
+            if (code === "http_error") return yield* offlineFailure;
+            return { text: "\u202e" };
+          }),
+      });
+      yield* Deferred.await(started);
+      if (code === "timeout") {
+        yield* TestClock.adjust("14999 millis");
+        expect(settlements).toEqual([]);
+        yield* TestClock.adjust("1 millis");
+      }
+      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+        type: "completed",
+        text: "live Hobotnica",
+      });
+      expect(settlements).toMatchObject([
+        { path: "realtime", fallbackCode: code, batchMs: code === "timeout" ? 15000 : 0 },
+      ]);
+    }),
+);
+
+it.effect.each([true, false])(
+  "salvages live partials without retrying the failed endpoint (partial %s)",
+  (partial) =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const { worker, settlements } = yield* stopWithFinalPass({
+        streamTranscribe: () =>
+          partial ? Stream.succeed({ type: "partial", text: "octopus live" }) : Stream.empty,
+        transcribe: () => {
+          attempts++;
+          return Effect.fail(offlineFailure);
+        },
+      });
+      const last = (yield* Fiber.join(worker)).at(-1);
+      expect(last).toMatchObject(
+        partial
+          ? { type: "completed", text: "Hobotnica live" }
+          : { type: "error", code: "http_error" },
+      );
+      expect(attempts).toBe(1);
+      expect(settlements).toMatchObject([
+        { path: partial ? "realtime" : null, fallbackCode: "http_error" },
+      ]);
+    }),
+);
+
+it.effect(
+  "tries the live batch endpoint when offline fails and the realtime final sanitizes to empty",
+  () =>
+    Effect.gen(function* () {
+      const endpoints: string[] = [];
+      const { worker, settlements } = yield* stopWithFinalPass({
+        voice: dualPassVoice(offlineEndpoint),
+        streamTranscribe: () => Stream.succeed({ type: "final", text: "\u202e" }),
+        transcribe: ({ baseUrl }) => {
+          endpoints.push(baseUrl);
+          return baseUrl === liveEndpoint.baseUrl
+            ? Effect.succeed({ text: "batch" })
+            : Effect.fail(offlineFailure);
+        },
+      });
+      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+        type: "completed",
+        text: "batch",
+      });
+      expect(endpoints).toEqual([offlineEndpoint.baseUrl, liveEndpoint.baseUrl]);
+      expect(settlements).toMatchObject([{ path: "batch", fallbackCode: "http_error" }]);
+    }),
 );
 
 it.effect("interrupts realtime that stalls for 15 seconds before the batch fallback", () =>
