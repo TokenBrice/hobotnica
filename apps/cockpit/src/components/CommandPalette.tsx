@@ -60,7 +60,13 @@ import { useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import "../styles/kbd.css";
-import { isAwaitingRequestSync, resolveInlineApproval } from "../state/approvalResolution.ts";
+import {
+  isAwaitingRequestSync,
+  resolveInlineApproval,
+  trayCardKey,
+  type InlineApproval,
+} from "../state/approvalResolution.ts";
+import { approvalSubmissions, submitApprovalOnce } from "../state/approvalSubmissions.ts";
 import { deriveAttentionInbox, jumpToOldestAttention } from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,
@@ -359,6 +365,10 @@ const selectApprovableChild = (state: CockpitStoreState) => {
     ? null
     : projection;
 };
+
+function inlineSubmissionKey({ threadId, requestId }: InlineApproval): string {
+  return trayCardKey({ kind: "approval", threadId, requestId });
+}
 
 function approvalRowIdFrom(node: EventTarget | null): string | null {
   return node instanceof Element
@@ -661,7 +671,7 @@ export function CommandPalette({
   const [filterIntentId, setFilterIntentId] = useState(0);
   const [approvalAnchor, setApprovalAnchor] = useState<ApprovalAnchor | null>(null);
   const nowMs = useSharedClock(paletteOpen, SEAT_CLOCK_TICK_MS);
-  const [respondingKeys, setRespondingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const submissions = approvalSubmissions();
   const [armedStop, setArmedStop] = useState<StopWaveBinding | null>(null);
   const [rosterLaunch, setRosterLaunch] = useState<RosterLaunchState | null>(null);
   const parsed = useMemo(() => parsePaletteQuery(query), [query]);
@@ -1488,7 +1498,7 @@ export function CommandPalette({
   };
 
   const respondInline = (entry: ApprovalResultEntry, approve: boolean) => {
-    if (entry.inline === null || respondingKeys.has(entry.id)) return;
+    if (entry.inline === null) return;
     const store = useCockpitStore.getState();
     const liveRow = deriveAttentionInbox(store.shell).find((row) => row.key === entry.row.key);
     if (liveRow === undefined) return;
@@ -1504,15 +1514,14 @@ export function CommandPalette({
     ) {
       return;
     }
-    setRespondingKeys((current) => new Set(current).add(entry.id));
-    void dispatchCommand({
-      type: "runtime-request.respond",
-      commandId: newClientId("cmd"),
-      threadId: verified.threadId,
-      requestId: verified.requestId,
-      decision: approve ? "accept" : "decline",
-    })
-      .catch((error: unknown) =>
+    void submitApprovalOnce(inlineSubmissionKey(verified), () =>
+      dispatchCommand({
+        type: "runtime-request.respond",
+        commandId: newClientId("cmd"),
+        threadId: verified.threadId,
+        requestId: verified.requestId,
+        decision: approve ? "accept" : "decline",
+      }).catch((error: unknown) =>
         useCockpitStore.getState().setLastError(
           approve
             ? t("Could not approve request: {error}", {
@@ -1522,14 +1531,8 @@ export function CommandPalette({
                 error: error instanceof Error ? error.message : String(error),
               }),
         ),
-      )
-      .finally(() =>
-        setRespondingKeys((current) => {
-          const next = new Set(current);
-          next.delete(entry.id);
-          return next;
-        }),
-      );
+      ),
+    );
   };
 
   const anchorApprovalEntry = (entry: ApprovalResultEntry) => {
@@ -1954,7 +1957,7 @@ export function CommandPalette({
 
   const renderApprovalRow = (entry: ApprovalResultEntry, flatIndex: number) => {
     const { inline } = entry;
-    const busy = respondingKeys.has(entry.id);
+    const busy = inline !== null && submissions[inlineSubmissionKey(inline)]?.busy === true;
     const stopKeys = (event: KeyboardEvent<HTMLButtonElement>) => {
       if (event.key === "Enter" || event.key === " ") event.stopPropagation();
     };

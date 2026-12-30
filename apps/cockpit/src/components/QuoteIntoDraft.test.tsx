@@ -565,7 +565,7 @@ describe("Timeline narrative focus", () => {
 
   it("shows lone finished tool rows individually when off, folds them in routine/turns mode, and keeps them raw when raw tools are on", () => {
     seedStore([USER_ROW, COMMAND_ROW]);
-    useCockpitStore.setState({ synapseNarrativeFocus: false, toolGroupingMode: "off" });
+    useCockpitStore.setState({ toolGroupingMode: "off" });
     act(() => root.render(<Timeline threadId={SOURCE_ID} onOpenImage={vi.fn()} />));
     expect(container.querySelectorAll('[data-work-log-group="true"]')).toHaveLength(0);
     expect(container.textContent).toContain("git status");

@@ -1468,11 +1468,9 @@ describe("SettingsModal", () => {
     const setToolGroupingMode = vi.fn((mode: "off" | "routine" | "turns") => {
       useCockpitStore.setState((state) => ({
         toolGroupingMode: mode,
-        synapseNarrativeFocus: mode !== "off",
         uiPrefs: {
           ...state.uiPrefs,
           toolGroupingMode: mode,
-          summarizeRoutineTools: mode !== "off",
         },
       }));
     });
@@ -1483,10 +1481,8 @@ describe("SettingsModal", () => {
       serverConfig: makeServerConfigState(settings, [codex]),
       uiPrefs: {
         showRawDelegationTools: false,
-        summarizeRoutineTools: false,
         toolGroupingMode: "turns",
       },
-      synapseNarrativeFocus: true,
       toolGroupingMode: "turns",
       updateSettings,
       setShowRawDelegationTools,

@@ -501,7 +501,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const show = (rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) =>
       act(() =>
         useCockpitStore.setState({
-          synapseNarrativeFocus: false,
+          toolGroupingMode: "off",
           activeThreadId: threadId,
           activeThread: {
             ...createInitialActiveThreadState(),
@@ -1691,7 +1691,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     ];
 
     useCockpitStore.setState({
-      synapseNarrativeFocus: false,
+      toolGroupingMode: "off",
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -2053,7 +2053,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     };
 
     useCockpitStore.setState({
-      synapseNarrativeFocus: false,
+      toolGroupingMode: "off",
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -2251,7 +2251,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       },
     } as unknown as WireOrchestrationV2ProjectedTurnItem;
     useCockpitStore.setState({
-      synapseNarrativeFocus: false,
+      toolGroupingMode: "off",
       draftsByThreadId: {},
       activeThreadId: threadId,
       activeThread: {
@@ -4103,7 +4103,7 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     ];
 
     useCockpitStore.setState({
-      synapseNarrativeFocus: false,
+      toolGroupingMode: "off",
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -4256,7 +4256,7 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     ];
 
     useCockpitStore.setState({
-      synapseNarrativeFocus: false,
+      toolGroupingMode: "off",
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -4503,7 +4503,6 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     useCockpitStore.setState({
       activeThreadId: threadId,
       toolGroupingMode: "turns",
-      synapseNarrativeFocus: true,
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
@@ -4580,7 +4579,6 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
         useCockpitStore.setState({
           activeThreadId: threadId,
           toolGroupingMode: "turns",
-          synapseNarrativeFocus: true,
           activeThread: {
             ...createInitialActiveThreadState(),
             threadId,
@@ -4874,8 +4872,7 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
 
     useCockpitStore.setState({
       activeThreadId: threadId,
-      toolGroupingMode: "turns",
-      synapseNarrativeFocus: false,
+      toolGroupingMode: "off",
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,

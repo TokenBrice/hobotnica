@@ -116,11 +116,6 @@ export default {
   "Select {label}": "Изабери {label}",
   "Select {title}": "Изабери {title}",
   "{tokens} tok": "{tokens} ток.",
-  "{count} needs you": {
-    one: "{count} чека на вас",
-    few: "{count} чекају на вас",
-    other: "{count} чека на вас",
-  },
   "{count} failed": {
     one: "{count} неуспешно",
     few: "{count} неуспешна",

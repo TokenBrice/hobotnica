@@ -1,6 +1,5 @@
 import type {
   WirePullRequestChecks,
-  WirePullRequestChecksState,
   WirePullRequestCheckStatus,
   WirePullRequestMergeability,
   WirePullRequestMergeMethod,
@@ -40,15 +39,9 @@ import {
   deriveChecksStateFromList,
   stateLabel,
   stateTextColor,
+  type PullRequestPrimarySnapshotUpdate,
 } from "./PullRequestPill.tsx";
 import { useTopLayerPopover } from "./useTopLayerPopover.ts";
-
-export interface PullRequestPrimarySnapshotUpdate {
-  readonly prKey: string;
-  readonly state: WirePullRequestState;
-  readonly isDraft: boolean;
-  readonly checksState: WirePullRequestChecksState | null;
-}
 
 export interface PullRequestPopoverProps {
   readonly triggerRef: RefObject<HTMLButtonElement | null>;

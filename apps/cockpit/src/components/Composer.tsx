@@ -90,6 +90,7 @@ import { isListedOrchestratorThread } from "../state/shellReducer.ts";
 import { summarizeFleet } from "../state/subagentFormat.ts";
 import { rosterSeatCount } from "../state/teamRosters.ts";
 import { selectActiveRun, selectContextWindowUsage } from "../state/threadSync.ts";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/hud-composer.css";
@@ -617,17 +618,7 @@ const BackgroundTaskDetails = memo(function BackgroundTaskDetails({
 const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly threadId: string }) {
   const t = useT("composer");
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
-  const childThreads = useCockpitStore(
-    useShallow((state) => {
-      const children: Record<string, WireOrchestrationV2ThreadShell> = Object.create(null);
-      for (const { childThreadId } of fleetAgents) {
-        if (childThreadId && state.shell.threadsById[childThreadId]) {
-          children[childThreadId] = state.shell.threadsById[childThreadId];
-        }
-      }
-      return children;
-    }),
-  );
+  const childThreads = useFleetChildShells(fleetAgents);
   const shellThread = useCockpitStore(
     useShallow((state) => {
       const shell = state.shell.threadsById[threadId];

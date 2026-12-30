@@ -4,10 +4,13 @@ import {
   STAR_PLATE_ESTIMATED_HEIGHT,
   STAR_PLATE_ORBIT_GAP,
   STAR_PLATE_WIDTH,
+  TAU,
+  hashString,
   isDenseLabelSystem,
   isDenseSwarmSystem,
   rankUrgentSatellites,
   resolveMarkAnchor,
+  round2,
   shouldShowSatelliteLabel,
   starPlateScale,
   type CollisionMark,
@@ -191,7 +194,6 @@ export interface InspectorTetherRoute {
   readonly port: StarPoint;
 }
 
-const TAU = Math.PI * 2;
 const MAX_BACKING_PIXELS = 4_500_000;
 const MONO_FONT = '"Hobotnica Mono", "JetBrains Mono", ui-monospace, monospace';
 export const STAR_LOGO_CLIP_INSET = 1.5;
@@ -253,17 +255,6 @@ function cacheTetherRoute(key: string, route: InspectorTetherRoute): InspectorTe
   return route;
 }
 
-const round2 = (value: number) => Math.round(value * 100) / 100;
-
-function hashLinkId(input: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
 /** Compact path label for shared-edit pills, preserving the filename when nested deeply. */
 export function compactCollisionPath(path: string, maxChars = 22): string {
   const normalized = path.replaceAll("\\", "/").trim();
@@ -311,7 +302,7 @@ export function computeRepoSightlineArc(
   const ty = chordDy / span;
   const nx = -ty;
   const ny = tx;
-  const bowSign = hashLinkId(link.id) % 2 === 0 ? -1 : 1;
+  const bowSign = hashString(link.id) % 2 === 0 ? -1 : 1;
   const bow = Math.max(16, Math.min(56, span * 0.17)) * bowSign;
   const chordMidX = (start.x + end.x) / 2;
   const chordMidY = (start.y + end.y) / 2;

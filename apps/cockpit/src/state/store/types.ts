@@ -50,8 +50,6 @@ import type {
   CockpitRpcClientOptions,
   CockpitRpcConnectionState,
 } from "../../wire/rpcClient.ts";
-import type { RosterSourceAgent } from "../teamRosters.ts";
-import type { FleetFilterMode } from "../fleetReducer.ts";
 import type { PendingGitHobotnicaDraft } from "../gitHobotnicaDraft.ts";
 import type { BoardSelectionItem } from "../htmlRenderBridge.ts";
 import type {
@@ -68,10 +66,20 @@ import type {
 import type { NeuralTapeBySeatKey } from "../neuralTape.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
 import type { ShellState } from "../shellReducer.ts";
-import type { ChatWorkspace, PaneId, PaneCount } from "../chatWorkspace.ts";
 import type { ThreadReading } from "../threadReading.ts";
 import type { ActiveThreadState } from "../threadSync.ts";
-import type { HalfTileMode } from "../workspaceLayout.ts";
+import type {
+  ChatWorkspace,
+  FleetFilterMode,
+  HalfTileMode,
+  InspectedChildTarget,
+  PaneCount,
+  PaneId,
+  RosterSourceAgent,
+  SynapticLens,
+} from "../workspaceTypes.ts";
+
+export type { InspectedChildTarget, SynapticLens };
 
 export type UnaryRpcResponse<Tag extends WireWsUnaryRpcTag> = WireWsUnaryRpcMap[Tag]["response"];
 
@@ -89,8 +97,6 @@ export type SettingsModalTab =
   | "voice"
   | "keybindings"
   | "bridge";
-
-export type SynapticLens = "constellation" | "synapse" | "council" | "triage" | "grid";
 
 export interface SelectThreadOptions {
   readonly keepLens?: boolean | undefined;
@@ -203,14 +209,6 @@ export interface PendingDraftUpload {
   readonly error?: string | undefined;
   readonly file: File;
   readonly source?: WirePastedTextAttachmentSource | undefined;
-}
-
-export interface InspectedChildTarget {
-  readonly key: string;
-  readonly owningThreadId: string;
-  readonly subagentId: string;
-  readonly childThreadId: string | null;
-  readonly origin: "app_owned" | "provider_native";
 }
 
 export interface InspectedChildState {
@@ -337,8 +335,6 @@ export interface CockpitStoreState {
   readonly compareOrigin: CouncilOrigin | null;
   readonly pinnedTaskIds: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly activeLens: SynapticLens;
-  /** @deprecated Only component tests set it, with `false` meaning "off". */
-  readonly synapseNarrativeFocus?: boolean | undefined;
   readonly toolGroupingMode: ToolGroupingMode;
   /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */
   readonly selectedWaveIdByThreadId: Readonly<Record<string, string>>;
@@ -456,8 +452,6 @@ export interface CockpitStoreState {
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setActiveLens: (lens: SynapticLens) => void;
-  /** @deprecated Use `setToolGroupingMode`; kept for component tests. */
-  readonly setSynapseNarrativeFocus: (focus: boolean) => void;
   readonly setToolGroupingMode: (mode: ToolGroupingMode) => void;
   readonly setSelectedWaveIdForThread: (threadId: string, waveId: string | null) => void;
   readonly setCouncilTopicKeyForThread: (threadId: string, topicKey: string | null) => void;

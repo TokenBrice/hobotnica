@@ -7,7 +7,6 @@ import type {
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
-  WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
   WireOrchestrationV2UserMessageTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -39,7 +38,6 @@ import {
   type ReactNode,
 } from "react";
 import { shallow } from "zustand/shallow";
-import { useShallow } from "zustand/react/shallow";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 import { useLanguage, useT, type Translator } from "../i18n/index.ts";
 
@@ -68,6 +66,7 @@ import { formatModelEffortLabel, resolveProviderVisualMeta } from "../state/prov
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
 import { findAnchorElement, toScrollAnchor } from "../state/passageAnchor.ts";
 import { useObservedMeasurement } from "../state/useElementSize.ts";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import {
   useFollowBottom,
   type PersistedScrollPosition,
@@ -80,6 +79,7 @@ import { ReadingControls, ReadingMarker } from "./ReadingControls.tsx";
 import { LIVE_ROW_LIMIT } from "../state/threadReading.ts";
 import { useThreadChanges, useReadingBoundary } from "./threadChanges.ts";
 import { CommandRow } from "./CommandRow.tsx";
+import { DiffRatioBar } from "./commandRowShared.tsx";
 import { HudTag } from "./commandRowShared.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
@@ -270,47 +270,6 @@ const RelativeAgeBadge = memo(function RelativeAgeBadge({ iso }: { readonly iso:
     </span>
   );
 });
-
-/** Ten-cell added/removed ratio; mirrors CommandRow's per-file bar for a whole tool group. */
-function GroupDiffRatio({
-  additions,
-  deletions,
-}: {
-  readonly additions: number;
-  readonly deletions: number;
-}) {
-  const total = additions + deletions;
-  if (total <= 0) return null;
-  const added =
-    deletions <= 0
-      ? 10
-      : additions <= 0
-        ? 0
-        : Math.min(9, Math.max(1, Math.round((additions / total) * 10)));
-  return (
-    <svg
-      aria-hidden="true"
-      data-diff-ratio={`${added}/10`}
-      width={39}
-      height={6}
-      viewBox="0 0 39 6"
-      shapeRendering="crispEdges"
-      className="hud-diff-ratio"
-    >
-      {Array.from({ length: 10 }, (_, index) => (
-        <rect
-          key={index}
-          x={index * 4}
-          y={0}
-          width={3}
-          height={6}
-          fill={index < added ? "var(--status-success)" : "var(--status-failed)"}
-          fillOpacity={0.85}
-        />
-      ))}
-    </svg>
-  );
-}
 
 function ModelSwitchTag({ from, to }: WireOrchestrationV2ModelSwitch) {
   const t = useT("timeline");
@@ -1361,7 +1320,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
                 <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
               ) : null}
               <span className="timeline-group-ratio inline-flex items-center">
-                <GroupDiffRatio additions={summary.additions} deletions={summary.deletions} />
+                <DiffRatioBar additions={summary.additions} deletions={summary.deletions} />
               </span>
             </span>
           ) : null}
@@ -2170,21 +2129,9 @@ export const Timeline = memo(function Timeline({
   );
   const activeThreadError = useCockpitStore((state) => rootSession(state, threadId).error);
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
-  const childShellsById = useCockpitStore(
-    useShallow((state) => {
-      const children: Record<string, WireOrchestrationV2ThreadShell> = Object.create(null);
-      for (const { childThreadId } of fleetAgents) {
-        const child = childThreadId === null ? undefined : state.shell.threadsById[childThreadId];
-        if (child) children[child.id] = child;
-      }
-      return children;
-    }),
-  );
+  const childShellsById = useFleetChildShells(fleetAgents);
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
-  // Production never sets the deprecated flag, so `toolGroupingMode` alone decides there.
-  const toolGroupingMode = useCockpitStore((state) =>
-    state.synapseNarrativeFocus === false ? "off" : state.toolGroupingMode,
-  );
+  const toolGroupingMode = useCockpitStore((state) => state.toolGroupingMode);
   const effectiveGroupingMode = showRawDelegationTools ? "off" : toolGroupingMode;
   const narrativeFocus = effectiveGroupingMode !== "off";
   const foldFinishedTurns = effectiveGroupingMode === "turns";

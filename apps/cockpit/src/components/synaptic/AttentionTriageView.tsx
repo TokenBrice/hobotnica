@@ -36,9 +36,11 @@ import {
   reconcileChecks,
   retainReviews,
   reviewApproval,
+  trayCardKey,
   type ApprovalTargetSignature,
   type ReviewedApproval,
 } from "../../state/approvalResolution.ts";
+import { approvalSubmissions, holdApprovalSubmissions } from "../../state/approvalSubmissions.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import { triggerHudImpulse } from "../../state/hudImpulse.ts";
 import {
@@ -381,6 +383,10 @@ interface StrikeTarget {
   readonly approvalSig: string | null;
 }
 
+function strikeSubmissionKey({ threadId, requestId }: StrikeTarget): string {
+  return trayCardKey({ kind: "approval", threadId, requestId });
+}
+
 interface RawTrail {
   readonly project: string | null;
   readonly owner: string | null | undefined;
@@ -427,6 +433,7 @@ interface ArmedStrike {
 
 export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) {
   const t = useT("approvals");
+  // oxlint-disable-next-line hobotnica/no-broad-shell-selector -- the triage queue ranks requests from every thread
   const shell = useCockpitStore((state) => state.shell);
   const telemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const neuralTapeBySeatKey = useCockpitStore((state) => state.neuralTapeBySeatKey);
@@ -494,9 +501,8 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   // Selecting a row in another root unloads this root's projection; its review must outlive that
   // so checks and batches can span roots.
   const [reviews, setReviews] = useState<ReadonlyMap<string, ReviewedApproval>>(() => new Map());
-  // Strikes read these refs: a second press can land, or an await can resume, before React commits.
+  // Strikes read this ref: an await can resume before React commits.
   const reviewsRef = useRef(reviews);
-  const inFlightStrikesRef = useRef<ReadonlySet<string>>(new Set());
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
   const [notice, setNotice] = useState<TriageNotice | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -770,7 +776,12 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     // Re-verify live eligibility against the current store right before dispatch so a stale or
     // substituted request never receives an unintended decision.
     const state = useCockpitStore.getState();
-    const nonPending = targets.filter((target) => !inFlightStrikesRef.current.has(target.key));
+    // The shared lock is synchronous, so a second press cannot land before React commits, and a
+    // decision already in flight from a tray card or the palette is never sent twice.
+    const submissions = approvalSubmissions.getState();
+    const nonPending = targets.filter(
+      (target) => submissions[strikeSubmissionKey(target)]?.busy !== true,
+    );
     if (nonPending.length === 0) return;
     const targetThreadIds = nonPending.map((target) => target.threadId);
     if (refuseSyncing(targetThreadIds)) return;
@@ -780,12 +791,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       return;
     }
     const keys = live.map((target) => target.key);
-    inFlightStrikesRef.current = new Set([...inFlightStrikesRef.current, ...keys]);
-    const release = () => {
-      inFlightStrikesRef.current = new Set(
-        [...inFlightStrikesRef.current].filter((key) => !keys.includes(key)),
-      );
-    };
+    const release = holdApprovalSubmissions(nonPending.map(strikeSubmissionKey));
     setArmed(null);
     setNotice(null);
 

@@ -10,6 +10,7 @@ import { MAX_EACH_WAKE_SEATS, MAX_WAVE_SEATS } from "@hobotnica/shared/wireConst
 import type { FleetWaveGroup } from "./fleetReducer.ts";
 import { getT } from "../i18n/index.ts";
 import { findEffortDescriptor, resolveModelOptionDescriptors } from "./providerOptions.ts";
+import type { RosterSourceAgent } from "./workspaceTypes.ts";
 
 export { MAX_WAVE_SEATS as MAX_ROSTER_SEATS };
 
@@ -138,12 +139,6 @@ export function reasoningDescriptorFor(
 ): WireSelectProviderOptionDescriptor | null {
   if (provider === null) return null;
   return findEffortDescriptor(resolveModelOptionDescriptors(provider, model)) ?? null;
-}
-
-export interface RosterSourceAgent {
-  readonly providerInstanceId: string | null;
-  readonly model: string | null;
-  readonly effort: string | null;
 }
 
 // Keep only reusable configuration. Wave cards can unmount or refresh while the editor is open.

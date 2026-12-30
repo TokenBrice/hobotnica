@@ -1,6 +1,6 @@
 import { getT, type Translator } from "../i18n/index.ts";
 import { appendMarkdownToDraftText } from "../state/gitHobotnicaDraft.ts";
-import type { ParsedDiffLine } from "./UnifiedDiffView.tsx";
+import type { ParsedDiffLine } from "./diffLineTypes.ts";
 
 export interface QuoteTarget {
   readonly threadId: string;

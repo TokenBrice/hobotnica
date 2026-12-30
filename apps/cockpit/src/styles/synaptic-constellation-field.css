@@ -366,10 +366,6 @@
   border-radius: 4px;
 }
 
-.syn-star-a11y-layer[data-pointer-mode="dom"] .syn-star-hit {
-  pointer-events: auto;
-}
-
 .syn-star-hit:focus-visible {
   outline: 2px solid var(--ring-focus);
   outline-offset: 2px;

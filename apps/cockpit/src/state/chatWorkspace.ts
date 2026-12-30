@@ -1,31 +1,7 @@
 import { readSessionStorage } from "./chunkReloadGuard.ts";
-import type { CockpitStoreState, InspectedChildTarget } from "./store/types.ts";
+import type { CockpitStoreState } from "./store/types.ts";
 import { createInitialActiveThreadState, type ActiveThreadState } from "./threadSync.ts";
-
-export type PaneId = string | null;
-export type PaneCount = 1 | 2 | 3;
-
-export interface ChatWorkspace {
-  readonly libraryPinned?: boolean;
-  readonly fleetDrawer?: boolean;
-  readonly stagePinned?: boolean;
-  readonly order: readonly PaneId[];
-  readonly recent: readonly PaneId[];
-  readonly count: PaneCount;
-  readonly focus: boolean;
-  /** Panels requested during Focus are independent of the saved split layout. */
-  readonly focusStageOpen?: boolean;
-  /** Fleet asked for during Focus; inspecting or dismissing a child never toggles it. */
-  readonly focusFleetOpen?: boolean;
-  /** The inspection Focus hid on entry; leaving Focus directly brings it back. */
-  readonly focusReturn?: FocusReturn;
-  readonly replacement: { readonly threadId: PaneId } | null;
-}
-
-export interface FocusReturn {
-  readonly target: InspectedChildTarget | null;
-  readonly halfTileMode: CockpitStoreState["halfTileMode"];
-}
+import type { ChatWorkspace, FocusReturn, PaneCount, PaneId } from "./workspaceTypes.ts";
 
 /** The workspace outside Focus: Focus-only panels and the entry snapshot do not survive it. */
 export function leaveFocus(workspace: ChatWorkspace): ChatWorkspace {

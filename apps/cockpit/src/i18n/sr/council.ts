@@ -1,7 +1,6 @@
 import type { Messages } from "../index.ts";
 
 export default {
-  WORKING: "РАДИ",
   PENDING: "НА ЧЕКАЊУ",
   HOLD: "ЗАДРЖИ",
   CAUTION: "ОПРЕЗ",
@@ -124,7 +123,6 @@ export default {
     "Отворите било коју нит са два или више паралелних места подагената да бисте упоредили одлуке, прегледали разилажења и саставили талас исправки.",
   "Council candidates": "Кандидати за Веће",
   "Untitled mission": "Неименована мисија",
-  "{count} seat": "{count} место",
   "Return to Synapse": "Назад у Синапсу",
   "Council observatory": "Опсерваторија већа",
   "Council verdict matrix": "Матрица одлука већа",
@@ -159,11 +157,6 @@ export default {
     "1 пријавило · {pass} изричитих пролаза · {silent} без коментара",
   "1 raised · {silent} silent (SILENT ≠ PASS)":
     "1 пријавило · {silent} без коментара (ТИШИНА ≠ ПРОЛАЗ)",
-  "+{count} more seats": {
-    one: "+још {count} место",
-    few: "+још {count} места",
-    other: "+још {count} места",
-  },
   "FULL CONSENSUS": "ПУН КОНСЕНЗУС",
   "LONE BLOCKER": "УСАМЉЕНИ БЛОКЕР",
   "LONE MAJOR": "УСАМЉЕНИ КРУПНИ",

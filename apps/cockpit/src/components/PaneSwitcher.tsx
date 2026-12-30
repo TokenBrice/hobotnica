@@ -4,7 +4,7 @@ import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
 import { Columns2, Columns3, Maximize2, X } from "lucide-react";
 import { useRef } from "react";
 
-import type { ChatWorkspace, PaneId } from "../state/chatWorkspace.ts";
+import type { ChatWorkspace, PaneId } from "../state/workspaceTypes.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 

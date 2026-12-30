@@ -24,13 +24,12 @@ import {
   observeDelegatedTaskLifecycle,
 } from "@hobotnica/shared/delegatedTaskLifecycle";
 
-import type { CockpitStoreState } from "./cockpitStore.ts";
+import type { CockpitStoreState } from "./store/types.ts";
 import { getProjectionTurnItemTypeKey } from "./orchestrationV2Projection.ts";
 import { EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
 import { isRuntimeRequestOperatorTargeted } from "./shellReducer.ts";
 import { nonEmptyString, parseIsoMs, truncatePreview } from "./valueHelpers.ts";
-
-export type FleetFilterMode = "active" | "all" | "failed" | "attention";
+import type { FleetFilterMode } from "./workspaceTypes.ts";
 
 export interface FleetAgentEntry {
   readonly key: string;

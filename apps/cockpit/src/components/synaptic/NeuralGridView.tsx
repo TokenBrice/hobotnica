@@ -43,7 +43,7 @@ import {
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
 import { useLensEscapeLayer } from "./useLensEscapeLayer.ts";
-import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
+import { useGridQuota } from "./useQuotaProviders.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import {
   buildDestRows,
@@ -62,7 +62,6 @@ import {
   missingSourceKey,
   planRoster,
   providerShortCodes,
-  readQuota,
   selectGridWorkload,
   sourceFromKey,
   sourceLoad,
@@ -74,7 +73,6 @@ import {
   isWindowLowAt,
   type ProviderCapacityAssessment,
   secondaryQuotaPoolOf,
-  summarizeProviderClock,
 } from "./providerCapacity.ts";
 
 export interface NeuralGridViewProps {
@@ -148,10 +146,11 @@ export function NeuralGridView({
   const t = useT("grid");
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
-  const providers = useQuotaProviders(useCockpitStore((state) => state.providers));
+  const { providers, now } = useGridQuota();
   const settings = useCockpitStore((state) => state.settings);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);
+  // oxlint-disable-next-line hobotnica/no-broad-shell-selector -- the grid totals workload across every thread
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -225,16 +224,6 @@ export function NeuralGridView({
     if (onOpenSettingsTab !== undefined) onOpenSettingsTab(tab);
     else openSettingsModal(tab);
   };
-
-  // Any configured provider can hold the next reading to age or the next reset countdown.
-  const { checkedAts, hasResetCountdown } = useMemo(
-    () =>
-      summarizeProviderClock(
-        providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
-      ),
-    [providers],
-  );
-  const now = useQuotaClock(checkedAts, hasResetCountdown);
 
   const entries = useMemo(
     () => buildMeshEntries(providers, settings, modelRefreshErrors, now),
@@ -1199,6 +1188,7 @@ export function NeuralGridView({
                   plan={plan}
                   selectedSlotId={selectedSlotId}
                   onSelectSlot={selectSlot}
+                  providers={providers}
                   now={now}
                   readiness={
                     <PlanReadiness

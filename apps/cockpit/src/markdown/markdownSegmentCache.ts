@@ -1,4 +1,4 @@
-import type { MarkdownSegment } from "../components/MarkdownContent.tsx";
+import type { MarkdownSegment } from "./markdownSegmentTypes.ts";
 
 const MAX_ENTRIES = 256;
 const MAX_BYTES = 4 * 1024 * 1024;

@@ -20,6 +20,7 @@ import {
 } from "../../state/fleetReducer.ts";
 import { describeAgentStatus } from "../../state/subagentFormat.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../../state/threadSync.ts";
+import { useFleetChildShells } from "../../state/useFleetChildShells.ts";
 import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { PlanStepIcon } from "../PlanStepIcon.tsx";
 
@@ -28,6 +29,7 @@ export interface SynapticPlanStripProps {
 }
 
 const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<never> = [];
+const NO_AGENTS: ReadonlyArray<FleetAgentEntry> = [];
 
 const KNOWN_AGENT_STATUS_LABELS: ReadonlySet<string> = new Set([
   "Paused",
@@ -378,7 +380,6 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
       ? rootSession(state, threadId).projection
       : null,
   );
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsEntries = useCockpitStore(
     (state) => state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
@@ -410,10 +411,11 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
             summaries: threadSubagentsEntries,
             projection,
           })
-        : [],
+        : NO_AGENTS,
     [expanded, plan, projection, subagentTelemetryByKey, threadId, threadSubagentsEntries],
   );
 
+  const threadsById = useFleetChildShells(computedFleetAgents);
   const computedFleetWaves = useMemo(
     () =>
       computedFleetAgents.length > 0

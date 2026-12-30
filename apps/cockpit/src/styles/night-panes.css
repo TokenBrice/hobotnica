@@ -335,9 +335,6 @@
 [data-chat-focus] .night-datum-bar {
   padding: 6px 14px 0;
 }
-[data-chat-focus] .night-recipient {
-  flex: 1 1 auto;
-}
 .pane-splitter {
   position: relative;
   display: flex;
@@ -470,6 +467,7 @@
   border-radius: var(--radius-control);
 }
 [data-chat-focus] .night-recipient {
+  flex: 1 1 auto;
   font-size: var(--t-micro);
   font-weight: 500;
   color: color-mix(in oklab, var(--pane-signal) 56%, var(--ink-secondary));

@@ -90,8 +90,11 @@ it("keeps all named values in each Serbian translation and plural form", () => {
 
 interface SourceUsage {
   readonly file: string;
-  /** Every string in the file, so keys reached through a variable such as `t(cmd.source)` stay live. */
-  readonly literals: ReadonlySet<string>;
+  /**
+   * Strings the file holds outside a call whose translator domain is known. One can reach any
+   * translator through a variable such as `t(cmd.source)`, so it keeps its key live in every domain.
+   */
+  readonly looseLiterals: ReadonlySet<string>;
   /** Every domain the file opens with `useT` or `getT`. */
   readonly domains: ReadonlySet<string>;
   readonly calls: ReadonlyArray<{
@@ -101,13 +104,21 @@ interface SourceUsage {
   }>;
 }
 
+interface LiteralKey {
+  readonly key: string;
+  /** Offset of the literal, which tells this use of a string from its other uses in the file. */
+  readonly start: number;
+}
+
 /** The keys a translator argument can evaluate to, as far as the source spells them out. */
-function literalKeys(node: ESTree.Node | undefined): ReadonlyArray<string> {
+function literalKeys(node: ESTree.Node | undefined): ReadonlyArray<LiteralKey> {
   switch (node?.type) {
     case "Literal":
-      return typeof node.value === "string" ? [node.value] : [];
-    case "TemplateLiteral":
-      return node.expressions.length === 0 ? [node.quasis[0]?.value.cooked ?? ""] : [];
+      return typeof node.value === "string" ? [{ key: node.value, start: node.start }] : [];
+    case "TemplateLiteral": {
+      const quasi = node.expressions.length === 0 ? node.quasis[0] : undefined;
+      return quasi === undefined ? [] : [{ key: quasi.value.cooked ?? "", start: quasi.start }];
+    }
     case "ConditionalExpression":
       return [...literalKeys(node.consequent), ...literalKeys(node.alternate)];
     case "LogicalExpression":
@@ -122,7 +133,7 @@ function translatorDomain(node: ESTree.Node | null): string | undefined {
   if (node?.type === "LogicalExpression") return translatorDomain(node.right);
   if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return undefined;
   if (node.callee.name !== "useT" && node.callee.name !== "getT") return undefined;
-  return literalKeys(node.arguments[0])[0];
+  return literalKeys(node.arguments[0])[0]?.key;
 }
 
 type ScopeBinding =
@@ -201,13 +212,14 @@ function resolveDeclaringScope(scope: LexicalScope, name: string): LexicalScope 
 }
 
 function scanSource(file: string, code: string): SourceUsage {
-  const literals = new Set<string>();
+  const literals: LiteralKey[] = [];
   const localDomains = new Set<string>();
   const pending: Array<{
     readonly scope: LexicalScope;
     readonly translator: string | null;
     readonly domain: string | undefined;
     readonly key: string;
+    readonly start: number;
   }> = [];
   let currentScope = makeScope(null);
 
@@ -221,10 +233,10 @@ function scanSource(file: string, code: string): SourceUsage {
 
   new Visitor({
     Literal(node) {
-      if (typeof node.value === "string") literals.add(node.value);
+      if (typeof node.value === "string") literals.push({ key: node.value, start: node.start });
     },
     TemplateElement(node) {
-      if (node.value.cooked) literals.add(node.value.cooked);
+      if (node.value.cooked) literals.push({ key: node.value.cooked, start: node.start });
     },
     FunctionDeclaration: enterFunction,
     "FunctionDeclaration:exit": exitScope,
@@ -258,22 +270,32 @@ function scanSource(file: string, code: string): SourceUsage {
       const domain = translatorDomain(node.callee);
       const translator = node.callee.type === "Identifier" ? node.callee.name : null;
       if (domain === undefined && translator === null) return;
-      for (const key of literalKeys(node.arguments[0])) {
-        pending.push({ scope: currentScope, translator, domain, key });
+      for (const { key, start } of literalKeys(node.arguments[0])) {
+        pending.push({ scope: currentScope, translator, domain, key, start });
       }
     },
   }).visit(parseSync(file, code).program);
 
-  const calls = pending.flatMap(({ scope, translator, domain, key }) => {
-    if (domain !== undefined) return [{ key, domains: [domain] }];
+  const attributed = new Set<number>();
+  const calls = pending.flatMap(({ scope, translator, domain, key, start }) => {
+    if (domain !== undefined) {
+      attributed.add(start);
+      return [{ key, domains: [domain] }];
+    }
     if (translator === null) return [];
     const binding = resolveBinding(scope, translator);
-    if (binding?.kind === "domain") return [{ key, domains: [...binding.domains] }];
+    if (binding?.kind === "domain") {
+      attributed.add(start);
+      return [{ key, domains: [...binding.domains] }];
+    }
     if (translator !== "t") return [];
     // Unresolved dynamic `t(...)` falls back to any catalog domain (caller-supplied) or file domains.
     return [{ key, domains: binding === undefined ? [...localDomains] : [] }];
   });
-  return { file, literals, domains: localDomains, calls };
+  const looseLiterals = new Set(
+    literals.filter(({ start }) => !attributed.has(start)).map(({ key }) => key),
+  );
+  return { file, looseLiterals, domains: localDomains, calls };
 }
 
 const domainTables: Readonly<Record<string, object>> = catalog;
@@ -363,18 +385,52 @@ it("checks conditional and fallback keys against the domain their translator is 
   ).toEqual([`fixture.tsx: ${composerKey}`]);
 });
 
-it("keeps every Serbian catalog key referenced by cockpit source or dynamic timeline generators", () => {
-  const referencedLiterals = new Set(COCKPIT_USAGE.flatMap(({ literals }) => [...literals]));
-  const mcpLabels = liveMcpToolLabels();
-  const orphaned: string[] = [];
-  for (const [domain, table] of Object.entries(catalog)) {
-    for (const key of Object.keys(table)) {
-      if (referencedLiterals.has(key)) continue;
-      if (domain === "timeline" && (mcpLabels.has(key) || DYNAMIC_WORK_NOTICE_KEYS.has(key))) {
-        continue;
-      }
-      orphaned.push(`${domain}: ${key}`);
+/** Catalog keys no source can reach in their own domain. A domain that lacks a key reads `common`. */
+function orphanedKeys(
+  usages: ReadonlyArray<SourceUsage>,
+  tables: Readonly<Record<string, object>>,
+): ReadonlyArray<string> {
+  const loose = new Set(usages.flatMap(({ looseLiterals }) => [...looseLiterals]));
+  const reached = new Set<string>();
+  for (const { key, domains } of usages.flatMap(({ calls }) => calls)) {
+    if (domains.length === 0) loose.add(key);
+    for (const domain of domains) {
+      const owner = Object.hasOwn(tables[domain] ?? {}, key) ? domain : "common";
+      reached.add(JSON.stringify([owner, key]));
     }
   }
+  return Object.entries(tables).flatMap(([domain, table]) =>
+    Object.keys(table)
+      .filter((key) => !loose.has(key) && !reached.has(JSON.stringify([domain, key])))
+      .map((key) => `${domain}: ${key}`),
+  );
+}
+
+it("keeps every Serbian catalog key reachable in its own domain", () => {
+  const mcpLabels = liveMcpToolLabels();
+  const orphaned = orphanedKeys(COCKPIT_USAGE, domainTables).filter((entry) => {
+    const key = entry.slice("timeline: ".length);
+    return !(
+      entry.startsWith("timeline: ") &&
+      (mcpLabels.has(key) || DYNAMIC_WORK_NOTICE_KEYS.has(key))
+    );
+  });
   expect(orphaned).toEqual([]);
+});
+
+it("reports a key that only another domain translates", () => {
+  const tables = { common: { Save: "" }, fleet: { Live: "", Save: "" }, grid: { Live: "" } };
+  const orphaned = (code: string) => orphanedKeys([scanSource("fixture.tsx", code)], tables);
+
+  expect(orphaned('const t = useT("fleet"); t("Live"); t("Save");')).toEqual([
+    "common: Save",
+    "grid: Live",
+  ]);
+  expect(orphaned('getT("grid")("Live"); getT("grid")(on ? "Save" : x);')).toEqual([
+    "fleet: Live",
+    "fleet: Save",
+  ]);
+  // A string that can reach a translator through a variable or a caller stays live everywhere.
+  expect(orphaned('const t = useT("fleet"); t(row.label); f("Live", "Save");')).toEqual([]);
+  expect(orphaned('const f = (t: Translator) => t("Live") + t("Save");')).toEqual([]);
 });

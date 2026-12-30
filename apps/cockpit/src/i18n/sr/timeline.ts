@@ -269,8 +269,6 @@ export default {
   "Image failed to decode": "Декодирање слике није успело",
   "Could not load {fileName}: {error}": "Није могуће учитати {fileName}: {error}",
   "Loading image {fileName}...": "Учитавање слике {fileName}...",
-  "Show all": "Прикажи све",
-  "Show less": "Прикажи мање",
   "Copy cmd": "Копирај ком.",
   "Toggle output wrap": "Укључи или искључи прелом излаза",
   Wrap: "Прелом",

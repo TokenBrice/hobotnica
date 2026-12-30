@@ -44,6 +44,7 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import {
   computeItemDurationMs,
+  DiffRatioBar,
   HudTag,
   relativizePath,
   SplitFilePath,
@@ -130,55 +131,6 @@ function RunningDot() {
       aria-hidden="true"
       className="mx-[4px] inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-working)]"
     />
-  );
-}
-
-const DIFF_RATIO_CELLS = 10;
-
-/** Ten-cell added/removed ratio; any non-zero side keeps at least one cell. */
-function diffRatioAddedCells(additions: number, deletions: number): number {
-  const total = additions + deletions;
-  if (total <= 0) return 0;
-  if (deletions <= 0) return DIFF_RATIO_CELLS;
-  if (additions <= 0) return 0;
-  return Math.min(
-    DIFF_RATIO_CELLS - 1,
-    Math.max(1, Math.round((additions / total) * DIFF_RATIO_CELLS)),
-  );
-}
-
-/** Emerald/rose micro-bar beside +a −d; 6px tall so the row keeps its intrinsic height. */
-function DiffRatioBar({
-  additions,
-  deletions,
-}: {
-  readonly additions: number;
-  readonly deletions: number;
-}) {
-  if (additions + deletions <= 0) return null;
-  const added = diffRatioAddedCells(additions, deletions);
-  return (
-    <svg
-      aria-hidden="true"
-      data-diff-ratio={`${added}/${DIFF_RATIO_CELLS}`}
-      width={DIFF_RATIO_CELLS * 4 - 1}
-      height={6}
-      viewBox={`0 0 ${DIFF_RATIO_CELLS * 4 - 1} 6`}
-      shapeRendering="crispEdges"
-      className="hud-diff-ratio"
-    >
-      {Array.from({ length: DIFF_RATIO_CELLS }, (_, index) => (
-        <rect
-          key={index}
-          x={index * 4}
-          y={0}
-          width={3}
-          height={6}
-          fill={index < added ? "var(--status-success)" : "var(--status-failed)"}
-          fillOpacity={0.85}
-        />
-      ))}
-    </svg>
   );
 }
 

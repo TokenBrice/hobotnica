@@ -35,7 +35,7 @@ import {
   selectGlobalNeedsYouCount,
 } from "../state/shellReducer.ts";
 import { describeAgentStatus } from "../state/subagentFormat.ts";
-import { trayCardKey } from "../state/triageBlastRadius.ts";
+import { trayCardKey } from "../state/approvalResolution.ts";
 import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import { LiveChildInspector } from "./LiveChildInspector.tsx";

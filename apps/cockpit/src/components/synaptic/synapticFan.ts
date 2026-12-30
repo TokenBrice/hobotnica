@@ -3,7 +3,7 @@
 export type FanItemId = "threads" | "constellation" | "council" | "grid" | "triage" | "focus";
 
 /** Fixed order from upward to rightward. */
-const FAN_ITEM_IDS: ReadonlyArray<FanItemId> = [
+export const FAN_ITEM_IDS: ReadonlyArray<FanItemId> = [
   "threads",
   "constellation",
   "council",

@@ -1,5 +1,6 @@
 import { usePinnedSeatKeys } from "../../state/usePinnedSeatKeys.ts";
 import { useElementSize } from "../../state/useElementSize.ts";
+import { useFleetChildShells } from "../../state/useFleetChildShells.ts";
 import { isCouncilInspection } from "../../state/store/attentionSlice.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { rosterTargetForWave } from "../../state/teamRosters.ts";
@@ -440,7 +441,7 @@ function ThreadSynapseExecutionStage({
 }: SynapseExecutionStageProps) {
   const t = useT("fleet");
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const threadsById = useFleetChildShells(allAgents);
   const focusMode = useCockpitStore((state) => state.workspace.focus);
   const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
   const selectedWaveId = useCockpitStore(

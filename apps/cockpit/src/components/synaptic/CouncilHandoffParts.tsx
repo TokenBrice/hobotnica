@@ -14,45 +14,7 @@ import {
   type CouncilReportChangeNotice,
 } from "../../state/councilSessionCache.ts";
 import { truncatePreview } from "../../state/valueHelpers.ts";
-
-export type CouncilVisualStateKind = "blocking" | "failed" | "approval" | "pending" | "completed";
-
-const STATE_SHAPES: Readonly<
-  Record<
-    CouncilVisualStateKind,
-    { readonly shape: string; readonly width: number; readonly path: string }
-  >
-> = {
-  blocking: { shape: "chevron", width: 1.9, path: "M2 8.5L6 4L10 8.5" },
-  failed: { shape: "cross", width: 1.8, path: "M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" },
-  approval: { shape: "diamond", width: 1.5, path: "M6 1.4L10.6 6L6 10.6L1.4 6ZM5.2 6H6.8" },
-  pending: { shape: "hollow", width: 1.4, path: "M2.2 2.2H9.8V9.8H2.2Z" },
-  completed: { shape: "tick", width: 5.6, path: "M6 2V10" },
-};
-
-/** Distinct non-color shape per state so blocking verdicts, failed runs and approvals never merge. */
-export function CouncilStateGlyph({
-  kind,
-  className = "syn-council-state-glyph",
-}: {
-  readonly kind: CouncilVisualStateKind;
-  readonly className?: string | undefined;
-}) {
-  const { shape, width, path } = STATE_SHAPES[kind];
-  return (
-    <svg
-      viewBox="0 0 12 12"
-      width={11}
-      height={11}
-      aria-hidden="true"
-      focusable="false"
-      data-state-shape={shape}
-      className={className}
-    >
-      <path d={path} fill="none" stroke="currentColor" strokeWidth={width} />
-    </svg>
-  );
-}
+import { CouncilStateGlyph, type CouncilVisualStateKind } from "./SeatExceptionGlyph.tsx";
 
 export interface CouncilOverviewMarkSeat {
   readonly key: string;

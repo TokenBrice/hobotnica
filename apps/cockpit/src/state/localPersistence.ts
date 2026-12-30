@@ -7,7 +7,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { BoardSelectionItem } from "./htmlRenderBridge.ts";
-import type { ScrollAnchor } from "./useFollowBottom.ts";
+import type { ScrollAnchor } from "./passageAnchor.ts";
 
 export interface StorageLike {
   readonly length: number;
@@ -54,8 +54,6 @@ const DEFAULT_HUD_INTENSITY: HudIntensity = "tactical";
 
 export interface CockpitUiPrefs {
   readonly showRawDelegationTools: boolean;
-  /** Older stored record of `toolGroupingMode`: read to migrate, never written. */
-  readonly summarizeRoutineTools?: boolean;
   readonly toolGroupingMode?: ToolGroupingMode;
   readonly streamWidth?: CockpitStreamWidth;
   readonly sidebarCollapsed?: boolean;
@@ -576,9 +574,7 @@ export function resolveCockpitUiPrefs(
 ): PersistedUiPrefs {
   const toolGroupingMode: ToolGroupingMode = isToolGroupingMode(prefs?.toolGroupingMode)
     ? prefs.toolGroupingMode
-    : prefs?.summarizeRoutineTools === true
-      ? "routine"
-      : DEFAULT_TOOL_GROUPING_MODE;
+    : DEFAULT_TOOL_GROUPING_MODE;
   return {
     showRawDelegationTools: prefs?.showRawDelegationTools === true,
     toolGroupingMode,
@@ -598,12 +594,12 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
   const record = parsed as Readonly<Record<string, unknown>>;
   return {
     showRawDelegationTools: record.showRawDelegationTools === true,
-    ...(typeof record.summarizeRoutineTools === "boolean"
-      ? { summarizeRoutineTools: record.summarizeRoutineTools }
-      : {}),
+    // Older records stored a `summarizeRoutineTools` flag instead; it is read here, never written.
     ...(isToolGroupingMode(record.toolGroupingMode)
       ? { toolGroupingMode: record.toolGroupingMode }
-      : {}),
+      : record.summarizeRoutineTools === true
+        ? { toolGroupingMode: "routine" as const }
+        : {}),
     ...(isValidStreamWidth(record.streamWidth) ? { streamWidth: record.streamWidth } : {}),
     ...(typeof record.sidebarCollapsed === "boolean"
       ? { sidebarCollapsed: record.sidebarCollapsed }

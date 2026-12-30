@@ -458,15 +458,9 @@
   border-color: color-mix(in oklab, var(--status-failed) 45%, transparent);
 }
 
-.syn-const-pill[data-tone="success"],
-.syn-const-pill[data-tone="pr-open"] {
+.syn-const-pill[data-tone="success"] {
   color: var(--status-success);
   border-color: color-mix(in oklab, var(--status-success) 40%, transparent);
-}
-
-.syn-const-pill[data-tone="pr-merged"] {
-  color: var(--status-merged);
-  border-color: color-mix(in oklab, var(--status-merged) 40%, transparent);
 }
 
 .syn-const-collision {

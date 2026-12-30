@@ -61,6 +61,7 @@ function ReviewWaveBuilder({
   readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
 }) {
   const t = useT("council");
+  // oxlint-disable-next-line hobotnica/no-broad-shell-selector -- the picker counts settled threads across the project
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
@@ -236,6 +237,7 @@ export function CouncilLensPicker({
   readonly onOpenLens: (lens: SynapticLens) => void;
 }) {
   const t = useT("council");
+  // oxlint-disable-next-line hobotnica/no-broad-shell-selector -- the picker lists missions from every thread
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
   const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);

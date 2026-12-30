@@ -7,7 +7,7 @@ export interface ApprovalSubmission {
   readonly error: string | null;
 }
 
-// Keyed outside the cards: stepping away unmounts a card, and coming back must neither reopen a
+// Keyed by `trayCardKey` outside the cards: stepping away unmounts a card, and coming back must neither reopen a
 // decision that is still in flight nor hide why it failed.
 export const approvalSubmissions = create<Readonly<Record<string, ApprovalSubmission>>>(() => ({}));
 
@@ -33,6 +33,20 @@ export async function submitApprovalOnce(key: string, work: () => Promise<unknow
   } catch (error) {
     settle({ busy: false, error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** Locks a batch whose caller reports failures itself, until the returned release runs. */
+export function holdApprovalSubmissions(keys: ReadonlyArray<string>): () => void {
+  const hold: ApprovalSubmission = { busy: true, error: null };
+  approvalSubmissions.setState(
+    (state) => ({ ...state, ...Object.fromEntries(keys.map((key) => [key, hold])) }),
+    true,
+  );
+  return () =>
+    approvalSubmissions.setState(
+      (state) => Object.fromEntries(Object.entries(state).filter(([, entry]) => entry !== hold)),
+      true,
+    );
 }
 
 /** Forgets failures the caller proves gone. A decision in flight keeps its lock. */

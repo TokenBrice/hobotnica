@@ -1,6 +1,5 @@
 import type {
   WireOrchestrationV2ApprovalRequestTurnItem,
-  WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -11,6 +10,8 @@ import {
   hasApprovalOptionWarning,
   isApprovalEscalated,
   isSafeInlineApproval,
+  trayCardKey,
+  type ApprovalStrikeCandidate,
 } from "./approvalResolution.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import { resolveSeatWaitState } from "./seatWaitState.ts";
@@ -323,21 +324,6 @@ export function checkStalledSeatSteer(
   return { ok: true, runId: child.activeRunId };
 }
 
-export interface ApprovalStrikeCandidate {
-  /** The attention row key. */
-  readonly key: string;
-  /** The thread that owns the runtime request. */
-  readonly threadId: string;
-  /** The row's action id, which must match the loaded item's runtime request id. */
-  readonly requestId: string;
-  readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
-  /** The live runtime request; null until the owning thread's projection has loaded. */
-  readonly request: WireOrchestrationV2RuntimeRequest | null;
-  readonly projectId?: string | undefined;
-  /** Worktree path the request runs in; null is the shared main checkout. */
-  readonly checkout?: string | null | undefined;
-}
-
 export type ApprovalStrikeBlock =
   | "unverified"
   | "resolved"
@@ -562,24 +548,6 @@ export function fingerprintApprovalStrikes(
       )
       .sort(),
   );
-}
-
-/**
- * Identity shared by a triage queue row and the Needs You card that resolves it. Paused seats are
- * keyed by subagent; every other card by the thread that owns the request and its id.
- */
-export function trayCardKey(
-  ref:
-    | {
-        readonly kind: "approval" | "question" | "secret";
-        readonly threadId: string;
-        readonly requestId: string;
-      }
-    | { readonly kind: "paused"; readonly subagentId: string },
-): string {
-  return ref.kind === "paused"
-    ? JSON.stringify(["paused", ref.subagentId])
-    : JSON.stringify([ref.kind, ref.threadId, ref.requestId]);
 }
 
 export function trayCardKeyOfRow(row: AttentionInboxRow): string | null {

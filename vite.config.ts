@@ -50,11 +50,6 @@ export default defineConfig({
       },
     },
   },
-  resolve: {
-    alias: {
-      "~": NodeURL.fileURLToPath(new URL("./apps/cockpit/src", import.meta.url)),
-    },
-  },
   test: {
     environment: "node",
     globalSetup: [
@@ -180,23 +175,6 @@ export default defineConfig({
       "eslint/no-shadow": "off",
       "eslint/no-await-in-loop": "off",
       "eslint/no-underscore-dangle": "off",
-      "typescript/consistent-return": "off",
-      "typescript/no-base-to-string": "off",
-      "typescript/no-duplicate-type-constituents": "off",
-      "typescript/no-floating-promises": "off",
-      "typescript/no-implied-eval": "off",
-      "typescript/no-meaningless-void-operator": "off",
-      "typescript/no-redundant-type-constituents": "off",
-      "typescript/no-unnecessary-boolean-literal-compare": "off",
-      "typescript/no-unnecessary-type-conversion": "off",
-      "typescript/no-unnecessary-type-arguments": "off",
-      "typescript/no-unnecessary-type-assertion": "off",
-      "typescript/no-unnecessary-type-parameters": "off",
-      "typescript/no-unsafe-type-assertion": "off",
-      "typescript/await-thenable": "off",
-      "typescript/require-array-sort-compare": "off",
-      "typescript/restrict-template-expressions": "off",
-      "typescript/unbound-method": "off",
       "hobotnica/no-global-process-runtime": "error",
       "hobotnica/no-inline-schema-compile": "error",
       "hobotnica/no-low-value-comments": "error",
@@ -329,19 +307,14 @@ export default defineConfig({
               patterns: [
                 {
                   group: [
-                    "effect",
-                    "effect/**",
-                    "@effect/**",
-                    "@hobotnica/**",
-                    "node:*",
-                    "node:*/**",
+                    "*",
                     "./**",
                     "../**",
                     ...COCKPIT_ALLOWED_SHARED_SOURCES.map((source) => `!./${source}`),
                   ],
                   allowTypeImports: true,
                   message:
-                    "Shared modules used by the cockpit run in the browser: at runtime they may import only each other, not Effect, Node, or other shared modules.",
+                    "Shared modules used by the cockpit run in the browser: at runtime they may import only each other, not Effect, Node, npm packages, or other shared modules.",
                 },
               ],
             },
@@ -350,12 +323,7 @@ export default defineConfig({
       },
       {
         files: ["apps/cockpit/src/components/**"],
-        // Existing aggregate views and components migrating independently keep their current subscriptions.
-        excludeFiles: [
-          "apps/cockpit/src/components/synaptic/{AttentionTriageView,ConstellationView,CouncilLensPicker,NeuralGridView,SynapseExecutionStage,SynapticPlanStrip,SynapticWaveGraph}.tsx",
-          "apps/cockpit/src/components/synaptic/constellation/ConstellationInspector.tsx",
-          "**/*.{test,spec}.{ts,tsx}",
-        ],
+        excludeFiles: ["**/*.{test,spec}.{ts,tsx}"],
         rules: { "hobotnica/no-broad-shell-selector": "error" },
       },
       {

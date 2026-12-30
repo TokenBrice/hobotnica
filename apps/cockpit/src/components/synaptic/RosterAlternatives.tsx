@@ -43,7 +43,6 @@ import {
   diffPlans,
   formatAge,
   planRoster,
-  readQuota,
   type QuotaReadout,
   settingsFailoverRank,
   sourceFromKey,
@@ -51,12 +50,10 @@ import {
 import {
   type AllowanceBucket,
   assessProviderCapacity,
-  summarizeProviderClock,
   instanceCaptionOf,
   isWindowLowAt,
   type ProviderHealthDetail,
 } from "./providerCapacity.ts";
-import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 
 type CandidateHealth = ProviderHealthDetail;
 
@@ -332,6 +329,8 @@ interface RosterAlternativesProps {
   readonly repoReadOnly: boolean;
   readonly repoShadowed: boolean;
   readonly saving?: boolean | undefined;
+  readonly providers: ReadonlyArray<WireProviderStatus>;
+  readonly now: number;
   readonly onSwitchToLocal?: (() => void) | undefined;
   readonly onSelectSlot: (slotId: string) => void;
   readonly onApplyDraft: (nextDraft: RosterDraft) => void;
@@ -345,6 +344,8 @@ export function RosterAlternatives({
   repoReadOnly,
   repoShadowed,
   saving = false,
+  providers,
+  now,
   onSwitchToLocal,
   onSelectSlot,
   onApplyDraft,
@@ -354,8 +355,6 @@ export function RosterAlternatives({
   const t = useT("grid");
   const tc = useT("composer");
   const language = useLanguage();
-  const reportedProviders = useCockpitStore((state) => state.providers);
-  const providers = useQuotaProviders(reportedProviders);
   const settings = useCockpitStore((state) => state.settings);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);
@@ -369,14 +368,6 @@ export function RosterAlternatives({
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const titleId = useId();
 
-  const { checkedAts, hasResetCountdown } = useMemo(
-    () =>
-      summarizeProviderClock(
-        providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
-      ),
-    [providers],
-  );
-  const now = useQuotaClock(checkedAts, hasResetCountdown);
   const currentRoster = useMemo(() => rosterFromDraft(draft), [draft]);
   const currentPlan = useMemo(
     () => planRoster(currentRoster, providers, t, modelRefreshErrors, now),

@@ -1,5 +1,6 @@
 import { captureCouncilOrigin } from "./councilKeys.ts";
-import { filterPanes, rootSession, type ChatWorkspace } from "../chatWorkspace.ts";
+import { filterPanes, rootSession } from "../chatWorkspace.ts";
+import type { ChatWorkspace } from "../workspaceTypes.ts";
 import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCouncilSeatKeys } from "./uiSlice.ts";
 import { selectThreadFleet } from "../fleetReducer.ts";

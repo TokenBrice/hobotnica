@@ -11,10 +11,10 @@ import {
   seatsFromAgents,
   slugifyRosterId,
   type RosterDraft,
-  type RosterSourceAgent,
 } from "../state/teamRosters.ts";
 import { ModalShell } from "./ModalShell.tsx";
 import { RosterEditor, validateRosterEditor } from "./RosterEditor.tsx";
+import type { RosterSourceAgent } from "../state/workspaceTypes.ts";
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 

@@ -61,10 +61,10 @@ import {
   NextBlockerButton,
   type CouncilOverviewMarkSeat,
   type CouncilRoundTabItem,
-  type CouncilVisualStateKind,
   type CouncilWorkingSetCollision,
 } from "./CouncilHandoffParts.tsx";
 import { CouncilObservatory, CoverageBar } from "./CouncilObservatory.tsx";
+import type { CouncilVisualStateKind } from "./SeatExceptionGlyph.tsx";
 
 export interface CouncilFollowUpWaveOption {
   readonly waveId: string;

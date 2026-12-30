@@ -1,5 +1,5 @@
 import { matchesLetterShortcut, type ForwardedShortcutEvent } from "./cockpitHelpers.ts";
-import type { SynapticLens } from "./store/types.ts";
+import type { SynapticLens } from "./workspaceTypes.ts";
 
 export const SHORTCUT = {
   constellation: "Ctrl+1",

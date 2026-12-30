@@ -772,10 +772,10 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(1);
     expect(container.textContent).toContain("Ran 1 command");
 
-    act(() => useCockpitStore.getState().setSynapseNarrativeFocus(false));
+    act(() => useCockpitStore.getState().setToolGroupingMode("off"));
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(0);
 
-    act(() => useCockpitStore.getState().setSynapseNarrativeFocus(true));
+    act(() => useCockpitStore.getState().setToolGroupingMode("routine"));
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(1);
     expect(container.textContent).toContain("Ran 1 command");
 
@@ -783,7 +783,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
       root.render(<Timeline threadId="thread-1" fleetVisible={false} onOpenImage={vi.fn()} />);
       await Promise.resolve();
     });
-    act(() => useCockpitStore.getState().setSynapseNarrativeFocus(true));
+    act(() => useCockpitStore.getState().setToolGroupingMode("routine"));
     // Narrative focus no longer depends on the fleet rail; only raw tool rows turn it off.
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(1);
     act(() => useCockpitStore.getState().setShowRawDelegationTools(true));

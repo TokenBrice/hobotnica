@@ -18,7 +18,7 @@ import { selectActiveRun } from "../state/threadSync.ts";
 import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { toggleThreadLibrary } from "../state/workspaceCommands.ts";
 import { canPinLibrary, readViewportWidth } from "../state/workspaceLayout.ts";
-import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
+import { getCodeBlockSourceText } from "./codeBlockTextRegistry.ts";
 
 function copyTextToClipboard(text: string): void {
   try {

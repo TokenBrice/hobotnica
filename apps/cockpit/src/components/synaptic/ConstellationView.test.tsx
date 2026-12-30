@@ -13,6 +13,7 @@ import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectConstellationSystems } from "../../state/constellationSelectors.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
+import { runSessionTeardown } from "../../state/store/sessionTeardown.ts";
 import { checkpoint } from "../../state/threadReading.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";
 import {
@@ -1070,16 +1071,16 @@ describe("ConstellationView", () => {
     expect(plate.textContent).not.toMatch(/new repl|update|failure/i);
   });
 
-  it("forgets the previous session's star placement when authentication changes", () => {
+  it("forgets the previous session's star placement when the session ends", () => {
     seedFleet();
     const systems = selectConstellationSystems(useCockpitStore.getState());
     const placement = () =>
-      buildConstellationScene(systems, { width: 1200, height: 720 }).repoLinks;
+      buildConstellationScene([...systems], { width: 1200, height: 720 }).repoLinks;
     const first = placement();
     expect(first.length).toBeGreaterThan(0);
     expect(placement()).toBe(first);
 
-    act(() => useCockpitStore.setState({ authStatus: "unauthenticated" }));
+    act(runSessionTeardown);
     expect(placement()).not.toBe(first);
   });
 });

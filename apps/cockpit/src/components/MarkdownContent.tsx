@@ -11,7 +11,6 @@ import {
   type MouseEvent,
   type ReactNode,
   type SyntheticEvent,
-  type TdHTMLAttributes,
 } from "react";
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 import { useLanguage, useT, type Translator } from "../i18n/index.ts";
@@ -23,6 +22,7 @@ import {
 } from "../markdown/highlightedCode.ts";
 import { hasOpenTrailingFence, splitMarkdownBlocks } from "../markdown/markdownBlocks.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
+import type { MarkdownContainerTag, MarkdownSegment } from "../markdown/markdownSegmentTypes.ts";
 import {
   escapeHtmlText,
   getCachedMarkdownSanitizer,
@@ -39,7 +39,9 @@ import {
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { registerSessionTeardown } from "../state/store/sessionTeardown.ts";
 import "../styles/prose.css";
+import { registerCodeBlockSourceText } from "./codeBlockTextRegistry.ts";
 import { LocalMediaEmbed } from "./LocalMediaEmbed.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 
@@ -55,16 +57,15 @@ const CODE_FOLD_PREVIEW_LINES = 28;
 const MAX_HIGHLIGHT_CHARS = 50 * 1024;
 const MAX_FILE_PILL_LABEL_LENGTH = 512;
 const MAX_EXPANDED_CODE_BLOCKS = 256;
-const codeBlockTextRegistry = new WeakMap<Element, string>();
 const expandedCodeBlocks = new Set<string>();
 const cacheMarkdownSegments = createMarkdownSegmentCache();
 
-useCockpitStore.subscribe((state, previous) => {
-  if (state.session !== previous.session || state.authStatus !== previous.authStatus) {
-    cacheMarkdownSegments.clear();
-    expandedCodeBlocks.clear();
-  }
-});
+function clearMarkdownCaches(): void {
+  cacheMarkdownSegments.clear();
+  expandedCodeBlocks.clear();
+}
+
+registerSessionTeardown(clearMarkdownCaches);
 
 function rememberCodeBlockExpansion(key: string, expanded: boolean): void {
   if (expanded) {
@@ -83,8 +84,7 @@ let cancelWordsPrefetch: (() => void) | undefined;
 let wordsPrefetchUsers = 0;
 
 export function resetMarkdownContentStateForTest(): void {
-  cacheMarkdownSegments.clear();
-  expandedCodeBlocks.clear();
+  clearMarkdownCaches();
   const cancel = cancelWordsPrefetch;
   cancelWordsPrefetch = undefined;
   wordsPrefetchUsers = 0;
@@ -131,11 +131,6 @@ export function scheduleWordsMarkdownPrefetch() {
   };
 }
 
-export function getCodeBlockSourceText(element: Element | null): string | null {
-  if (element === null) return null;
-  return codeBlockTextRegistry.get(element) ?? null;
-}
-
 export interface MarkdownContentProps {
   readonly markdown: string;
   readonly nestDepth?: number;
@@ -151,68 +146,6 @@ export interface MarkdownContentProps {
   readonly caretColorVar?: string | undefined;
   readonly className?: string | undefined;
 }
-
-type MarkdownContainerTag =
-  | "ul"
-  | "ol"
-  | "li"
-  | "blockquote"
-  | "table"
-  | "thead"
-  | "tbody"
-  | "tr"
-  | "th"
-  | "td"
-  | "details"
-  | "summary"
-  | "div"
-  | "p"
-  | "span"
-  | "a"
-  | "em"
-  | "strong"
-  | "del"
-  | "h1"
-  | "h2"
-  | "h3"
-  | "h4"
-  | "h5"
-  | "h6";
-
-export type MarkdownSegment =
-  | { readonly key: string; readonly kind: "html"; readonly html: string }
-  | {
-      readonly key: string;
-      readonly kind: "table";
-      readonly html: string;
-      readonly children?: ReadonlyArray<MarkdownSegment>;
-    }
-  | ({ readonly key: string; readonly kind: "local-media" } & LocalMarkdownMedia)
-  | {
-      readonly key: string;
-      readonly kind: "code";
-      readonly code: string;
-      readonly language: string;
-    }
-  | {
-      readonly key: string;
-      readonly kind: "checkbox";
-      readonly checked: boolean;
-    }
-  | {
-      readonly key: string;
-      readonly kind: "container";
-      readonly tag: MarkdownContainerTag;
-      readonly start?: number | undefined;
-      readonly open?: boolean | undefined;
-      readonly href?: string | undefined;
-      readonly target?: string | undefined;
-      readonly rel?: string | undefined;
-      readonly cell?: Pick<TdHTMLAttributes<HTMLTableCellElement>, "colSpan" | "rowSpan"> & {
-        readonly align?: "left" | "center" | "right" | undefined;
-      };
-      readonly children: ReadonlyArray<MarkdownSegment>;
-    };
 
 const CONTAINER_TAGS = new Set<MarkdownContainerTag>([
   "ul",
@@ -896,10 +829,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   useEffect(() => {
     const el = blockRef.current;
     if (!el) return;
-    codeBlockTextRegistry.set(el, displayCode);
-    return () => {
-      codeBlockTextRegistry.delete(el);
-    };
+    return registerCodeBlockSourceText(el, displayCode);
   }, [displayCode]);
   const visibleLines = useMemo(
     () => (isFolded ? allLines.slice(0, CODE_FOLD_PREVIEW_LINES) : allLines),

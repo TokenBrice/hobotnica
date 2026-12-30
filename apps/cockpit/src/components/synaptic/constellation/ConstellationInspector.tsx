@@ -594,7 +594,7 @@ function ThreadDetailBody({
   selection,
   hiddenSeatIds,
   showMapOverflowHint,
-  attention,
+  attentionRows,
   onSelect,
   onClose,
   onLocateWave,
@@ -606,7 +606,7 @@ function ThreadDetailBody({
   readonly selection: Extract<ConstellationSelection, { readonly kind: "thread" | "seats" }>;
   readonly hiddenSeatIds: ReadonlySet<string> | null;
   readonly showMapOverflowHint: boolean;
-  readonly attention: AttentionInboxRow | null;
+  readonly attentionRows: ReadonlyArray<AttentionInboxRow>;
   readonly onSelect: (selection: ConstellationSelection) => void;
   readonly onClose: () => void;
   readonly onLocateWave: (threadId: string) => void;
@@ -617,6 +617,15 @@ function ThreadDetailBody({
   const t = useT("constellation");
   const { thread, agents } = system;
   const { paneNumber, allPanesOccupied, hasDraft } = useDestinationPane(thread.thread.id);
+  const attention = useCockpitStore((state) =>
+    attentionFor(
+      attentionRows,
+      (row) =>
+        row.thread.id === thread.thread.id ||
+        row.destination === thread.thread.id ||
+        findChildAttentionOwner(state.shell.threadsById, row.thread) === thread.thread.id,
+    ),
+  );
   const omittedSeats =
     selection.kind === "seats" && hiddenSeatIds !== null
       ? agents.filter((seat) => hiddenSeatIds.has(seat.taskId))
@@ -1343,7 +1352,6 @@ export function ConstellationInspector({
   portRef,
 }: ConstellationInspectorProps) {
   const t = useT("constellation");
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const narrowSheet = useSyncExternalStore(
     subscribeNarrowConstellationViewport,
     isNarrowConstellationViewport,
@@ -1485,13 +1493,6 @@ export function ConstellationInspector({
           />
         );
     } else {
-      const attention = attentionFor(
-        attentionRows,
-        (row) =>
-          row.thread.id === system.thread.thread.id ||
-          row.destination === system.thread.thread.id ||
-          findChildAttentionOwner(threadsById, row.thread) === system.thread.thread.id,
-      );
       const hiddenList = hiddenSeatIdsByThread?.get(system.thread.thread.id) ?? null;
       const hiddenSeatIds =
         hiddenList !== null && hiddenList.length > 0 ? new Set(hiddenList) : null;
@@ -1501,7 +1502,7 @@ export function ConstellationInspector({
           selection={selection}
           hiddenSeatIds={hiddenSeatIds}
           showMapOverflowHint={showMapOverflowHint}
-          attention={attention}
+          attentionRows={attentionRows}
           onSelect={onSelect}
           onClose={dismiss}
           onLocateWave={onLocateWave}

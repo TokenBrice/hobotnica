@@ -9,6 +9,7 @@ import {
   resolveProviderIdentityMeta,
   type CanonicalProviderKey,
 } from "../../../state/providerOptions.ts";
+import { registerSessionTeardown } from "../../../state/store/sessionTeardown.ts";
 
 /* Pure astronomical star-chart scene model: deterministic orchestrator layout, non-overlapping
  * orbital lanes, arbitrary-depth sub-moons, O(n^2) same-repo Prim MST, kinematics and hit-testing. */
@@ -330,7 +331,7 @@ export interface ConstellationSceneOptions {
   readonly t?: Translator;
 }
 
-const TAU = Math.PI * 2;
+export const TAU = Math.PI * 2;
 const INNER_SHELL_CAPACITY = 5;
 const DENSE_SHELL_BASE_RADIUS = 60;
 const DENSE_SHELL_STEP_RADIUS = 32;
@@ -440,9 +441,9 @@ export function shouldShowSatelliteLabel(ctx: SatelliteLabelContext): boolean {
   return ctx.isUrgent || ctx.showAmbientLabels;
 }
 
-const round2 = (value: number) => Math.round(value * 100) / 100;
+export const round2 = (value: number) => Math.round(value * 100) / 100;
 
-function hashString(input: string): number {
+export function hashString(input: string): number {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
     hash ^= input.charCodeAt(i);
@@ -985,13 +986,13 @@ let cachedPlacement: {
   readonly repoLinks: ReadonlyArray<RepoConstellationLink>;
 } | null = null;
 
-export function clearConstellationSceneCache(): void {
+export function resetConstellationSceneCacheForTest(): void {
   cachedPlacement = null;
 }
 
-export function resetConstellationSceneCacheForTest(): void {
-  clearConstellationSceneCache();
-}
+registerSessionTeardown(() => {
+  cachedPlacement = null;
+});
 
 function placementKey(
   ordered: ReadonlyArray<ConstellationSystem>,
@@ -1214,7 +1215,33 @@ export function computeFitCamera(
   };
 }
 
+// The view reads overflow marks from the same scene its map draws, so the last one is shared.
+const lastSceneBySystems = new WeakMap<
+  ReadonlyArray<ConstellationSystem>,
+  { readonly options: ConstellationSceneOptions; readonly scene: ConstellationScene }
+>();
+
 export function buildConstellationScene(
+  systems: ReadonlyArray<ConstellationSystem>,
+  options: ConstellationSceneOptions,
+): ConstellationScene {
+  const last = lastSceneBySystems.get(systems);
+  if (
+    last !== undefined &&
+    last.options.width === options.width &&
+    last.options.height === options.height &&
+    last.options.selection === options.selection &&
+    last.options.seatBudgetPerSystem === options.seatBudgetPerSystem &&
+    last.options.t === options.t
+  ) {
+    return last.scene;
+  }
+  const scene = layoutConstellationScene(systems, options);
+  lastSceneBySystems.set(systems, { options, scene });
+  return scene;
+}
+
+function layoutConstellationScene(
   systems: ReadonlyArray<ConstellationSystem>,
   options: ConstellationSceneOptions,
 ): ConstellationScene {

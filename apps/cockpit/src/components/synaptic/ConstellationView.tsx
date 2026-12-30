@@ -63,7 +63,6 @@ import {
 import {
   buildConstellationScene,
   classifySeat,
-  clearConstellationSceneCache,
   directOwnerThreadId,
   seatLabel,
   seatSelection,
@@ -752,7 +751,6 @@ useCockpitStore.subscribe((state, previous) => {
     rememberedUnownedTaskId = null;
     rememberedScope = "live";
     rememberedCardsScrollTop = 0;
-    clearConstellationSceneCache();
   }
 });
 
@@ -791,6 +789,7 @@ export function ConstellationView({
 }: ConstellationViewProps) {
   const t = useT("constellation");
   const tApprovals = useT("approvals");
+  // oxlint-disable-next-line hobotnica/no-broad-shell-selector -- the map draws every thread and project
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
   const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);

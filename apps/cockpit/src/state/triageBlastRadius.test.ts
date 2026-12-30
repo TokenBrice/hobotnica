@@ -35,10 +35,9 @@ import {
   groupCommandApprovalBatches,
   matchesTriageCategory,
   requiresBatchConfirm,
-  trayCardKey,
   trayCardKeyOfRow,
-  type ApprovalStrikeCandidate,
 } from "./triageBlastRadius.ts";
+import { trayCardKey, type ApprovalStrikeCandidate } from "./approvalResolution.ts";
 
 type PendingKind = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
 

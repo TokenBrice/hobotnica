@@ -57,9 +57,8 @@ import {
   removePane,
   rootSession,
   soloWorkspace,
-  type ChatWorkspace,
-  type PaneId,
 } from "./chatWorkspace.ts";
+import type { ChatWorkspace, PaneId } from "./workspaceTypes.ts";
 import { ManagedRpcStream } from "./managedRpcStream.ts";
 import { createInitialServerConfigState } from "./serverConfigReducer.ts";
 import {

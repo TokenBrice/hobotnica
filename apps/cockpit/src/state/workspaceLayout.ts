@@ -1,7 +1,5 @@
-import type { ChatWorkspace, PaneId } from "./chatWorkspace.ts";
+import type { ChatWorkspace, HalfTileMode, PaneId } from "./workspaceTypes.ts";
 export type SpatialPreset = "solo" | "fleet" | "inspect" | "compare";
-
-export type HalfTileMode = "orchestrate" | "inspect";
 
 export const MIN_MAIN_WIDTH_PX = 480;
 export const RIGHT_PANEL_OVERLAY_BREAKPOINT_PX = 992;

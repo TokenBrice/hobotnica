@@ -12,20 +12,10 @@ import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { relativizePath } from "./commandRowShared.tsx";
 import { QuoteInReplyButton, useQuoteInReply } from "./QuoteIntoDraft.tsx";
+import type { DiffLineKind, ParsedDiffLine } from "./diffLineTypes.ts";
 import { buildDiffExcerpt, formatDiffReference } from "./quoteExcerpt.ts";
 
 import "../styles/diff.css";
-
-export type DiffLineKind = "add" | "del" | "context" | "hunk" | "meta";
-
-export interface ParsedDiffLine {
-  readonly key: string;
-  readonly kind: DiffLineKind;
-  readonly oldLine: number | null;
-  readonly newLine: number | null;
-  readonly prefix: string;
-  readonly text: string;
-}
 
 export interface UnifiedDiffViewProps {
   readonly diffStr?: string | null | undefined;

@@ -26,6 +26,7 @@ import {
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
 import { diffPlans, planRoster } from "./gridWorkload.ts";
+import { useGridQuota } from "./useQuotaProviders.ts";
 
 function isoAt(offsetMs: number): string {
   return new Date(T0_MS + offsetMs).toISOString();
@@ -85,6 +86,7 @@ function Harness({
   const workbench = useRosterWorkbench(scopeProjectId);
   onWorkbench(workbench);
   const { draft } = previewRosters(workbench);
+  const { providers, now } = useGridQuota();
   return (
     <div>
       <button
@@ -99,6 +101,8 @@ function Harness({
         workbench={workbench}
         onOpenTab={(tab) => onOpenTab(tab)}
         onCompareSlot={onCompareSlot}
+        providers={providers}
+        now={now}
       />
     </div>
   );
@@ -928,7 +932,7 @@ describe("RosterAlternatives", () => {
     expect(panel.textContent).toContain("DeepSeek TopUp");
   });
 
-  it("retires expired cached dashboard readings through useQuotaProviders instead of showing stale percentages", () => {
+  it("retires expired cached dashboard readings through useGridQuota instead of showing stale percentages", () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0_MS);
     const expiredGlm = makeProvider({

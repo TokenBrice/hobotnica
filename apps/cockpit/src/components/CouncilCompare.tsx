@@ -121,13 +121,12 @@ import {
   CouncilOverviewBar,
   CouncilResolvedTopics,
   CouncilRoundPills,
-  CouncilStateGlyph,
   NextBlockerButton,
   type CouncilBlockerJumpItem,
   type CouncilOverviewMarkSeat,
   type CouncilRoundTabItem,
-  type CouncilVisualStateKind,
 } from "./synaptic/CouncilHandoffParts.tsx";
+import { CouncilStateGlyph, type CouncilVisualStateKind } from "./synaptic/SeatExceptionGlyph.tsx";
 import { DiffTapeBar } from "./synaptic/SynapticMeters.tsx";
 
 const CouncilVerdictMatrix = retryableLazy(() =>

@@ -1,3 +1,4 @@
+import { isLocalLoopbackHost } from "@hobotnica/shared/hostClassification";
 import { nativeModelUsage } from "@hobotnica/shared/usageWindows";
 import { useT } from "../../i18n/index.ts";
 import { AlertTriangle, Zap } from "lucide-react";
@@ -8,17 +9,6 @@ import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStor
 import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
 import { subscribeSharedTick } from "../../state/sharedClock.ts";
 import { cancelHudImpulse, triggerHudImpulse } from "../../state/hudImpulse.ts";
-
-const LOOPBACK_IPV4_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u;
-
-function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase();
-  if (normalized === "::1" || normalized === "[::1]" || /^\[::1\]:\d+$/u.test(normalized)) {
-    return true;
-  }
-  const hostname = normalized.split(":")[0] ?? "";
-  return hostname === "localhost" || LOOPBACK_IPV4_RE.test(hostname);
-}
 
 export interface SynapticTopbarProps {
   /** Synapse hands the bar's middle to the live stream header, which portals into the slot. */
@@ -421,8 +411,9 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       ? globalThis.window.location.host
       : "127.0.0.1:3873";
 
+  const isLoopback = isLocalLoopbackHost(hostLabel.replace(/:\d+$/u, ""));
   const showHostInline =
-    !fusedStream && !compact && !(connectionState === "connected" && isLoopbackHost(hostLabel));
+    !fusedStream && !compact && !(connectionState === "connected" && isLoopback);
   const needsYouLabel = compact
     ? String(globalNeedsYouCount)
     : t("{count} NEEDS YOU", { count: globalNeedsYouCount });

@@ -22,7 +22,12 @@ import type { ShellPosture } from "../../state/neuralTape.ts";
 import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
 import type { SynapticCommandFanItem } from "./SynapticCommandFan.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
-import { FAN_DRAG_THRESHOLD_PX, resolveFanWedge, type FanItemId } from "./synapticFan.ts";
+import {
+  FAN_DRAG_THRESHOLD_PX,
+  FAN_ITEM_IDS,
+  resolveFanWedge,
+  type FanItemId,
+} from "./synapticFan.ts";
 
 export interface SynapticDockProps {
   readonly onStartDraft: () => void;
@@ -295,9 +300,8 @@ export const SynapticDock = memo(function SynapticDock({
     if (next instanceof Node && !event.currentTarget.contains(next)) closeFan();
   };
 
-  const fanItems: ReadonlyArray<SynapticCommandFanItem> = [
-    {
-      id: "threads",
+  const fanItemsById: Readonly<Record<FanItemId, Omit<SynapticCommandFanItem, "id">>> = {
+    threads: {
       label: t("Threads"),
       hint: SIDEBAR_SHORTCUT,
       current: false,
@@ -305,47 +309,43 @@ export const SynapticDock = memo(function SynapticDock({
       disabled: false,
       badge: null,
     },
-    {
-      id: "constellation",
+    constellation: {
       label: t("Constellation"),
       hint: SHORTCUT.constellation,
       current: activeLens === "constellation",
       disabled: false,
       badge: null,
     },
-    {
-      id: "council",
+    council: {
       label: t("Council"),
       hint: SHORTCUT.council,
       current: activeLens === "council",
       disabled: false,
       badge: null,
     },
-    {
-      id: "grid",
+    grid: {
       label: t("Neural Grid"),
       hint: SHORTCUT.grid,
       current: activeLens === "grid",
       disabled: false,
       badge: null,
     },
-    {
-      id: "triage",
+    triage: {
       label: t("Triage"),
       hint: SHORTCUT.triage,
       current: activeLens === "triage",
       disabled: false,
       badge: globalNeedsYouCount > 0 ? pendingLabel : null,
     },
-    {
-      id: "focus",
+    focus: {
       label: t(focusMode ? "Exit focus" : "Focus"),
       hint: SHORTCUT.focus,
       current: false,
       disabled: onToggleFocus === undefined,
       badge: null,
     },
-  ];
+  };
+  const fanItems = FAN_ITEM_IDS.map((id) => ({ id, ...fanItemsById[id] }));
 
   return (
     <nav

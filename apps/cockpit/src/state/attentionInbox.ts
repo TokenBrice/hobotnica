@@ -2,7 +2,7 @@ import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpi
 
 import { getT, type Translator } from "../i18n/index.ts";
 import { hasBlockingModal } from "./cockpitHelpers.ts";
-import type { CockpitStoreState, FocusNeedsYouInput } from "./cockpitStore.ts";
+import type { CockpitStoreState, FocusNeedsYouInput } from "./store/types.ts";
 import { hasPausedDelegatedTask, type FleetAgentEntry } from "./fleetReducer.ts";
 import {
   backgroundUserActions,

@@ -52,7 +52,6 @@ import {
   resolveCompareCandidateKeys,
   selectThreadFleet,
   type FleetAgentEntry,
-  type FleetFilterMode,
 } from "../state/fleetReducer.ts";
 import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import { deriveWaveDisplayLabel, formatWaveLabel } from "../state/fleetWaveLabel.ts";
@@ -76,6 +75,7 @@ import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRo
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { createStopWaveBinding, sameStopBinding, type StopWaveBinding } from "./paletteModes.ts";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
+import { RailTraces } from "./RailTraces.tsx";
 import { SeatExceptionGlyph } from "./synaptic/SeatExceptionGlyph.tsx";
 import { DiffTapeBar, NeuralTapeSpark } from "./synaptic/SynapticMeters.tsx";
 import {
@@ -93,6 +93,7 @@ import {
   windowWaveSeats,
 } from "./synaptic/waveSeatHelpers.ts";
 import { useTimedFeedback } from "./useTimedFeedback.ts";
+import type { FleetFilterMode } from "../state/workspaceTypes.ts";
 
 export interface FleetRailProps {
   readonly threadId: string;
@@ -205,25 +206,6 @@ function SeatUnderBars({ metrics }: { readonly metrics: SeatUnderBarMetrics }) {
         </div>
       ) : null}
     </div>
-  );
-}
-
-function FleetRailTraces() {
-  return (
-    <svg
-      className="fleet-rail-traces"
-      viewBox="0 0 86 24"
-      fill="none"
-      stroke="currentColor"
-      aria-hidden="true"
-    >
-      <path d="M0 7H24L35 18H62L78 2" opacity=".42" />
-      <path d="M4 12H23L32 21H66L81 6" />
-      <path d="M23 3H41L48 10H61L65 6" stroke="var(--accent-brand)" />
-      <path d="M8 4h7m35 10h12m5 6 12-12" strokeWidth="2.5" opacity=".4" />
-      <circle cx="4" cy="12" r="2.5" fill="currentColor" />
-      <circle cx="65" cy="6" r="2.5" fill="var(--accent-brand)" stroke="none" />
-    </svg>
   );
 }
 
@@ -1066,7 +1048,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       >
         <div className="fleet-rail-head">
           <h2 className="fleet-rail-name">{t("Fleet")}</h2>
-          <FleetRailTraces />
+          <RailTraces className="fleet-rail-traces" />
           <button
             type="button"
             aria-label={t("Close fleet rail ({keys})", { keys: SHORTCUT.fleet })}
@@ -1168,7 +1150,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
           </span>
         </div>
 
-        <FleetRailTraces />
+        <RailTraces className="fleet-rail-traces" />
 
         <div className="flex shrink-0 items-center gap-0.5">
           {compareCandidateKeys.length >= 2 ? (

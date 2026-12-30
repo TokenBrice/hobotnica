@@ -1,5 +1,5 @@
 import { requestGridSettings } from "../providerSettingsTarget.ts";
-import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
+import type { WireProviderStatus, WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
 import { ChevronDown, ChevronUp, Copy, FileCode2, Pencil, Plus, Rocket, Users } from "lucide-react";
 import {
@@ -31,13 +31,11 @@ import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import { classifyRosterFit } from "./gridLayout.ts";
 import { planRoster, readQuota, type RosterPlan, sourceFromKey } from "./gridWorkload.ts";
 import { useLensEscapeLayer } from "./useLensEscapeLayer.ts";
-import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
 export type StartDraft = (projectId?: string) => void;
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
-const NO_READINGS: ReadonlyArray<string> = [];
 const MAX_ROSTER_PIPS = 12;
 const NEW_ROSTER_DRAFT: RosterDraft = {
   id: "",
@@ -610,7 +608,8 @@ export function RosterArchitectPanel({
   plan: providedPlan,
   selectedSlotId = null,
   onSelectSlot,
-  now: providedNow,
+  providers,
+  now,
   readiness,
 }: {
   readonly workbench: RosterWorkbench;
@@ -620,7 +619,8 @@ export function RosterArchitectPanel({
   readonly plan?: RosterPlan | null | undefined;
   readonly selectedSlotId?: string | null | undefined;
   readonly onSelectSlot?: ((slotId: string) => void) | undefined;
-  readonly now?: number | undefined;
+  readonly providers: ReadonlyArray<WireProviderStatus>;
+  readonly now: number;
   /** Plan readiness for the shown roster, placed under the actions it gates. */
   readonly readiness?: ReactNode;
 }) {
@@ -645,17 +645,13 @@ export function RosterArchitectPanel({
     closeCompare,
     applyAlternativeDraft,
   } = workbench;
-  const reportedProviders = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);
-  const providers = useQuotaProviders(reportedProviders);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const prevCompareOpenRef = useRef(false);
   const idBase = useId();
   const tabId = (index: number) => `${idBase}-tab-${index}`;
-  const fallbackNow = useQuotaClock(NO_READINGS, false);
-  const now = providedNow ?? fallbackNow;
 
   const handleCompareSlot = onCompareSlot ?? compareSeat;
   const editingPreview = editing !== null && (editsSelected || editing.sourceKey === null);
@@ -1169,6 +1165,8 @@ export function RosterArchitectPanel({
             repoReadOnly={compareRepoReadOnly}
             repoShadowed={compareRepoShadowed}
             saving={saving}
+            providers={providers}
+            now={now}
             onSwitchToLocal={
               compareRepoShadowed && selected !== null
                 ? () => workbench.selectKey(`local:${selected.roster.id}`)

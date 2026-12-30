@@ -40,7 +40,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/vanilla/shallow";
 import type { CockpitStoreState } from "../state/store/types.ts";
@@ -59,8 +58,15 @@ import {
   resolveChildActionItemId,
   toChildCardRuntimeRequest,
   toStrikeApprovalKind,
+  trayCardKey,
   type TrayCardKind,
 } from "../state/approvalResolution.ts";
+import {
+  approvalSubmissions,
+  pruneFailedApprovalSubmissions,
+  submitApprovalOnce,
+  type ApprovalSubmission,
+} from "../state/approvalSubmissions.ts";
 import { clipboardFiles, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
@@ -91,7 +97,7 @@ import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
 } from "../state/threadSync.ts";
-import { deriveTrayProvenance, trayCardKey } from "../state/triageBlastRadius.ts";
+import { deriveTrayProvenance } from "../state/triageBlastRadius.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -250,50 +256,10 @@ function saveApprovalFeedback(key: string, value: string): void {
   }
 }
 
-interface Submission {
-  readonly busy: boolean;
-  readonly error: string | null;
-}
-const IDLE_SUBMISSION: Submission = { busy: false, error: null };
-// Keyed by `trayCardKey` outside the cards: stepping away unmounts a card, and coming back must
-// neither reopen a decision that is still in flight nor hide why it failed.
-const submissions = create<Readonly<Record<string, Submission>>>(() => ({}));
-
-function setSubmission(key: string, next: Submission | null): void {
-  submissions.setState((state) => {
-    const { [key]: _previous, ...rest } = state;
-    return next === null ? rest : { ...rest, [key]: next };
-  }, true);
-}
-
-/** Runs one decision per request at a time and keeps its failure until the next attempt. */
-async function submitOnce(key: string, work: () => Promise<unknown>): Promise<void> {
-  if (submissions.getState()[key]?.busy === true) return;
-  const attempt: Submission = { busy: true, error: null };
-  // A sign-out clears the entry; a reply that lands later belongs to nobody.
-  const settle = (next: Submission | null) => {
-    if (submissions.getState()[key] === attempt) setSubmission(key, next);
-  };
-  setSubmission(key, attempt);
-  try {
-    await work();
-    settle(null);
-  } catch (error) {
-    settle({ busy: false, error: error instanceof Error ? error.message : String(error) });
-  }
-}
-
-/** Forgets failures the caller proves gone. A decision in flight keeps its lock. */
-function pruneFailedSubmissions(isGone: (key: string) => boolean): void {
-  submissions.setState((state) => {
-    const entries = Object.entries(state);
-    const kept = entries.filter(([key, submission]) => submission.busy || !isGone(key));
-    return kept.length === entries.length ? state : Object.fromEntries(kept);
-  }, true);
-}
+const IDLE_SUBMISSION: ApprovalSubmission = { busy: false, error: null };
 
 export function resetNeedsYouTrayDecisions(): void {
-  submissions.setState({}, true);
+  approvalSubmissions.setState({}, true);
   approvalFeedbackDrafts.clear();
 }
 
@@ -305,7 +271,8 @@ useCockpitStore.subscribe((state, previous) => {
   }
 });
 
-const useSubmission = (key: string) => submissions((state) => state[key] ?? IDLE_SUBMISSION);
+const useSubmission = (key: string) =>
+  approvalSubmissions((state) => state[key] ?? IDLE_SUBMISSION);
 
 interface SecretDraft {
   readonly single: string;
@@ -564,7 +531,7 @@ function ApprovalCard({
       return;
     }
     setRefused(false);
-    await submitOnce(submissionKey, async () => {
+    await submitApprovalOnce(submissionKey, async () => {
       const trimmedFeedback = feedback.trim();
       await dispatchCommand({
         type: "runtime-request.respond",
@@ -1089,7 +1056,7 @@ function QuestionCard({
       (draft) => ({ ...draft, attempt: { payload, commandId } }),
       draftItemId,
     );
-    await submitOnce(submissionKey, async () => {
+    await submitApprovalOnce(submissionKey, async () => {
       await dispatchCommand({
         type: "runtime-request.respond",
         commandId,
@@ -1105,7 +1072,7 @@ function QuestionCard({
   const handleDismiss = async () => {
     if (!isSynchronized(useCockpitStore.getState())) return;
     setValidationError(null);
-    await submitOnce(submissionKey, async () => {
+    await submitApprovalOnce(submissionKey, async () => {
       await dispatchCommand({
         type: "thread.user-input.dismiss",
         commandId: newClientId("cmd"),
@@ -1517,7 +1484,7 @@ function SecretRequestCard({
   const submitAnswer = async (payload: WireSecretRequestAnswer) => {
     if (!isSynchronized(useCockpitStore.getState())) return;
     setIncomplete(false);
-    await submitOnce(submissionKey, async () => {
+    await submitApprovalOnce(submissionKey, async () => {
       await answerSecretRequest({
         threadId,
         turnItemId: item?.id ?? turnItemId,
@@ -2241,7 +2208,7 @@ export function NeedsYouTray({
   }, [provesAbsence, secretKeys]);
 
   const cardKeys = trayCards.map(({ refKey }) => refKey).join("\n");
-  const failedKeys = submissions((state) =>
+  const failedKeys = approvalSubmissions((state) =>
     Object.keys(state)
       .filter((key) => state[key]!.error !== null)
       .join("\n"),
@@ -2252,7 +2219,7 @@ export function NeedsYouTray({
     const listed = new Set(cardKeys.split("\n"));
     const { threadsById } = useCockpitStore.getState().shell;
     // Another root's cards are not listed here, so only this tray's own threads prove absence.
-    pruneFailedSubmissions((key) => {
+    pruneFailedApprovalSubmissions((key) => {
       if (listed.has(key)) return false;
       const [, ownerId] = JSON.parse(key) as [string, string, string];
       const owner = threadsById[ownerId];

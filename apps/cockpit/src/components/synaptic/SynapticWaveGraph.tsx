@@ -29,6 +29,8 @@ import { deriveWaveDisplayLabel, formatWaveLabel } from "../../state/fleetWaveLa
 import { resolveProviderVisualMeta } from "../../state/providerOptions.ts";
 import { formatCompactModelEffort } from "../../state/subagentDetails.ts";
 import { parseWorkspaceDiffStat, type NeuralTape } from "../../state/neuralTape.ts";
+import { registerSessionTeardown } from "../../state/store/sessionTeardown.ts";
+import { useFleetChildShells } from "../../state/useFleetChildShells.ts";
 import {
   formatSeatWaitState,
   resolveSeatWaitState,
@@ -71,11 +73,7 @@ export const useBlockerCursor = create<{ readonly seatId: string | null }>(() =>
   seatId: null,
 }));
 
-useCockpitStore.subscribe((state, previous) => {
-  if (state.session !== previous.session || state.authStatus !== previous.authStatus) {
-    useBlockerCursor.setState({ seatId: null });
-  }
-});
+registerSessionTeardown(() => useBlockerCursor.setState({ seatId: null }));
 
 export interface SynapticWaveGraphProps {
   readonly threadId: string;
@@ -90,6 +88,7 @@ export interface SynapticWaveGraphProps {
 }
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
+const NO_AGENTS: ReadonlyArray<FleetAgentEntry> = [];
 const EMPTY_TAPE: NeuralTape = [];
 const GRAPH_SEAT_WINDOW = 12;
 // Fiber geometry in px at a 16px rem; the SVG stretches to the CSS seat stack, so ratios hold.
@@ -544,7 +543,6 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   onSelectSeat,
 }: SynapticWaveGraphProps) {
   const t = useT("fleet");
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const blockerCursorId = useBlockerCursor((state) => state.seatId);
   const pinnedKeys = usePinnedSeatKeys(threadId);
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
@@ -569,6 +567,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
   const wave = waves.find((entry) => entry.waveId === selectedWaveId) ?? waves[0] ?? null;
+  const threadsById = useFleetChildShells(wave?.agents ?? NO_AGENTS);
   const nowMs = useSharedClock((wave?.activeCount ?? 0) > 0, SEAT_CLOCK_TICK_MS);
   if (wave === null) {
     return (

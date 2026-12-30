@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { runSessionTeardown } from "../../state/store/sessionTeardown.ts";
 import {
   groupFleetAgentsByWave,
   selectThreadFleet,
@@ -175,11 +176,11 @@ function selectWave(select: HTMLSelectElement, value: string) {
   });
 }
 
-it("forgets the last blocker jump when authentication changes", () => {
+it("forgets the last blocker jump when the session ends", () => {
   useBlockerCursor.setState({ seatId: "thread-synapse/seat-1" });
   useCockpitStore.setState({ activeThreadId: THREAD_ID });
   expect(useBlockerCursor.getState().seatId).toBe("thread-synapse/seat-1");
-  useCockpitStore.setState({ authStatus: "unauthenticated" });
+  runSessionTeardown();
   expect(useBlockerCursor.getState().seatId).toBeNull();
 });
 

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import {
   approvalSubmissions,
+  holdApprovalSubmissions,
   pruneFailedApprovalSubmissions,
   submitApprovalOnce,
 } from "./approvalSubmissions.ts";
@@ -33,4 +34,32 @@ it("drops a reply that lands after the session ended", async () => {
   reply.reject(new Error("late"));
   await attempt;
   expect(approvalSubmissions.getState()).toEqual({});
+});
+
+it("locks a whole batch until its release, which leaves other decisions alone", async () => {
+  const release = holdApprovalSubmissions(["a", "b"]);
+  const work = vi.fn(async () => undefined);
+  await submitApprovalOnce("a", work);
+  expect(work).not.toHaveBeenCalled();
+
+  const other = Promise.withResolvers<void>();
+  const attempt = submitApprovalOnce("c", () => other.promise);
+  release();
+  expect(Object.keys(approvalSubmissions.getState())).toEqual(["c"]);
+
+  await submitApprovalOnce("a", work);
+  expect(work).toHaveBeenCalledOnce();
+  other.resolve();
+  await attempt;
+});
+
+it("ignores a batch release that lands after the session ended", async () => {
+  const release = holdApprovalSubmissions(["a"]);
+  runSessionTeardown();
+  const next = Promise.withResolvers<void>();
+  const attempt = submitApprovalOnce("a", () => next.promise);
+  release();
+  expect(approvalSubmissions.getState().a?.busy).toBe(true);
+  next.resolve();
+  await attempt;
 });

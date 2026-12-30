@@ -6,16 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { sanitizeMarkdownHtml } from "../markdown/sanitizeHtml.ts";
 import { getCachedWordsMarkdown, loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { runSessionTeardown } from "../state/store/sessionTeardown.ts";
 import {
   COCKPIT_HTML_RENDER_THEME,
   HtmlRenderFrame,
   buildCockpitHtmlRenderThemeFragment,
 } from "./HtmlRenderFrame.tsx";
-import {
-  MarkdownContent,
-  getCodeBlockSourceText,
-  splitSanitizedHtmlSegments,
-} from "./MarkdownContent.tsx";
+import { getCodeBlockSourceText } from "./codeBlockTextRegistry.ts";
+import { MarkdownContent, splitSanitizedHtmlSegments } from "./MarkdownContent.tsx";
 import { MermaidDiagram, sanitizeDiagramSvg } from "./MermaidDiagram.tsx";
 import { UnifiedDiffView, parseUnifiedDiffLines } from "./UnifiedDiffView.tsx";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
@@ -1396,7 +1394,7 @@ describe("MarkdownContent XSS and link hardening", () => {
     }
   });
 
-  it("clears segment and code-expansion caches when auth status drops", async () => {
+  it("clears segment and code-expansion caches when the session ends", async () => {
     const engine = await loadWordsMarkdown();
     const renderHtml = vi.spyOn(engine, "renderHtml");
     const longLines = Array.from(
@@ -1404,50 +1402,44 @@ describe("MarkdownContent XSS and link hardening", () => {
       (_, idx) => `const authLine_${idx} = ${idx};`,
     ).join("\n");
     const markdown = `Auth reset check\n\n\`\`\`ts\n${longLines}\n\`\`\``;
-    const previousAuthStatus = useCockpitStore.getState().authStatus;
 
-    try {
-      useCockpitStore.setState({ authStatus: "authenticated" });
-      act(() => {
-        root.render(
-          <MarkdownContent
-            key="auth-1"
-            markdown={markdown}
-            threadId="thread-auth-reset"
-            messageId="msg-auth-reset"
-          />,
-        );
-      });
-      const expandBtn = container.querySelector<HTMLButtonElement>(
-        'button[data-code-fold-toggle="true"]',
+    act(() => {
+      root.render(
+        <MarkdownContent
+          key="auth-1"
+          markdown={markdown}
+          threadId="thread-auth-reset"
+          messageId="msg-auth-reset"
+        />,
       );
-      expect(expandBtn).not.toBeNull();
-      act(() => {
-        expandBtn!.click();
-      });
-      expect(container.querySelector('[data-code-folded="true"]')).toBeNull();
+    });
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-code-fold-toggle="true"]',
+    );
+    expect(expandBtn).not.toBeNull();
+    act(() => {
+      expandBtn!.click();
+    });
+    expect(container.querySelector('[data-code-folded="true"]')).toBeNull();
 
-      renderHtml.mockClear();
-      act(() => {
-        root.render(null);
-      });
-      useCockpitStore.setState({ authStatus: "unauthenticated" });
+    renderHtml.mockClear();
+    act(() => {
+      root.render(null);
+    });
+    runSessionTeardown();
 
-      act(() => {
-        root.render(
-          <MarkdownContent
-            key="auth-2"
-            markdown={markdown}
-            threadId="thread-auth-reset"
-            messageId="msg-auth-reset"
-          />,
-        );
-      });
-      expect(renderHtml).toHaveBeenCalled();
-      expect(container.querySelector('[data-code-folded="true"]')).not.toBeNull();
-    } finally {
-      useCockpitStore.setState({ authStatus: previousAuthStatus });
-    }
+    act(() => {
+      root.render(
+        <MarkdownContent
+          key="auth-2"
+          markdown={markdown}
+          threadId="thread-auth-reset"
+          messageId="msg-auth-reset"
+        />,
+      );
+    });
+    expect(renderHtml).toHaveBeenCalled();
+    expect(container.querySelector('[data-code-folded="true"]')).not.toBeNull();
   });
 
   it("lazily loads highlightBridge for fenced code blocks and renders subsequent blocks synchronously with zero flash", async () => {

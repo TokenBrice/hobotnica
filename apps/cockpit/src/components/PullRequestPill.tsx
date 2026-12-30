@@ -17,11 +17,17 @@ import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveLegacyPullRequestLink } from "../state/legacyPullRequestLink.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
-import type { PullRequestPrimarySnapshotUpdate } from "./PullRequestPopover.tsx";
 
 const PullRequestPopover = retryableLazy(() =>
   import("./PullRequestPopover.tsx").then((m) => ({ default: m.PullRequestPopover })),
 );
+
+export interface PullRequestPrimarySnapshotUpdate {
+  readonly prKey: string;
+  readonly state: WirePullRequestState;
+  readonly isDraft: boolean;
+  readonly checksState: WirePullRequestChecksState | null;
+}
 
 export interface PullRequestPillProps {
   readonly thread: Pick<
