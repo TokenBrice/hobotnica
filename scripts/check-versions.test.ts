@@ -90,6 +90,43 @@ describe("releaseChangelog", () => {
     expect(releaseChangelog(malformed, "1.3.0", "2027-01-01")).toBe(released);
   });
 
+  const link = `[1.3.0]: ${repo}/compare/v1.2.3...v1.3.0`;
+  it.each([
+    ["a titled entry", `[1.3.0]: ${repo}/compare/v1.2.3...v1.3.0 "Title"`],
+    ["a titled entry with a wrong target", `[1.3.0]: ${repo}/compare/v0.0.1...v1.3.0 "Title"`],
+    ["an empty entry", "[1.3.0]:"],
+    ["a malformed entry", "[1.3.0]: not a link"],
+    ["identical duplicates", `${link}\n${link}`],
+    ["a titled entry before a valid one", `[1.3.0]: https://example.com "Title"\n${link}`],
+    ["a malformed entry after a valid one", `${link}\n[1.3.0]:`],
+  ])("replaces %s with one compare link", (_label, footer) => {
+    const released = releaseChangelog(changelogFor("1.2.3"), "1.3.0", "2026-12-02");
+    const broken = released.replace(link, footer);
+    expect(broken).not.toBe(released);
+    const repaired = releaseChangelog(broken, "1.3.0", "2027-01-01");
+    expect(repaired).toBe(released);
+    expect(releaseChangelog(repaired, "1.3.0", "2027-01-01")).toBe(repaired);
+  });
+
+  it("consolidates separated duplicates without touching other versions", () => {
+    const released = releaseChangelog(changelogFor("1.2.3"), "1.3.0", "2026-12-02");
+    // "1x3y0" matches 1.3.0 only if the label's dots are left unescaped.
+    const withNeighbor = `${released}[1x3y0]: ${repo}/other "Title"\n`;
+    expect(releaseChangelog(`${withNeighbor}[1.3.0]: stale`, "1.3.0", "2027-01-01")).toBe(
+      withNeighbor,
+    );
+    const unreleased = `[Unreleased]: ${repo}/compare/v1.3.0...HEAD\n`;
+    const duplicated = released.replace(unreleased, `[Unreleased]: old "Title"\n${unreleased}`);
+    expect(releaseChangelog(duplicated, "1.3.0", "2027-01-01")).toBe(released);
+  });
+
+  it("keeps CRLF line endings when repairing links", () => {
+    const released = releaseChangelog(changelogFor("1.2.3"), "1.3.0", "2026-12-02");
+    const crlf = released.replaceAll("\n", "\r\n");
+    const broken = crlf.replace(link, `[1.3.0]: bad "Title"\r\n${link}`);
+    expect(releaseChangelog(broken, "1.3.0", "2027-01-01")).toBe(crlf);
+  });
+
   it("links a first release to its tag", () => {
     const changelog = `## [Unreleased]\n\n- Initial.\n\n[Unreleased]: ${repo}/compare/v0.0.0...HEAD\n`;
     expect(releaseChangelog(changelog, "0.1.0", "2026-12-02")).toBe(

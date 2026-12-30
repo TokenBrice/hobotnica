@@ -557,6 +557,94 @@ console.log(JSON.stringify([
     }
   });
 
+  describe("draft release recheck step", () => {
+    const page = (...releases) =>
+      JSON.stringify(releases.map(([tag_name, draft]) => ({ tag_name, draft })));
+
+    // Runs the step as GitHub's default Linux shell does: bash -e, without pipefail.
+    function runCheckRelease(pages, ghStatus) {
+      const workflow = NodeFS.readFileSync(
+        NodePath.resolve(import.meta.dirname, "../.github/workflows/auto-release.yml"),
+        "utf8",
+      );
+      const body = /^ {8}id: check_release\n {8}run: \|\n((?: {10}.*\n|\n)+)/m.exec(workflow)?.[1];
+      expect(body).toBeDefined();
+      const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-check-release-"));
+      try {
+        const binDir = NodePath.join(temp, "bin");
+        const script = NodePath.join(temp, "step.sh");
+        const output = NodePath.join(temp, "output");
+        NodeFS.mkdirSync(binDir);
+        NodeFS.writeFileSync(
+          NodePath.join(binDir, "gh"),
+          '#!/bin/sh\nprintf "%s" "$GH_PAGES"\nexit "$GH_STATUS"\n',
+          { mode: 0o755 },
+        );
+        NodeFS.writeFileSync(script, body.replace(/^ {10}/gm, ""));
+        NodeFS.writeFileSync(output, "");
+        const result = NodeChildProcess.spawnSync("bash", ["-e", script], {
+          encoding: "utf8",
+          env: {
+            PATH: `${binDir}${NodePath.delimiter}${process.env.PATH ?? ""}`,
+            GH_REPO: "example/repo",
+            GH_PAGES: pages.map((entry) => `${entry}\n`).join(""),
+            GH_STATUS: String(ghStatus),
+            GITHUB_OUTPUT: output,
+            TAG: "v1.2.0",
+          },
+        });
+        return {
+          status: result.status,
+          stderr: result.stderr,
+          output: NodeFS.readFileSync(output, "utf8"),
+        };
+      } finally {
+        NodeFS.rmSync(temp, { recursive: true, force: true });
+      }
+    }
+
+    it.each([
+      ["page 1", []],
+      ["page 2", [page(["v1.1.0", false])]],
+    ])("fails without an eligibility output when gh api fails on %s", (_label, pages) => {
+      const result = runCheckRelease(pages, 1);
+      expect(result.status).toBe(1);
+      expect(result.output).toBe("");
+    });
+
+    it.each([
+      ["no matching release", ["v1.0.0", false], "already_published=false\n"],
+      ["a published release", ["v1.2.0", false], "already_published=true\n"],
+    ])("reports %s on page 2", (_label, release, output) => {
+      const result = runCheckRelease([page(["v1.1.0", false]), page(release)], 0);
+      expect(result).toEqual({ status: 0, stderr: "", output });
+    });
+
+    it("fails on a draft on page 2", () => {
+      const result = runCheckRelease([page(["v1.1.0", false]), page(["v1.2.0", true])], 0);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Release v1.2.0 exists as a draft");
+      expect(result.output).toBe("");
+    });
+  });
+
+  it.each([
+    ["release.yml", "release-publish"],
+    ["auto-release.yml", "auto-release"],
+  ])("queues every pending %s job instead of evicting one", (file, group) => {
+    const workflow = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../.github/workflows", file),
+      "utf8",
+    );
+    const blocks = [...workflow.matchAll(/^ {4}concurrency:\n((?: {6}.*\n)+)/gm)].map(([, body]) =>
+      body
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("#")),
+    );
+    expect(blocks).toEqual([[`group: ${group}`, "cancel-in-progress: false", "queue: max"]]);
+  });
+
   it("enforces trusted release workflow invariants in release.yml and auto-release.yml", () => {
     const root = NodePath.resolve(import.meta.dirname, "..");
     const releaseYml = NodeFS.readFileSync(

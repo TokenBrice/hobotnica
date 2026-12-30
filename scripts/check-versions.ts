@@ -124,13 +124,28 @@ export function hasReleaseNotes(changelog: string, version: string) {
   return extractReleaseNotes(changelog, version) !== null;
 }
 
+// Matches on the label alone, so entries changelogLinks skips (titled, empty,
+// malformed) are still replaced, and folds duplicates into the first one.
+function setFooterLink(changelog: string, label: string, target: string) {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let found = false;
+  const updated = changelog.replace(
+    new RegExp(`^\\[${escaped}\\]:[^\\r\\n]*(\\r?\\n|$)`, "gm"),
+    (_line, eol: string) => {
+      if (found) return "";
+      found = true;
+      return `[${label}]: ${target}${eol}`;
+    },
+  );
+  return found ? updated : undefined;
+}
+
 // Moves the [Unreleased] notes under a new release heading and points the
 // compare links at it. Re-running for the latest release only repairs links.
 export function releaseChangelog(changelog: string, version: string, date: string) {
   const heading = /^## \[Unreleased\][ \t]*\r?$/m;
   if (!heading.test(changelog)) throw new Error("CHANGELOG.md has no ## [Unreleased] heading");
-  const links = changelogLinks(changelog);
-  const repo = unreleasedLink.exec(links.get("Unreleased") ?? "")?.[1];
+  const repo = unreleasedLink.exec(changelogLinks(changelog).get("Unreleased") ?? "")?.[1];
   if (!repo)
     throw new Error("CHANGELOG.md has no [Unreleased]: <repo>/compare/v<version>...HEAD link");
 
@@ -142,26 +157,14 @@ export function releaseChangelog(changelog: string, version: string, date: strin
     : changelog.replace(heading, (line) => `${line}\n\n## [${version}] - ${date}`);
   const previous = changelogReleaseVersions(updated)[1];
 
-  updated = updated.replace(
-    /^(\[Unreleased\]:[ \t]*)\S+/m,
-    (_match, label: string) => `${label}${repo}/compare/v${version}...HEAD`,
-  );
+  updated = setFooterLink(updated, "Unreleased", `${repo}/compare/v${version}...HEAD`) ?? updated;
   const target = previous
     ? `${repo}/compare/v${previous}...v${version}`
     : `${repo}/releases/tag/v${version}`;
-  if (links.has(version)) {
-    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    updated = updated.replace(
-      new RegExp(`^(\\[${escaped}\\]:[ \\t]*)\\S+`, "m"),
-      (_match, label: string) => `${label}${target}`,
-    );
-  } else {
-    updated = updated.replace(
-      /^\[Unreleased\]:[^\r\n]*/m,
-      (line) => `${line}\n[${version}]: ${target}`,
-    );
-  }
-  return updated;
+  return (
+    setFooterLink(updated, version, target) ??
+    updated.replace(/^\[Unreleased\]:[^\r\n]*/m, (line) => `${line}\n[${version}]: ${target}`)
+  );
 }
 
 function parseArgs(argv: ReadonlyArray<string>) {

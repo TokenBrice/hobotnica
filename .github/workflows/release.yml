@@ -93,6 +93,8 @@ jobs:
     concurrency:
       group: release-publish
       cancel-in-progress: false
+      # The default queue keeps one pending job, so a third tag would cancel the second.
+      queue: max
     env:
       TAG: ${{ needs.gate.outputs.tag }}
     steps:

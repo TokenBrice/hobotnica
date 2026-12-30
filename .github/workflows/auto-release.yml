@@ -78,10 +78,12 @@ jobs:
     name: Tag and Dispatch Release
     needs: check
     if: needs.check.outputs.should_release == 'true'
-    # Job-level so skipped runs never queue here and evict a pending release.
+    # Job-level so skipped runs never queue here. The default queue keeps one
+    # pending job, so a third release would cancel the second.
     concurrency:
       group: auto-release
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -100,6 +102,8 @@ jobs:
       - name: Check release state
         id: check_release
         run: |
+          # The default shell has no pipefail, and jq -s turns a failed gh api into an empty list.
+          set -euo pipefail
           matches=$(gh api --paginate --jq '[.[] | {tag_name, draft}]' "repos/${GH_REPO}/releases?per_page=100" \
             | jq -s --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)]')
           if jq -e 'any(.[]; .draft == true)' <<<"$matches" >/dev/null; then

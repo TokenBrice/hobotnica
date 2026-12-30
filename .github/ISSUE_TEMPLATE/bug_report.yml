@@ -120,9 +120,9 @@ body:
     attributes:
       label: Screenshots, recordings, or supporting files
       description: Upload screenshots, short recordings, repro archives, or log files. Redact secrets before uploading.
-      accept: ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm,.log,.txt,.json,.zip"
     validations:
       required: false
+      accept: ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm,.log,.txt,.json,.zip"
 
   - type: textarea
     id: workaround
