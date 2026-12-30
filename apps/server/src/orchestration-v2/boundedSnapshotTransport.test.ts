@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  AuthOrchestrationReadScope,
   AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
@@ -107,7 +106,6 @@ const auth = Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
       sessionId: AuthSessionId.make("compact-transport"),
       subject: "compact-transport",
       method: "browser-session-cookie",
-      scopes: new Set([AuthOrchestrationReadScope]),
     }),
   ),
 );

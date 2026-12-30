@@ -9,7 +9,6 @@ import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import {
-  AuthEnvironmentScope,
   LocalAuthCreateSessionRequest,
   LocalAuthCreateSessionResult,
   LocalAuthDeleteSessionResult,
@@ -102,24 +101,17 @@ export class EnvironmentAuthInvalidError extends Schema.TaggedError<EnvironmentA
   }
 }
 
-export class EnvironmentScopeRequiredError extends Schema.TaggedError<EnvironmentScopeRequiredError>()(
+/** Only servers with per-scope grants send this. This one answers 401 or serves the local owner. */
+class EnvironmentScopeRequiredError extends Schema.TaggedError<EnvironmentScopeRequiredError>()(
   "EnvironmentScopeRequiredError",
   {
     code: Schema.Literal("insufficient_scope"),
-    requiredScope: AuthEnvironmentScope,
+    requiredScope: Schema.String,
     requiredPermission: Schema.optionalKey(Schema.String),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 403 },
-) {
-  [HttpServerRespondable.symbol]() {
-    return HttpServerResponse.schemaJson(EnvironmentScopeRequiredError)(this, { status: 403 });
-  }
-
-  override get message(): string {
-    return `This request needs the ${this.requiredPermission ?? this.requiredScope} scope, which this client does not have.`;
-  }
-}
+) {}
 
 export class EnvironmentInternalError extends Schema.TaggedError<EnvironmentInternalError>()(
   "EnvironmentInternalError",
@@ -181,12 +173,8 @@ const EnvironmentSessionCreationErrors = [
   EnvironmentInternalError,
 ] as const;
 
-const EnvironmentOrchestrationSnapshotErrors = [
-  EnvironmentScopeRequiredError,
-  EnvironmentInternalError,
-] as const;
+const EnvironmentOrchestrationSnapshotErrors = [EnvironmentInternalError] as const;
 const EnvironmentOrchestrationThreadSnapshotErrors = [
-  EnvironmentScopeRequiredError,
   EnvironmentResourceNotFoundError,
   EnvironmentInternalError,
 ] as const;
@@ -194,7 +182,6 @@ export interface EnvironmentSessionPrincipalShape {
   readonly sessionId: AuthSessionId;
   readonly subject: string;
   readonly method: ServerAuthSessionMethod;
-  readonly scopes: ReadonlySet<AuthEnvironmentScope>;
   readonly expiresAt?: DateTime.DateTime;
 }
 
@@ -282,7 +269,6 @@ export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
 
 const EnvironmentOrchestrationThreadHistoryErrors = [
   EnvironmentRequestInvalidError,
-  EnvironmentScopeRequiredError,
   EnvironmentResourceNotFoundError,
   EnvironmentInternalError,
 ] as const;

@@ -2,46 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
-  AuthEnvironmentScope,
-  authScopeRequiredResponse,
-  AuthStandardClientScopes,
+  EnvironmentAuthorizationError,
   LocalAuthCreateSessionRequest,
   LocalAuthSessionState,
 } from "./auth.ts";
 
-describe("authorization grants", () => {
-  it("decodes legacy review credentials without offering them in new grants", () => {
-    const decodeAuthEnvironmentScope = Schema.decodeUnknownSync(AuthEnvironmentScope);
+const decodeAuthorizationError = Schema.decodeUnknownSync(EnvironmentAuthorizationError);
 
-    expect(decodeAuthEnvironmentScope("review:write")).toBe("review:write");
-    expect(AuthStandardClientScopes).not.toContain("review:write");
-  });
-
-  // Keep the pre-granular vocabulary frozen to expose compatibility regressions.
-  const oldScopes = Schema.Array(
-    Schema.Literals([
-      "orchestration:read",
-      "orchestration:operate",
-      "terminal:operate",
-      "review:write",
-      "access:read",
-      "access:write",
-      "relay:read",
-      "relay:write",
-    ]),
-  );
-
-  const decodeOldScopes = Schema.decodeUnknownSync(oldScopes);
-
-  it.each(AuthEnvironmentScope.literals)(
-    "keeps %s permission errors decodable by old clients",
-    (scope) => {
-      const response = authScopeRequiredResponse(scope);
-      expect(decodeOldScopes([response.requiredScope])).toEqual([response.requiredScope]);
-      expect(response.requiredPermission).toBe(scope);
-    },
-  );
-
+describe("local owner auth", () => {
   it("decodes local auth session state and creation payloads", () => {
     const decodeState = Schema.decodeUnknownSync(LocalAuthSessionState);
     const decodeCreate = Schema.decodeUnknownSync(LocalAuthCreateSessionRequest);
@@ -56,5 +24,15 @@ describe("authorization grants", () => {
     expect(decodeCreate({ token: "owner-token" })).toEqual({
       token: "owner-token",
     });
+  });
+
+  it("decodes authorization errors from older servers that name a scope", () => {
+    const error = decodeAuthorizationError({
+      _tag: "EnvironmentAuthorizationError",
+      message: "This action requires the providers:manage scope.",
+      requiredScope: "orchestration:operate",
+      requiredPermission: "providers:manage",
+    });
+    expect(error.message).toBe("This action requires the providers:manage scope.");
   });
 });

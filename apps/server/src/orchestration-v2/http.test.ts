@@ -1,6 +1,5 @@
 import {
   AuthSessionId,
-  type AuthEnvironmentScope,
   CommandId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
@@ -94,7 +93,6 @@ const items = Schema.decodeUnknownSync(Schema.Array(OrchestrationV2TurnItem))(
 );
 
 const serveOrchestrationHttp = (
-  allowed: () => boolean,
   getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
 ) =>
   Effect.gen(function* () {
@@ -130,15 +128,12 @@ const serveOrchestrationHttp = (
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(
         Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
-          Effect.suspend(() =>
-            effect.pipe(
-              Effect.provideService(EnvironmentAuthenticatedPrincipal, {
-                sessionId: AuthSessionId.make("test-session"),
-                subject: "test",
-                method: "bearer-access-token",
-                scopes: new Set<AuthEnvironmentScope>(allowed() ? ["orchestration:read"] : []),
-              }),
-            ),
+          effect.pipe(
+            Effect.provideService(EnvironmentAuthenticatedPrincipal, {
+              sessionId: AuthSessionId.make("test-session"),
+              subject: "test",
+              method: "bearer-access-token",
+            }),
           ),
         ),
       ),
@@ -175,7 +170,7 @@ const serveOrchestrationHttp = (
 
 it.effect("returns HTTP 400 when a valid history cursor no longer has an anchor", () =>
   Effect.gen(function* () {
-    const { handler } = yield* serveOrchestrationHttp(() => true);
+    const { handler } = yield* serveOrchestrationHttp();
     const cursor = encodeThreadHistoryCursor({
       snapshotSequence: 0,
       sourceThreadId: thread.id,
@@ -207,7 +202,7 @@ const decodeThreadSnapshot = Schema.decodeUnknownSync(
 
 it.effect("streams the full snapshot with the endpoint's errors", () =>
   Effect.gen(function* () {
-    const { services, eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    const { services, eventSink, handler } = yield* serveOrchestrationHttp();
     yield* eventSink.write({
       events: items.map((item) =>
         events.turnItemUpdated({
@@ -244,10 +239,8 @@ it.effect("streams the full snapshot with the endpoint's errors", () =>
       _tag: "EnvironmentResourceNotFoundError",
       reason: "thread_not_found",
     });
-    const failing = yield* serveOrchestrationHttp(
-      () => true,
-      (threadId) =>
-        Effect.fail(new OrchestratorProjectionError({ threadId, cause: new Error("disk I/O") })),
+    const failing = yield* serveOrchestrationHttp((threadId) =>
+      Effect.fail(new OrchestratorProjectionError({ threadId, cause: new Error("disk I/O") })),
     );
     const failed = yield* read(failing.handler, thread.id);
     expect(failed.status).toBe(500);
@@ -257,19 +250,17 @@ it.effect("streams the full snapshot with the endpoint's errors", () =>
     });
     // A projection its schema rejects is an empty 500, as a failed response encoding is.
     const [first, ...rest] = snapshot.projection.turnItems;
-    const unencodable = yield* serveOrchestrationHttp(
-      () => true,
-      () =>
-        Effect.succeed({
-          ...snapshot,
-          projection: {
-            ...snapshot.projection,
-            turnItems: [
-              { ...first!, status: "unknown" } as unknown as OrchestrationV2TurnItem,
-              ...rest,
-            ],
-          },
-        }),
+    const unencodable = yield* serveOrchestrationHttp(() =>
+      Effect.succeed({
+        ...snapshot,
+        projection: {
+          ...snapshot.projection,
+          turnItems: [
+            { ...first!, status: "unknown" } as unknown as OrchestrationV2TurnItem,
+            ...rest,
+          ],
+        },
+      }),
     );
     const rejected = yield* read(unencodable.handler, thread.id);
     expect(rejected.status).toBe(500);
@@ -279,7 +270,7 @@ it.effect("streams the full snapshot with the endpoint's errors", () =>
 
 it.effect("leaves older settled threads out of the HTTP shell only when asked", () =>
   Effect.gen(function* () {
-    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    const { eventSink, handler } = yield* serveOrchestrationHttp();
     yield* eventSink.write({
       events: Array.from({ length: 26 }, (_, index) => {
         const id = ThreadId.make(`settled-${index}`);
@@ -333,7 +324,7 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
 
 it.effect("the HTTP shell carries the defaults a project's hobotnica.json sets", () =>
   Effect.gen(function* () {
-    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    const { eventSink, handler } = yield* serveOrchestrationHttp();
     const projectId = ProjectId.make("source-project");
     const commandId = CommandId.make("command:create-source-project");
     const createdAt = DateTime.formatIso(now);

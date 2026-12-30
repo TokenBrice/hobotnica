@@ -1,7 +1,5 @@
 import {
-  AuthAdministrativeClientScopes,
   AuthSessionId,
-  type AuthEnvironmentScope,
   type EnvironmentId,
   type LocalAuthSessionState,
   type ServerAuthDescriptor,
@@ -68,11 +66,13 @@ export class LocalAuthCredentialError extends Schema.TaggedError<LocalAuthCreden
   }
 }
 
+/** Every authenticated request is the local owner; there are no narrower grants. */
 export interface LocalAuthSession {
   readonly sessionId: AuthSessionId;
   readonly subject: "local-owner" | "local-browser";
   readonly method: ServerAuthSessionMethod;
-  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+  /** Grants nothing. Accepted so session fixtures that still pass `scopes: []` typecheck. */
+  readonly scopes?: ReadonlyArray<never>;
   readonly expiresAt?: DateTime.Utc;
 }
 
@@ -551,7 +551,6 @@ const make = Effect.gen(function* () {
           sessionId: AuthSessionId.make("owner-token"),
           subject: "local-owner",
           method: "bearer-access-token",
-          scopes: AuthAdministrativeClientScopes,
         } satisfies LocalAuthSession;
       }
       return yield* new LocalAuthCredentialError({ reason: "invalid_credential" });
@@ -577,7 +576,6 @@ const make = Effect.gen(function* () {
       sessionId: matched.sessionId,
       subject: "local-browser",
       method: "browser-session-cookie",
-      scopes: AuthAdministrativeClientScopes,
       expiresAt: matched.expiresAt,
     } satisfies LocalAuthSession;
   });

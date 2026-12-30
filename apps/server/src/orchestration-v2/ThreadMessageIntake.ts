@@ -1,10 +1,7 @@
 import { remapComposerContextAttachments } from "@hobotnica/shared/composerContextReferences";
 import {
-  AuthProvidersManageScope,
-  authScopeRequiredResponse,
   EnvironmentAuthorizationError,
   isPublicOrchestrationV2CommandType,
-  type AuthEnvironmentScope,
   type ChatAttachment,
   type OrchestrationV2Command,
   UserInputAttachments,
@@ -16,13 +13,6 @@ import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { withAttachmentLock } from "./ResourceCleanupService.ts";
-
-const rpcAuthorizationError = (requiredScope: AuthEnvironmentScope) =>
-  new EnvironmentAuthorizationError({
-    ...authScopeRequiredResponse(requiredScope),
-    message: `This action requires the ${requiredScope} scope.`,
-  });
-
 import * as AttachmentClaims from "./AttachmentClaims.ts";
 import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
@@ -92,9 +82,9 @@ const claimMessageAttachments = Effect.fn("ThreadMessageIntake.claimMessageAttac
 });
 
 /**
- * For a caller without `providers:manage`. An edit that omits `attachments` keeps the queued
- * ones, so `/logout` signs out only when the queued message has none. The edit goes on with
- * the files read here, so an edit racing this one cannot strip them afterwards.
+ * For a caller other than the local owner, such as an agent. An edit that omits `attachments`
+ * keeps the queued ones, so `/logout` signs out only when the queued message has none. The edit
+ * goes on with the files read here, so an edit racing this one cannot strip them afterwards.
  */
 export const withQueuedAttachmentsOnSignOutText = Effect.fn(
   "ThreadMessageIntake.withQueuedAttachmentsOnSignOutText",
@@ -118,14 +108,17 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
       : ((yield* threads.getMessagesById(command.threadId, [queuedRun.userMessageId])).get(
           queuedRun.userMessageId,
         )?.attachments ?? []);
-  if (attachments.length === 0) return yield* rpcAuthorizationError(AuthProvidersManageScope);
+  if (attachments.length === 0) {
+    return yield* new EnvironmentAuthorizationError({
+      message: "Only the local owner can sign out of a provider.",
+    });
+  }
   return { ...command, attachments };
 });
 
 /**
- * `sender.managesProviders` is whether the caller holds `providers:manage`. RPC authorization
- * has already checked every command whose payload shows a provider sign-out; a queued edit
- * that keeps its attachments is the one case decided here.
+ * `sender.managesProviders` is whether the caller is the local owner. Anyone else may not turn
+ * a queued message into a provider sign-out.
  */
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   function* (

@@ -55,9 +55,7 @@ import {
   CommandId,
   OrchestrationDispatchCommandError,
   SourceControlRepositoryError,
-  AuthOrchestrationOperateScope,
   EnvironmentAuthorizationError,
-  AuthProvidersManageScope,
   OrchestrationSearchThreadsError,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
@@ -281,7 +279,6 @@ export const makeLayerWsRpc = (
           ? Effect.fail(
               new EnvironmentAuthorizationError({
                 message: "A local owner session is required for this workstation integration.",
-                requiredScope: AuthOrchestrationOperateScope,
               }),
             )
           : use(ownerConnection);
@@ -369,8 +366,7 @@ export const makeLayerWsRpc = (
                             "creationSource" in command ? command.creationSource : "web",
                         }),
                         {
-                          managesProviders:
-                            currentSession.scopes.includes(AuthProvidersManageScope),
+                          managesProviders: localOwner,
                           publicOnly: true,
                         },
                       )

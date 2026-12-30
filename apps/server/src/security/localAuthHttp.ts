@@ -1,7 +1,5 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import {
-  authScopeRequiredResponse,
-  type AuthEnvironmentScope,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentAuthInvalidError,
@@ -13,7 +11,6 @@ import {
   type EnvironmentRequestInvalidReason,
   EnvironmentResourceNotFoundError,
   type EnvironmentResourceNotFoundReason,
-  EnvironmentScopeRequiredError,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { causeErrorTag } from "@hobotnica/shared/observability";
@@ -96,20 +93,6 @@ export function failEnvironmentInvalidRequest(reason: EnvironmentRequestInvalidR
   );
 }
 
-function failEnvironmentScopeRequired(requiredScope: AuthEnvironmentScope) {
-  return currentEnvironmentTraceId.pipe(
-    Effect.flatMap((traceId) =>
-      Effect.fail(
-        new EnvironmentScopeRequiredError({
-          code: "insufficient_scope",
-          ...authScopeRequiredResponse(requiredScope),
-          traceId,
-        }),
-      ),
-    ),
-  );
-}
-
 export function failEnvironmentNotFound(reason: EnvironmentResourceNotFoundReason) {
   return currentEnvironmentTraceId.pipe(
     Effect.flatMap((traceId) =>
@@ -141,16 +124,6 @@ export const failEnvironmentInternal =
     });
   });
 
-export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope")(function* (
-  scope: AuthEnvironmentScope,
-) {
-  const session = yield* EnvironmentAuthenticatedPrincipal;
-  if (!session.scopes.has(scope)) {
-    return yield* failEnvironmentScopeRequired(scope);
-  }
-  return session;
-});
-
 const sessionCookieOptions = {
   httpOnly: true,
   sameSite: "strict" as const,
@@ -174,7 +147,6 @@ export const layerAuthenticatedAuth = Layer.effect(
             sessionId: session.sessionId,
             subject: session.subject,
             method: session.method,
-            scopes: new Set(session.scopes),
             ...(session.expiresAt === undefined ? {} : { expiresAt: session.expiresAt }),
           }),
         );

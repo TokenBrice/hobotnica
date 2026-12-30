@@ -20,103 +20,13 @@ export const ServerAuthSessionMethod = Schema.Literals([
 ]);
 export type ServerAuthSessionMethod = typeof ServerAuthSessionMethod.Type;
 
-export const AuthOrchestrationReadScope = "orchestration:read" as const;
-export const AuthOrchestrationOperateScope = "orchestration:operate" as const;
-const AuthSettingsWriteScope = "settings:write" as const;
-// Also decides where credentials go: secret providers, references, and key-bearing endpoints.
-export const AuthProvidersManageScope = "providers:manage" as const;
-const AuthEnvironmentMaintainScope = "environment:maintain" as const;
-const AuthPreviewOperateScope = "preview:operate" as const;
-const AuthDiagnosticsReadScope = "diagnostics:read" as const;
-const AuthTerminalReadScope = "terminal:read" as const;
-const AuthTerminalOperateScope = "terminal:operate" as const;
-const AuthSourceControlWriteScope = "source-control:write" as const;
-const AuthFilesystemReadScope = "filesystem:read" as const;
-const AuthFilesystemWriteScope = "filesystem:write" as const;
-/** Retained for decoding existing credentials; grants no current RPC access. */
-const AuthReviewWriteScope = "review:write" as const;
-const AuthAccessReadScope = "access:read" as const;
-const AuthAccessWriteScope = "access:write" as const;
-const AuthRelayReadScope = "relay:read" as const;
-const AuthRelayWriteScope = "relay:write" as const;
-const AuthRelayConfigureScope = "relay:configure" as const;
-export const AuthEnvironmentScope = Schema.Literals([
-  AuthOrchestrationReadScope,
-  AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
-  AuthProvidersManageScope,
-  AuthEnvironmentMaintainScope,
-  AuthPreviewOperateScope,
-  AuthDiagnosticsReadScope,
-  AuthTerminalReadScope,
-  AuthTerminalOperateScope,
-  AuthFilesystemReadScope,
-  AuthFilesystemWriteScope,
-  AuthReviewWriteScope,
-  AuthSourceControlWriteScope,
-  AuthAccessReadScope,
-  AuthAccessWriteScope,
-  AuthRelayReadScope,
-  AuthRelayWriteScope,
-  AuthRelayConfigureScope,
-]);
-export type AuthEnvironmentScope = typeof AuthEnvironmentScope.Type;
-
-// Client-only fallback for old servers. Servers never expand grants; empty permissions grant nothing.
-const legacyParents: Partial<Record<AuthEnvironmentScope, AuthEnvironmentScope>> = {
-  [AuthFilesystemReadScope]: AuthOrchestrationReadScope,
-  [AuthDiagnosticsReadScope]: AuthOrchestrationReadScope,
-  [AuthSettingsWriteScope]: AuthOrchestrationOperateScope,
-  [AuthProvidersManageScope]: AuthOrchestrationOperateScope,
-  [AuthEnvironmentMaintainScope]: AuthOrchestrationOperateScope,
-  [AuthPreviewOperateScope]: AuthOrchestrationOperateScope,
-  [AuthSourceControlWriteScope]: AuthOrchestrationOperateScope,
-  [AuthFilesystemWriteScope]: AuthOrchestrationOperateScope,
-  [AuthTerminalReadScope]: AuthTerminalOperateScope,
-};
-
-/** Keep permission denials decodable by clients with the original scope enum. */
-export function authScopeRequiredResponse(requiredPermission: AuthEnvironmentScope) {
-  return {
-    requiredScope:
-      requiredPermission === AuthRelayConfigureScope
-        ? AuthRelayWriteScope
-        : (legacyParents[requiredPermission] ?? requiredPermission),
-    requiredPermission,
-  };
-}
-
-export const AuthStandardClientScopes = [
-  AuthOrchestrationReadScope,
-  AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
-  AuthProvidersManageScope,
-  AuthEnvironmentMaintainScope,
-  AuthPreviewOperateScope,
-  AuthDiagnosticsReadScope,
-  AuthTerminalReadScope,
-  AuthTerminalOperateScope,
-  AuthSourceControlWriteScope,
-  AuthFilesystemReadScope,
-  AuthFilesystemWriteScope,
-  AuthRelayReadScope,
-  AuthAccessReadScope,
-  AuthAccessWriteScope,
-  AuthRelayWriteScope,
-] as const;
-
-export const AuthAdministrativeClientScopes = [
-  ...AuthStandardClientScopes,
-  AuthRelayConfigureScope,
-] as const;
-
 export const ServerAuthDescriptor = Schema.Struct({
   policy: ServerAuthPolicy,
   bootstrapMethods: Schema.Array(ServerAuthBootstrapMethod),
   sessionMethods: Schema.Array(ServerAuthSessionMethod),
   sessionCookieName: TrimmedNonEmptyString,
-  /** Older servers omit this and authorize self-updates with orchestration:operate. */
-  serverUpdateScope: Schema.optionalKey(Schema.Literal(AuthEnvironmentMaintainScope)),
+  /** Kept for the wire shape. This server never sends it, because every session is the owner. */
+  serverUpdateScope: Schema.optionalKey(Schema.Literal("environment:maintain")),
 });
 export type ServerAuthDescriptor = typeof ServerAuthDescriptor.Type;
 
@@ -156,11 +66,15 @@ export const AuthMcpClientAccess = Schema.Literals([
 ]);
 export type AuthMcpClientAccess = typeof AuthMcpClientAccess.Type;
 
+/** The caller is authenticated but is not a local owner session. */
 export class EnvironmentAuthorizationError extends Schema.TaggedError<EnvironmentAuthorizationError>()(
   "EnvironmentAuthorizationError",
   {
     message: Schema.String,
-    requiredScope: AuthEnvironmentScope,
+    /**
+     * Named a scope on older servers; this server never sends it. Dropping it also reorders the
+     * keys of `WireEnvironmentHttpError` in the generated cockpit types.
+     */
     requiredPermission: Schema.optionalKey(Schema.String),
   },
 ) {}

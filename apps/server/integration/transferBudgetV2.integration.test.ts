@@ -8,7 +8,6 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
   AuthSessionId,
-  AuthOrchestrationReadScope,
   EnvironmentHttpApi,
   EnvironmentId,
   EnvironmentAuthenticatedAuth,
@@ -200,7 +199,6 @@ const layerAuth = Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
       sessionId: AuthSessionId.make("transfer-session"),
       subject: "transfer-test",
       method: "browser-session-cookie",
-      scopes: new Set([AuthOrchestrationReadScope]),
     }),
   ),
 );

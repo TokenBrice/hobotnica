@@ -8,7 +8,6 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
-  AuthOrchestrationReadScope,
   AuthSessionId,
   EnvironmentHttpApi,
   EnvironmentId,
@@ -58,15 +57,13 @@ const readShell = (http: HttpClient.HttpClient, headers?: Readonly<Record<string
 const layerTestShell = HttpApiBuilder.group(LocalAuthTestApi, "orchestration", (handlers) =>
   handlers
     .handle("shellSnapshot", () =>
-      LocalAuthHttp.requireEnvironmentScope(AuthOrchestrationReadScope).pipe(
-        Effect.as({
-          schemaVersion: 1,
-          snapshotSequence: 0,
-          projects: [],
-          threads: [],
-          archivedThreads: [],
-        }),
-      ),
+      Effect.succeed({
+        schemaVersion: 1,
+        snapshotSequence: 0,
+        projects: [],
+        threads: [],
+        archivedThreads: [],
+      }),
     )
     .handle("threadSnapshot", () => Effect.die("unused"))
     .handle("threadBoundedSnapshot", () => Effect.die("unused"))
@@ -162,6 +159,35 @@ describe("LocalAuth", () => {
         ).toBe(true);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
+  it.effect("keeps browsers signed in when stored sessions carry legacy scopes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-auth-legacy-" });
+      const sessionsPath = NodePath.join(baseDir, "userdata", "secrets", "sessions.json");
+      const restart = () => LocalAuth.LocalAuth.pipe(Effect.provide(makeAuthTestLayer(baseDir)));
+      const initial = yield* restart();
+      const { sessionCookieName: name } = yield* initial.getDescriptor();
+      const { sessionId, sessionToken } = yield* initial.createSession();
+      const stored = JSON.parse(yield* fs.readFileString(sessionsPath)) as ReadonlyArray<object>;
+      yield* fs.writeFileString(
+        sessionsPath,
+        JSON.stringify(
+          stored.map((record) => ({ ...record, scopes: ["orchestration:read", "retired:scope"] })),
+        ),
+      );
+
+      const session = yield* (yield* restart()).authenticateHttp(
+        HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1/api/auth/session", {
+            headers: { cookie: `${name}=${sessionToken}` },
+          }),
+        ),
+      );
+      expect(session).toMatchObject({ sessionId, subject: "local-browser" });
+      expect(session).not.toHaveProperty("scopes");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
   );
 
   it.effect.each(["mode 644", "mode 400", "hard link", "oversized"] as const)(
@@ -631,6 +657,13 @@ describe("LocalAuth", () => {
               (yield* readShell(httpClient, { cookie: `${SESSION_COOKIE_NAME}=forged-session` }))
                 .status,
             ).toBe(401);
+
+            for (const route of ["", "/bounded", "/history?cursor=any"]) {
+              const denied = yield* httpClient.get(`/api/orchestration/threads/any${route}`, {
+                headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+              });
+              expect(denied.status).toBe(401);
+            }
 
             // 3. Bearer owner token authenticates both /api/auth/session and protected routes.
             const bearerSession = yield* httpClient.get("/api/auth/session", {
