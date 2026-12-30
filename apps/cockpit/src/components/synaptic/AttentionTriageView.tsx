@@ -1,17 +1,6 @@
 import type { WireProviderApprovalDecision } from "@hobotnica/contracts/cockpitWireTypes";
+import { Undo2 } from "lucide-react";
 import {
-  Activity,
-  Bot,
-  ChevronRight,
-  ExternalLink,
-  FolderGit2,
-  Lock,
-  Network,
-  ShieldCheck,
-  Undo2,
-} from "lucide-react";
-import {
-  Fragment,
   Suspense,
   useEffect,
   useEffectEvent,
@@ -19,14 +8,13 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/hud-rail.css";
 import "../../styles/synaptic-triage.css";
-import { useT, type Translator } from "../../i18n/index.ts";
+import { useT } from "../../i18n/index.ts";
 import {
   confirmsReview,
   inboxRowBaseSignature,
@@ -44,7 +32,6 @@ import { approvalSubmissions, holdApprovalSubmissions } from "../../state/approv
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import { triggerHudImpulse } from "../../state/hudImpulse.ts";
 import {
-  buildMessageDispatch,
   hasBlockingModal,
   isImeOrEditableKeyEvent,
   matchesLetterShortcut,
@@ -55,10 +42,8 @@ import { useSharedClock } from "../../state/elapsedTimer.ts";
 import { syncingRequestRefusalMessage } from "../../state/store/warmRootCache.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { getContextMenuState } from "../../state/contextMenu.ts";
-import type { NeuralTape } from "../../state/neuralTape.ts";
 import { formatFlatlineDuration } from "../../state/seatWaitState.ts";
 import {
-  checkStalledSeatSteer,
   classifyApprovalStrike,
   countTriageCategories,
   deriveStalledSeats,
@@ -74,13 +59,27 @@ import {
   type ApprovalStrikeVerdict,
   type CommandApprovalBatch,
   type StalledSeat,
-  type StalledSteerBlock,
-  type TriageBlastScope,
   type TriageCategory,
 } from "../../state/triageBlastRadius.ts";
-import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
-import { BlastRadiusRadar, NeuralTapeSpark } from "./SynapticMeters.tsx";
+import {
+  DeckPlaceholder,
+  InboxZeroStage,
+  OwnerTrail,
+  RequestContextStage,
+  SelectionRequiredStage,
+  STALLED_META,
+  StalledSeatStage,
+  WaitTimer,
+  type DetachedSelection,
+  type RawTrail,
+  type Tone,
+} from "./triage/AttentionTriageStages.tsx";
+import {
+  RECOVERY_SHORTCUTS,
+  useTriageRecovery,
+  type TriageNotice,
+} from "./triage/useTriageRecovery.ts";
 
 const NeedsYouTray = retryableLazy(() =>
   import("../NeedsYouTray.tsx").then((mod) => ({ default: mod.NeedsYouTray })),
@@ -91,7 +90,6 @@ export interface AttentionTriageViewProps {
 }
 
 type RowKind = NonNullable<AttentionInboxRow["action"]>["kind"];
-type Tone = "gold" | "uv" | "cyan" | "amber" | "mint" | "rose" | "muted";
 
 type QueueItem =
   | { readonly type: "inbox"; readonly key: string; readonly row: AttentionInboxRow }
@@ -106,7 +104,6 @@ const KIND_META: Readonly<Record<RowKind, { readonly pill: string; readonly tone
 const UNKNOWN_PROJECT = "Unknown project";
 const BACKGROUND_META = { pill: "ACTION NEEDED", tone: "cyan" } as const;
 const OVERFLOW_META = { pill: "MORE PENDING", tone: "muted" } as const;
-const STALLED_META = { pill: "FLATLINE", tone: "rose" } as const;
 
 const CATEGORY_LABELS: Readonly<Record<TriageCategory, string>> = {
   all: "All",
@@ -115,12 +112,6 @@ const CATEGORY_LABELS: Readonly<Record<TriageCategory, string>> = {
   question: "Questions",
   paused_task: "Paused",
   stalled: "Stalled",
-};
-
-const BLAST_SCOPE_LABEL: Readonly<Record<TriageBlastScope, string>> = {
-  worktree: "WORKTREE PERIMETER",
-  main: "MAIN CHECKOUT BREACH",
-  "full-access": "FULL ACCESS BREACH",
 };
 
 const STRIKE_BLOCK_NOTICE: Readonly<Record<ApprovalStrikeBlock | "deck_mismatch", string>> = {
@@ -134,23 +125,8 @@ const STRIKE_BLOCK_NOTICE: Readonly<Record<ApprovalStrikeBlock | "deck_mismatch"
     "A and D strike only while the deck below shows this exact request alone. Expand the deck or switch it to Single.",
 };
 
-const STEER_BLOCK_NOTICE: Readonly<Record<StalledSteerBlock, string>> = {
-  settled: "{title} already settled. Nothing to steer.",
-  idle: "{title} has no live run to steer. Use Resume to start a new turn.",
-  run_changed: "{title} moved to another run since it flatlined. Review it again.",
-  waiting: "{title} is waiting on background work or another thread now.",
-};
-
-/** Interface copy stays untranslated until render so a notice follows a language switch. */
-type TriageNotice =
-  | { readonly copy: string; readonly values?: Parameters<Translator>[1] }
-  | { readonly error: string };
-
 /** Re-evaluates flatlines; the threshold is minutes, so a coarse tick is plenty. */
 const FLATLINE_TICK_MS = 15_000;
-const STEER_STATUS_TEXT = "status?";
-const RESUME_TEXT = "Continue the task from where you stopped.";
-
 const metaOf = (item: QueueItem) =>
   item.type === "stalled"
     ? STALLED_META
@@ -164,26 +140,6 @@ const matchesItem = (item: QueueItem, category: TriageCategory) =>
   item.type === "stalled"
     ? category === "all" || category === "stalled"
     : matchesTriageCategory(item.row, category);
-
-function resolveSeatRunId(seat: StalledSeat): string | null {
-  const marker = seat.waveId?.indexOf(":wave-") ?? -1;
-  if (seat.waveId && marker > 0) return seat.waveId.slice(0, marker);
-  const owner = useCockpitStore.getState().shell.threadsById[seat.owningThreadId];
-  return owner?.activeRunId ?? owner?.latestRunId ?? null;
-}
-
-function WaitTimer({ row }: { readonly row: AttentionInboxRow }) {
-  const createdAt = row.action?.createdAt ?? row.backgroundTask?.createdAt;
-  if (!createdAt) return null;
-  return (
-    <ElapsedTimer
-      startedAtMs={Date.parse(createdAt)}
-      completedAtMs={null}
-      format="compact"
-      className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
-    />
-  );
-}
 
 const TOPMOST_LAYER_SELECTOR = [
   '[role="dialog"]',
@@ -241,14 +197,6 @@ function findFocusedRow(
   );
 }
 
-const RECOVERY_SHORTCUTS: ReadonlyArray<
-  readonly [letter: string, code: string, action: "steer" | "stop" | "resume"]
-> = [
-  ["s", "KeyS", "steer"],
-  ["k", "KeyK", "stop"],
-  ["r", "KeyR", "resume"],
-];
-
 const STRIKE_SHORTCUTS: ReadonlyArray<
   readonly [letter: string, code: string, kind: "approve" | "deny" | "select"]
 > = [
@@ -299,81 +247,6 @@ function detachedActionNotice(reason: DetachedSelection["reason"]): string {
     : "The previous request is no longer pending. Select a request before deciding.";
 }
 
-interface MetricCardProps {
-  readonly tone: Tone;
-  readonly label: string;
-  readonly value: string;
-  readonly detail: string;
-  readonly icon: ReactNode;
-  readonly seals?: ReadonlyArray<string>;
-}
-
-function MetricCard({ tone, label, value, detail, icon, seals }: MetricCardProps) {
-  const t = useT("approvals");
-  return (
-    <div className="syn-triage-metric" data-tone={tone} data-triage-metric={label.toLowerCase()}>
-      <span className="syn-triage-heading flex items-center gap-1.5">
-        {icon}
-        {t(label)}
-      </span>
-      <span className="syn-triage-metric-value">{value}</span>
-      <span className="break-words text-xs text-[var(--ink-secondary)]">{detail}</span>
-      {seals && seals.length > 0 ? (
-        <span className="syn-triage-seals pt-1">
-          {seals.map((seal) => (
-            <span key={seal} className="syn-triage-pill">
-              {seal}
-            </span>
-          ))}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
-function DeckPlaceholder() {
-  const t = useT("approvals");
-  return (
-    <p role="status" className="px-1 py-2 text-xs text-[var(--ink-muted)]">
-      {t("Hydrating thread context…")}
-    </p>
-  );
-}
-
-/**
- * Project › owning root › requesting thread, wrapped rather than truncated so two projects with
- * similar thread titles never read alike at narrow widths.
- */
-const TRAIL_ROLES = ["project", "owner", "thread"] as const;
-
-function OwnerTrail({
-  segments,
-}: {
-  readonly segments: readonly [string, string | null | undefined, string];
-}) {
-  const parts = TRAIL_ROLES.flatMap((role, index) => {
-    const label = segments[index];
-    return label ? [{ role, label }] : [];
-  });
-  return (
-    <span
-      className="syn-triage-owner"
-      data-owner-trail={parts.map((part) => part.label).join(" › ")}
-    >
-      {parts.map((part, index) => (
-        <Fragment key={part.role}>
-          {index > 0 ? (
-            <span className="syn-triage-owner-sep" aria-hidden="true">
-              {" › "}
-            </span>
-          ) : null}
-          <span data-segment={part.role}>{part.label}</span>
-        </Fragment>
-      ))}
-    </span>
-  );
-}
-
 interface StrikeTarget {
   readonly key: string;
   readonly threadId: string;
@@ -387,12 +260,6 @@ function strikeSubmissionKey({ threadId, requestId }: StrikeTarget): string {
   return trayCardKey({ kind: "approval", threadId, requestId });
 }
 
-interface RawTrail {
-  readonly project: string | null;
-  readonly owner: string | null | undefined;
-  readonly thread: string;
-}
-
 interface SelectionAnchor {
   readonly key: string;
   readonly index: number;
@@ -403,17 +270,6 @@ interface SelectionAnchor {
   readonly pill: string;
   readonly tone: Tone;
 }
-
-type DetachedSelection =
-  | { readonly reason: "missing"; readonly departedIndex: 0 }
-  | {
-      readonly reason: "removed" | "changed";
-      readonly departedIndex: number;
-      readonly label: string;
-      readonly trail: RawTrail;
-      readonly pill: string;
-      readonly tone: Tone;
-    };
 
 /** Open panes and the inspected child, except cached projections that have not caught up yet. */
 const selectLoadedProjections = (state: CockpitStoreState) =>
@@ -505,7 +361,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const reviewsRef = useRef(reviews);
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
   const [notice, setNotice] = useState<TriageNotice | null>(null);
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const { recoveryBusy, runRecovery } = useTriageRecovery(setNotice);
 
   // Strike safety reads only details a loaded projection proved; anything else stays manual.
   const candidates = useMemo(
@@ -989,81 +845,6 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     selectItem(items[allIndex]!, allIndex);
   };
 
-  const runRecovery = async (seat: StalledSeat, action: "steer" | "stop" | "resume") => {
-    if (recoveryBusy) return;
-    const state = useCockpitStore.getState();
-    if (action !== "stop" && (seat.origin !== "app_owned" || seat.childThreadId === null)) {
-      setNotice({ copy: "Provider-native seats can only be stopped from the cockpit." });
-      return;
-    }
-    // Stale telemetry can outlive the child run: a steer must land on the same live run.
-    const steer =
-      action === "steer"
-        ? checkStalledSeatSteer(seat, {
-            telemetryByKey: state.subagentTelemetryByKey,
-            threadsById: state.shell.threadsById,
-          })
-        : null;
-    if (steer !== null && !steer.ok) {
-      setNotice({ copy: STEER_BLOCK_NOTICE[steer.reason], values: { title: seat.title } });
-      return;
-    }
-    const entry = state.subagentTelemetryByKey[seat.key];
-    const child =
-      seat.childThreadId === null ? undefined : state.shell.threadsById[seat.childThreadId];
-    const seatStillLive =
-      entry !== undefined &&
-      entry.completedAtMs === null &&
-      entry.workState !== "paused" &&
-      entry.subagentId === seat.subagentId &&
-      entry.owningThreadId === seat.owningThreadId &&
-      entry.childThreadId === seat.childThreadId &&
-      entry.origin === seat.origin &&
-      (child?.activeRunId ?? null) === seat.childRunId;
-    if (!seatStillLive) {
-      setNotice({
-        copy: "That stalled seat is no longer live or changed. Review the queue before recovering.",
-      });
-      return;
-    }
-    setRecoveryBusy(true);
-    setNotice(null);
-    try {
-      if (action === "stop") {
-        await state.stopSubagent(seat.owningThreadId, {
-          subagentId: seat.subagentId,
-          childThreadId: seat.childThreadId,
-          runId: resolveSeatRunId(seat),
-        });
-        setNotice({ copy: "Stop sent to {title}.", values: { title: seat.title } });
-      } else {
-        const childThreadId = seat.childThreadId!;
-        // Only an explicit Resume may start a new run; Steer targets the verified live run.
-        const activeRunId =
-          steer?.ok === true
-            ? steer.runId
-            : (state.shell.threadsById[childThreadId]?.activeRunId ?? null);
-        await state.dispatchCommand(
-          buildMessageDispatch(childThreadId, activeRunId, {
-            text: action === "steer" ? STEER_STATUS_TEXT : RESUME_TEXT,
-            attachments: [],
-            modelSelection: null,
-            freshContext: false,
-            intent: activeRunId === null ? "send" : "steer",
-          }),
-        );
-        setNotice({
-          copy: action === "steer" ? "Asked {title} for status." : "Resumed {title}.",
-          values: { title: seat.title },
-        });
-      }
-    } catch (error) {
-      setNotice({ error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setRecoveryBusy(false);
-    }
-  };
-
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
@@ -1185,45 +966,20 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
 
   if (items.length === 0) {
     return (
-      <div className="syn-triage-root syn-topo-canvas" data-slot="attention-triage">
-        <div className="syn-triage-zero" role="status">
-          <span className="syn-triage-zero-orb" aria-hidden="true">
-            <ShieldCheck className="h-8 w-8" />
-          </span>
-          <p className="syn-triage-zero-title">{t("INBOX ZERO · ALL FLEET SIGNALS CLEAR")}</p>
-          <p className="text-xs text-[var(--ink-muted)]">
-            {t("No approvals, secrets, questions or paused seats are waiting on you.")}
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              className="syn-triage-action"
-              onClick={() =>
-                returnLens === "constellation" ? resume() : setActiveLens("constellation")
-              }
-            >
-              <Network className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("Return to Constellation")}
-            </button>
-            <button
-              type="button"
-              className="syn-triage-action"
-              data-variant="brand"
-              onClick={() => (returnLens === "synapse" ? resume() : setActiveLens("synapse"))}
-            >
-              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("Return to Synapse")}
-            </button>
-            {returnLens !== "synapse" && returnLens !== "constellation" ? resumeButton : null}
-          </div>
-        </div>
-      </div>
+      <InboxZeroStage
+        onOpenConstellation={() =>
+          returnLens === "constellation" ? resume() : setActiveLens("constellation")
+        }
+        onOpenSynapse={() => (returnLens === "synapse" ? resume() : setActiveLens("synapse"))}
+        resumeButton={
+          returnLens !== "synapse" && returnLens !== "constellation" ? resumeButton : null
+        }
+      />
     );
   }
 
   const summary = selectedRow ? deriveTriageBlastRadius(selectedRow, shell, t) : null;
   const selectedMeta = selectedItem ? metaOf(selectedItem) : OVERFLOW_META;
-  const isSecret = selectedRow?.action?.kind === "secret";
 
   const openInSynapse = () => {
     if (!selectedRow) return;
@@ -1556,96 +1312,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           ) : null}
           {selectedRow && summary ? (
             <>
-              <header className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <div className="flex items-center gap-2" data-tone={selectedMeta.tone}>
-                    <span className="syn-triage-pill">{t(selectedMeta.pill)}</span>
-                    <WaitTimer row={selectedRow} />
-                  </div>
-                  <h2 className="syn-triage-title">{selectedRow.label}</h2>
-                  <nav aria-label={t("Provenance")}>
-                    <ol className="syn-triage-breadcrumb">
-                      {summary.provenancePath.map((segment, index) => (
-                        <li key={segment} className="flex min-w-0 items-center gap-1">
-                          {index > 0 ? (
-                            <ChevronRight
-                              className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
-                              aria-hidden="true"
-                            />
-                          ) : null}
-                          <span className="truncate">{segment}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  </nav>
-                </div>
-                <button type="button" className="syn-triage-action" onClick={openInSynapse}>
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t(selectedRow.backgroundTask ? "Open thread" : "Open in Synapse")}
-                </button>
-              </header>
-
-              <div className="syn-triage-blast" role="group" aria-label={t("Blast radius")}>
-                <div className="syn-triage-radar" data-scope={summary.blastScope}>
-                  <BlastRadiusRadar scope={summary.blastScope} size={72} />
-                  <span className="syn-triage-radar-label">
-                    {t(BLAST_SCOPE_LABEL[summary.blastScope])}
-                  </span>
-                </div>
-                <div className="syn-triage-telemetry">
-                  <MetricCard
-                    tone={summary.scopeTone}
-                    label="Scope"
-                    value={summary.scopeLabel}
-                    detail={summary.scopeDetail}
-                    icon={<FolderGit2 className="h-3 w-3" aria-hidden="true" />}
-                  />
-                  <MetricCard
-                    tone="cyan"
-                    label="Origin"
-                    value={summary.originLabel}
-                    detail={summary.originDetail}
-                    icon={<Bot className="h-3 w-3" aria-hidden="true" />}
-                  />
-                  <MetricCard
-                    tone={selectedMeta.tone}
-                    label="Policy"
-                    value={summary.policyLabel}
-                    detail={summary.policyDetail}
-                    icon={<ShieldCheck className="h-3 w-3" aria-hidden="true" />}
-                    seals={isSecret ? [] : summary.securitySeals}
-                  />
-                </div>
-              </div>
-
-              {isSecret ? (
-                <div
-                  className="syn-triage-vault"
-                  role="group"
-                  aria-label={t("Zero-leak secret vault")}
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="syn-triage-vault-lock" aria-hidden="true">
-                      <Lock className="h-4 w-4" />
-                    </span>
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="syn-triage-metric-value">{t("ZERO-LEAK SECRET VAULT")}</span>
-                      <span className="text-xs text-[var(--ink-secondary)]">
-                        {t(
-                          "Sealed below, the value is written to an owner-only file for the requesting thread and redacted from transcripts and events.",
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="syn-triage-seals">
-                    {summary.securitySeals.map((seal) => (
-                      <span key={seal} className="syn-triage-pill">
-                        {seal}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+              <RequestContextStage
+                row={selectedRow}
+                summary={summary}
+                pill={selectedMeta.pill}
+                tone={selectedMeta.tone}
+                onOpenThread={openInSynapse}
+              />
 
               {selectedRow.backgroundTask ? null : (
                 <div
@@ -1728,226 +1401,5 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         </section>
       </div>
     </div>
-  );
-}
-
-function SelectionRequiredStage({
-  detached,
-  departedTrail,
-  nextItem,
-  onSelectNext,
-}: {
-  readonly detached: DetachedSelection;
-  readonly departedTrail: readonly [string, string | null | undefined, string] | null;
-  readonly nextItem: {
-    readonly label: string;
-    readonly trail: readonly [string, string | null | undefined, string];
-    readonly pill: string;
-    readonly tone: Tone;
-  } | null;
-  readonly onSelectNext: (() => void) | null;
-}) {
-  const t = useT("approvals");
-  const changed = detached.reason === "changed";
-  return (
-    <div
-      className="syn-triage-detached"
-      role="status"
-      data-triage-replacement={detached.reason}
-      data-tone="gold"
-    >
-      <div className="flex items-center gap-2">
-        <span className="syn-triage-pill">{t("SELECTION REQUIRED")}</span>
-      </div>
-      <h2 className="syn-triage-title">
-        {t(
-          changed ? "The selected request changed." : "The selected request is no longer pending.",
-        )}
-      </h2>
-      <p className="text-xs text-[var(--ink-secondary)]">
-        {t(
-          changed
-            ? "One-key decisions and the resolution deck are paused until you review and select a request."
-            : "A successor is not selected automatically. Choose a request from the queue before approving, denying or recovering.",
-        )}
-      </p>
-
-      <div className="syn-triage-detached-grid">
-        {detached.reason !== "missing" && departedTrail && (
-          <div
-            className="syn-triage-detached-card"
-            data-triage-departed="true"
-            data-tone={detached.tone}
-          >
-            <span className="syn-triage-heading">{t("Previous request")}</span>
-            <span className="flex flex-wrap items-center gap-1.5">
-              <span className="syn-triage-pill">{t(detached.pill)}</span>
-            </span>
-            <span className="syn-triage-card-label">{detached.label}</span>
-            <OwnerTrail segments={departedTrail} />
-          </div>
-        )}
-
-        {nextItem !== null ? (
-          <div
-            className="syn-triage-detached-card"
-            data-triage-successor="true"
-            data-tone={nextItem.tone}
-          >
-            <span className="syn-triage-heading">{t("Next in queue")}</span>
-            <span className="flex flex-wrap items-center gap-1.5">
-              <span className="syn-triage-pill">{t(nextItem.pill)}</span>
-            </span>
-            <span className="syn-triage-card-label">{nextItem.label}</span>
-            <OwnerTrail segments={nextItem.trail} />
-          </div>
-        ) : null}
-      </div>
-
-      {onSelectNext !== null ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            className="syn-triage-action"
-            data-triage-select-next="true"
-            onClick={onSelectNext}
-          >
-            {t(changed ? "Review updated request" : "Select next request")}
-          </button>
-          <span className="text-xs text-[var(--ink-muted)]">
-            {t("Or press J, K or 1-9, or click any queue card.")}
-          </span>
-        </div>
-      ) : (
-        <p className="text-xs text-[var(--ink-muted)]">
-          {t("Pick another filter to see pending items.")}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function StalledSeatStage({
-  seat,
-  project,
-  owner,
-  tape,
-  busy,
-  onRecover,
-}: {
-  readonly seat: StalledSeat;
-  readonly project: string;
-  readonly owner: string | undefined;
-  readonly tape: NeuralTape | undefined;
-  readonly busy: boolean;
-  readonly onRecover: (action: "steer" | "stop" | "resume") => void;
-}) {
-  const t = useT("approvals");
-  const flatline = formatFlatlineDuration(seat.flatlineMs, t);
-  const steerable = seat.origin === "app_owned" && seat.childThreadId !== null;
-  const path = [project, owner, seat.title].filter(
-    (segment): segment is string => typeof segment === "string" && segment.length > 0,
-  );
-  return (
-    <>
-      <header className="flex min-w-0 flex-col gap-2">
-        <div className="flex items-center gap-2" data-tone="rose">
-          <span className="syn-triage-pill">{t(STALLED_META.pill)}</span>
-          <span className="font-mono text-2xs text-[var(--ink-muted)]">
-            {t("{duration} silent", { duration: flatline })}
-          </span>
-        </div>
-        <h2 className="syn-triage-title">{seat.title}</h2>
-        <nav aria-label={t("Provenance")}>
-          <ol className="syn-triage-breadcrumb">
-            {[...new Set(path)].map((segment, index) => (
-              <li key={segment} className="flex min-w-0 items-center gap-1">
-                {index > 0 ? (
-                  <ChevronRight
-                    className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
-                    aria-hidden="true"
-                  />
-                ) : null}
-                <span className="truncate">{segment}</span>
-              </li>
-            ))}
-          </ol>
-        </nav>
-      </header>
-
-      <div
-        className="syn-triage-flatline hud-chamfer"
-        role="group"
-        aria-label={t("Flatline seat")}
-        data-flatline-seat={seat.key}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="syn-triage-flatline-stamp">
-            {t("FLATLINE {duration}", { duration: flatline })}
-          </span>
-          <NeuralTapeSpark
-            samples={tape ?? []}
-            stalled={true}
-            width={168}
-            height={24}
-            ariaLabel={t("{title} activity tape", { title: seat.title })}
-          />
-        </div>
-        <p className="text-xs text-[var(--ink-secondary)]">
-          {t(
-            "No turn activity for {duration}. The seat is not waiting on background tasks or another thread, so it may be hung.",
-            { duration: flatline },
-          )}
-        </p>
-        <span className="syn-triage-target" data-triage-target={seat.key} data-tone="rose">
-          <span className="syn-triage-heading">{t("Acts on")}</span>
-          <OwnerTrail segments={[project, owner, seat.title]} />
-        </span>
-        <div className="hud-strike-actions" role="group" aria-label={t("Operator recovery")}>
-          <button
-            type="button"
-            className="hud-strike-btn"
-            data-variant="cyan"
-            data-recovery="steer"
-            disabled={busy || !steerable}
-            aria-keyshortcuts="Shift+S"
-            onClick={() => onRecover("steer")}
-          >
-            <span className="syn-triage-kbd" aria-hidden="true">
-              S
-            </span>
-            {t('Steer "{text}"', { text: STEER_STATUS_TEXT })}
-          </button>
-          <button
-            type="button"
-            className="hud-strike-btn"
-            data-variant="deny"
-            data-recovery="stop"
-            disabled={busy}
-            aria-keyshortcuts="Shift+K"
-            onClick={() => onRecover("stop")}
-          >
-            <span className="syn-triage-kbd" aria-hidden="true">
-              K
-            </span>
-            {t("Stop")}
-          </button>
-          <button
-            type="button"
-            className="hud-strike-btn"
-            data-variant="session"
-            data-recovery="resume"
-            disabled={busy || !steerable}
-            aria-keyshortcuts="Shift+R"
-            onClick={() => onRecover("resume")}
-          >
-            <span className="syn-triage-kbd" aria-hidden="true">
-              R
-            </span>
-            {t("Resume")}
-          </button>
-        </div>
-      </div>
-    </>
   );
 }

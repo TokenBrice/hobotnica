@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -18,11 +17,6 @@ import { useT } from "../../../i18n/index.ts";
 import { formatCompactTokens } from "../../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import {
-  refreshProjectFavicon,
-  resolveProjectFaviconKey,
-  useProjectFaviconUrls,
-} from "../../../state/projectFaviconCache.ts";
-import {
   useDevicePixelRatio,
   useElementSizeWithRef,
   useObservedMeasurement,
@@ -36,35 +30,32 @@ import {
   OrchestratorThreadCard,
   useNowMinute,
 } from "../../ThreadCardParts.tsx";
+import { ConstellationSvgLayer } from "./ConstellationSvgLayer.tsx";
 import {
-  DEFAULT_STAR_TOKENS,
-  STAR_LOGO_BOX_RATIO,
-  STAR_LOGO_CLIP_INSET,
-  STAR_PLATE_WIDTH,
-  chamferedPolygonAttr,
   computeCollisionPillLayout,
-  computeInspectorTetherRoute,
-  computeRepoSightlineArc,
-  computeSatelliteCalloutLayout,
   computeStarPlatePlacement,
-  createStarPalette,
-  isNarrowConstellationViewport,
-  paintConstellationLive,
-  paintStarfieldBackdrop,
-  parseCssColor,
-  resolveBackingScale,
   screenToWorld,
-  subscribeNarrowConstellationViewport,
   worldToScreen,
   type CollisionPillLayout,
   type StarCamera,
-  type StarCoreLogo,
   type StarPaintLabels,
+} from "./constellationGeometry.ts";
+import {
+  STAR_PLATE_WIDTH,
+  paintConstellationLive,
+  paintStarfieldBackdrop,
+} from "./constellationPainter.ts";
+import {
+  DEFAULT_STAR_TOKENS,
+  createStarPalette,
+  isNarrowConstellationViewport,
+  parseCssColor,
+  resolveBackingScale,
+  subscribeNarrowConstellationViewport,
   type StarPalette,
   type StarPaletteTokens,
   type StarRgb,
-  type StarScreenRect,
-} from "./constellationPainter.ts";
+} from "./constellationPalette.ts";
 import {
   advanceOrbitalOffsets,
   buildConstellationScene,
@@ -72,7 +63,6 @@ import {
   evaluateOrbitalFrame,
   hitTestConstellation,
   hoveredEnvelopeThreadId,
-  isDenseSwarmSystem,
   rebaseOrbitalOffsets,
   resolveMarkAnchor,
   resolveSelectedMarkId,
@@ -87,7 +77,9 @@ import {
   type OrbitalFrame,
   type StarPoint,
   type StarSystemMark,
+  type StarScreenRect,
 } from "./constellationScene.ts";
+import { resolveSceneStarLogos, useStarFaviconLogos } from "./useStarFaviconLogos.ts";
 
 const EMPTY_OFFSETS: ReadonlyMap<string, number> = new Map();
 
@@ -258,55 +250,6 @@ function nextFocusId(
   return null;
 }
 
-function starPolygonPoints(cx: number, cy: number, outerR: number, innerR: number): string {
-  const pts: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
-    const angle = (i * Math.PI) / 4 - Math.PI / 2;
-    const r = i % 2 === 0 ? outerR : innerR;
-    pts.push(`${(cx + Math.cos(angle) * r).toFixed(1)},${(cy + Math.sin(angle) * r).toFixed(1)}`);
-  }
-  return pts.join(" ");
-}
-
-function diamondPolygonPoints(cx: number, cy: number, radius: number): string {
-  return `${cx},${cy - radius} ${cx + radius},${cy} ${cx},${cy + radius} ${cx - radius},${cy}`;
-}
-
-function svgBracketPath(center: StarPoint, half: number): string {
-  const arm = Math.max(6, half * 0.36);
-  const { x, y } = center;
-  return [
-    `M ${x - half} ${y - half + arm} V ${y - half} H ${x - half + arm}`,
-    `M ${x + half - arm} ${y - half} H ${x + half} V ${y - half + arm}`,
-    `M ${x + half} ${y + half - arm} V ${y + half} H ${x + half - arm}`,
-    `M ${x - half + arm} ${y + half} H ${x - half} V ${y + half - arm}`,
-  ].join(" ");
-}
-
-function svgTargetCrosshairPath(center: StarPoint, half: number): string {
-  const inner = half + 2;
-  const outer = half + 8;
-  const { x, y } = center;
-  return [
-    `M ${x} ${y - outer} V ${y - inner}`,
-    `M ${x + inner} ${y} H ${x + outer}`,
-    `M ${x} ${y + inner} V ${y + outer}`,
-    `M ${x - outer} ${y} H ${x - inner}`,
-  ].join(" ");
-}
-
-function svgCoreCrosshairPath(center: StarPoint, coreRadius: number): string {
-  const r0 = coreRadius + 3;
-  const r1 = coreRadius + 8;
-  const { x, y } = center;
-  return [
-    `M ${x} ${y - r1} V ${y - r0}`,
-    `M ${x + r0} ${y} H ${x + r1}`,
-    `M ${x} ${y + r0} V ${y + r1}`,
-    `M ${x - r1} ${y} H ${x - r0}`,
-  ].join(" ");
-}
-
 function sameScreenRects(
   left: ReadonlyArray<StarScreenRect>,
   right: ReadonlyArray<StarScreenRect>,
@@ -373,17 +316,6 @@ interface DragState {
   moved: boolean;
 }
 
-interface PendingStarLogo {
-  readonly url: string;
-  readonly controller: AbortController;
-}
-
-interface ReadyStarLogo {
-  readonly url: string;
-  readonly logo: StarCoreLogo;
-}
-
-const EMPTY_PROJECT_LOGOS: ReadonlyMap<string, StarCoreLogo> = new Map();
 const EMPTY_PLATE_RECTS: ReadonlyArray<StarScreenRect> = [];
 
 export interface ConstellationFieldProps {
@@ -418,7 +350,6 @@ export function ConstellationField({
   seatBudgetPerSystem,
 }: ConstellationFieldProps) {
   const t = useT("constellation");
-  const svgClipPrefix = useId().replace(/[^a-zA-Z0-9_-]/gu, "");
   const stageRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLCanvasElement | null>(null);
   const liveRef = useRef<HTMLCanvasElement | null>(null);
@@ -457,114 +388,7 @@ export function ConstellationField({
   const [focusId, setFocusId] = useState<string | null>(null);
   const [focusedMarkId, setFocusedMarkId] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<HoverTooltipAnchor | null>(null);
-  const [readyLogosByKey, setReadyLogosByKey] = useState<ReadonlyMap<string, ReadyStarLogo>>(
-    () => new Map(),
-  );
-
-  const systemProjects = useMemo(() => systems.map((sys) => sys.project), [systems]);
-  const faviconUrlsByKey = useProjectFaviconUrls(systemProjects);
-  // Drops decoded images for projects that left the map or changed their logo.
-  const liveLogos = [...readyLogosByKey].filter(
-    ([key, ready]) => faviconUrlsByKey.get(key) === ready.url,
-  );
-  if (liveLogos.length !== readyLogosByKey.size) setReadyLogosByKey(new Map(liveLogos));
-  const pendingLogosRef = useRef<Map<string, PendingStarLogo>>(new Map());
-  const activeFaviconUrlsRef = useRef<ReadonlyMap<string, string>>(faviconUrlsByKey);
-  const retriedLogoKeysRef = useRef<Set<string>>(new Set());
-  const mountedRef = useRef(true);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifetime and cancels pending favicon Image decoders on unmount
-  useEffect(() => {
-    mountedRef.current = true;
-    const pending = pendingLogosRef.current;
-    return () => {
-      mountedRef.current = false;
-      for (const entry of pending.values()) {
-        entry.controller.abort();
-      }
-      pending.clear();
-    };
-  }, []);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- decodes project favicon images asynchronously for Canvas and SVG star cores
-  useEffect(() => {
-    activeFaviconUrlsRef.current = faviconUrlsByKey;
-    const pending = pendingLogosRef.current;
-    for (const [key, entry] of pending) {
-      if (faviconUrlsByKey.get(key) !== entry.url) {
-        entry.controller.abort();
-        pending.delete(key);
-      }
-    }
-    if (typeof Image === "undefined") return;
-
-    const commitReady = (key: string, url: string, img: HTMLImageElement) => {
-      if (!mountedRef.current || activeFaviconUrlsRef.current.get(key) !== url) return;
-      const width = img.naturalWidth > 0 ? img.naturalWidth : img.width;
-      const height = img.naturalHeight > 0 ? img.naturalHeight : img.height;
-      if (!(width > 0 && height > 0)) return;
-      retriedLogoKeysRef.current.delete(key);
-      setReadyLogosByKey((prev) => {
-        const existingReady = prev.get(key);
-        if (
-          existingReady !== undefined &&
-          existingReady.url === url &&
-          existingReady.logo.source === img
-        ) {
-          return prev;
-        }
-        const next = new Map(prev);
-        next.set(key, { url, logo: { source: img, width, height } });
-        return next;
-      });
-    };
-
-    const commitError = (key: string, url: string) => {
-      if (!mountedRef.current || activeFaviconUrlsRef.current.get(key) !== url) return;
-      setReadyLogosByKey((prev) => {
-        if (!prev.has(key)) return prev;
-        const next = new Map(prev);
-        next.delete(key);
-        return next;
-      });
-      if (!retriedLogoKeysRef.current.has(key)) {
-        retriedLogoKeysRef.current.add(key);
-        const sep = key.indexOf("\0");
-        const cwd = sep >= 0 ? key.slice(0, sep) : key;
-        const rawPath = sep >= 0 ? key.slice(sep + 1) : "";
-        refreshProjectFavicon(cwd, rawPath.length > 0 ? rawPath : null);
-      }
-    };
-
-    for (const [key, url] of faviconUrlsByKey) {
-      const existing = pending.get(key);
-      if (existing !== undefined && existing.url === url) continue;
-      const controller = new AbortController();
-      const img = new Image();
-      img.decoding = "async";
-      const entry: PendingStarLogo = { url, controller };
-      pending.set(key, entry);
-      const onLoad = () => {
-        if (controller.signal.aborted || pending.get(key) !== entry) return;
-        commitReady(key, url, img);
-      };
-      const onError = () => {
-        if (controller.signal.aborted || pending.get(key) !== entry) return;
-        commitError(key, url);
-      };
-      if (typeof img.addEventListener === "function") {
-        img.addEventListener("load", onLoad, { signal: controller.signal });
-        img.addEventListener("error", onError, { signal: controller.signal });
-      } else {
-        img.onload = onLoad;
-        img.onerror = onError;
-      }
-      img.src = url;
-      if (img.complete && (img.naturalWidth > 0 || img.width > 0)) {
-        queueMicrotask(onLoad);
-      }
-    }
-  }, [faviconUrlsByKey]);
+  const { faviconUrlsByKey, readyLogosByKey } = useStarFaviconLogos(systems);
 
   const measured = stage.width > 0 && stage.height > 0;
   const stageWidth = measured ? stage.width : 1200;
@@ -668,25 +492,10 @@ export function ConstellationField({
   const dragRef = useRef<DragState | null>(null);
   const lastClickRef = useRef<{ readonly id: string; readonly atMs: number } | null>(null);
 
-  const { projectLogosById, projectLogoUrlsById } = useMemo(() => {
-    const logos = new Map<string, StarCoreLogo>();
-    const urls = new Map<string, string>();
-    for (const sys of scene.systems) {
-      if (logos.has(sys.projectId)) continue;
-      const key = resolveProjectFaviconKey(sys.system.project);
-      if (key === null) continue;
-      const url = faviconUrlsByKey.get(key);
-      const ready = readyLogosByKey.get(key);
-      if (url !== undefined && ready !== undefined && ready.url === url) {
-        logos.set(sys.projectId, ready.logo);
-        urls.set(sys.projectId, url);
-      }
-    }
-    return {
-      projectLogosById: logos.size > 0 ? logos : EMPTY_PROJECT_LOGOS,
-      projectLogoUrlsById: urls,
-    };
-  }, [faviconUrlsByKey, readyLogosByKey, scene.systems]);
+  const { projectLogosById, projectLogoUrlsById } = useMemo(
+    () => resolveSceneStarLogos(scene.systems, faviconUrlsByKey, readyLogosByKey),
+    [faviconUrlsByKey, readyLogosByKey, scene.systems],
+  );
 
   const measurePlateRects = useCallback((): ReadonlyArray<StarScreenRect> => {
     const stageEl = stageRef.current;
@@ -1468,98 +1277,7 @@ export function ConstellationField({
     bringMarkIntoView(next);
   };
 
-  const frameForSvg = staticFrame;
-  const svgSelectedAnchor =
-    !material && selectedId !== null
-      ? resolveMarkAnchor(scene, frameForSvg, selectedId, camera.zoom)
-      : null;
-  const svgSelectedScreen =
-    svgSelectedAnchor !== null ? worldToScreen(svgSelectedAnchor.point, camera) : null;
-
-  const svgCollisionPills = useMemo(() => {
-    if (svgCollisionPillLayout === null) return [];
-    return svgCollisionPillLayout.pills.map((pill) => ({
-      id: pill.id,
-      dimmed: selectedThread !== null && selectedThread !== pill.threadId,
-      selected: selectedId === pill.id,
-      midScreen: pill.midScreen,
-      rect: pill.rect,
-      pathText: pill.pathText,
-    }));
-  }, [selectedId, selectedThread, svgCollisionPillLayout]);
-
-  const { callouts: svgSatelliteCallouts, urgentBadges: svgUrgentBadges } = useMemo(() => {
-    if (material || svgCollisionPillLayout === null) {
-      return { callouts: [], urgentBadges: [] };
-    }
-    return computeSatelliteCalloutLayout(
-      scene,
-      frameForSvg,
-      camera,
-      stageWidth,
-      stageHeight,
-      svgCollisionPillLayout,
-      {
-        selectedId,
-        selectedThreadId: selectedThread,
-        focusedId: focusedMarkId,
-        hoveredId,
-        hoveredThreadId,
-        labels: paintLabels,
-      },
-    );
-  }, [
-    camera,
-    focusedMarkId,
-    frameForSvg,
-    hoveredId,
-    hoveredThreadId,
-    material,
-    paintLabels,
-    scene,
-    selectedId,
-    selectedThread,
-    stageHeight,
-    stageWidth,
-    svgCollisionPillLayout,
-  ]);
-
-  const svgTetherRoute = useMemo(() => {
-    if (
-      material ||
-      svgSelectedAnchor === null ||
-      svgSelectedScreen === null ||
-      inspectorPort === null
-    ) {
-      return null;
-    }
-    return computeInspectorTetherRoute(
-      svgSelectedScreen,
-      svgSelectedAnchor.half,
-      inspectorPort,
-      resolvedPlateRects,
-      stageWidth,
-      stageHeight,
-      effectivePortEdge,
-    );
-  }, [
-    effectivePortEdge,
-    inspectorPort,
-    material,
-    resolvedPlateRects,
-    stageHeight,
-    stageWidth,
-    svgSelectedAnchor,
-    svgSelectedScreen,
-  ]);
-
-  const svgSystemByThread = useMemo(
-    () => new Map(scene.systems.map((sys) => [sys.threadId, sys])),
-    [scene.systems],
-  );
   const tooltipCopy = tooltip === null ? null : tooltipCopyFor(tooltip.id);
-  const blueprintGridId = `${svgClipPrefix}-blueprint-grid`;
-  const collisionHatchId = `${svgClipPrefix}-collision-hatch`;
 
   return (
     <div
@@ -1579,7 +1297,7 @@ export function ConstellationField({
       onWheel={handleWheel}
       onKeyDown={handleStageKeyDown}
     >
-      {material ? (
+      {svgCollisionPillLayout === null ? (
         <>
           <canvas
             ref={backdropRef}
@@ -1595,402 +1313,24 @@ export function ConstellationField({
           />
         </>
       ) : (
-        <svg
-          className="syn-star-svg"
-          data-slot="constellation-svg-fallback"
-          viewBox={`0 0 ${stageWidth} ${stageHeight}`}
-          aria-hidden="true"
-        >
-          <defs>
-            <pattern
-              id={blueprintGridId}
-              width={48}
-              height={48}
-              patternUnits="userSpaceOnUse"
-              data-slot="constellation-svg-blueprint-pattern"
-            >
-              <path d="M 48 0 L 0 0 0 48" className="syn-star-svg-grid-line" />
-              <path d="M -3 0 H 3 M 0 -3 V 3" className="syn-star-svg-grid-cross" />
-            </pattern>
-            <pattern
-              id={collisionHatchId}
-              width={6}
-              height={6}
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(45)"
-              data-slot="constellation-svg-collision-hatch"
-            >
-              <rect width={6} height={6} className="syn-star-svg-hatch-bg" />
-              <line x1={0} y1={0} x2={0} y2={6} className="syn-star-svg-hatch-line" />
-              <line x1={3} y1={0} x2={3} y2={6} className="syn-star-svg-hatch-accent" />
-            </pattern>
-          </defs>
-          <rect
-            x={0}
-            y={0}
-            width={stageWidth}
-            height={stageHeight}
-            fill={`url(#${blueprintGridId})`}
-            className="syn-star-svg-blueprint-bg"
-          />
-          <g transform={`translate(${camera.panX} ${camera.panY}) scale(${camera.zoom})`}>
-            {scene.repoLinks.map((link) => {
-              const fromSys = svgSystemByThread.get(link.fromThreadId);
-              const toSys = svgSystemByThread.get(link.toThreadId);
-              if (fromSys === undefined || toSys === undefined) return null;
-              const arc = computeRepoSightlineArc(link, fromSys.coreRadius, toSys.coreRadius);
-              if (arc === null) return null;
-              return (
-                <g key={link.id} className="syn-star-svg-repo-group">
-                  <path d={arc.arcPath} className="syn-star-svg-repo-link" />
-                  <path d={arc.chevronPath} className="syn-star-svg-repo-chevron" />
-                </g>
-              );
-            })}
-            {frameForSvg.systems.map((liveSys, sysIndex) => {
-              const sys = liveSys.mark;
-              const isSelected = selectedThread === sys.threadId;
-              const dimmed = selectedThread !== null && !isSelected;
-              const logoUrl = projectLogoUrlsById.get(sys.projectId);
-              const clipR = Math.max(4, sys.coreRadius - STAR_LOGO_CLIP_INSET);
-              const logoBox = clipR * STAR_LOGO_BOX_RATIO;
-              const logoClipId = `${svgClipPrefix}-star-logo-${sysIndex}`;
-              return (
-                <g
-                  key={sys.id}
-                  className="syn-star-svg-system"
-                  data-severity={sys.severity}
-                  data-dimmed={dimmed ? "true" : undefined}
-                >
-                  {sys.shellRadii.length === 0 ? (
-                    <circle
-                      cx={sys.center.x}
-                      cy={sys.center.y}
-                      r={sys.coronaRadius}
-                      className="syn-star-svg-corona"
-                    />
-                  ) : (
-                    sys.shellRadii.map((r, shellIndex) => (
-                      <circle
-                        key={r}
-                        cx={sys.center.x}
-                        cy={sys.center.y}
-                        r={r}
-                        className="syn-star-svg-orbit"
-                        data-ring-tier={shellIndex === 0 ? "inner" : "outer"}
-                      />
-                    ))
-                  )}
-                  <path
-                    d={svgCoreCrosshairPath(sys.center, sys.coreRadius)}
-                    className="syn-star-svg-crosshair"
-                  />
-                  <circle
-                    cx={sys.center.x}
-                    cy={sys.center.y}
-                    r={sys.coreRadius}
-                    className="syn-star-svg-core"
-                    data-selected={isSelected ? "true" : undefined}
-                  />
-                  {logoUrl !== undefined ? (
-                    <>
-                      <clipPath id={logoClipId}>
-                        <circle cx={sys.center.x} cy={sys.center.y} r={clipR} />
-                      </clipPath>
-                      <image
-                        href={logoUrl}
-                        x={sys.center.x - logoBox / 2}
-                        y={sys.center.y - logoBox / 2}
-                        width={logoBox}
-                        height={logoBox}
-                        preserveAspectRatio="xMidYMid meet"
-                        clipPath={`url(#${logoClipId})`}
-                        data-slot="constellation-svg-logo"
-                      />
-                    </>
-                  ) : (
-                    <polygon
-                      points={starPolygonPoints(
-                        sys.center.x,
-                        sys.center.y,
-                        sys.coreRadius * 0.62,
-                        sys.coreRadius * 0.21,
-                      )}
-                      className="syn-star-svg-emblem"
-                    />
-                  )}
-                  {liveSys.collisions.map((chord) => (
-                    <g key={chord.mark.id} className="syn-star-svg-collision-group">
-                      {chord.segments.map((seg) => {
-                        const segD = `M ${seg.from.x} ${seg.from.y} Q ${seg.control.x} ${seg.control.y} ${seg.to.x} ${seg.to.y}`;
-                        return (
-                          <g key={`${seg.from.x}:${seg.from.y}:${seg.to.x}:${seg.to.y}`}>
-                            <path d={segD} className="syn-star-svg-collision-outer" />
-                            <path d={segD} className="syn-star-svg-collision" />
-                          </g>
-                        );
-                      })}
-                    </g>
-                  ))}
-                  {liveSys.satellites.map((liveSat) => {
-                    const denseSwarm = isDenseSwarmSystem(sys.satellites.length);
-                    const isAttention =
-                      liveSat.mark.state === "needs_you" || liveSat.mark.state === "paused";
-                    const isFailed = liveSat.mark.state === "failed";
-                    const { x, y } = liveSat.point;
-                    const r =
-                      liveSat.mark.parentSeatId !== null
-                        ? denseSwarm
-                          ? 3.5
-                          : 4.5
-                        : denseSwarm
-                          ? 4.5
-                          : 6;
-                    const xR = denseSwarm ? 2.2 : 3;
-                    return (
-                      <g
-                        key={liveSat.mark.id}
-                        className="syn-star-svg-sat"
-                        data-state={liveSat.mark.state}
-                      >
-                        {liveSat.mark.parentSeatId !== null ? (
-                          <circle
-                            cx={liveSat.center.x}
-                            cy={liveSat.center.y}
-                            r={liveSat.mark.orbitRadius}
-                            className="syn-star-svg-moon-orbit"
-                          />
-                        ) : null}
-                        {isAttention ? (
-                          <polygon
-                            points={diamondPolygonPoints(x, y, denseSwarm ? 5.5 : 7)}
-                            className="syn-star-svg-beacon"
-                          />
-                        ) : isFailed ? (
-                          <>
-                            <circle
-                              cx={x}
-                              cy={y}
-                              r={r + (denseSwarm ? 2 : 2.5)}
-                              className="syn-star-svg-failed-ring"
-                            />
-                            <circle cx={x} cy={y} r={r} className="syn-star-svg-failed-dot" />
-                            <path
-                              d={`M ${x - xR} ${y - xR} L ${x + xR} ${y + xR} M ${x + xR} ${y - xR} L ${x - xR} ${y + xR}`}
-                              className="syn-star-svg-failed-x"
-                            />
-                          </>
-                        ) : (
-                          <circle
-                            cx={x}
-                            cy={y}
-                            r={r}
-                            style={{ fill: liveSat.mark.providerColorVar }}
-                          />
-                        )}
-                      </g>
-                    );
-                  })}
-                  {sys.overflowCollision !== null ? (
-                    <g
-                      className="syn-star-svg-overflow-collision"
-                      data-slot="constellation-svg-overflow-collision"
-                      data-collision-count={sys.overflowCollision.collisionCount}
-                    >
-                      <polygon
-                        points={chamferedPolygonAttr(
-                          sys.overflowCollision.point.x - 13,
-                          sys.overflowCollision.point.y - 9,
-                          26,
-                          18,
-                          4,
-                        )}
-                        fill={`url(#${collisionHatchId})`}
-                        className="syn-star-svg-overflow-collision-pill"
-                      />
-                      <text
-                        x={sys.overflowCollision.point.x}
-                        y={sys.overflowCollision.point.y + 3.5}
-                        textAnchor="middle"
-                        className="syn-star-svg-overflow-collision-text"
-                      >
-                        !{sys.overflowCollision.collisionCount}
-                      </text>
-                    </g>
-                  ) : null}
-                  {sys.overflow !== null ? (
-                    <g
-                      className="syn-star-svg-overflow"
-                      data-slot="constellation-svg-overflow"
-                      data-has-collision={sys.overflowCollision !== null ? "true" : undefined}
-                    >
-                      <rect
-                        x={sys.overflow.point.x - 18}
-                        y={sys.overflow.point.y - 10}
-                        width={36}
-                        height={20}
-                        rx={5}
-                        className="syn-star-svg-overflow-pill"
-                      />
-                      <text
-                        x={sys.overflow.point.x}
-                        y={sys.overflow.point.y + 3.5}
-                        textAnchor="middle"
-                        className="syn-star-svg-overflow-text"
-                      >
-                        +{sys.overflow.count}
-                      </text>
-                    </g>
-                  ) : null}
-                </g>
-              );
-            })}
-          </g>
-          {svgCollisionPills.map((pill) => {
-            const cx = pill.rect.x + pill.rect.w / 2;
-            const cy = pill.rect.y + pill.rect.h / 2;
-            const shifted = Math.hypot(cx - pill.midScreen.x, cy - pill.midScreen.y) > 8;
-            return (
-              <g
-                key={pill.id}
-                className="syn-star-svg-collision-pill-group"
-                data-dimmed={pill.dimmed ? "true" : undefined}
-                data-selected={pill.selected ? "true" : undefined}
-              >
-                {shifted ? (
-                  <line
-                    x1={pill.midScreen.x}
-                    y1={pill.midScreen.y}
-                    x2={cx}
-                    y2={cy}
-                    className="syn-star-svg-collision-leader"
-                  />
-                ) : null}
-                <polygon
-                  points={chamferedPolygonAttr(
-                    pill.rect.x,
-                    pill.rect.y,
-                    pill.rect.w,
-                    pill.rect.h,
-                    5,
-                  )}
-                  fill={`url(#${collisionHatchId})`}
-                  className="syn-star-svg-collision-pill"
-                  data-slot="constellation-svg-collision-pill"
-                />
-                <text
-                  x={cx}
-                  y={pill.rect.y + 10}
-                  textAnchor="middle"
-                  className="syn-star-svg-collision-label"
-                >
-                  {paintLabels.sharedEdit}
-                </text>
-                <text
-                  x={cx}
-                  y={pill.rect.y + 21}
-                  textAnchor="middle"
-                  className="syn-star-svg-collision-path"
-                >
-                  {pill.pathText}
-                </text>
-              </g>
-            );
-          })}
-          {svgSatelliteCallouts.map((callout) => (
-            <g
-              key={callout.id}
-              className="syn-star-svg-sat-label"
-              data-slot="constellation-svg-sat-label"
-              data-sat-id={callout.id}
-              data-tone={
-                callout.isFailed
-                  ? "failed"
-                  : callout.isAttention
-                    ? "attention"
-                    : callout.isInteractive
-                      ? "interactive"
-                      : "default"
-              }
-              data-dimmed={callout.dimmed ? "true" : undefined}
-            >
-              <rect
-                x={callout.rect.x}
-                y={callout.rect.y}
-                width={callout.rect.w}
-                height={callout.rect.h}
-                rx={4}
-                className="syn-star-svg-sat-label-pill"
-              />
-              <text
-                x={callout.rect.x + callout.padX}
-                y={callout.rect.y + callout.rect.h / 2 + 3.5}
-                className="syn-star-svg-sat-label-text"
-                data-moon={callout.isMoon ? "true" : undefined}
-              >
-                {callout.text}
-              </text>
-            </g>
-          ))}
-          {svgUrgentBadges.map((badge) => (
-            <g
-              key={badge.id}
-              className="syn-star-svg-sat-label"
-              data-slot="constellation-svg-urgent-overflow"
-              data-thread-id={badge.threadId}
-              data-hidden-urgent-count={badge.count}
-              data-tone={badge.hasFailed ? "failed" : "attention"}
-              data-dimmed={badge.dimmed ? "true" : undefined}
-            >
-              <rect
-                x={badge.rect.x}
-                y={badge.rect.y}
-                width={badge.rect.w}
-                height={badge.rect.h}
-                rx={4}
-                className="syn-star-svg-sat-label-pill"
-              />
-              <text
-                x={badge.rect.x + badge.padX}
-                y={badge.rect.y + badge.rect.h / 2 + 3.5}
-                className="syn-star-svg-sat-label-text"
-                data-moon="true"
-              >
-                {badge.text}
-              </text>
-            </g>
-          ))}
-          {svgSelectedAnchor !== null && svgSelectedScreen !== null ? (
-            <g className="syn-star-svg-target" data-slot="constellation-svg-target">
-              <path
-                d={svgBracketPath(svgSelectedScreen, svgSelectedAnchor.half)}
-                className="syn-star-svg-bracket"
-                data-slot="constellation-svg-bracket"
-              />
-              <path
-                d={svgTargetCrosshairPath(svgSelectedScreen, svgSelectedAnchor.half)}
-                className="syn-star-svg-target-crosshair"
-                data-slot="constellation-svg-target-crosshair"
-              />
-            </g>
-          ) : null}
-          {svgTetherRoute !== null ? (
-            <g
-              className="syn-star-svg-tether-group"
-              data-slot="constellation-svg-tether"
-              data-anchor-edge={svgTetherRoute.anchorEdge}
-            >
-              <path d={svgTetherRoute.svgPath} className="syn-star-svg-tether-halo" />
-              <path d={svgTetherRoute.svgPath} className="syn-star-svg-tether" />
-              <circle
-                cx={svgTetherRoute.port.x}
-                cy={svgTetherRoute.port.y}
-                r={3.2}
-                className="syn-star-svg-tether-port"
-              />
-            </g>
-          ) : null}
-        </svg>
+        <ConstellationSvgLayer
+          scene={scene}
+          frame={staticFrame}
+          camera={camera}
+          stageWidth={stageWidth}
+          stageHeight={stageHeight}
+          selectedId={selectedId}
+          selectedThread={selectedThread}
+          focusedMarkId={focusedMarkId}
+          hoveredId={hoveredId}
+          hoveredThreadId={hoveredThreadId}
+          labels={paintLabels}
+          logoUrlsByProjectId={projectLogoUrlsById}
+          collisionPillLayout={svgCollisionPillLayout}
+          plateRects={resolvedPlateRects}
+          inspectorPort={inspectorPort}
+          inspectorPortEdge={effectivePortEdge}
+        />
       )}
 
       {/* Semantic keyboard & assistive layer (pointer clicks/hovers route through nearest-mark hit testing). */}
@@ -2011,10 +1351,10 @@ export function ConstellationField({
           if (item.kind === "thread" && sys !== undefined) {
             worldPt = sys.center;
           } else if (item.kind === "seat") {
-            worldPt = frameForSvg.satelliteById.get(item.id)?.point ?? worldPt;
+            worldPt = staticFrame.satelliteById.get(item.id)?.point ?? worldPt;
           } else if (item.kind === "path") {
             worldPt =
-              frameForSvg.collisionById.get(item.id)?.mid ??
+              staticFrame.collisionById.get(item.id)?.mid ??
               sys?.overflowCollision?.point ??
               worldPt;
           } else if (item.kind === "overflow-collisions" && sys?.overflowCollision != null) {
@@ -2060,7 +1400,7 @@ export function ConstellationField({
                 if (item.kind === "thread") {
                   onOpenThread(item.threadId);
                 } else if (item.kind === "seat") {
-                  const sat = frameForSvg.satelliteById.get(item.id);
+                  const sat = staticFrame.satelliteById.get(item.id);
                   if (sat !== undefined) onInspectSeat(sat.mark.node);
                 }
               }}
