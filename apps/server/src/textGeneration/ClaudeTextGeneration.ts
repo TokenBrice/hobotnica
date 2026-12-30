@@ -111,16 +111,30 @@ export const claudeCliFailureDetail = (
     : `Claude CLI command failed with code ${exitCode}.`;
 };
 
+const CLAUDE_REASONING_OPTIONS: ReadonlySet<string> = new Set(["effort", "thinking", "ultracode"]);
+
 export const planClaudeTextGeneration = (input: {
+  readonly operation?: TextGenerationOperations.Operation;
   readonly catalog: ClaudeModelCatalog;
   readonly modelSelection: ModelSelection;
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
 }) => {
-  const compiled = compileClaudeModelSelection(input.modelSelection, input.catalog);
+  const options = input.modelSelection.options ?? [];
+  // Someone is waiting on the cleaned dictation, and light edits gain nothing from thinking.
+  const skipReasoning =
+    input.operation === "cleanTranscript" &&
+    !options.some(({ id }) => CLAUDE_REASONING_OPTIONS.has(id));
+  const compiled = compileClaudeModelSelection(
+    skipReasoning
+      ? { ...input.modelSelection, options: [...options, { id: "effort", value: "low" }] }
+      : input.modelSelection,
+    input.catalog,
+  );
   const settings = {
     ...input.launchArgSettings,
     disableAllHooks: true,
     ...compiled.settings,
+    ...(skipReasoning ? { alwaysThinkingEnabled: false } : {}),
   };
   return {
     apiModelId: compiled.apiModelId,
@@ -312,6 +326,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       launchArgSettings,
     );
     const { apiModelId, cliEffort, settings, pinnedAlias } = planClaudeTextGeneration({
+      operation,
       catalog,
       modelSelection,
       launchArgSettings,

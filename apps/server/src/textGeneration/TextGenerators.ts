@@ -69,7 +69,17 @@ export const make = Effect.gen(function* () {
       const label = generatorLabel(config);
       return connect(config).pipe(
         Effect.flatMap((connection) =>
-          driver.generate(connection, request.modelSelection.model, request.prompt),
+          driver.generate(
+            connection,
+            request.modelSelection.model,
+            request.systemPrompt ? (request.userPrompt ?? request.prompt) : request.prompt,
+            {
+              systemPrompt: request.systemPrompt,
+              temperature: request.temperature,
+              jsonMode: request.jsonMode,
+              responseTimeout: request.responseTimeout,
+            },
+          ),
         ),
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.mapError(

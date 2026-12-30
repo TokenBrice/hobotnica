@@ -1,5 +1,6 @@
 import type { TextGeneratorKind } from "@hobotnica/contracts";
 import * as ByteSize from "effect/ByteSize";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -23,7 +24,12 @@ export interface TextGeneratorConnection {
 /** Why a model API call failed, worded for the person who configured it. */
 export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorRequestError>()(
   "TextGeneratorRequestError",
-  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    detail: Schema.String,
+    /** The HTTP status, when the API answered with an error. */
+    status: Schema.optional(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {}
 
 class TextGeneratorResponseTooLargeError extends Schema.TaggedError<TextGeneratorResponseTooLargeError>()(
@@ -41,12 +47,22 @@ class TextGeneratorResponseTooLargeError extends Schema.TaggedError<TextGenerato
 
 type TextGeneratorDriverError = TextGeneratorRequestError | TextGeneratorResponseTooLargeError;
 
+interface TextGeneratorOptions {
+  readonly systemPrompt?: string | undefined;
+  /** Preferred temperature; dropped for models that accept only their default. */
+  readonly temperature?: number | undefined;
+  /** Asks for a JSON object reply where the API and server support it. */
+  readonly jsonMode?: boolean | undefined;
+  readonly responseTimeout?: Duration.Input | undefined;
+}
+
 export interface TextGeneratorDriver {
   readonly kind: TextGeneratorKind;
   readonly generate: (
     connection: TextGeneratorConnection,
     model: string,
     prompt: string,
+    options?: TextGeneratorOptions,
   ) => Effect.Effect<string, TextGeneratorDriverError, HttpClient.HttpClient>;
 }
 
@@ -169,6 +185,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
     );
     return yield* new TextGeneratorRequestError({
       detail: describeStatus(connection, response.status, message),
+      status: response.status,
     });
   }
   return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
@@ -183,7 +200,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
 }, Effect.scoped);
 
 const withTimeout =
-  (label: string, duration: typeof GENERATE_TIMEOUT) =>
+  (label: string, duration: Duration.Input) =>
   <A, R>(effect: Effect.Effect<A, TextGeneratorDriverError, R>) =>
     effect.pipe(
       Effect.timeoutOrElse({
@@ -195,6 +212,25 @@ const withTimeout =
       }),
     );
 
+/**
+ * Sends with `preferred` tuning, then once without any if the API answers HTTP 400. Some servers
+ * refuse `response_format`, and some models refuse any `temperature` but their default.
+ */
+const withBasicRetry = <A, R>(
+  preferred: Readonly<Record<string, unknown>>,
+  send: (
+    tuning: Readonly<Record<string, unknown>>,
+  ) => Effect.Effect<A, TextGeneratorDriverError, R>,
+) =>
+  Object.keys(preferred).length === 0
+    ? send({})
+    : send(preferred).pipe(
+        Effect.catchIf(
+          (error) => error._tag === "TextGeneratorRequestError" && error.status === 400,
+          () => send({}),
+        ),
+      );
+
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
@@ -205,18 +241,32 @@ const ChatCompletion = Schema.Struct({
 });
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
-  generate: (connection, model, prompt) => {
+  generate: (connection, model, prompt, options) => {
     const { label } = connection;
     return endpoint(connection, "/chat/completions").pipe(
       Effect.flatMap((url) => {
-        let request = HttpClientRequest.post(url).pipe(
-          HttpClientRequest.bodyJsonUnsafe({
-            model,
-            messages: [{ role: "user", content: prompt }],
-          }),
+        const messages = [
+          ...(options?.systemPrompt ? [{ role: "system", content: options.systemPrompt }] : []),
+          { role: "user", content: prompt },
+        ];
+        return withBasicRetry(
+          {
+            ...(options?.temperature === undefined ? {} : { temperature: options.temperature }),
+            ...(options?.jsonMode ? { response_format: { type: "json_object" } } : {}),
+          },
+          (tuning) => {
+            const request = HttpClientRequest.post(url).pipe(
+              HttpClientRequest.bodyJsonUnsafe({ model, messages, ...tuning }),
+            );
+            return sendJson(
+              connection,
+              connection.apiKey
+                ? HttpClientRequest.bearerToken(request, connection.apiKey)
+                : request,
+              ChatCompletion,
+            );
+          },
         );
-        if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-        return sendJson(connection, request, ChatCompletion);
       }),
       Effect.flatMap((completion) => {
         const choice = completion.choices[0];
@@ -230,7 +280,7 @@ const openAICompatible: TextGeneratorDriver = {
           ? Effect.succeed(text)
           : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
       }),
-      withTimeout(label, GENERATE_TIMEOUT),
+      withTimeout(label, options?.responseTimeout ?? GENERATE_TIMEOUT),
     );
   },
 };
@@ -250,22 +300,30 @@ const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: 
 
 const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
-  generate: (connection, model, prompt) => {
+  generate: (connection, model, prompt, options) => {
     const { label } = connection;
     return endpoint(connection, "/messages").pipe(
-      Effect.flatMap((url) => {
-        const request = anthropicRequest(
-          HttpClientRequest.post(url).pipe(
-            HttpClientRequest.bodyJsonUnsafe({
-              model,
-              max_tokens: 8192,
-              messages: [{ role: "user", content: prompt }],
-            }),
-          ),
-          connection.apiKey,
-        );
-        return sendJson(connection, request, AnthropicMessage);
-      }),
+      Effect.flatMap((url) =>
+        withBasicRetry(
+          options?.temperature === undefined ? {} : { temperature: options.temperature },
+          (tuning) => {
+            const request = HttpClientRequest.post(url).pipe(
+              HttpClientRequest.bodyJsonUnsafe({
+                model,
+                max_tokens: 8192,
+                ...(options?.systemPrompt ? { system: options.systemPrompt } : {}),
+                messages: [{ role: "user", content: prompt }],
+                ...tuning,
+              }),
+            );
+            return sendJson(
+              connection,
+              anthropicRequest(request, connection.apiKey),
+              AnthropicMessage,
+            );
+          },
+        ),
+      ),
       Effect.flatMap((message) => {
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(
@@ -280,7 +338,7 @@ const anthropic: TextGeneratorDriver = {
           ? Effect.succeed(text)
           : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
       }),
-      withTimeout(label, GENERATE_TIMEOUT),
+      withTimeout(label, options?.responseTimeout ?? GENERATE_TIMEOUT),
     );
   },
 };

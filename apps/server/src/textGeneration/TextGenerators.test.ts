@@ -1,9 +1,12 @@
 import { it } from "@effect/vitest";
 import { ProviderInstanceId, type TextGeneratorConfig } from "@hobotnica/contracts";
+import { fromRunner } from "@hobotnica/provider-core/server/textGenerationOperations";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 
 import * as ServerSettings from "../serverSettings.ts";
@@ -141,5 +144,51 @@ it.effect("surfaces settings read errors instead of returning undefined", () =>
     const error = yield* Effect.flip(generators.runner(ID));
     expect(error._tag).toBe("TextGeneratorRequestError");
     expect(error.detail).toContain("Couldn't read");
+  }),
+);
+
+const cleanup = {
+  cwd: "/unused",
+  transcript: "um hello there",
+  modelSelection: request.modelSelection,
+};
+
+it.effect("splits transcript cleanup into instructions and data with deterministic tuning", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body).toMatchObject({
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: expect.stringContaining("Edit the transcript only.") },
+          { role: "user", content: "<transcript>um hello there</transcript>" },
+        ],
+      });
+      return Response.json({ choices: [{ message: { content: '{"text":"Hello there."}' } }] });
+    });
+    const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(layer({})));
+    const generation = fromRunner("Test", (yield* generators.runner(ID))!);
+    const result = yield* generation
+      .cleanTranscript(cleanup)
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(result).toEqual({ text: "Hello there." });
+    expect(upstream).toHaveBeenCalledOnce();
+  }),
+);
+
+it.effect("forwards the response timeout to the driver", () =>
+  Effect.gen(function* () {
+    const generators = yield* TextGenerators.TextGenerators.pipe(
+      Effect.provide(layer({ label: "Router" })),
+    );
+    const run = yield* generators.runner(ID);
+    const pending = yield* run!({ ...request, responseTimeout: "4 seconds" }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, () => new Promise<Response>(() => {})),
+      Effect.flip,
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("4 seconds");
+    expect((yield* Fiber.join(pending)).detail).toBe("Router took too long to respond.");
   }),
 );

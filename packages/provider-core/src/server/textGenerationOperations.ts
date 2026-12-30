@@ -1,5 +1,6 @@
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
@@ -10,7 +11,7 @@ import {
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@hobotnica/shared/git";
 import { extractJsonObject } from "@hobotnica/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ProviderTextGeneration, TranscriptCleanupInput } from "./textGeneration.ts";
 import {
   buildTranscriptCleanupPrompt,
   buildBranchNamePrompt,
@@ -29,7 +30,13 @@ export type Operation = keyof ProviderTextGeneration;
 export interface Request<S extends Schema.Top> {
   readonly operation: Operation;
   readonly cwd: string;
+  /** The complete request, for providers that take a single prompt. */
   readonly prompt: string;
+  /** The instructions of `prompt`, for APIs with a system role; `userPrompt` holds the rest. */
+  readonly systemPrompt?: string | undefined;
+  readonly userPrompt?: string | undefined;
+  readonly temperature?: number | undefined;
+  readonly jsonMode?: boolean | undefined;
   readonly outputSchema: S;
   readonly modelSelection: ModelSelection;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
@@ -89,6 +96,72 @@ const generatedThreadTitle = (raw: string) => {
         }),
       )
     : Effect.succeed(title);
+};
+
+const decodeNestedText = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ text: Schema.String })),
+);
+const MAX_NESTED_TEXT_LEVELS = 2;
+
+/** Some models JSON-encode their whole reply again inside `text`. */
+const unwrapNestedText = (raw: string): string => {
+  let text = raw.trim();
+  for (let level = 0; level < MAX_NESTED_TEXT_LEVELS; level += 1) {
+    const candidate = text.replace(/^```(?:json)?([\s\S]*)```$/i, "$1").trim();
+    const nested = Option.getOrUndefined(decodeNestedText(candidate));
+    if (nested === undefined) break;
+    text = nested.text.trim();
+  }
+  return text;
+};
+
+// `\b` only knows ASCII letters, which would split "plutôt" and miss Cyrillic words.
+const WORD = "[\\p{L}\\p{M}\\p{N}_]";
+const wholeWord = (pattern: string) => new RegExp(`(?<!${WORD})(?:${pattern})(?!${WORD})`, "iu");
+
+const SELF_CORRECTION = wholeWord(
+  "actually|wait[\\s,.]+no|i\\s+mean|correction|enfin|plutôt".normalize("NFC"),
+);
+const NEGATION = wholeWord(
+  "not|never|cannot|\\p{L}+n['’]t|ne|n['’]\\p{L}+|pas|jamais|nije|не|није",
+);
+const CLI_FLAG = /(?<![\w-])--[A-Za-z0-9][A-Za-z0-9-]*/g;
+const FILE_PATH = /(?:^|\s)((?:\.?\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]+)/g;
+
+const hasSelfCorrection = (transcript: string, correctionCue: string | undefined) => {
+  const text = transcript.normalize("NFC");
+  if (SELF_CORRECTION.test(text)) return true;
+  // Speech recognition may punctuate or respace the cue, so only its words have to match.
+  const cueWords = correctionCue?.normalize("NFC").match(/[\p{L}\p{M}\p{N}]+/gu);
+  return cueWords ? wholeWord(cueWords.join("[^\\p{L}\\p{M}\\p{N}]+")).test(text) : false;
+};
+
+/** Flags and paths, without the full stop that ends their sentence. */
+const literalTokens = (transcript: string) => [
+  ...Array.from(transcript.matchAll(CLI_FLAG), ([flag]) => flag),
+  ...Array.from(transcript.matchAll(FILE_PATH), ([, path = ""]) => path.replace(/\.+$/, "")),
+];
+
+/** Whether the token appears whole, so `--dry` is not found in `--dry-run`. */
+const containsToken = (text: string, token: string) =>
+  new RegExp(`(?<![\\w./-])${token.replaceAll(".", "\\.")}(?![\\w/-]|\\.\\w)`).test(text);
+
+/** Whether the edit still says what was dictated, judged only by checks that need no model. */
+const isFaithfulCleanup = (
+  { transcript, correctionCue }: Pick<TranscriptCleanupInput, "transcript" | "correctionCue">,
+  cleaned: string,
+): boolean => {
+  if (/^(?:```(?:json)?\s*)?\{\s*"text"\s*:/i.test(cleaned)) return false;
+  // A reply this much longer is usually an answer to the dictation, not an edit of it.
+  if (cleaned.length > Math.max(transcript.length * 1.6 + 40, transcript.length + 120)) {
+    return false;
+  }
+  // A spoken correction may legitimately remove a flag, path or negation.
+  if (hasSelfCorrection(transcript, correctionCue)) return true;
+  return (
+    literalTokens(transcript).every((token) => containsToken(cleaned, token)) &&
+    (!NEGATION.test(transcript) || NEGATION.test(cleaned))
+  );
 };
 
 export function fromRunner(
@@ -189,13 +262,18 @@ export function fromRunner(
   });
 
   return {
-    cleanTranscript: Effect.fn(`${name}.cleanTranscript`)(function (input) {
-      return run({
+    cleanTranscript: Effect.fn(`${name}.cleanTranscript`)(function* (input) {
+      const generated = yield* run({
         operation: "cleanTranscript",
         cwd: input.cwd,
         modelSelection: input.modelSelection,
+        temperature: 0,
+        jsonMode: true,
+        responseTimeout: input.responseTimeout,
         ...buildTranscriptCleanupPrompt(input),
       });
+      const cleaned = unwrapNestedText(generated.text);
+      return { text: isFaithfulCleanup(input, cleaned) ? cleaned : input.transcript };
     }),
     generateCommitMessage,
     generatePrContent,

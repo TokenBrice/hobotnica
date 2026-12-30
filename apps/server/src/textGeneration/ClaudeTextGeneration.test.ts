@@ -654,6 +654,61 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       }),
   );
 
+  it.effect("cleans transcripts at low effort without thinking unless the user chose either", () =>
+    Effect.sync(() => {
+      const plan = (
+        operation: "cleanTranscript" | "generateThreadTitle",
+        options: NonNullable<Parameters<typeof createModelSelection>[2]>,
+        model = SYNTHETIC_CLAUDE_CAPABLE_MODEL,
+      ) => {
+        const { cliEffort, settings } = planClaudeTextGeneration({
+          operation,
+          catalog: SYNTHETIC_CLAUDE_MODEL_CATALOG,
+          modelSelection: createModelSelection(
+            ProviderInstanceId.make("claudeAgent"),
+            model,
+            options,
+          ),
+          launchArgSettings: { alwaysThinkingEnabled: true },
+        });
+        return [cliEffort, settings.alwaysThinkingEnabled];
+      };
+      expect(plan("cleanTranscript", [])).toEqual(["low", false]);
+      expect(plan("cleanTranscript", [{ id: "fastMode", value: true }])).toEqual(["low", false]);
+      expect(plan("cleanTranscript", [], "custom-gateway-model")).toEqual(["low", false]);
+      // A model without effort levels is not sent one.
+      expect(plan("cleanTranscript", [], "claude-synthetic-thinking")).toEqual([undefined, false]);
+      expect(plan("cleanTranscript", [{ id: "effort", value: "max" }])).toEqual(["max", true]);
+      expect(
+        plan("cleanTranscript", [{ id: "thinking", value: true }], "claude-synthetic-thinking"),
+      ).toEqual([undefined, true]);
+      expect(plan("generateThreadTitle", [])).toEqual(["high", true]);
+    }),
+  );
+
+  it.effect("passes the low-effort cleanup defaults and full instructions to the Claude CLI", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { text: "Hello there." } }),
+        argsMustContain:
+          '--effort low --settings {"disableAllHooks":true,"alwaysThinkingEnabled":false}',
+        stdinMustContain: "Edit the transcript only.",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const cleaned = yield* textGeneration.cleanTranscript({
+            cwd: process.cwd(),
+            transcript: "um hello there",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+          });
+          expect(cleaned).toEqual({ text: "Hello there." });
+        }),
+    ),
+  );
+
   it.effect("checks image-unsupported failures in linear time without ReDoS", () =>
     Effect.sync(() => {
       const longLine = "image ".repeat(40_000);
