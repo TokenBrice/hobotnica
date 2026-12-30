@@ -15,7 +15,7 @@ import type { RuntimeMode } from "@hobotnica/contracts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type { RuntimePolicyV2Override } from "../src/orchestration-v2/RuntimePolicy.ts";
 import { makeCheckpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
-import { CLAUDE_MODEL_SELECTION } from "../src/orchestration-v2/testkit/fixtures/shared.ts";
+import { CLAUDE_MODEL_SELECTION } from "../src/orchestration-v2/testkit/fixtures/fixturePrompts.ts";
 import {
   MESSAGE_STEERING_INITIAL_PROMPT,
   MULTI_TURN_FIRST_PROMPT,
@@ -40,7 +40,7 @@ import {
   TURN_INTERRUPT_RECOVERY_PROMPT,
   WORKSPACE_NEVER_POLICY,
   WEB_SEARCH_PROMPT,
-} from "../src/orchestration-v2/testkit/fixtures/shared.ts";
+} from "../src/orchestration-v2/testkit/fixtures/fixturePrompts.ts";
 import { CLAUDE_BACKGROUND_SUBAGENT_AFTER_ROOT_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_background_subagent_after_root/input.ts";
 import {
   CLAUDE_BACKGROUND_SUBAGENT_LIFECYCLE_FINAL_PROMPT,
