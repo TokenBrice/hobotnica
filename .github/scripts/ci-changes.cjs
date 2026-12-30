@@ -13,28 +13,57 @@ const INERT = [
   /^\.github\/ISSUE_TEMPLATE\//,
   /^\.github\/pull_request_template\.md$/,
   /^\.github\/SECURITY\.md$/,
+  /^\.github\/dependabot\.yml$/,
+  /^assets\/brand\//,
   /^[^/]+\.md$/,
   /^hobotnica\.json$/,
   /^LICENSE$/,
-  /^\.ignore$/,
+  /^\.(ignore|gitignore|gitattributes|env\.example)$/,
 ];
 
-// Shared test setup and vendored cockpit dependencies affect every package.
-const RUNS_EVERYTHING = [
-  /^packages\/shared\/src\/(HostProcess|testing\/(longTempDir|providerEnv|gitEnv|gitRepositoryEnv|vitestDefaults))\.ts$/,
-  /^apps\/cockpit\/deps\//,
+// Every JS package reads these, but the desktop shell does not. The root vite.config.ts and
+// everything it imports belong here; check-changed.test.ts pins its imports.
+const ALL_JS = [
+  /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs)$/,
+  /^(vite\.config\.ts|tsconfig[^/]*\.json)$/,
+  /^(patches|apps\/cockpit\/deps|oxlint-plugin-hobotnica)\//,
+  /^\.github\/actions\/setup-(ci-deps|chromium)\//,
+  /^scripts\/lib\/cockpitAllowedShared\.ts$/,
+  // Vitest setup files, what they import, and the root config's test helpers.
+  /^packages\/shared\/src\/testing\/(vitestDefaults|longTempDir|providerEnv|gitEnv|gitRepositoryEnv|workerLimit)\.ts$/,
+  /^packages\/provider-testing\/src\/globalSetupTemplateGitRepo\.ts$/,
 ];
 
 // Includes cross-package reads absent from package.json dependencies.
 const EXTRA_OWNERS = [
-  // Vite configs and tsconfigs of these apps import scripts/lib directly.
-  [/^scripts\/lib\//, ["@hobotnica/cockpit", "hobotnica"]],
+  // The server's Vite config and `hobotnica update` import these.
+  [
+    /^scripts\/lib\/(cli-external-packages|stage-runtime-deps|tagged-source-version)\.ts$/,
+    ["hobotnica"],
+  ],
+  [/^scripts\/lib\/cockpit-budgets\.ts$/, ["@hobotnica/cockpit", "hobotnica"]],
   [/^scripts\/smoke-installed-artifact\.ts$/, ["@hobotnica/cockpit", "hobotnica"]],
   // LinuxPackaging.test.ts asserts on the packaging README too.
   [/^packaging\/linux\//, ["hobotnica"]],
   [/^apps\/desktop\/icons\/128x128\.png$/, ["@hobotnica/cockpit", "hobotnica"]],
   // scripts/pre-push-hook.test.ts runs the git hooks.
   [/^\.vite-hooks\//, ["@hobotnica/scripts"]],
+  // cssAudit.test.ts reads the theme mapping.
+  [/^apps\/server\/src\/bridge\/ThemeSyncService\.ts$/, ["@hobotnica/cockpit"]],
+  // Tests in scripts/ load or read these.
+  [/^apps\/cockpit\/vite\.config\.ts$/, ["@hobotnica/scripts"]],
+  [/^\.github\/scripts\/(auto-release|release-gate)\.mjs$/, ["@hobotnica/scripts"]],
+  [/^\.github\/workflows\/(release|auto-release)\.yml$/, ["@hobotnica/scripts"]],
+  [/^knip\.jsonc$/, ["@hobotnica/scripts"]],
+];
+
+// Only a leaf test of these packages reads the file, so their dependents stay unaffected.
+const EXTRA_TEST_ONLY_OWNERS = [
+  // htmlRender.test.ts checks the bridge's protocol strings.
+  [
+    /^apps\/cockpit\/src\/(state\/htmlRenderBridge\.ts|components\/HtmlRenderFrame\.tsx)$/,
+    ["@hobotnica/shared"],
+  ],
 ];
 
 // A test file nothing imports affects only its own package. Shared test helpers,
@@ -42,19 +71,21 @@ const EXTRA_OWNERS = [
 const LEAF_TEST = /\.test\.(ts|tsx|mts|mjs|js|cjs)$/;
 const SHARED_TEST_CODE =
   /(^|\/)(testkit|testUtils|testFixtures)\/|\.setup\.|^packages\/[^/]+-testing\//;
-const isLeafTest = (file) => LEAF_TEST.test(file) && !SHARED_TEST_CODE.test(file);
+// Fixtures only markdownText.test.ts reads.
+const LEAF_FIXTURES = new Set([
+  "packages/shared/src/testing/markdownTextCorpus.ts",
+  "packages/shared/src/__fixtures__/markdownText.golden.json",
+]);
+const isLeafTest = (file) =>
+  LEAF_FIXTURES.has(file) || (LEAF_TEST.test(file) && !SHARED_TEST_CODE.test(file));
 
 // These tests read other packages without declaring runtime dependencies.
-const TEST_ONLY_DEPS = {
-  "@hobotnica/scripts": ["@hobotnica/cockpit", "hobotnica"],
-  hobotnica: ["@hobotnica/cockpit"],
-};
+const TEST_ONLY_DEPS = { hobotnica: ["@hobotnica/cockpit"] };
 // The server bundles the cockpit build without importing it.
 const BUILD_ONLY_DEPS = { hobotnica: ["@hobotnica/cockpit"] };
 
 const OWN_TEST_JOB = new Set(["hobotnica", "@hobotnica/cockpit", "@hobotnica/monorepo"]);
-const DESKTOP = /^apps\/desktop\//;
-const JS_MANIFESTS = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
+const DESKTOP = /^(apps\/desktop\/|rust-toolchain\.toml$)/;
 
 function readWorkspace() {
   const patterns = [];
@@ -105,7 +136,6 @@ function ownersOf(file, packages) {
     : EXTRA_OWNERS.flatMap(([pattern, names]) => (pattern.test(file) ? names : []));
   if (INERT.some((pattern) => pattern.test(file))) return extra;
   if (DESKTOP.test(file)) return extra;
-  if (RUNS_EVERYTHING.some((pattern) => pattern.test(file))) return null;
 
   const owner = packages
     .filter((pkg) => file.startsWith(`${pkg.dir}/`))
@@ -117,14 +147,17 @@ function ownersOf(file, packages) {
 function decide(files, packages, full) {
   const all = new Set(packages.map((pkg) => pkg.name));
   let affected = new Set();
-  const leafOwners = new Set();
+  // Packages whose tests run without affecting their dependents or the build.
+  const testOnlyOwners = new Set();
   let failOpen = files === null;
   let allJs = false;
 
   for (const file of files ?? []) {
     if (
       !DESKTOP.test(file) &&
-      (JS_MANIFESTS.has(file) || packages.some((pkg) => file === `${pkg.dir}/package.json`))
+      !isLeafTest(file) &&
+      (ALL_JS.some((pattern) => pattern.test(file)) ||
+        packages.some((pkg) => file === `${pkg.dir}/package.json`))
     ) {
       allJs = true;
       console.error(`Runs every JS job: ${file}`);
@@ -135,7 +168,10 @@ function decide(files, packages, full) {
       failOpen = true;
       console.error(`Runs everything: ${file}`);
     } else {
-      for (const owner of owners) (isLeafTest(file) ? leafOwners : affected).add(owner);
+      for (const owner of owners) (isLeafTest(file) ? testOnlyOwners : affected).add(owner);
+    }
+    for (const [pattern, names] of EXTRA_TEST_ONLY_OWNERS) {
+      if (pattern.test(file)) for (const name of names) testOnlyOwners.add(name);
     }
   }
 
@@ -156,8 +192,10 @@ function decide(files, packages, full) {
     for (const [name, deps] of Object.entries(TEST_ONLY_DEPS)) {
       if (deps.some((dep) => affected.has(dep))) affected.add(name);
     }
-    for (const owner of leafOwners) affected.add(owner);
   }
+  // Tests are not in the bundle, so a change to them alone does not rebuild it.
+  const build = affected.has("hobotnica") || affected.has("@hobotnica/cockpit");
+  for (const owner of testOnlyOwners) affected.add(owner);
 
   const tested = packages.filter(
     (pkg) => pkg.hasTest && !OWN_TEST_JOB.has(pkg.name) && affected.has(pkg.name),
@@ -167,7 +205,7 @@ function decide(files, packages, full) {
     affected: [...affected].sort(),
     outputs: {
       typecheck: affected.size > 0,
-      build: has("hobotnica") || has("@hobotnica/cockpit"),
+      build,
       test: tested.length > 0,
       // Empty means every package when test is true.
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),

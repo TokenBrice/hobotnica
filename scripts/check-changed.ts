@@ -200,11 +200,21 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   );
 });
 
+// serverSuite stays out of the key, so a --server-suite pass also satisfies a plain run.
 const CacheEntry = Schema.fromJsonString(
-  Schema.Struct({ key: Schema.String, summary: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    key: Schema.String,
+    serverSuite: Schema.Boolean,
+    summary: Schema.Array(Schema.String),
+  }),
 );
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
+const decodeRootManifest = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ engines: Schema.optional(Schema.Struct({ node: Schema.String })) }),
+  ),
+);
 
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
@@ -269,6 +279,9 @@ export const changeInventory = Effect.fnUntraced(function* (root: string, base: 
 // Ignored files that checks read: generated sources, declarations, and env files.
 const checkInput = /(^|\/)\.generated\/|\.d\.ts$|(^|\/)\.env[^/]*$/;
 const inNodeModules = /(^|\/)node_modules\//;
+// Scratch, runtime state, and build output that no check reads and other processes write to.
+const SCRATCH =
+  /^(?:agents|apps\/desktop\/target|\.hobotnica|apps\/server\/\.hobotnica|\.vite-hooks\/_)\//;
 
 // Pathspecs don't stop git from walking an ignored directory, and on Windows it follows pnpm's
 // junctions in node_modules until MAX_PATH. `--directory` lists one without entering it.
@@ -282,7 +295,9 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
     [list([...ignored, "--directory"]), list(["-k", "--directory"])],
     { concurrency: 2 },
   );
-  const entries = [...new Set([...listed, ...replaced])].sort();
+  const entries = [...new Set([...listed, ...replaced])]
+    .filter((entry) => !SCRATCH.test(entry))
+    .sort();
   // git lists an untracked directory whose contents are all ignored together with them;
   // listing it again would walk its node_modules.
   const directories = entries.filter(
@@ -300,7 +315,12 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
   }
   // A nested repository is listed by its directory, as the old pathspecs listed it.
   return files
-    .filter((file) => !inNodeModules.test(file) && (file.endsWith("/") || checkInput.test(file)))
+    .filter(
+      (file) =>
+        !inNodeModules.test(file) &&
+        !SCRATCH.test(file) &&
+        (file.endsWith("/") || checkInput.test(file)),
+    )
     .sort();
 });
 
@@ -517,16 +537,49 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
       "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.permissions-mcp.test.ts",
     ],
   ],
+  [
+    /^apps\/server\/src\/mcp\/(?:PullRequestMcpService|toolkits\/pullRequests\/tools|previewSnapshotBounds)\.ts$/,
+    [
+      "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
+      "apps/server/src/mcp/McpHttpServer.test.ts",
+    ],
+  ],
+  [
+    /^apps\/server\/scripts\/acp-mock-agent\.ts$/,
+    ["apps/server/src/testUtils/bundledAcpAgents.test.ts"],
+  ],
+  [
+    /^apps\/server\/scripts\/dev-replay\/[^/]+\.ndjson$/,
+    ["apps/server/scripts/dev-replay-agent.test.ts"],
+  ],
+  [
+    /^scripts\/lib\/(?:stage-runtime-deps|cli-external-packages)\.ts$/,
+    ["apps/server/src/cli/update.test.ts"],
+  ],
+  [
+    /^apps\/server\/integration\/[^/]+\.integration\.ts$/,
+    ["apps/server/integration/transferBudgetV2.integration.test.ts"],
+  ],
+  [
+    /^apps\/server\/integration\/TransferBudgetV2Fixture\.integration\.ts$/,
+    ["apps/server/integration/TransferBudgetColdOpen.test.ts"],
+  ],
 ];
 
 const ORCHESTRATION_DIR = "apps/server/src/orchestration-v2";
 const ADAPTERS_DIR = `${ORCHESTRATION_DIR}/Adapters`;
+const TESTKIT_DIR = `${ORCHESTRATION_DIR}/testkit`;
 const PROJECTION_SOURCE = /^apps\/server\/src\/orchestration-v2\/projection\//;
 const RELATED_TEST_STEMS: ReadonlyArray<
   readonly [source: RegExp, directory: string, stems: ReadonlyArray<string>]
 > = [
   [
-    /^(?:packages\/provider-acp\/src\/server\/|apps\/server\/src\/orchestration-v2\/Adapters\/(?:acp|AcpAdapterV2)[^/]*\.ts$)/,
+    /^packages\/provider-acp\/src\/server\//,
+    ADAPTERS_DIR,
+    ["AcpAdapterV2", "AcpRegistryAdapterV2", "AntigravityAdapterV2"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/Adapters\/(?:acp|AcpAdapterV2)[^/]*\.ts$/,
     ADAPTERS_DIR,
     ["AcpAdapterV2"],
   ],
@@ -548,8 +601,9 @@ const RELATED_TEST_STEMS: ReadonlyArray<
       "ProjectionStore",
       "ProjectionControlReads",
       "ProjectionRecovery",
+      "ProjectionSettlement",
+      "ProjectionStreamedUpserts",
       "WireProjection",
-      "GoldenSchema",
     ],
   ],
   [PROJECTION_SOURCE, "apps/server/src/persistence", ["GoldenSchema"]],
@@ -579,6 +633,44 @@ const RELATED_TEST_STEMS: ReadonlyArray<
     ORCHESTRATION_DIR,
     ["ProviderTurnStartService", "TurnStartReads"],
   ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/WakeGroups\.ts$/,
+    ORCHESTRATION_DIR,
+    ["DelegatedCompletionDelivery.wakeGroups"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/ProviderContinuationService\.ts$/,
+    ORCHESTRATION_DIR,
+    ["DelegatedCompletionDelivery"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/testkit\/(?:OrchestratorScenario|ProviderReplayFixtures|ProviderReplayHarness)\.ts$/,
+    TESTKIT_DIR,
+    ["AcpRegistryReplayFixtures", "ClaudeReplayFixtures", "CodexReplayFixtures", "ProviderSwitch"],
+  ],
+  // A fixture file named after a provider is replayed only by that provider's test. Grok and
+  // Cursor transcripts replay through the ACP registry.
+  ...(
+    [
+      ["AcpRegistryReplayFixtures", "registry|grok|cursor"],
+      ["ClaudeReplayFixtures", "claude"],
+      ["CodexReplayFixtures", "codex"],
+    ] as const
+  ).map(
+    ([stem, providers]) =>
+      [
+        new RegExp(
+          `^${TESTKIT_DIR}/fixtures/(?:.+/)?(?:(?:${providers})_(?:transcript\\.ndjson|output\\.ts)|(?:input|output|index|shared)\\.ts)$`,
+        ),
+        TESTKIT_DIR,
+        [stem],
+      ] as const,
+  ),
+  [
+    /^apps\/server\/src\/orchestration-v2\/testkit\/fixtures\/thread_fork_[^/]+\//,
+    TESTKIT_DIR,
+    ["ThreadFork"],
+  ],
 ];
 
 // These audit tests read files across packages, so no changed file beside them selects them.
@@ -591,6 +683,7 @@ export const SERVER_AUDITS = [
 export const COCKPIT_AUDITS = [
   "apps/cockpit/src/styles/cssAudit.test.ts",
   "apps/cockpit/src/components/ProviderIcons.test.tsx",
+  "scripts/docs-parity.test.ts",
 ];
 // Docs parity tests compare the guides with the code they describe.
 export const DOCS_AUDITS = [
@@ -617,9 +710,16 @@ const VERSION_MANIFESTS = new Set([
   "apps/desktop/Cargo.lock",
   "CHANGELOG.md",
 ]);
-// Inputs and output of `scripts/generate-cockpit-wire-types.ts`.
+// Inputs and output of `scripts/generate-cockpit-wire-types.ts`, plus files isWireTypesInput drops.
 const COCKPIT_WIRE_TYPES_INPUT =
   /^(?:packages\/contracts\/(?:src|scripts)\/|(?:scripts\/generate-cockpit-wire-types\.ts|tsconfig\.base\.json|packages\/contracts\/tsconfig\.json|pnpm-lock\.yaml|scripts\/package\.json)$)/;
+const WIRE_GOLDEN = "packages/contracts/src/__fixtures__/orchestrationV2.golden.json";
+const isWireTypesInput = (file: string) =>
+  COCKPIT_WIRE_TYPES_INPUT.test(file) && !TEST.test(file) && file !== WIRE_GOLDEN;
+// Operations, their generated modules, the schema, and what pins the generator.
+const GRAPHQL_PACKAGE = "packages/source-control-github";
+const GRAPHQL_INPUT =
+  /^(?:packages\/source-control-github\/(?:.+\.graphql(?:\.ts)?|graphql\.config\.ts|package\.json)|pnpm-workspace\.yaml|pnpm-lock\.yaml)$/;
 const COCKPIT_BUDGET_SHARED_INPUTS = new Set(
   COCKPIT_ALLOWED_SHARED_SOURCES.map((source) => `packages/shared/src/${source}`),
 );
@@ -684,6 +784,8 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   // Without a local Chromium the real-browser tests would only skip, so they are left out.
   browser = true,
   membershipChanges: ReadonlyArray<string> = files,
+  // serverSuiteCommands runs every server test, so the plan leaves them out.
+  serverSuite = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -790,6 +892,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
       browserTestsSkipped = true;
       continue;
     }
+    if (server && serverSuite) continue;
     const lane = browserTest
       ? "browser"
       : server && serverFile === TRANSFER_TEST
@@ -852,10 +955,8 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
       path.basename(file) === "package.json",
   );
 
-  const graphql = ["packages/source-control-github"].filter((dir) =>
-    files.some((file) => file.startsWith(`${dir}/`)),
-  );
-  const cockpitWireTypes = files.some((file) => COCKPIT_WIRE_TYPES_INPUT.test(file));
+  const graphql = files.some((file) => GRAPHQL_INPUT.test(file));
+  const cockpitWireTypes = files.some(isWireTypesInput);
   const cockpitBudgets = files.some(
     (file) =>
       (file.startsWith("apps/cockpit/") && !TEST.test(file) && !DOCS.test(file)) ||
@@ -865,7 +966,6 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   const wholeRepo = files.some((file) => WHOLE_REPO_LINT.test(file));
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
-  const desktop = files.some((file) => file.startsWith("apps/desktop/"));
 
   const commands: Array<PlannedCommand> = [
     ...(wholeRepo
@@ -889,10 +989,14 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
           { name: "knip production", args: ["run", "knip:check:production"] },
         ]
       : []),
-    ...graphql.map((dir) => ({
-      name: `graphql (${dir})`,
-      args: ["run", "--filter", `./${dir}`, "generate", "--check"],
-    })),
+    ...(graphql
+      ? [
+          {
+            name: `graphql (${GRAPHQL_PACKAGE})`,
+            args: ["run", "--filter", `./${GRAPHQL_PACKAGE}`, "generate", "--check"],
+          },
+        ]
+      : []),
     ...(cockpitWireTypes
       ? [{ name: "cockpit wire types", args: ["run", "check:cockpit-wire-types"] }]
       : []),
@@ -922,7 +1026,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
         ]
       : []),
     ...vitestCommands,
-    ...(desktop
+    ...(outputs.test_desktop
       ? [
           { name: "desktop fmt", args: ["run", "desktop:fmt:check"] },
           { name: "test desktop", args: ["run", "desktop:test"], lock: "cargo" as const },
@@ -1083,7 +1187,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const snapshot = Effect.fnUntraced(function* (changes: typeof listed) {
     const hash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    hash.update(`${process.version}\0${base}\0${ci}\0server-suite=${input.serverSuite}\0`);
+    hash.update(`${process.version}\0${base}\0${ci}\0`);
     for (const [index, name] of BROWSER_ENV.entries()) {
       hash.update(`${name}=${browserEnv[index]}\0`);
     }
@@ -1136,7 +1240,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const cached = yield* fs
     .readFileString(cachePath)
     .pipe(Effect.flatMap(decodeCacheEntry), Effect.option, bounded("reading the cache"));
-  if (Option.isSome(cached) && cached.value.key === before.key) {
+  if (
+    Option.isSome(cached) &&
+    cached.value.key === before.key &&
+    (cached.value.serverSuite || !input.serverSuite)
+  ) {
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
     yield* Console.log("  cache: hit");
@@ -1186,7 +1294,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(deadline === undefined ? {} : { deadline }),
     failFast: input.failFast,
   };
-  const formatFailures: Array<{ name: string; outcome: Outcome; time: string }> = [];
+  const formatResults: Array<{ name: string; outcome: Outcome; time: string }> = [];
   if (input.format) {
     const present = yield* presentFiles(fs, inRoot, files).pipe(bounded("listing files to format"));
     if (present.length > 0) {
@@ -1199,14 +1307,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ],
         stepOptions,
       );
-      if (format && format.outcome !== "pass") {
-        if (input.failFast) return 1;
-        formatFailures.push(format);
-      }
+      if (format) formatResults.push(format);
+      const failed = formatResults.some(({ outcome }) => outcome !== "pass");
+      if (failed && input.failFast) return 1;
       // Rebuild both the plan and its cache key from the same post-format inventory.
       listed = yield* inventory.pipe(bounded("listing changes after formatting"));
       if (listed.files.length === 0) {
-        if (formatFailures.length > 0) return 1;
+        if (failed) return 1;
         yield* Console.log("check:changed: no changes after formatting.");
         return 0;
       }
@@ -1239,6 +1346,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     discoverSuiteFiles,
     browser,
     listed.membershipChanges,
+    input.serverSuite,
   ).pipe(bounded("planning the checks"));
 
   // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.
@@ -1257,7 +1365,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       for (const extra of ["apps/cockpit/deps", "patches", ".pnpmfile.cjs"]) {
         if (yield* fs.exists(inRoot(extra))) yield* copy(extra);
       }
-      const result = yield* vp(["install", "--lockfile-only", "--ignore-scripts"], temp);
+      const result = yield* vp(
+        ["install", "--lockfile-only", "--ignore-scripts", "--prefer-offline"],
+        temp,
+      );
       if (result.ok || !result.output.includes("ERR_PNPM_UNUSED_PATCH")) return result;
       return {
         ok: false,
@@ -1274,17 +1385,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const ciOnly = input.serverSuite
     ? plan.ciOnly.filter((job) => !job.startsWith("server "))
     : plan.ciOnly;
+  // The formatter's result covers the files it was given, but not one created while it ran.
+  const alreadyFormatted =
+    formatResults.length > 0 && listed.files.every((file) => files.includes(file));
   const steps: Array<Step<never>> = [
     ...(plan.runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...[...plan.commands, ...serverSuite]
-      .filter(({ name }) => !formatFailures.length || name !== "format")
+      .filter(({ name }) => !alreadyFormatted || name !== "format")
       .map(({ args, cwd, ...command }) => ({
         ...command,
         run: vp(args, cwd === undefined ? root : inRoot(cwd)),
       })),
   ];
 
-  const results = [...formatFailures, ...(yield* runSteps(steps, stepOptions))];
+  const results = [...formatResults, ...(yield* runSteps(steps, stepOptions))];
 
   const summary = ["check:changed summary"];
   for (const result of results) {
@@ -1308,6 +1422,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     summary.push("  unused patch check skipped: no dependency files changed");
   if (!plan.commands.some((command) => command.name.startsWith("knip")))
     summary.push("  knip skipped: no code or manifest changed");
+  // CI runs exactly engines.node, so a pass on another version can still fail there.
+  const pinned = yield* fs.readFileString(inRoot("package.json")).pipe(
+    Effect.flatMap(decodeRootManifest),
+    Effect.map(({ engines }) => engines?.node),
+  );
+  if (pinned !== undefined && process.version !== `v${pinned}`)
+    summary.push(`  warning: Node ${process.version} != CI pinned v${pinned}`);
   yield* Console.log(`\n${summary.join("\n")}`);
 
   // List afresh: a file created during the run is in no earlier listing.
@@ -1338,7 +1459,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const temp = `${cachePath}.${process.pid}`;
   yield* Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(cachePath), { recursive: true });
-    yield* fs.writeFileString(temp, yield* encodeCacheEntry({ key: before.key, summary }));
+    yield* fs.writeFileString(
+      temp,
+      yield* encodeCacheEntry({ key: before.key, serverSuite: input.serverSuite, summary }),
+    );
     yield* fs.rename(temp, cachePath);
     yield* Console.log("  cache: updated");
   }).pipe(

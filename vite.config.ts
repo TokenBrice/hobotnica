@@ -328,10 +328,20 @@ export default defineConfig({
             {
               patterns: [
                 {
-                  group: ["effect", "effect/**", "@effect/**", "@hobotnica/**"],
+                  group: [
+                    "effect",
+                    "effect/**",
+                    "@effect/**",
+                    "@hobotnica/**",
+                    "node:*",
+                    "node:*/**",
+                    "./**",
+                    "../**",
+                    ...COCKPIT_ALLOWED_SHARED_SOURCES.map((source) => `!./${source}`),
+                  ],
                   allowTypeImports: true,
                   message:
-                    "Shared modules used by the cockpit must stay free of Effect at runtime.",
+                    "Shared modules used by the cockpit run in the browser: at runtime they may import only each other, not Effect, Node, or other shared modules.",
                 },
               ],
             },
