@@ -193,6 +193,24 @@ function startWithMissingWorktree(
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         Layer.succeed(FileSystem.FileSystem, {
           exists: () => Effect.succeed(worktreeExists),
+          stat: (target: string) =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "stat",
+                pathOrDescriptor: target,
+              }),
+            ),
+          readLink: (target: string) =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "readLink",
+                pathOrDescriptor: target,
+              }),
+            ),
           realPath: (target: string) =>
             normalize(target) in realPaths
               ? Effect.succeed(realPaths[normalize(target)])
@@ -332,6 +350,24 @@ const layerRestoreLeaseTest = layerThreadWorktreeRestore.pipe(
       layerNoTaskFolders,
       Layer.succeed(FileSystem.FileSystem, {
         exists: restoreLeaseExists,
+        stat: (target: string) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "FileSystem",
+              method: "stat",
+              pathOrDescriptor: target,
+            }),
+          ),
+        readLink: (target: string) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "FileSystem",
+              method: "readLink",
+              pathOrDescriptor: target,
+            }),
+          ),
         realPath: (target: string) => Effect.succeed(normalize(target)),
       } as never),
       layerWorktreeLocation(),
@@ -464,7 +500,35 @@ effectIt.effect("restores into a leftover worktree folder that cannot itself be 
             Layer.succeed(FileSystem.FileSystem, {
               exists: (target: string) => Effect.succeed(!target.endsWith("/.git")),
               readDirectory: () => Effect.succeed(["node_modules"]),
-              stat: () => Effect.succeed({ type: "Directory" }),
+              stat: (target: string) =>
+                target.endsWith("/.git")
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "NotFound",
+                        module: "FileSystem",
+                        method: "stat",
+                        pathOrDescriptor: target,
+                      }),
+                    )
+                  : Effect.succeed({ type: "Directory" }),
+              readLink: (target: string) =>
+                Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "readLink",
+                    pathOrDescriptor: target,
+                  }),
+                ),
+              readFileString: (target: string) =>
+                Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "readFileString",
+                    pathOrDescriptor: target,
+                  }),
+                ),
               realPath: (target: string) => Effect.succeed(normalize(target)),
               remove,
             } as never),

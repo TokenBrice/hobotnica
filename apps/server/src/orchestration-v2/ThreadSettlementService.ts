@@ -964,11 +964,7 @@ export const layerCleanup = Layer.effect(
               coUserThreadId: other.id,
             };
           }
-          if (
-            Object.hasOwn(scripts, "isActive") &&
-            scripts.isActive !== undefined &&
-            (yield* scripts.isActive(other.id, "settle"))
-          ) {
+          if (yield* scripts.isActive(other.id, "settle")) {
             return {
               blocked: true as const,
               reason: "active-settle-script" as const,
@@ -1012,9 +1008,7 @@ export const layerCleanup = Layer.effect(
             Effect.mapError((cause) => new SecretRequestError({ reason: "load_failed", cause })),
           ),
         );
-        if (Object.hasOwn(scripts, "stopOnSettle") && scripts.stopOnSettle !== undefined) {
-          yield* scripts.stopOnSettle(threadId);
-        }
+        yield* scripts.stopOnSettle(threadId);
         const worktreePath = settled.worktreePath;
         if (worktreePath === null) return;
         if (!(yield* fileSystem.exists(worktreePath))) {
