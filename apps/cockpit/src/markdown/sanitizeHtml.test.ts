@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { escapeHtmlText, type LocalMarkdownMedia } from "./sanitizeBridge.ts";
 import {
   isSafeCockpitHref,
@@ -237,5 +238,98 @@ describe("sanitizeHtml", () => {
     expect(resanitizedInputs[0]?.getAttribute("tabindex")).toBe("-1");
     expect(resanitizedInputs[0]?.getAttribute("aria-label")).toBe("Completed task");
     expect(resanitizedInputs[1]?.getAttribute("aria-label")).toBe("Incomplete task");
+  });
+
+  it("isolates DOMPurify hooks per module evaluation so reloading never drops local media", async () => {
+    const firstSpecifier = "./sanitizeHtml.ts?reload-check=1";
+    const secondSpecifier = "./sanitizeHtml.ts?reload-check=2";
+    const firstMod = (await import(
+      /* @vite-ignore */ firstSpecifier
+    )) as typeof import("./sanitizeHtml.ts");
+    const secondMod = (await import(
+      /* @vite-ignore */ secondSpecifier
+    )) as typeof import("./sanitizeHtml.ts");
+    expect(firstMod).not.toBe(secondMod);
+
+    const firstEntries = new WeakMap<Element, LocalMarkdownMedia>();
+    const firstFragment = firstMod.sanitizeMarkdownMediaHtml(
+      '<img src="/work/first.png" alt="First">',
+      firstEntries,
+    );
+    expect(firstFragment).toBeInstanceOf(DocumentFragment);
+
+    const secondEntries = new WeakMap<Element, LocalMarkdownMedia>();
+    const secondFragment = secondMod.sanitizeMarkdownMediaHtml(
+      '<img src="/work/chart.png" alt="Chart">',
+      secondEntries,
+    );
+    expect(secondFragment).toBeInstanceOf(DocumentFragment);
+    if (typeof secondFragment === "string") throw new Error("Expected a document fragment");
+    const img = secondFragment.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(secondEntries.get(img!)).toEqual({
+      path: "/work/chart.png",
+      mediaKind: "image",
+      alt: "Chart",
+    });
+  });
+
+  it("preserves safe table alignment/span and image sizing attributes while blocking unsafe URIs", () => {
+    const input = [
+      '<table><tbody><tr><td align="right" colspan="2" rowspan="2">Cell</td></tr></tbody></table>',
+      '<img src="/api/assets/x" width="10" height="4" loading="lazy" decoding="async" alt="ok">',
+      '<img src="https://evil.example/a.png" width="10" alt="remote">',
+      '<a href="javascript:alert(1)">bad</a>',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(input);
+    const doc = new DOMParser().parseFromString(clean, "text/html");
+    const td = doc.querySelector("td");
+    expect(td?.getAttribute("align")).toBe("right");
+    expect(td?.getAttribute("colspan")).toBe("2");
+    expect(td?.getAttribute("rowspan")).toBe("2");
+
+    const img = doc.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("/api/assets/x");
+    expect(img?.getAttribute("width")).toBe("10");
+    expect(img?.getAttribute("height")).toBe("4");
+    expect(img?.getAttribute("loading")).toBe("lazy");
+    expect(img?.getAttribute("decoding")).toBe("async");
+
+    expect(clean).not.toContain("evil.example");
+    expect(clean).not.toContain("javascript:");
+  });
+
+  it("blocks escaped CSS urls, comments, image-set/image(), and arbitrary --hls-* values in inline styles", () => {
+    const input = [
+      '<span id="s1" style="color:u\\72l(https://evil.test/a)">a</span>',
+      '<span id="s2" style="color:u/*x*/rl(https://evil.test/b)">b</span>',
+      '<span id="s3" style="color:image-set(\'https://evil.test/c.png\' 1x)">c</span>',
+      '<span id="s4" style="color:image(\'https://evil.test/d.png\')">d</span>',
+      '<span id="s5" style="--hls-dark:#34d399; --hls-bad:var(--secret); --hls-url:url(https://evil.test/e)">e</span>',
+    ].join("");
+
+    const clean = sanitizeMarkdownHtml(input);
+    expect(clean).not.toContain("evil.test");
+    expect(clean).not.toContain("image-set");
+    expect(clean).not.toContain("image(");
+    expect(clean).not.toContain("--hls-bad");
+    expect(clean).not.toContain("--hls-url");
+    expect(clean).toContain("--hls-dark:#34d399");
+  });
+
+  it("localizes task-list checkbox aria-labels for Serbian", async () => {
+    await setLanguage("sr-Cyrl");
+    try {
+      const clean = sanitizeMarkdownHtml(
+        '<ul><li><input type="checkbox" checked disabled> Done</li><li><input type="checkbox" disabled> Open</li></ul>',
+      );
+      const doc = new DOMParser().parseFromString(clean, "text/html");
+      const inputs = Array.from(doc.querySelectorAll("input"));
+      expect(inputs[0]?.getAttribute("aria-label")).toBe("Завршен задатак");
+      expect(inputs[1]?.getAttribute("aria-label")).toBe("Незавршен задатак");
+    } finally {
+      await setLanguage("en");
+    }
   });
 });

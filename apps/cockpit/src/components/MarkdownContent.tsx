@@ -10,17 +10,18 @@ import {
   type CSSProperties,
   type MouseEvent,
   type ReactNode,
+  type SyntheticEvent,
   type TdHTMLAttributes,
 } from "react";
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
-import { useT, type Translator } from "../i18n/index.ts";
+import { useLanguage, useT, type Translator } from "../i18n/index.ts";
 
 import {
   sanitizeHtmlFailClosed,
   splitHighlightedCodeLines,
   useHighlightsEngine,
 } from "../markdown/highlightedCode.ts";
-import { splitMarkdownBlocks } from "../markdown/markdownBlocks.ts";
+import { hasOpenTrailingFence, splitMarkdownBlocks } from "../markdown/markdownBlocks.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
 import {
   escapeHtmlText,
@@ -51,10 +52,19 @@ const STREAM_COALESCE_THRESHOLD = 256;
 const CODE_LINE_COUNT_THRESHOLD = 12;
 const CODE_FOLD_THRESHOLD = 40;
 const CODE_FOLD_PREVIEW_LINES = 28;
+const MAX_HIGHLIGHT_CHARS = 50 * 1024;
+const MAX_FILE_PILL_LABEL_LENGTH = 512;
 const MAX_EXPANDED_CODE_BLOCKS = 256;
 const codeBlockTextRegistry = new WeakMap<Element, string>();
 const expandedCodeBlocks = new Set<string>();
 const cacheMarkdownSegments = createMarkdownSegmentCache();
+
+useCockpitStore.subscribe((state, previous) => {
+  if (state.session !== previous.session || state.authStatus !== previous.authStatus) {
+    cacheMarkdownSegments.clear();
+    expandedCodeBlocks.clear();
+  }
+});
 
 function rememberCodeBlockExpansion(key: string, expanded: boolean): void {
   if (expanded) {
@@ -73,6 +83,7 @@ let cancelWordsPrefetch: (() => void) | undefined;
 let wordsPrefetchUsers = 0;
 
 export function resetMarkdownContentStateForTest(): void {
+  cacheMarkdownSegments.clear();
   expandedCodeBlocks.clear();
   const cancel = cancelWordsPrefetch;
   cancelWordsPrefetch = undefined;
@@ -195,6 +206,8 @@ export type MarkdownSegment =
       readonly start?: number | undefined;
       readonly open?: boolean | undefined;
       readonly href?: string | undefined;
+      readonly target?: string | undefined;
+      readonly rel?: string | undefined;
       readonly cell?: Pick<TdHTMLAttributes<HTMLTableCellElement>, "colSpan" | "rowSpan"> & {
         readonly align?: "left" | "center" | "right" | undefined;
       };
@@ -240,8 +253,16 @@ const LOCAL_FILE_HREF_PATTERN = /^(?:file:\/\/\/|\/(?![/\\])|\.\/|\.\.\/)/i;
 const PATH_LINE_SUFFIX_PATTERN =
   /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i;
 const PATH_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
-const PATH_FILE_EXTENSION_PATTERN = /^[^/]+\.[a-z0-9_-]*[a-z][a-z0-9_-]*$/i;
 const PATH_SEGMENT_PATTERN = /^[a-zA-Z0-9._@+~[\]-]+$/u;
+const FILE_EXTENSION_CHARS_PATTERN = /^[a-z0-9_-]+$/i;
+
+function hasFileExtension(file: string): boolean {
+  if (file.includes("/")) return false;
+  const dot = file.lastIndexOf(".");
+  if (dot <= 0 || dot === file.length - 1) return false;
+  const ext = file.slice(dot + 1);
+  return FILE_EXTENSION_CHARS_PATTERN.test(ext) && /[a-z]/i.test(ext);
+}
 
 interface ParsedFilePillLabel {
   readonly dir: string;
@@ -267,8 +288,9 @@ function extractHrefBasename(href: string): string {
 }
 
 function parseLocalFilePillLabel(label: string, href: string): ParsedFilePillLabel | null {
+  if (label.length === 0 || label.length > MAX_FILE_PILL_LABEL_LENGTH) return null;
   if (!LOCAL_FILE_HREF_PATTERN.test(href.trim())) return null;
-  if (label.length === 0 || /\s/u.test(label) || PATH_SCHEME_PATTERN.test(label)) {
+  if (/\s/u.test(label) || PATH_SCHEME_PATTERN.test(label)) {
     return null;
   }
 
@@ -290,7 +312,7 @@ function parseLocalFilePillLabel(label: string, href: string): ParsedFilePillLab
     return null;
   }
 
-  const hasExtension = PATH_FILE_EXTENSION_PATTERN.test(file);
+  const hasExtension = hasFileExtension(file);
   const hasLine = line.length > 0;
   const hasExplicitPathPrefix =
     dir.startsWith("/") || dir.startsWith("./") || dir.startsWith("../");
@@ -481,7 +503,7 @@ function extractSegmentsFromParent(
           key,
           kind: "table",
           html: sanitizeHtmlFailClosed(el.outerHTML),
-          ...(containsMedia || el.querySelector("pre")
+          ...(containsMedia || el.querySelector("pre, details")
             ? { children: extractSegmentsFromParent(el, "table", key, media) }
             : {}),
         });
@@ -515,7 +537,7 @@ function extractSegmentsFromParent(
       if ((parentTag === "ul" || parentTag === "ol") && tag === "li") {
         flushHtml();
         const liKey = `${keyPrefix}-li-${segmentIndex++}`;
-        if (containsMedia || el.querySelector("pre") !== null) {
+        if (containsMedia || el.querySelector("pre, details") !== null) {
           segments.push({
             key: liKey,
             kind: "container",
@@ -540,7 +562,7 @@ function extractSegmentsFromParent(
       if (parentTag === "details" && tag === "summary") {
         flushHtml();
         const summaryKey = `${keyPrefix}-summary-${segmentIndex++}`;
-        if (containsMedia || el.querySelector("pre") !== null) {
+        if (containsMedia || el.querySelector("pre, details") !== null) {
           segments.push({
             key: summaryKey,
             kind: "container",
@@ -566,7 +588,8 @@ function extractSegmentsFromParent(
       const tableTag = TABLE_TAGS.has(candidate);
       if (
         containsMedia ||
-        el.querySelector("pre") !== null ||
+        tag === "details" ||
+        el.querySelector("pre, details") !== null ||
         (tableTag && TABLE_TAGS.has(parentTag))
       ) {
         flushHtml();
@@ -593,7 +616,13 @@ function extractSegmentsFromParent(
           tag: resolvedTag,
           ...(parsedStart !== undefined ? { start: parsedStart } : {}),
           ...(isOpen !== undefined ? { open: isOpen } : {}),
-          ...(resolvedTag === "a" ? { href: el.getAttribute("href") ?? undefined } : {}),
+          ...(resolvedTag === "a"
+            ? {
+                href: el.getAttribute("href") ?? undefined,
+                target: el.getAttribute("target") || undefined,
+                rel: el.getAttribute("rel") || undefined,
+              }
+            : {}),
           ...(cell
             ? {
                 cell: {
@@ -623,7 +652,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   if (typeof globalThis.DOMParser === "undefined") {
     return [{ key: "html-0", kind: "html", html: sanitizedHtml }];
   }
-  if (!/<(?:pre|table)\b/iu.test(sanitizedHtml)) {
+  if (!/<(?:pre|table|details)\b/iu.test(sanitizedHtml)) {
     return [{ key: "html-0", kind: "html", html: enhanceSanitizedHtml(sanitizedHtml) }];
   }
   const parser = new globalThis.DOMParser();
@@ -636,7 +665,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   const hasNestedPre = Array.from(wrapper.querySelectorAll("pre")).some(
     (preEl) => preEl.parentElement !== wrapper,
   );
-  if (hasNestedPre || wrapper.querySelector(":scope > table")) {
+  if (hasNestedPre || wrapper.querySelector(":scope > table") || wrapper.querySelector("details")) {
     const nestedSegments = extractSegmentsFromParent(wrapper, "div", "seg");
     return nestedSegments.length > 0
       ? nestedSegments
@@ -714,11 +743,18 @@ function createBlockParser() {
     readonly segments: ReadonlyArray<MarkdownSegment>;
   }> = [];
   let previousDeps: ReadonlyArray<unknown> = [];
-  return (engine: WordsMarkdownEngine, markdown: string, allowLocalMedia: boolean) => {
-    const deps = [engine, getCachedMarkdownSanitizer(), allowLocalMedia];
+  return (
+    engine: WordsMarkdownEngine,
+    markdown: string,
+    allowLocalMedia: boolean,
+    language: string,
+    streaming: boolean,
+  ) => {
+    const deps = [engine, getCachedMarkdownSanitizer(), allowLocalMedia, language];
     const reusable = deps.every((dep, index) => dep === previousDeps[index]) ? previous : [];
     previousDeps = deps;
-    previous = splitMarkdownBlocks(markdown).map((source, index) => {
+    const blocks = splitMarkdownBlocks(markdown);
+    previous = blocks.map((source, index) => {
       const held = reusable[index];
       if (held?.source === source) return held;
       const segments = parseMarkdownSegments(engine.renderHtml(source), allowLocalMedia).map(
@@ -726,7 +762,10 @@ function createBlockParser() {
       );
       return { source, segments };
     });
-    return previous.flatMap((block) => block.segments);
+    return {
+      segments: previous.flatMap((block) => block.segments),
+      openTrailingFence: streaming ? hasOpenTrailingFence(blocks.at(-1) ?? "") : false,
+    };
   };
 }
 
@@ -833,7 +872,6 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
 }) {
   const t = useT("timeline");
   const blockRef = useRef<HTMLDivElement | null>(null);
-  const activeEngine = useHighlightsEngine(!deferHighlight);
   const { copied, copy } = useCopyFeedback(1_600);
   const normalizedLang = language.trim().toLowerCase();
   const canPreview =
@@ -871,9 +909,12 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     () => (isFolded ? visibleLines.join("\n") : displayCode),
     [displayCode, isFolded, visibleLines],
   );
+  const activeEngine = useHighlightsEngine(
+    !deferHighlight && visibleCode.length <= MAX_HIGHLIGHT_CHARS,
+  );
 
   const highlightedHtml = useMemo(() => {
-    if (activeEngine === null) return null;
+    if (activeEngine === null || visibleCode.length > MAX_HIGHLIGHT_CHARS) return null;
     try {
       return sanitizeHtmlFailClosed(activeEngine.highlightCodeToHtml(visibleCode, language));
     } catch {
@@ -1087,19 +1128,22 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   );
 });
 
-function growingCodeBlock(segments: ReadonlyArray<MarkdownSegment>, markdown: string) {
+function growingCodeBlock(segments: ReadonlyArray<MarkdownSegment>, openTrailingFence: boolean) {
+  if (!openTrailingFence) return undefined;
   let tail = segments.findLast(hasContent);
   while (tail?.kind === "container" || tail?.kind === "table") {
     tail = tail.children?.findLast(hasContent);
   }
-  if (tail?.kind !== "code") return undefined;
-  const end = markdown.trimEnd();
-  const lastLine = end.slice(end.lastIndexOf("\n") + 1);
-  return /^[> \t]*(?:`{3,}|~{3,})$/u.test(lastLine) ? undefined : tail;
+  return tail?.kind === "code" ? tail : undefined;
 
   function hasContent(segment: MarkdownSegment) {
     return segment.kind !== "html" || segment.html.trim() !== "";
   }
+}
+
+interface DetailsToggleController {
+  readonly overrides: ReadonlyMap<string, boolean> | undefined;
+  readonly onToggle: (key: string, open: boolean) => void;
 }
 
 function renderSegment(
@@ -1110,13 +1154,23 @@ function renderSegment(
   identity?: { readonly threadId: string; readonly messageId: string },
   codeBlockScope?: string,
   growingBlock?: MarkdownSegment,
+  details?: DetailsToggleController,
   inline = false,
 ): ReactNode {
   if (segment.kind === "table") {
     return (
       <MarkdownTableBlock key={segment.key} html={segment.html}>
         {segment.children?.map((child) =>
-          renderSegment(child, streaming, nestDepth, t, identity, codeBlockScope, growingBlock),
+          renderSegment(
+            child,
+            streaming,
+            nestDepth,
+            t,
+            identity,
+            codeBlockScope,
+            growingBlock,
+            details,
+          ),
         )}
       </MarkdownTableBlock>
     );
@@ -1177,7 +1231,27 @@ function renderSegment(
   }
 
   const Tag = segment.tag;
-  const props = { start: segment.start, open: segment.open, href: segment.href, ...segment.cell };
+  const openProp =
+    Tag === "details"
+      ? (details?.overrides?.get(segment.key) ?? (segment.open ? true : undefined))
+      : segment.open;
+  const props = {
+    start: segment.start,
+    open: openProp,
+    href: segment.href,
+    target: segment.target,
+    rel: segment.rel,
+    ...(Tag === "details" && details
+      ? {
+          onToggle: (event: SyntheticEvent<HTMLElement>) => {
+            if (event.currentTarget instanceof HTMLDetailsElement) {
+              details.onToggle(segment.key, event.currentTarget.open);
+            }
+          },
+        }
+      : {}),
+    ...segment.cell,
+  };
   const single = segment.children.length === 1 ? segment.children[0] : undefined;
   const element =
     single?.kind === "html" ? (
@@ -1193,6 +1267,7 @@ function renderSegment(
             identity,
             codeBlockScope,
             growingBlock,
+            details,
             INLINE_MEDIA_CONTAINERS.has(Tag),
           ),
         )}
@@ -1253,6 +1328,7 @@ const MarkdownBody = memo(function MarkdownBody({
   className,
 }: MarkdownContentProps) {
   const t = useT("timeline");
+  const language = useLanguage();
   const [wordsEngine, setWordsEngine] = useState<WordsMarkdownEngine | null>(() =>
     getCachedWordsMarkdown(),
   );
@@ -1274,23 +1350,53 @@ const MarkdownBody = memo(function MarkdownBody({
   const activeEngine = wordsEngine ?? getCachedWordsMarkdown();
 
   const [parseBlocks] = useState(createBlockParser);
-  const segments = useMemo(() => {
+  const parsed = useMemo(() => {
     if (activeEngine === null) return null;
     try {
-      const parse = () => parseBlocks(activeEngine, markdown, allowLocalMedia);
-      if (getCachedMarkdownSanitizer() === null) return parse();
+      if (streaming) {
+        return parseBlocks(activeEngine, markdown, allowLocalMedia, language, true);
+      }
+      const parse = () =>
+        parseBlocks(activeEngine, markdown, allowLocalMedia, language, false).segments;
+      if (getCachedMarkdownSanitizer() === null) {
+        return { segments: parse(), openTrailingFence: false };
+      }
       // Rendering and sanitization are page-wide. Project roots only resolve links on click.
-      return cacheMarkdownSegments(
-        markdown,
-        "words-default",
-        Boolean(streaming),
-        allowLocalMedia,
-        parse,
-      );
+      return {
+        segments: cacheMarkdownSegments(
+          markdown,
+          `words-default:${language}`,
+          false,
+          allowLocalMedia,
+          parse,
+        ),
+        openTrailingFence: false,
+      };
     } catch {
       return null;
     }
-  }, [activeEngine, markdown, parseBlocks, streaming, allowLocalMedia]);
+  }, [activeEngine, markdown, parseBlocks, streaming, allowLocalMedia, language]);
+  const segments = parsed?.segments ?? null;
+
+  const detailsScope = threadId || messageId ? `${threadId ?? ""}\0${messageId ?? ""}` : null;
+  const [detailsState, setDetailsState] = useState<{
+    readonly scope: string | null;
+    readonly overrides: ReadonlyMap<string, boolean>;
+  }>(() => ({ scope: detailsScope, overrides: new Map() }));
+  if (detailsState.scope !== detailsScope) {
+    setDetailsState({ scope: detailsScope, overrides: new Map() });
+  }
+  const detailsController: DetailsToggleController = {
+    overrides: detailsState.scope === detailsScope ? detailsState.overrides : undefined,
+    onToggle: (key, open) => {
+      setDetailsState((prev) => {
+        if (prev.scope === detailsScope && prev.overrides.get(key) === open) return prev;
+        const next = new Map(prev.scope === detailsScope ? prev.overrides : undefined);
+        next.set(key, open);
+        return { scope: detailsScope, overrides: next };
+      });
+    },
+  };
 
   const identity = allowLocalMedia && threadId && messageId ? { threadId, messageId } : undefined;
   const codeBlockScope = threadId && messageId ? `${threadId}\0${messageId}` : undefined;
@@ -1338,8 +1444,7 @@ const MarkdownBody = memo(function MarkdownBody({
 
     const parsed = parseMarkdownLinkTarget(rawHref, projectRoot);
     if (parsed.kind === "ignore") {
-      const trimmedHref = rawHref.trim();
-      if (!trimmedHref.startsWith("#") && !/^mailto:/i.test(trimmedHref)) {
+      if (!/^mailto:/i.test(rawHref.trim())) {
         event.preventDefault();
       }
       return;
@@ -1383,7 +1488,9 @@ const MarkdownBody = memo(function MarkdownBody({
     );
   }
 
-  const growingBlock = streaming ? growingCodeBlock(segments, markdown) : undefined;
+  const growingBlock = streaming
+    ? growingCodeBlock(segments, parsed?.openTrailingFence ?? false)
+    : undefined;
   return (
     <div
       className={rootClassName}
@@ -1401,6 +1508,7 @@ const MarkdownBody = memo(function MarkdownBody({
           identity,
           codeBlockScope,
           growingBlock,
+          detailsController,
         ),
       )}
     </div>

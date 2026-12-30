@@ -43,4 +43,32 @@ describe("Markdown segment cache", () => {
     expect(cache("settled", "default", false, false, parse)).toBe(settled);
     expect(parse).toHaveBeenCalledTimes(258);
   });
+
+  it("counts promoted container target and rel lengths in byte budgets and clears entries on reset", () => {
+    const cache = createMarkdownSegmentCache();
+    const parseSmall = vi.fn(() => [{ kind: "html" as const, key: "html", html: "small" }]);
+    const first = cache("small", "default", false, false, parseSmall);
+    expect(cache("small", "default", false, false, parseSmall)).toBe(first);
+
+    cache.clear();
+    expect(cache("small", "default", false, false, parseSmall)).not.toBe(first);
+    expect(parseSmall).toHaveBeenCalledTimes(2);
+
+    const oversizedTarget = "t".repeat(1_200_000);
+    const oversizedRel = "r".repeat(1_200_000);
+    const parseOversizedLink = () => [
+      {
+        kind: "container" as const,
+        key: "a-0",
+        tag: "a" as const,
+        href: "https://example.com",
+        target: oversizedTarget,
+        rel: oversizedRel,
+        children: [],
+      },
+    ];
+    expect(cache("big-link", "default", false, false, parseOversizedLink)).not.toBe(
+      cache("big-link", "default", false, false, parseOversizedLink),
+    );
+  });
 });

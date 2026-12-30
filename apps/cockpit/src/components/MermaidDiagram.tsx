@@ -29,13 +29,15 @@ const MERMAID_OUTPUT_LIMIT_BYTES = 512 * 1024;
 const MERMAID_STREAM_SETTLE_MS = 250;
 const MERMAID_ERROR_SETTLE_MS = 300;
 const UNSAFE_SVG_STYLE_PATTERN =
-  /(?:url\s*\(|position\s*:|@import|expression\s*\(|image-set\s*\(|\\|\/\*)/i;
+  /(?:url\s*\(|position\s*:|@import|expression\s*\(|image(?:-set)?\s*\(|animation(?:-|\s*:)|\\|\/\*)/i;
+const SAFE_SVG_CLASS_PATTERN = /^pele(?:-[a-z0-9_-]+)?$/i;
 const SVG_PAINT_REFERENCE_ATTRS = [
   "fill",
   "stroke",
   "filter",
   "mask",
   "clip-path",
+  "color-profile",
   "marker-start",
   "marker-mid",
   "marker-end",
@@ -57,18 +59,25 @@ const SVG_SANITIZE_CONFIG = {
   ],
   FORBID_TAGS: [
     "a",
-    "img",
-    "image",
-    "script",
-    "style",
+    "animate",
+    "animateMotion",
+    "animateTransform",
+    "audio",
+    "embed",
+    "feImage",
     "foreignObject",
     "form",
-    "input",
-    "video",
-    "audio",
     "iframe",
+    "image",
+    "img",
+    "input",
+    "mpath",
     "object",
-    "embed",
+    "script",
+    "set",
+    "style",
+    "use",
+    "video",
   ],
   USE_PROFILES: { svg: true, svgFilters: true },
   RETURN_DOM_FRAGMENT: true as const,
@@ -119,6 +128,16 @@ export function sanitizeDiagramSvg(svg: string): DocumentFragment {
   const stack: Array<Element> = Array.from(fragment.children);
   while (stack.length > 0) {
     const el = stack.pop()!;
+    if (el.hasAttribute("class")) {
+      const kept = (el.getAttribute("class") ?? "")
+        .split(/\s+/u)
+        .filter((token) => SAFE_SVG_CLASS_PATTERN.test(token));
+      if (kept.length === 0) {
+        el.removeAttribute("class");
+      } else {
+        el.setAttribute("class", kept.join(" "));
+      }
+    }
     if (el.hasAttribute("style")) {
       const style = el.getAttribute("style") ?? "";
       if (UNSAFE_SVG_STYLE_PATTERN.test(style)) {
@@ -128,7 +147,11 @@ export function sanitizeDiagramSvg(svg: string): DocumentFragment {
     for (const attrName of SVG_PAINT_REFERENCE_ATTRS) {
       if (el.hasAttribute(attrName)) {
         const attrValue = (el.getAttribute(attrName) ?? "").trim();
-        if (SVG_URL_FUNC_PATTERN.test(attrValue) && !SAFE_LOCAL_SVG_URL_PATTERN.test(attrValue)) {
+        if (
+          attrValue.includes("\\") ||
+          attrValue.includes("/*") ||
+          (SVG_URL_FUNC_PATTERN.test(attrValue) && !SAFE_LOCAL_SVG_URL_PATTERN.test(attrValue))
+        ) {
           el.removeAttribute(attrName);
         }
       }

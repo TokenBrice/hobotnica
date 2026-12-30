@@ -410,6 +410,14 @@
   vertical-align: top;
 }
 
+.cockpit-prose :is(th, td)[align="center"] {
+  text-align: center;
+}
+
+.cockpit-prose :is(th, td)[align="right"] {
+  text-align: right;
+}
+
 .md-table-scroll th,
 .md-table-scroll td {
   overflow-wrap: break-word;

@@ -2,7 +2,7 @@ const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/u;
 // A bare number may still grow into "1." while the line streams in.
 const LIST_ITEM = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:\s|$)|\d{1,9}$)/u;
 const ITEM_MARKER = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?= |$)/u;
-const CONTAINER_PREFIX = /^[\s>]*(?:(?:[-+*]|\d{1,9}[.)])\s+)*/u;
+const CONTAINER_PREFIX = /^(?:[ \t>]+|(?:[-+*]|\d{1,9}[.)])[ \t]+)*/u;
 const RAW_HTML = /<(?!https?:)[a-z/!?]/iy;
 
 /** Where the first unescaped `]` of an open link label sits, or -1 when the line leaves it open. */
@@ -173,4 +173,85 @@ export function splitMarkdownBlocks(markdown: string): ReadonlyArray<string> {
   }
   blocks.push(markdown.slice(start));
   return blocks;
+}
+
+function stripQuoteMarkers(rawLine: string): {
+  readonly quoteDepth: number;
+  readonly rest: string;
+} {
+  let quoteDepth = 0;
+  let rest = expandIndent(rawLine);
+  for (;;) {
+    const match = /^ {0,3}> ?/u.exec(rest);
+    if (match === null) break;
+    quoteDepth += 1;
+    rest = expandIndent(rest.slice(match[0].length));
+  }
+  return { quoteDepth, rest };
+}
+
+/**
+ * Reports whether `markdown` ends inside an unclosed fenced code block (including inside
+ * blockquotes or list items), matching CommonMark fence marker character and length rules.
+ */
+export function hasOpenTrailingFence(markdown: string): boolean {
+  let items: number[] = [];
+  let emptyItem = false;
+  let fence: {
+    readonly marker: string;
+    readonly minIndent: number;
+    readonly quoteDepth: number;
+  } | null = null;
+
+  for (const source of markdown.split("\n")) {
+    const { quoteDepth, rest } = stripQuoteMarkers(source);
+    if (fence !== null) {
+      if (quoteDepth < fence.quoteDepth) {
+        fence = null;
+      } else if (rest.trim() === "") {
+        continue;
+      } else {
+        const indent = rest.length - rest.trimStart().length;
+        if (indent >= fence.minIndent) {
+          const closingRun = FENCE.exec(rest.slice(fence.minIndent))?.[1];
+          if (closingRun?.startsWith(fence.marker) && rest.trim() === closingRun) {
+            fence = null;
+          }
+          continue;
+        }
+        fence = null;
+      }
+    }
+
+    if (rest.trim() === "") {
+      if (emptyItem) items.pop();
+      emptyItem = false;
+      continue;
+    }
+
+    emptyItem = false;
+    const indent = rest.length - rest.trimStart().length;
+    items = items.filter((column) => column <= indent);
+    let column = items.at(-1) ?? 0;
+    let content = rest.slice(column);
+    for (;;) {
+      const marker = ITEM_MARKER.exec(content);
+      if (marker === null) break;
+      const afterMarker = content.slice(marker[0].length);
+      const padding = afterMarker.length - afterMarker.trimStart().length;
+      const width =
+        marker[0].length + (padding >= 1 && padding <= 4 && afterMarker.trim() ? padding : 1);
+      column += width;
+      items.push(column);
+      content = content.slice(width);
+      emptyItem = content.trim() === "";
+    }
+
+    const opening = FENCE.exec(content)?.[1];
+    if (opening !== undefined) {
+      fence = { marker: opening, minIndent: column, quoteDepth };
+    }
+  }
+
+  return fence !== null;
 }

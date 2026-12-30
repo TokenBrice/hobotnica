@@ -1,5 +1,6 @@
 import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
 
+import { getT } from "../i18n/index.ts";
 import type { LocalMarkdownMedia } from "./sanitizeBridge.ts";
 import { escapeHtmlText } from "./sanitizeBridge.ts";
 
@@ -13,11 +14,15 @@ const SAFE_CLASS_PATTERNS: ReadonlyArray<RegExp> = [
   /^highlights(?:-[a-z0-9_-]+)?$/i,
 ];
 const ALLOWED_STYLE_PROPERTIES = new Set(["color", "font-style", "font-weight"]);
+const SAFE_HLS_PROP_PATTERN = /^--hls-[a-z0-9_-]+$/i;
+const SAFE_HLS_VALUE_PATTERN =
+  /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\(\s*[0-9.,\s/%deg+-]+\s*\)|light-dark\(\s*#[0-9a-f]{3,8}\s*,\s*#[0-9a-f]{3,8}\s*\)|normal|italic|oblique|bold|bolder|lighter|[1-9]00|none|underline|line-through|transparent|currentcolor|inherit)$/i;
 const SAFE_BG_COLOR_PATTERN =
   /^(?:#[0-9a-f]{3,8}|rgba?\(\s*[0-9.,\s/%]+\s*\)|light-dark\(\s*#[0-9a-f]{3,8}\s*,\s*#[0-9a-f]{3,8}\s*\))$/i;
 const SAFE_TEXT_DECORATION_PATTERN =
   /^(?:none|underline|line-through)(?:\s+(?:underline|line-through))*$/i;
-const UNSAFE_STYLE_VALUE_PATTERN = /(?:url\s*\(|expression\s*\(|@import|javascript:|vbscript:)/i;
+const UNSAFE_STYLE_VALUE_PATTERN =
+  /(?:url\s*\(|expression\s*\(|image(?:-set)?\s*\(|@import|javascript:|vbscript:|\\|\/\*)/i;
 const CONTROL_AND_SPACE_PATTERN = /[\u0000-\u0020\u007f-\u009f]+/g;
 
 const ALLOWED_TAGS = [
@@ -98,7 +103,21 @@ const ALLOWED_URI_REGEXP =
 const SANITIZE_CONFIG: Config = {
   ALLOWED_TAGS,
   ALLOWED_ATTR,
-  ADD_URI_SAFE_ATTR: ["type", "checked", "disabled", "start", "open"],
+  // Custom ALLOWED_URI_REGEXP causes DOMPurify to strip non-URI attributes unless listed here.
+  ADD_URI_SAFE_ATTR: [
+    "align",
+    "checked",
+    "colspan",
+    "decoding",
+    "disabled",
+    "height",
+    "loading",
+    "open",
+    "rowspan",
+    "start",
+    "type",
+    "width",
+  ],
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: true,
   ALLOW_UNKNOWN_PROTOCOLS: false,
@@ -106,6 +125,18 @@ const SANITIZE_CONFIG: Config = {
   FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "svg", "math"],
   FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "srcdoc"],
 };
+
+let defaultPurifier: DOMPurifyInstance | null = null;
+
+function getDefaultPurifier(): DOMPurifyInstance | null {
+  if (defaultPurifier !== null) return defaultPurifier;
+  if (typeof globalThis.window === "undefined") return null;
+  // Module-local instance avoids stale hooks accumulating on the global DOMPurify singleton across reloads.
+  const instance = DOMPurify(globalThis.window);
+  if (!instance.isSupported) return null;
+  defaultPurifier = instance;
+  return instance;
+}
 
 const mediaCollectors = new WeakMap<
   DOMPurifyInstance,
@@ -205,7 +236,9 @@ function sanitizeInlineStyle(rawStyle: string): string {
     const prop = declaration.slice(0, colonIndex).trim().toLowerCase();
     const value = declaration.slice(colonIndex + 1).trim();
     if (value.length === 0 || UNSAFE_STYLE_VALUE_PATTERN.test(value)) continue;
-    if (ALLOWED_STYLE_PROPERTIES.has(prop) || prop.startsWith("--hls-")) {
+    if (ALLOWED_STYLE_PROPERTIES.has(prop)) {
+      kept.push(`${prop}:${value}`);
+    } else if (SAFE_HLS_PROP_PATTERN.test(prop) && SAFE_HLS_VALUE_PATTERN.test(value)) {
       kept.push(`${prop}:${value}`);
     } else if (prop === "background-color" && SAFE_BG_COLOR_PATTERN.test(value)) {
       kept.push(`${prop}:${value}`);
@@ -256,10 +289,11 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
           node.removeAttribute(attr.name);
         }
       }
+      const t = getT("timeline");
       node.setAttribute("type", "checkbox");
       node.setAttribute("disabled", "");
       node.setAttribute("tabindex", "-1");
-      node.setAttribute("aria-label", isChecked ? "Completed task" : "Incomplete task");
+      node.setAttribute("aria-label", isChecked ? t("Completed task") : t("Incomplete task"));
       if (isChecked) {
         node.setAttribute("checked", "");
       }
@@ -347,28 +381,27 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
  * Sanitize rendered markdown or syntax-highlighted HTML through DOMPurify.
  * Fails closed to entity-escaped text if invoked outside a DOM environment.
  */
-export function sanitizeMarkdownHtml(
-  html: string,
-  purifier: DOMPurifyInstance = DOMPurify,
-): string {
+export function sanitizeMarkdownHtml(html: string, purifier?: DOMPurifyInstance): string {
   if (html.length === 0) return "";
-  if (!purifier.isSupported) {
+  const activePurifier = purifier ?? getDefaultPurifier();
+  if (activePurifier === null || !activePurifier.isSupported) {
     return escapeHtmlText(html);
   }
-  ensureHooks(purifier);
-  return String(purifier.sanitize(html, SANITIZE_CONFIG));
+  ensureHooks(activePurifier);
+  return String(activePurifier.sanitize(html, SANITIZE_CONFIG));
 }
 
 export function sanitizeMarkdownMediaHtml(
   html: string,
   nodes: WeakMap<Element, LocalMarkdownMedia>,
 ): string | DocumentFragment {
-  if (!DOMPurify.isSupported) return escapeHtmlText(html);
-  ensureHooks(DOMPurify);
-  mediaCollectors.set(DOMPurify, { nodes, paths: new Set() });
+  const activePurifier = getDefaultPurifier();
+  if (activePurifier === null || !activePurifier.isSupported) return escapeHtmlText(html);
+  ensureHooks(activePurifier);
+  mediaCollectors.set(activePurifier, { nodes, paths: new Set() });
   try {
-    return DOMPurify.sanitize(html, { ...SANITIZE_CONFIG, RETURN_DOM_FRAGMENT: true });
+    return activePurifier.sanitize(html, { ...SANITIZE_CONFIG, RETURN_DOM_FRAGMENT: true });
   } finally {
-    mediaCollectors.delete(DOMPurify);
+    mediaCollectors.delete(activePurifier);
   }
 }

@@ -1504,6 +1504,7 @@
   [data-hud="overdrive"] *::before,
   [data-hud="overdrive"] *::after {
     animation: none !important;
+    will-change: auto !important;
   }
 }
 
@@ -1512,6 +1513,7 @@
   [data-hud="overdrive"] *::before,
   [data-hud="overdrive"] *::after {
     animation: none !important;
+    will-change: auto !important;
     box-shadow: none !important;
     text-shadow: none !important;
     filter: none !important;

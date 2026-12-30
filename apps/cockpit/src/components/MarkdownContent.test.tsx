@@ -379,8 +379,9 @@ describe("MarkdownContent XSS and link hardening", () => {
     }
   });
 
-  it("prevents SPA navigation on ignored query links while allowing in-page fragment anchors", async () => {
-    const markdown = "[Query](?foo=1) and [Section](#overview)";
+  it("prevents SPA and hash navigation on ignored query and fragment links while allowing mailto", async () => {
+    const markdown =
+      "[Query](?foo=1), [Section](#overview), [Hijack](#thread=thr_evil), [Attn](#attention), and [Mail](mailto:dev@example.com)";
 
     act(() => {
       root.render(<MarkdownContent markdown={markdown} />);
@@ -388,22 +389,108 @@ describe("MarkdownContent XSS and link hardening", () => {
     await flushAsyncRender();
 
     const anchors = Array.from(container.querySelectorAll("a"));
-    const queryAnchor = anchors.find((anchor) => anchor.getAttribute("href") === "?foo=1");
-    const hashAnchor = anchors.find((anchor) => anchor.getAttribute("href") === "#overview");
-    expect(queryAnchor).toBeDefined();
-    expect(hashAnchor).toBeDefined();
+    const byHref = (href: string) => anchors.find((anchor) => anchor.getAttribute("href") === href);
 
-    const queryClick = new MouseEvent("click", { bubbles: true, cancelable: true });
-    act(() => {
-      queryAnchor!.dispatchEvent(queryClick);
-    });
-    expect(queryClick.defaultPrevented).toBe(true);
+    const initialHash = window.location.hash;
+    for (const href of ["?foo=1", "#overview", "#thread=thr_evil", "#attention"]) {
+      const anchor = byHref(href);
+      expect(anchor, href).toBeDefined();
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      act(() => {
+        anchor!.dispatchEvent(click);
+      });
+      expect(click.defaultPrevented, href).toBe(true);
+    }
+    expect(window.location.hash).toBe(initialHash);
 
-    const hashClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    const mailAnchor = byHref("mailto:dev@example.com");
+    expect(mailAnchor).toBeDefined();
+    let preventedByMarkdown: boolean | null = null;
+    const observeMailClick = (event: Event) => {
+      preventedByMarkdown = event.defaultPrevented;
+      event.preventDefault();
+    };
+    container.addEventListener("click", observeMailClick);
+    try {
+      const mailClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      act(() => {
+        mailAnchor!.dispatchEvent(mailClick);
+      });
+      expect(preventedByMarkdown).toBe(false);
+    } finally {
+      container.removeEventListener("click", observeMailClick);
+    }
+  });
+
+  it("preserves target and rel on promoted anchor containers wrapping local media or code", async () => {
+    const mintMarkdownMediaUrls = vi.fn(async ({ paths }: WireAssetCreateMarkdownMediaUrlsInput) =>
+      paths.map((path) => ({
+        path,
+        relativeUrl: "/api/assets/promoted/chart.png",
+        expiresAt: Date.now() + 60_000,
+      })),
+    );
+    const previous = useCockpitStore.getState().mintMarkdownMediaUrls;
+    useCockpitStore.setState({ mintMarkdownMediaUrls });
+    try {
+      await loadWordsMarkdown();
+      const markdown = [
+        "[![Chart](/work/chart.png)](https://example.com/docs)",
+        "",
+        "[![Local](/work/chart.png)](/local/doc.md)",
+        "",
+        '<a href="https://example.com/code"><pre><code>const x = 1;</code></pre></a>',
+      ].join("\n");
+      await act(async () => {
+        root.render(
+          <MarkdownContent
+            markdown={markdown}
+            threadId="thread-promoted-link"
+            messageId="message-promoted-link"
+            allowLocalMedia
+          />,
+        );
+      });
+      const anchors = Array.from(container.querySelectorAll<HTMLAnchorElement>("a[href]"));
+      const externalMediaLink = anchors.find(
+        (anchor) => anchor.getAttribute("href") === "https://example.com/docs",
+      );
+      expect(externalMediaLink?.getAttribute("target")).toBe("_blank");
+      expect(externalMediaLink?.getAttribute("rel")).toBe("noopener noreferrer");
+      expect(externalMediaLink?.querySelector("img")?.getAttribute("src")).toBe(
+        "/api/assets/promoted/chart.png",
+      );
+
+      const externalCodeLink = anchors.find(
+        (anchor) => anchor.getAttribute("href") === "https://example.com/code",
+      );
+      expect(externalCodeLink?.getAttribute("target")).toBe("_blank");
+      expect(externalCodeLink?.getAttribute("rel")).toBe("noopener noreferrer");
+
+      const localMediaLink = anchors.find(
+        (anchor) => anchor.getAttribute("href") === "/local/doc.md",
+      );
+      expect(localMediaLink?.hasAttribute("target")).toBe(false);
+      expect(localMediaLink?.hasAttribute("rel")).toBe(false);
+    } finally {
+      useCockpitStore.setState({ mintMarkdownMediaUrls: previous });
+    }
+  });
+
+  it("preserves GFM table column alignment attributes", async () => {
+    await loadWordsMarkdown();
+    const markdown = ["| Left | Center | Right |", "| :-- | :-: | --: |", "| a | b | c |"].join(
+      "\n",
+    );
+
     act(() => {
-      hashAnchor!.dispatchEvent(hashClick);
+      root.render(<MarkdownContent markdown={markdown} />);
     });
-    expect(hashClick.defaultPrevented).toBe(false);
+
+    const headers = Array.from(container.querySelectorAll("thead th"));
+    const cells = Array.from(container.querySelectorAll("tbody td"));
+    expect(headers.map((el) => el.getAttribute("align"))).toEqual(["left", "center", "right"]);
+    expect(cells.map((el) => el.getAttribute("align"))).toEqual(["left", "center", "right"]);
   });
 
   it("renders mermaid fences via lazy MermaidDiagram with Source + Fit/100% toggles on valid diagrams and hides Source toggle on error fallback", async () => {
@@ -478,15 +565,24 @@ describe("MarkdownContent XSS and link hardening", () => {
     ).toBeNull();
   });
 
-  it("sanitizeDiagramSvg strips foreignObject, form, unsafe inline styles, and non-local SVG paint/filter URLs while preserving local #fragment references", () => {
+  it("sanitizeDiagramSvg strips foreignObject, form, SMIL/use/feImage, unsafe styles, non-pele classes, and non-local paint URLs while preserving local #fragment references", () => {
     const dirtySvg = [
       '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">',
-      '<g id="g-url" style="background:url(https://evil.example/x);position:fixed"><rect width="10" height="10" /></g>',
-      '<g id="g-imgset" style="background-image:image-set(\'https://evil.example/a.png\' 1x)"></g>',
+      '<g id="g-url" class="pele-node fixed z-50" style="background:url(https://evil.example/x);position:fixed"><rect width="10" height="10" /></g>',
+      '<g id="g-imgset" class="hidden" style="background-image:image-set(\'https://evil.example/a.png\' 1x)"></g>',
+      '<g id="g-img" style="background:image(\'https://evil.example/img.png\')"></g>',
+      '<g id="g-anim" style="animation:spin 1s infinite"></g>',
+      '<g id="g-anim-name" style="animation-name:spin"></g>',
       '<g id="g-escape" style="background:u\\72 l(https://evil.example/b.png)"></g>',
       '<g id="g-comment" style="background:u/**/rl(https://evil.example/c.png)"></g>',
-      '<path id="p-external" fill="url(https://evil.example/p.svg#g)" stroke="url(//evil.example/s.svg#s)" filter="url(https://evil.example/f.svg#f)" mask="url(/other.svg#m)" clip-path="url(data:image/svg+xml,%3Csvg/%3E)" marker-start="url(https://evil.example/a.svg#a)" marker-mid="url(https://evil.example/b.svg#b)" marker-end="url(https://evil.example/c.svg#c)" d="M0 0 L10 10" />',
+      '<path id="p-external" fill="url(https://evil.example/p.svg#g)" stroke="url(//evil.example/s.svg#s)" filter="url(https://evil.example/f.svg#f)" mask="url(/other.svg#m)" clip-path="url(data:image/svg+xml,%3Csvg/%3E)" color-profile="url(https://evil.example/p.icc)" marker-start="url(https://evil.example/a.svg#a)" marker-mid="url(https://evil.example/b.svg#b)" marker-end="url(https://evil.example/c.svg#c)" d="M0 0 L10 10" />',
+      '<path id="p-escaped-fill" fill="u\\72l(https://evil.example/escaped.svg#g)" stroke="u/*x*/rl(https://evil.example/c.svg#s)" d="M0 0 L1 1" />',
       '<path id="p-local" fill="url(#grad-1)" stroke="#334455" filter="url(\'#shadow_1\')" mask="url(&quot;#mask-2&quot;)" marker-end="url(#arrow_end)" d="M0 0 L5 5" />',
+      '<animate attributeName="opacity" from="0" to="1" dur="1s" repeatCount="indefinite" />',
+      '<animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="1s" repeatCount="indefinite" />',
+      '<animateMotion path="M0 0 L10 10" dur="1s"><mpath href="#p-local" /></animateMotion>',
+      '<set attributeName="visibility" to="hidden" />',
+      '<filter id="f-bad"><feImage href="https://evil.example/x.png" /></filter>',
       '<foreignObject width="100" height="50"><div>injected</div></foreignObject>',
       '<form action="https://evil.example/steal"><input name="tok" /></form>',
       '<use xlink:href="https://evil.example/sprite.svg#x" href="https://evil.example/sprite.svg#y" />',
@@ -504,11 +600,28 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(host.querySelector("foreignObject")).toBeNull();
     expect(host.querySelector("form")).toBeNull();
     expect(host.querySelector("input")).toBeNull();
+    expect(host.querySelector("animate")).toBeNull();
+    expect(host.querySelector("animateTransform")).toBeNull();
+    expect(host.querySelector("animateMotion")).toBeNull();
+    expect(host.querySelector("set")).toBeNull();
+    expect(host.querySelector("mpath")).toBeNull();
+    expect(host.querySelector("feImage")).toBeNull();
+    expect(host.querySelector("use")).toBeNull();
     expect(host.innerHTML).not.toContain("evil.example");
     expect(host.innerHTML).not.toContain("position:fixed");
     expect(host.innerHTML).not.toContain("xlink:href");
-    for (const id of ["g-url", "g-imgset", "g-escape", "g-comment"]) {
-      expect(host.querySelector(`#${id}`)?.hasAttribute("style")).toBe(false);
+    expect(host.querySelector("#g-url")?.getAttribute("class")).toBe("pele-node");
+    expect(host.querySelector("#g-imgset")?.hasAttribute("class")).toBe(false);
+    for (const id of [
+      "g-url",
+      "g-imgset",
+      "g-img",
+      "g-anim",
+      "g-anim-name",
+      "g-escape",
+      "g-comment",
+    ]) {
+      expect(host.querySelector(`#${id}`)?.hasAttribute("style"), id).toBe(false);
     }
 
     const externalPath = host.querySelector("#p-external")!;
@@ -518,6 +631,7 @@ describe("MarkdownContent XSS and link hardening", () => {
       "filter",
       "mask",
       "clip-path",
+      "color-profile",
       "marker-start",
       "marker-mid",
       "marker-end",
@@ -525,12 +639,43 @@ describe("MarkdownContent XSS and link hardening", () => {
       expect(externalPath.hasAttribute(attr), `expected ${attr} to be stripped`).toBe(false);
     }
 
+    const escapedPath = host.querySelector("#p-escaped-fill")!;
+    expect(escapedPath.hasAttribute("fill")).toBe(false);
+    expect(escapedPath.hasAttribute("stroke")).toBe(false);
+
     const localPath = host.querySelector("#p-local")!;
     expect(localPath.getAttribute("fill")).toBe("url(#grad-1)");
     expect(localPath.getAttribute("stroke")).toBe("#334455");
     expect(localPath.getAttribute("filter")).toBe("url('#shadow_1')");
     expect(localPath.getAttribute("mask")).toBe('url("#mask-2")');
     expect(localPath.getAttribute("marker-end")).toBe("url(#arrow_end)");
+  });
+
+  it("strips injected Tailwind classes from pele classDef definitions end-to-end", async () => {
+    using _canvasContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      font: "",
+      measureText: (text: string) => ({ width: text.length * 7 }),
+    } as unknown as CanvasRenderingContext2D);
+    await import("pele/lazy").then((pele) => pele.load("flowchart"));
+    const source = [
+      "flowchart LR",
+      "  classDef fixed fill:#223344",
+      "  A[Start]:::fixed --> B[End]",
+    ].join("\n");
+
+    act(() => {
+      root.render(<MermaidDiagram source={source} />);
+    });
+    await act(async () => {
+      for (let step = 0; step < 8; step += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    const svg = container.querySelector("[data-mermaid-diagram] svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.querySelector(".fixed")).toBeNull();
+    expect(svg?.querySelector('[class*="pele-"]')).not.toBeNull();
   });
 
   it("waits for streaming Mermaid edits to settle and renders the final source immediately", async () => {
@@ -1157,6 +1302,152 @@ describe("MarkdownContent XSS and link hardening", () => {
     act(() => root.render(<MarkdownContent markdown={quoted + "\n> ```"} streaming />));
     act(() => vi.advanceTimersByTime(150));
     expect(highlight).toHaveBeenCalledTimes(1);
+
+    // An inner shorter fence (~~~ inside ~~~~) must not trigger highlighting prematurely mid-stream.
+    highlight.mockClear();
+    const outerFence = "~~~~md\nfoo\n~~~";
+    act(() => root.render(<MarkdownContent key="outer-fence" markdown={outerFence} streaming />));
+    expect(highlight).not.toHaveBeenCalled();
+    act(() =>
+      root.render(<MarkdownContent key="outer-fence" markdown={`${outerFence}\n~~~~`} streaming />),
+    );
+    act(() => vi.advanceTimersByTime(150));
+    expect(highlight).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips syntax highlighting above the 50 KB character cap and ignores over-long file-pill labels", async () => {
+    await loadWordsMarkdown();
+    const highlights = await (
+      await import("../markdown/highlightBridge.ts")
+    ).loadHighlightsEngine();
+    await act(async () =>
+      root.render(<MarkdownContent markdown={"```ts\nconst warm = 1;\n```"} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+
+    const highlight = vi.spyOn(highlights, "highlightCodeToHtml");
+    highlight.mockClear();
+    const hugeLine = `const s = "${"a".repeat(55_000)}";`;
+    act(() => {
+      root.render(<MarkdownContent key="huge-code" markdown={`\`\`\`ts\n${hugeLine}\n\`\`\``} />);
+    });
+    expect(highlight).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-code-block] pre code")?.textContent).toBe(hugeLine);
+
+    const longLabel = `a.${"a".repeat(600)}@`;
+    act(() => {
+      root.render(<MarkdownContent key="long-pill" markdown={`[${longLabel}](/repo/file.ts)`} />);
+    });
+    const anchor = container.querySelector<HTMLAnchorElement>('a[href="/repo/file.ts"]');
+    expect(anchor?.textContent).toBe(longLabel);
+    expect(anchor?.classList.contains("cockpit-path-pill")).toBe(false);
+  });
+
+  it("keeps reference links inside nested containers unsplit and preserves user-opened <details> during streaming", async () => {
+    await loadWordsMarkdown();
+    act(() => {
+      root.render(<MarkdownContent key="nested-ref" markdown={"A [link]\n\n- > [link]: /local"} />);
+    });
+    const link = container.querySelector<HTMLAnchorElement>('a[href="/local"]');
+    expect(link?.textContent).toBe("link");
+
+    const base = "<details><summary>More</summary>\n\nHidden body\n\n</details>\n\nTail";
+    act(() => {
+      root.render(
+        <MarkdownContent
+          key="stream-details"
+          markdown={base}
+          threadId="thread-details"
+          messageId="msg-details"
+          streaming
+        />,
+      );
+    });
+    const details = container.querySelector<HTMLDetailsElement>("details");
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(false);
+
+    act(() => {
+      details!.open = true;
+      details!.dispatchEvent(new Event("toggle"));
+    });
+    expect(details!.open).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        root.render(
+          <MarkdownContent
+            key="stream-details"
+            markdown={`${base} grows further`}
+            threadId="thread-details"
+            messageId="msg-details"
+            streaming
+          />,
+        );
+      });
+      act(() => vi.advanceTimersByTime(100));
+      const updatedDetails = container.querySelector<HTMLDetailsElement>("details");
+      expect(updatedDetails).toBe(details);
+      expect(updatedDetails?.open).toBe(true);
+      expect(container.textContent).toContain("Tail grows further");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears segment and code-expansion caches when auth status drops", async () => {
+    const engine = await loadWordsMarkdown();
+    const renderHtml = vi.spyOn(engine, "renderHtml");
+    const longLines = Array.from(
+      { length: 50 },
+      (_, idx) => `const authLine_${idx} = ${idx};`,
+    ).join("\n");
+    const markdown = `Auth reset check\n\n\`\`\`ts\n${longLines}\n\`\`\``;
+    const previousAuthStatus = useCockpitStore.getState().authStatus;
+
+    try {
+      useCockpitStore.setState({ authStatus: "authenticated" });
+      act(() => {
+        root.render(
+          <MarkdownContent
+            key="auth-1"
+            markdown={markdown}
+            threadId="thread-auth-reset"
+            messageId="msg-auth-reset"
+          />,
+        );
+      });
+      const expandBtn = container.querySelector<HTMLButtonElement>(
+        'button[data-code-fold-toggle="true"]',
+      );
+      expect(expandBtn).not.toBeNull();
+      act(() => {
+        expandBtn!.click();
+      });
+      expect(container.querySelector('[data-code-folded="true"]')).toBeNull();
+
+      renderHtml.mockClear();
+      act(() => {
+        root.render(null);
+      });
+      useCockpitStore.setState({ authStatus: "unauthenticated" });
+
+      act(() => {
+        root.render(
+          <MarkdownContent
+            key="auth-2"
+            markdown={markdown}
+            threadId="thread-auth-reset"
+            messageId="msg-auth-reset"
+          />,
+        );
+      });
+      expect(renderHtml).toHaveBeenCalled();
+      expect(container.querySelector('[data-code-folded="true"]')).not.toBeNull();
+    } finally {
+      useCockpitStore.setState({ authStatus: previousAuthStatus });
+    }
   });
 
   it("lazily loads highlightBridge for fenced code blocks and renders subsequent blocks synchronously with zero flash", async () => {

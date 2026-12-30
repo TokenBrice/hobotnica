@@ -12,20 +12,36 @@ function segmentBytes(segments: ReadonlyArray<MarkdownSegment>): number {
     if (segment.kind === "code") bytes += 2 * (segment.code.length + segment.language.length);
     if (segment.kind === "local-media") bytes += 2 * (segment.path.length + segment.alt.length);
     if (segment.kind === "container") {
-      bytes += 2 * (segment.href?.length ?? 0) + segmentBytes(segment.children);
+      bytes +=
+        2 *
+          ((segment.href?.length ?? 0) +
+            (segment.target?.length ?? 0) +
+            (segment.rel?.length ?? 0)) +
+        segmentBytes(segment.children);
     }
   }
   return bytes;
 }
 
-export function createMarkdownSegmentCache() {
+export interface MarkdownSegmentCache {
+  (
+    text: string,
+    optionsKey: string,
+    streaming: boolean,
+    allowLocalMedia: boolean,
+    parse: () => ReadonlyArray<MarkdownSegment>,
+  ): ReadonlyArray<MarkdownSegment>;
+  readonly clear: () => void;
+}
+
+export function createMarkdownSegmentCache(): MarkdownSegmentCache {
   const entries = new Map<
     string,
     { readonly segments: ReadonlyArray<MarkdownSegment>; readonly bytes: number }
   >();
   let totalBytes = 0;
 
-  return (
+  const get = (
     text: string,
     optionsKey: string,
     streaming: boolean,
@@ -55,4 +71,11 @@ export function createMarkdownSegmentCache() {
     }
     return segments;
   };
+
+  return Object.assign(get, {
+    clear: () => {
+      entries.clear();
+      totalBytes = 0;
+    },
+  });
 }

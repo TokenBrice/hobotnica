@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { splitMarkdownBlocks } from "./markdownBlocks.ts";
+import { hasOpenTrailingFence, splitMarkdownBlocks } from "./markdownBlocks.ts";
 import { loadWordsMarkdown, type WordsMarkdownEngine } from "./wordsBridge.ts";
 
 const FRAGMENTS = [
@@ -119,8 +119,28 @@ describe("splitMarkdownBlocks", () => {
     "See [foo bar].\n\n[foo\nbar]: /link",
     "See [foo bar].\n\n> [foo\n> bar]: /link",
     "See [a\\]b].\n\n[a\\]b]: /link",
-  ])("does not split text defined by a multiline or escaped label: %j", (markdown) => {
-    expect(splitMarkdownBlocks(markdown)).toEqual([markdown]);
+    "A [link]\n\n- > [link]: /local",
+    "A [link]\n\n1. > [link]: /local",
+    "A [link]\n\n> - > [link]: /local",
+  ])(
+    "does not split text defined by a multiline, escaped, or nested container label: %j",
+    (markdown) => {
+      expect(splitMarkdownBlocks(markdown)).toEqual([markdown]);
+    },
+  );
+
+  it("tracks open trailing fences by fence character, length, and enclosing container", () => {
+    expect(hasOpenTrailingFence("~~~~md\nfoo\n~~~")).toBe(true);
+    expect(hasOpenTrailingFence("~~~~md\nfoo\n~~~\n~~~~")).toBe(false);
+    expect(hasOpenTrailingFence("~~~~md\nfoo\n~~~~~")).toBe(false);
+    expect(hasOpenTrailingFence("```md\n~~~")).toBe(true);
+    expect(hasOpenTrailingFence("```md\n``` extra")).toBe(true);
+    expect(hasOpenTrailingFence("```md\n```   ")).toBe(false);
+    expect(hasOpenTrailingFence("> ```ts\n> const nested = 42;")).toBe(true);
+    expect(hasOpenTrailingFence("> ```ts\n> const nested = 42;\n> ```")).toBe(false);
+    expect(hasOpenTrailingFence("> ```ts\n> const nested = 42;\n\nAfter")).toBe(false);
+    expect(hasOpenTrailingFence("- ~~~~md\n  foo\n  ~~~")).toBe(true);
+    expect(hasOpenTrailingFence("- ~~~~md\n  foo\n  ~~~~")).toBe(false);
   });
 
   // The larger run turns any backtracking scan into a hang instead of a slow pass.

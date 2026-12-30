@@ -20,13 +20,10 @@ const proxyHost =
       : "127.0.0.1";
 const proxyTarget = `http://${proxyHost}:${backendPort}`;
 
-// Permanent cockpit-isolated suites need their own module graph: sanitizeHtml re-evaluation adds a
-// stale DOMPurify hook to the shared singleton, and full App mounts plus tests with module mocks
-// cannot share a worker. Every `*.isolated.test.*` file is isolated through the include pattern.
+// Permanent cockpit-isolated suites need their own module graph: full App mounts plus tests with
+// module mocks cannot share a worker. Every `*.isolated.test.*` file is isolated through the
+// include pattern.
 const ISOLATED_COCKPIT_TESTS = [
-  // Re-evaluating sanitizeHtml.ts adds another DOMPurify hook to the shared singleton, and the stale
-  // hook drops the media this file collects.
-  "src/markdown/sanitizeHtml.test.ts",
   "src/App.test.tsx",
   "src/components/StreamColumn.test.tsx",
   "src/components/crashContainment.test.tsx",
