@@ -34,6 +34,7 @@
     "build:bundle": "vp pack",
     "start": "node dist/bin.mjs",
     "test": "vp test run",
+    "bench:voice": "node scripts/voice-bench.ts",
     "record:codex-replay": "node scripts/record-codex-app-server-replay-fixture.ts",
     "record:claude-replay": "node scripts/record-claude-agent-sdk-replay-fixture.ts"
   },
