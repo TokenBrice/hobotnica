@@ -899,6 +899,83 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
   });
 
+  it("excludes parent-targeted child questions from seat GATE stamps and wave GATE counts", () => {
+    operatorSpies();
+    const waveId = "run-1:wave-audience";
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, { title: "Audience host" }),
+        makeThreadShell("child-parent-q", {
+          title: "Child asking parent",
+          pendingOperatorActions: [],
+          pendingOperatorActionCount: 0,
+        }),
+        makeThreadShell("child-op-approval", {
+          title: "Child awaiting operator",
+          pendingOperatorActions: [
+            {
+              kind: "approval",
+              id: "req-op",
+              summary: "Run deploy",
+              createdAt: FIXTURE_T0,
+            },
+          ],
+          pendingOperatorActionCount: 1,
+        }),
+      ],
+      telemetry: [
+        seat("parent-q", {
+          title: "Parent question seat",
+          waveId,
+          rosterName: "Audience Wave",
+          childThreadId: "child-parent-q",
+          phase: "awaiting_approval",
+          pendingActions: [
+            {
+              kind: "question",
+              summary: "Clarify parent brief",
+              targetThreadId: "child-parent-q",
+              audience: "parent",
+              awaitingSinceMs: T0_MS,
+            },
+          ],
+        }),
+        seat("op-approval", {
+          title: "Operator approval seat",
+          waveId,
+          rosterName: "Audience Wave",
+          childThreadId: "child-op-approval",
+          phase: "awaiting_approval",
+          pendingActions: [
+            {
+              kind: "approval",
+              summary: "Run deploy",
+              targetThreadId: "child-op-approval",
+              audience: "operator",
+              awaitingSinceMs: T0_MS,
+            },
+          ],
+        }),
+      ],
+    });
+    mount();
+
+    type("@");
+    const seatRows = options();
+    const parentRow = seatRows.find((row) => row.textContent?.includes("Parent question seat"))!;
+    const operatorRow = seatRows.find((row) =>
+      row.textContent?.includes("Operator approval seat"),
+    )!;
+    expect(parentRow.textContent).not.toContain("GATE");
+    expect(operatorRow.textContent).toContain("GATE");
+
+    // Wave GATE count counts only the 1 operator-targeted seat, not the parent-targeted question.
+    type("#");
+    const waveRow = options().find((row) => row.textContent?.includes("Audience Wave"))!;
+    expect(waveRow.textContent).toContain("GATE 1");
+    expect(waveRow.textContent).not.toContain("GATE 2");
+  });
+
   it("!ap lists approvals with hazard rails, inline-approves only verified plain requests, and routes secrets to Triage", async () => {
     const spies = operatorSpies();
     const request: WireOrchestrationV2RuntimeRequest = {

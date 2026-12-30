@@ -19,6 +19,7 @@ import {
 import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
 import {
   groupFleetAgentsByWave,
+  isShellRuntimeRequestOperatorTargeted,
   selectFleetAgentsForThread,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
@@ -391,8 +392,45 @@ export function sameStopBinding(
   return left.targetSubagentIds.every((id, index) => id === right.targetSubagentIds[index]);
 }
 
+function seatHasOperatorGate(
+  seat: WireSubagentTelemetryEntry,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+): boolean {
+  if (!isSeatLive(seat)) return false;
+  let hasOperatorPending = false;
+  let parentPendingCount = 0;
+  for (const action of seat.pendingActions) {
+    if (action.audience === "parent") parentPendingCount += 1;
+    else hasOperatorPending = true;
+  }
+  if (hasOperatorPending) return true;
+  const childShell = seat.childThreadId === null ? null : (threadsById[seat.childThreadId] ?? null);
+  if (childShell !== null) {
+    if (
+      (childShell.pendingOperatorActions?.length ?? 0) > 0 ||
+      (typeof childShell.pendingOperatorActionCount === "number" &&
+        childShell.pendingOperatorActionCount > 0) ||
+      isShellRuntimeRequestOperatorTargeted(childShell, parentPendingCount)
+    ) {
+      return true;
+    }
+  }
+  if (parentPendingCount > 0) return false;
+  if (seat.phase !== "awaiting_approval") return false;
+  if (
+    childShell !== null &&
+    (Array.isArray(childShell.pendingOperatorActions) ||
+      typeof childShell.pendingOperatorActionCount === "number" ||
+      childShell.pendingRuntimeRequest !== null)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function describeSeatStamp(
   seat: WireSubagentTelemetryEntry,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
   wait: SeatWaitState | null,
   t: Translator,
 ): SeatStamp {
@@ -402,7 +440,7 @@ function describeSeatStamp(
   if (seat.phase === "completed" || seat.completedAtMs !== null) {
     return { label: t("DONE"), tone: "success" };
   }
-  if (seat.phase === "awaiting_approval" || seat.pendingActions.length > 0) {
+  if (seatHasOperatorGate(seat, threadsById)) {
     return { label: t("GATE"), tone: "warn" };
   }
   if (wait !== null) {
@@ -672,7 +710,7 @@ export function buildSeatEntries({
       seat,
       title,
       threadTitle,
-      stamp: describeSeatStamp(seat, wait, t),
+      stamp: describeSeatStamp(seat, threadsById, wait, t),
       tokens: seatTokenCount(seat),
       flatline,
       run: () => onInspectSeat(seat),
@@ -1030,9 +1068,7 @@ export function buildWaveEntries({
       threadTitle,
       activeCount: seats.filter(isSeatLive).length,
       totalCount: seats.length,
-      needsYouCount: seats.filter(
-        (seat) => seat.phase === "awaiting_approval" || seat.pendingActions.length > 0,
-      ).length,
+      needsYouCount: seats.filter((seat) => seatHasOperatorGate(seat, threadsById)).length,
       latestMs: Math.max(...seats.map((seat) => seat.updatedAtMs)),
       searchable: [rosterName, threadTitle, waveId, ...seats.map(seatTitle)],
       run: () => onSelectWave(threadId, waveId),

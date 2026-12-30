@@ -100,6 +100,9 @@ export default {
   "Pin for compare": "Закачи за поређење",
   "Open in ClaudeVille": "Отвори у ClaudeVille",
   "Stop agent": "Заустави агента",
+  "Active run could not be verified. Force stop the entire child thread?":
+    "Активно покретање није могло да се провери. Принудно зауставити целу подређену нит?",
+  "Force stop thread": "Принудно заустави нит",
   "{count} tool": { one: "{count} алат", few: "{count} алата", other: "{count} алата" },
   "Fleet waves rail": "Трака таласа Флоте",
   "Close fleet rail ({keys})": "Затвори траку Флоте ({keys})",

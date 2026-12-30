@@ -62,7 +62,7 @@ Use **Quote in reply** on a settled assistant reply, a proposed plan, or a diff 
 
 ## Built-in and provider slash commands
 
-Type `/` at the start of the composer to filter built-in Cockpit commands and provider-advertised commands:
+Type `/` at the start of the composer to filter built-in Cockpit commands and provider-advertised commands. Press `Tab` to complete the highlighted command text in the composer without running it; press `Enter` or click a command to apply a built-in command immediately:
 
 | Command       | Behavior                                                                  |
 | ------------- | ------------------------------------------------------------------------- |

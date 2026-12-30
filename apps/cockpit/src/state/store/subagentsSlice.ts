@@ -1,5 +1,6 @@
 import { rootSession } from "../chatWorkspace.ts";
 import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
+import { fetchBoundedThreadSnapshot } from "../../wire/httpClient.ts";
 import { newClientId } from "../cockpitHelpers.ts";
 import {
   findFleetTask,
@@ -19,6 +20,21 @@ import {
 } from "./storeHelpers.ts";
 import { errorMessageOf, nonEmptyString } from "../valueHelpers.ts";
 import type { CockpitStoreState, InspectedChildTarget, ThreadSubagentsCache } from "./types.ts";
+
+/** Thrown when a child's active runId remains unknown after a single refresh; caller must confirm thread-wide force stop. */
+export class ChildForceStopConfirmationRequiredError extends Error {
+  readonly childThreadId: string;
+  readonly subagentId: string;
+
+  constructor(childThreadId: string, subagentId: string) {
+    super(
+      "Active child run could not be verified. Confirm thread-wide force stop to terminate the child thread.",
+    );
+    this.name = "ChildForceStopConfirmationRequiredError";
+    this.childThreadId = childThreadId;
+    this.subagentId = subagentId;
+  }
+}
 
 interface SubagentRef {
   readonly subagentId: string;
@@ -349,30 +365,46 @@ export function createSubagentsSlice(
         });
       };
 
+      const readChildActiveRunId = (current: CockpitStoreState): string | null =>
+        (current.inspectedChild.activeThread.threadId === childThreadId
+          ? (selectActiveRun(current.inspectedChild.activeThread.projection)?.id ?? null)
+          : null) ??
+        current.shell.threadsById[childThreadId!]?.activeRunId ??
+        null;
+
       const runChildStop = async (): Promise<void> => {
         if (childThreadId === null) return;
-        const latest = get();
-        const childActiveRunId =
-          (latest.inspectedChild.activeThread.threadId === childThreadId
-            ? (selectActiveRun(latest.inspectedChild.activeThread.projection)?.id ?? null)
-            : null) ??
-          latest.shell.threadsById[childThreadId]?.activeRunId ??
-          null;
-        if (childActiveRunId !== null) {
+        let childActiveRunId = readChildActiveRunId(get());
+        if (childActiveRunId === null) {
+          // Refresh the child thread once before requiring explicit confirmation for thread-wide force stop.
+          const epoch = ctx.runtime.epoch;
           try {
-            await client.dispatchCommandWithRetry({
-              type: "run.interrupt",
-              commandId: newClientId("cmd"),
-              threadId: childThreadId,
-              runId: childActiveRunId,
-            });
-            return;
-          } catch {
-            // The run may already be gone; fall through to the force stop.
+            const snapshot = await fetchBoundedThreadSnapshot(childThreadId);
+            if (epoch !== ctx.runtime.epoch) return;
+            childActiveRunId =
+              selectActiveRun(snapshot.projection)?.id ?? readChildActiveRunId(get());
+          } catch (error) {
+            if (epoch !== ctx.runtime.epoch) return;
+            if (ctx.handleHttpAuthError(error)) return;
+            childActiveRunId = readChildActiveRunId(get());
           }
         }
+        if (childActiveRunId === null) {
+          throw new ChildForceStopConfirmationRequiredError(childThreadId, resolvedSubagentId);
+        }
+        try {
+          await client.dispatchCommandWithRetry({
+            type: "run.interrupt",
+            commandId: newClientId("cmd"),
+            threadId: childThreadId,
+            runId: childActiveRunId,
+          });
+          return;
+        } catch {
+          // The run may already be gone; fall through to the run-scoped force stop.
+        }
         // Naming the run lets the server refuse to stop a follow-up that replaced it.
-        await get().forceStopThread(childThreadId, childActiveRunId ?? undefined);
+        await get().forceStopThread(childThreadId, childActiveRunId);
       };
 
       const observation = selectDelegatedTaskObservation(telemetry, summary, projSub);

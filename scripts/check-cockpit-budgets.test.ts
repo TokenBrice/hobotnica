@@ -110,10 +110,63 @@ it.effect("passes cleanly when entry, workspace, and lazy chunks are within budg
       expect(budgets.workspaceCssGzipBytes).toBeGreaterThan(0);
       expect(budgets.pierreWordsGzipBytes).toBeGreaterThan(0);
       expect(logs.some((line) => line.startsWith("check:cockpit-budgets passed"))).toBe(true);
+      expect(logs.some((line) => line.startsWith("check:cockpit-budgets observed"))).toBe(false);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   }),
+);
+
+it.effect(
+  "reports @pierre/highlights gzip size as observation-only without failing or warning",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-budget-hl-"));
+      const warnings: Array<string> = [];
+      const logs: Array<string> = [];
+      const baseConsole = yield* Console.Console;
+      try {
+        makeFixtureDist(root, {
+          entryJs: "export const ok = 1;",
+          entryCss: "@layer base{body{margin:0}}",
+        });
+        const assetsDir = NodePath.join(root, "apps", "cockpit", "dist", "assets");
+        NodeFS.writeFileSync(
+          NodePath.join(assetsDir, "highlights-lazy.js"),
+          `export const grammar = "${makeIncompressibleText(260_000)}";`,
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(assetsDir, "highlights-lazy.js.map"),
+          JSON.stringify({ sources: ["node_modules/@pierre/highlights/default.js"] }),
+        );
+
+        yield* checkCockpitBudgets(root, { skipBuild: true }).pipe(
+          Effect.provideService(Console.Console, {
+            ...baseConsole,
+            warn: (...args: ReadonlyArray<unknown>) => {
+              warnings.push(args.map(String).join(" "));
+            },
+            log: (...args: ReadonlyArray<unknown>) => {
+              logs.push(args.map(String).join(" "));
+            },
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ GITHUB_ACTIONS: "true" })),
+              NodeServices.layer,
+            ),
+          ),
+        );
+
+        expect(warnings).toEqual([]);
+        const observedLine = logs.find((line) => line.startsWith("check:cockpit-budgets observed"));
+        expect(observedLine).toMatch(
+          /^check:cockpit-budgets observed \(pierreHighlightsGz=\d+B, chunks=highlights-lazy\.js\)$/,
+        );
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
+    }),
 );
 
 it.effect("flushes JS top-5 sources and CI warnings when entry JS budget fails", () =>

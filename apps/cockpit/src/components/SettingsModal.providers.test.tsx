@@ -1389,4 +1389,58 @@ describe("provider settings target navigation", () => {
       windowOpenSpy.mockRestore();
     }
   });
+
+  it("keeps Antigravity sign-in buttons disabled when provider is disabled without auto-enabling", async () => {
+    const provider = makeSettingsProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      enabled: false,
+      status: "disabled",
+      auth: { status: "unauthenticated" },
+      models: [],
+    });
+    const authState: WireProviderAuthState = {
+      instanceId: "antigravity",
+      phase: "idle",
+      flowId: null,
+      authorizationUrl: null,
+      expiresAt: null,
+      message: null,
+      methods: [
+        { id: "oauth-personal", name: "Sign in with Google", description: null, type: "agent" },
+        {
+          id: "agy-cli-import",
+          name: "Use agy CLI sign-in",
+          description: null,
+          type: "agent",
+          accountEmail: "dev@example.com",
+        },
+      ],
+    };
+    const updateSettings = vi.fn().mockResolvedValue(null);
+    const startProviderAuth = vi.fn().mockResolvedValue(authState);
+    useCockpitStore.setState({ updateSettings, startProviderAuth });
+
+    act(() => {
+      root.render(
+        <AntigravityAuthControls
+          instanceId="antigravity"
+          provider={provider}
+          authState={authState}
+        />,
+      );
+    });
+
+    const googleBtn = findButtonByText(container, "Sign in with Google")!;
+    const importBtn = findButtonByText(container, "Use agy CLI sign-in")!;
+    expect(googleBtn.disabled).toBe(true);
+    expect(importBtn.disabled).toBe(true);
+    await act(async () => {
+      googleBtn.click();
+      importBtn.click();
+    });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(startProviderAuth).not.toHaveBeenCalled();
+  });
 });

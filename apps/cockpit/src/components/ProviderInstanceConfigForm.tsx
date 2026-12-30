@@ -557,8 +557,6 @@ export function AntigravityAuthControls({
   const cancelProviderAuth = useCockpitStore((state) => state.cancelProviderAuth);
   const logoutProviderAuth = useCockpitStore((state) => state.logoutProviderAuth);
   const openExternal = useCockpitStore((state) => state.openExternal);
-  const updateSettings = useCockpitStore((state) => state.updateSettings);
-  const settings = useCockpitStore((state) => state.settings);
 
   const [codeInput, setCodeInput] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -589,24 +587,6 @@ export function AntigravityAuthControls({
     setBusyAction(methodId);
     setLocalError(null);
     try {
-      if (!provider.enabled) {
-        const existingInstance = settings?.providerInstances[instanceId];
-        await updateSettings({
-          patch: {},
-          providerInstanceMutation: {
-            ...providerInstanceWriteOperation(existingInstance),
-            instanceId,
-            instance: {
-              ...(existingInstance ?? {
-                driver: provider.driver,
-                displayName: provider.displayName || "Antigravity",
-                config: {},
-              }),
-              enabled: true,
-            },
-          },
-        });
-      }
       await startProviderAuth({ instanceId, methodId });
     } catch (error) {
       setLocalError({ kind: "external", message: errorMessageOf(error) });

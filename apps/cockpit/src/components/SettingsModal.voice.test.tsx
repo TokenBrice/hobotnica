@@ -189,6 +189,16 @@ describe("SettingsModal voice", () => {
     act(() => useCockpitStore.setState({ settings: { ...settings, voice } }));
     await act(async () => findButtonByText(dictionary, "Remove")!.click());
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { customWords: [] } } });
+    // Clicking the consent title or legal paragraph must not toggle consent; only the switch does.
+    const consentLabel = group.querySelector<HTMLElement>("#settings-voice-cleanup-enabled-label")!;
+    const consentDesc = group.querySelector<HTMLElement>("#settings-voice-cleanup-enabled-desc")!;
+    expect(consentLabel.closest(".stg-row-text")?.getAttribute("data-toggles")).toBeNull();
+    const callsBeforeTextClick = updateSettings.mock.calls.length;
+    await act(async () => {
+      consentLabel.click();
+      consentDesc.click();
+    });
+    expect(updateSettings).toHaveBeenCalledTimes(callsBeforeTextClick);
     await act(async () => toggle.click());
     expect(updateSettings).toHaveBeenLastCalledWith({
       patch: { voice: { cleanup: { enabled: true, consentedAt: expect.any(String) } } },

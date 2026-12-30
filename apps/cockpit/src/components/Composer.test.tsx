@@ -2660,6 +2660,39 @@ describe("Composer slash commands and layout", () => {
       expect(spy).not.toHaveBeenCalled();
       expect(useCockpitStore.getState().draftsByThreadId.slash?.text).toBe(full);
     }
+
+    // Mode builtins also complete text only on Tab and execute on Enter.
+    const onChangeInteractionMode = vi.fn();
+    render({
+      onStopActiveRun,
+      onForkThread,
+      onSettleThread,
+      onChangeInteractionMode,
+    });
+    const nextTextarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    type("/pl");
+    expect(menu()).not.toBeNull();
+    const tabPlan = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      nextTextarea.dispatchEvent(tabPlan);
+    });
+    expect(tabPlan.defaultPrevented).toBe(true);
+    expect(onChangeInteractionMode).not.toHaveBeenCalled();
+    expect(useCockpitStore.getState().draftsByThreadId.slash?.text).toBe("/plan ");
+
+    type("/sto");
+    expect(menu()).not.toBeNull();
+    act(() => {
+      nextTextarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onStopActiveRun).toHaveBeenCalledTimes(1);
+    expect(useCockpitStore.getState().draftsByThreadId.slash?.text).toBe("");
   });
 
   it("does not revert a concurrent model switch when an ultrathink send resolves", async () => {

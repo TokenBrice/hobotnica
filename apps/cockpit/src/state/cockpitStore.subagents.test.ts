@@ -16,6 +16,7 @@ import {
 } from "../testUtils/cockpitDataFixtures.ts";
 import { createTestCockpitStore as createCockpitStore } from "../testUtils/cockpitStoreHarness.ts";
 import { readPersistedDrafts } from "./localPersistence.ts";
+import { ChildForceStopConfirmationRequiredError } from "./store/subagentsSlice.ts";
 
 describe("cockpitStore subagents, fleet telemetry, and inspected child streams", () => {
   beforeEach(() => {
@@ -772,29 +773,104 @@ describe("cockpitStore subagents, fleet telemetry, and inspected child streams",
     });
     await expect(p2).resolves.toBeUndefined();
 
-    // 3. When child has no cached activeRunId, forceStopThread runs directly; if it fails, stopSubagent MUST throw!
-    const p3 = store.getState().stopSubagent("thread-parent", {
-      subagentId: "sub-2",
-      childThreadId: "child-no-cached-run",
-      runId: "run-2",
+    // 3a. When child has no cached activeRunId, stopSubagent refreshes the child thread once
+    // and dispatches targeted run.interrupt when the refresh resolves an active run.
+    let resolveJson!: () => void;
+    const jsonDone = new Promise<void>((resolve) => {
+      resolveJson = resolve;
     });
-    const subStop3 = ws.findRequests("orchestration.dispatchCommand").at(-1)!;
-    const forceStop3 = ws.findRequests("orchestration.forceStopThread").at(-1)!;
-    expect(forceStop3.payload).toEqual({ threadId: "child-no-cached-run" });
-    ws.receiveJson({
-      _tag: "Exit",
-      requestId: subStop3.id,
-      exit: { _tag: "Success", value: { sequence: 4 } },
-    });
-    ws.receiveJson({
-      _tag: "Exit",
-      requestId: forceStop3.id,
-      exit: {
-        _tag: "Failure",
-        cause: [{ _tag: "Fail", error: { message: "Child kill failed" } }],
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        resolveJson();
+        return {
+          snapshotSequence: 2,
+          projection: {
+            ...makeCommandProjection("child-no-cached-run"),
+            runs: [
+              {
+                id: "child-refreshed-run",
+                threadId: "child-no-cached-run",
+                status: "running",
+                createdAt: T0,
+                updatedAt: T0,
+                completedAt: null,
+                error: null,
+              },
+            ],
+          },
+          historyCursor: null,
+          hasMoreHistory: false,
+          latestLocalTurnOrdinal: null,
+        };
       },
-    });
-    await expect(p3).rejects.toThrow("Child kill failed");
+    } as unknown as Response);
+    try {
+      const p3a = store.getState().stopSubagent("thread-parent", {
+        subagentId: "sub-2",
+        childThreadId: "child-no-cached-run",
+        runId: "run-2",
+      });
+      await jsonDone;
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+        "/api/orchestration/threads/child-no-cached-run/bounded",
+      );
+      const cmds3a = ws.findRequests("orchestration.dispatchCommand").slice(-2);
+      const subStop3a = cmds3a.find((r) => r.payload.type === "subagent.stop")!;
+      const childInt3a = cmds3a.find((r) => r.payload.type === "run.interrupt")!;
+      expect(childInt3a.payload).toMatchObject({
+        type: "run.interrupt",
+        threadId: "child-no-cached-run",
+        runId: "child-refreshed-run",
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: subStop3a.id,
+        exit: { _tag: "Success", value: { sequence: 4 } },
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: childInt3a.id,
+        exit: { _tag: "Success", value: { sequence: 5 } },
+      });
+      await expect(p3a).resolves.toBeUndefined();
+
+      // 3b. When childActiveRunId is STILL unknown after that single refresh, stopSubagent MUST NOT
+      // silently fire thread-wide forceStopThread; it rejects with ChildForceStopConfirmationRequiredError.
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          snapshotSequence: 3,
+          projection: makeCommandProjection("child-no-cached-run"),
+          historyCursor: null,
+          hasMoreHistory: false,
+          latestLocalTurnOrdinal: null,
+        }),
+      } as unknown as Response);
+      const forceStopCountBefore = ws.findRequests("orchestration.forceStopThread").length;
+      const p3b = store.getState().stopSubagent("thread-parent", {
+        subagentId: "sub-2",
+        childThreadId: "child-no-cached-run",
+        runId: "run-2",
+      });
+      const subStop3b = ws.findRequests("orchestration.dispatchCommand").at(-1)!;
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: subStop3b.id,
+        exit: { _tag: "Success", value: { sequence: 6 } },
+      });
+      await expect(p3b).rejects.toBeInstanceOf(ChildForceStopConfirmationRequiredError);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(ws.findRequests("orchestration.forceStopThread")).toHaveLength(forceStopCountBefore);
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     // 4. Child-less subagent with unknown runId MUST fail instead of borrowing parent's unrelated activeRunId.
     const beforeCmdCount = ws.findRequests("orchestration.dispatchCommand").length;

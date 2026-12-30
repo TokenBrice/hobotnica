@@ -280,6 +280,7 @@ interface SettingsSwitchRowProps {
   readonly checked: boolean;
   readonly disabled?: boolean | undefined;
   readonly nested?: boolean | undefined;
+  readonly toggleOnLabelClick?: boolean | undefined;
   readonly onToggle: (nextChecked: boolean) => void;
 }
 
@@ -290,6 +291,7 @@ export function SettingsSwitchRow({
   checked,
   disabled,
   nested,
+  toggleOnLabelClick = true,
   onToggle,
 }: SettingsSwitchRowProps) {
   const t = useT("preferences");
@@ -302,7 +304,7 @@ export function SettingsSwitchRow({
       description={description}
       descriptionId={descId}
       nested={nested}
-      onTextClick={disabled ? undefined : () => onToggle(!checked)}
+      onTextClick={disabled || !toggleOnLabelClick ? undefined : () => onToggle(!checked)}
       control={
         <span className="stg-switch-wrap">
           <span className="stg-switch-state" data-on={checked} aria-hidden="true">

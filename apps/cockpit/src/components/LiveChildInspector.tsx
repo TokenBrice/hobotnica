@@ -72,6 +72,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { activeMessageAction, deliveryReceipt, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
+import { ChildForceStopConfirmationRequiredError } from "../state/store/subagentsSlice.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
@@ -572,6 +573,7 @@ function LiveChildInspectorBody({
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
+  const forceStopThread = useCockpitStore((state) => state.forceStopThread);
 
   const isHalfTileViewport = useIsHalfTileViewport(
     showNavToggle === undefined || onBack === undefined,
@@ -591,6 +593,7 @@ function LiveChildInspectorBody({
   );
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
+  const [confirmForceStopThreadId, setConfirmForceStopThreadId] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
   const { feedback: cvFeedback, showFeedback: showCvFeedback } = useTimedFeedback<
     WireClaudeVilleFocusStatus | "copied_id" | "copied_diff"
@@ -1052,12 +1055,32 @@ function LiveChildInspectorBody({
     if (stopping) return;
     setStopping(true);
     setStopError(null);
+    setConfirmForceStopThreadId(null);
     try {
       await stopSubagent(target.owningThreadId, {
         subagentId: matchedEntry?.subagentId ?? target.subagentId,
         childThreadId: target.childThreadId,
         runId: resolveStopRunId(),
       });
+    } catch (error) {
+      if (error instanceof ChildForceStopConfirmationRequiredError) {
+        setConfirmForceStopThreadId(error.childThreadId);
+      } else {
+        setStopError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const handleConfirmForceStop = async () => {
+    if (stopping || confirmForceStopThreadId === null) return;
+    const threadToStop = confirmForceStopThreadId;
+    setStopping(true);
+    setStopError(null);
+    try {
+      await forceStopThread(threadToStop);
+      setConfirmForceStopThreadId(null);
     } catch (error) {
       setStopError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -1479,6 +1502,34 @@ function LiveChildInspectorBody({
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-3"
         >
           <div ref={contentRef} className="space-y-2.5">
+            {confirmForceStopThreadId !== null && (isActive || matchedEntry?.isPaused) ? (
+              <div
+                role="alert"
+                data-confirm-force-stop-child="true"
+                className="rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-3 py-1.5 text-2xs text-[var(--status-failed)]"
+              >
+                <p>{t("Active run could not be verified. Force stop the entire child thread?")}</p>
+                <div className="mt-1 flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={stopping}
+                    onClick={() => setConfirmForceStopThreadId(null)}
+                    className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                  >
+                    {t("Cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stopping}
+                    onClick={() => void handleConfirmForceStop()}
+                    className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                  >
+                    {t("Force stop thread")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {stopError ? (
               <div
                 role="alert"

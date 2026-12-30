@@ -822,6 +822,7 @@ function CleanupSettings({ voice: { cleanup }, saving, runPatch }: VoiceGroupPro
         )}
         checked={cleanup.enabled}
         disabled={saving || !cleanup.modelSelection || generator !== null}
+        toggleOnLabelClick={false}
         onToggle={(enabled) =>
           void runPatch("voice", {
             voice: {

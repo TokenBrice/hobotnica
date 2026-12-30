@@ -1293,15 +1293,18 @@ export function CommandPalette({
     [activeThreadId, activeWaves, parsed.term, setCommandPaletteOpen, t],
   );
 
-  const waveOwningThreadIds = useMemo(() => {
+  const waveShellThreadIds = useMemo(() => {
     if (mode !== "waves") return EMPTY_STRING_ARRAY;
     const ids: Array<string> = [];
     for (const seat of Object.values(subagentTelemetryByKey)) {
-      if (seat.origin !== "root" && seat.waveId !== null) ids.push(seat.owningThreadId);
+      if (seat.origin !== "root" && seat.waveId !== null) {
+        ids.push(seat.owningThreadId);
+        if (seat.childThreadId !== null) ids.push(seat.childThreadId);
+      }
     }
     return ids;
   }, [mode, subagentTelemetryByKey]);
-  const waveOwningThreadsById = useFleetChildShells(waveOwningThreadIds);
+  const waveShellThreadsById = useFleetChildShells(waveShellThreadIds);
 
   const waveEntries = useMemo(
     () =>
@@ -1309,7 +1312,7 @@ export function CommandPalette({
         mode,
         parsedTerm: parsed.term,
         subagentTelemetryByKey,
-        threadsById: waveOwningThreadsById,
+        threadsById: waveShellThreadsById,
         onSelectWave: (threadId, waveId) => {
           setCommandPaletteOpen(false);
           const store = useCockpitStore.getState();
@@ -1319,7 +1322,7 @@ export function CommandPalette({
         },
         t,
       }),
-    [mode, parsed.term, setCommandPaletteOpen, subagentTelemetryByKey, t, waveOwningThreadsById],
+    [mode, parsed.term, setCommandPaletteOpen, subagentTelemetryByKey, t, waveShellThreadsById],
   );
 
   const fileEntries = useMemo(

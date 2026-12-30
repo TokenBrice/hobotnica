@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useContextMenuState } from "../state/contextMenu.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { ChildForceStopConfirmationRequiredError } from "../state/store/subagentsSlice.ts";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { FleetRail } from "./FleetRail.tsx";
@@ -1727,5 +1728,61 @@ describe("FleetRail laser bars and seat signals", () => {
       });
     });
     expect(onRender).toHaveBeenCalledTimes(0);
+  });
+
+  it("requires explicit confirmation before thread-wide forceStopThread when child active runId is unknown", async () => {
+    const stopSubagent = vi
+      .fn()
+      .mockRejectedValue(new ChildForceStopConfirmationRequiredError("child-unknown", "sub-u"));
+    const forceStopThread = vi
+      .fn()
+      .mockResolvedValue({ outcome: "killed", sharedWithThreadIds: [] });
+    useCockpitStore.setState({
+      activeThreadId: OWNER,
+      fleetOpenByThreadId: { [OWNER]: true },
+      stopSubagent,
+      forceStopThread,
+      subagentTelemetryByKey: {
+        "child-unknown": seat("child-unknown", {
+          subagentId: "sub-u",
+          childThreadId: "child-unknown",
+          title: "Unknown run seat",
+          phase: "thinking",
+        }),
+      },
+    });
+
+    act(() => {
+      root.render(<FleetRail threadId={OWNER} />);
+    });
+
+    const stopBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop Unknown run seat"]',
+    )!;
+    await act(async () => {
+      stopBtn.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagent).toHaveBeenCalledTimes(1);
+    expect(forceStopThread).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).not.toBeNull();
+
+    await act(async () => {
+      findButtonByText(container, "Cancel")!.click();
+    });
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
+    expect(forceStopThread).not.toHaveBeenCalled();
+
+    await act(async () => {
+      stopBtn.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      findButtonByText(container, "Force stop thread")!.click();
+      await Promise.resolve();
+    });
+    expect(forceStopThread).toHaveBeenCalledTimes(1);
+    expect(forceStopThread).toHaveBeenCalledWith("child-unknown");
+    expect(container.querySelector('[data-confirm-force-stop-child="true"]')).toBeNull();
   });
 });

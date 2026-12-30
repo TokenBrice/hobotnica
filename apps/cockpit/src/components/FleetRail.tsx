@@ -44,6 +44,7 @@ import {
   isImeOrEditableKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
+import { ChildForceStopConfirmationRequiredError } from "../state/store/subagentsSlice.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { clampPercent } from "../state/formatHelpers.ts";
 import {
@@ -263,11 +264,13 @@ const FleetAgentRow = memo(function FleetAgentRow({
 }) {
   const t = useT("fleet");
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
+  const forceStopThread = useCockpitStore((state) => state.forceStopThread);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key]);
 
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
+  const [confirmForceStopThreadId, setConfirmForceStopThreadId] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
   const { feedback: cvFeedback, showFeedback: showCvFeedback } =
     useTimedFeedback<WireClaudeVilleFocusStatus>(CV_FEEDBACK_DURATION_MS);
@@ -311,12 +314,32 @@ const FleetAgentRow = memo(function FleetAgentRow({
     if (stopping) return;
     setStopping(true);
     setStopError(null);
+    setConfirmForceStopThreadId(null);
     try {
       await stopSubagent(threadId, {
         subagentId: agent.subagentId,
         childThreadId: agent.childThreadId,
         runId: resolvedRunId,
       });
+    } catch (error) {
+      if (error instanceof ChildForceStopConfirmationRequiredError) {
+        setConfirmForceStopThreadId(error.childThreadId);
+      } else {
+        setStopError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const handleConfirmForceStop = async () => {
+    if (stopping || confirmForceStopThreadId === null) return;
+    const threadToStop = confirmForceStopThreadId;
+    setStopping(true);
+    setStopError(null);
+    try {
+      await forceStopThread(threadToStop);
+      setConfirmForceStopThreadId(null);
     } catch (error) {
       setStopError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -486,6 +509,42 @@ const FleetAgentRow = memo(function FleetAgentRow({
               <p role="status" className="font-mono text-2xs text-[var(--ink-muted)]">
                 ClaudeVille: {labelForClaudeVilleStatus(cvFeedback)}
               </p>
+            ) : null}
+
+            {confirmForceStopThreadId !== null &&
+            confirmForceStopThreadId === agent.childThreadId &&
+            (agent.isActive || agent.isPaused) ? (
+              <div
+                role="alert"
+                data-confirm-force-stop-child="true"
+                className="rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
+              >
+                <p>{t("Active run could not be verified. Force stop the entire child thread?")}</p>
+                <div className="mt-1 flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={stopping}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setConfirmForceStopThreadId(null);
+                    }}
+                    className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                  >
+                    {t("Cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stopping}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void handleConfirmForceStop();
+                    }}
+                    className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                  >
+                    {t("Force stop thread")}
+                  </button>
+                </div>
+              </div>
             ) : null}
 
             {stopError ? (
