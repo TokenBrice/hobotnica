@@ -15,6 +15,7 @@ import type {
   WireOrchestrationV2UserInputRequestTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { restoreLocalVisibleTurnItems } from "@hobotnica/shared/orchestrationV2BoundedSnapshot";
 import { restoreSnapshotBodies } from "@hobotnica/shared/orchestrationV2DedupedBodies";
 import { ACTIVE_RUN_STATUSES } from "@hobotnica/shared/wireConstants";
 import { expandThreadIds, INVALID_THREAD_IDS } from "../wire/threadIds.ts";
@@ -300,24 +301,16 @@ function normalizeSnapshotProjection(
   const rawVisible = (rawProjection.visibleTurnItems ?? []).filter(
     (row): row is WireOrchestrationV2ProjectedTurnItem => isKnownTurnItem(row.item),
   );
-  const turnItems = turnItemsOmitLocalVisible
-    ? [
-        ...rawVisible
-          .filter(
-            (row) => row.visibility === "local" || row.sourceThreadId === rawProjection.thread.id,
-          )
-          .map((row) => row.item),
-        ...rawTurnItems,
-      ]
-    : rawTurnItems;
   const normalized: WireOrchestrationV2ThreadProjection = {
     ...rawProjection,
-    turnItems,
+    turnItems: rawTurnItems,
     visibleTurnItems: rawVisible.map((row, position) =>
       row.position === position ? row : { ...row, position },
     ),
   };
-  return restoreSnapshotBodies(normalized);
+  return restoreSnapshotBodies(
+    turnItemsOmitLocalVisible ? restoreLocalVisibleTurnItems(normalized) : normalized,
+  );
 }
 
 function rowIdentity(

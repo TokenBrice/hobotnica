@@ -1,6 +1,8 @@
-import type { WireCockpitUiVoiceStateCommand } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireCockpitUiVoiceStateCommand,
+  WireServerSettings,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { isImeKeyEvent } from "./cockpitHelpers.ts";
-import { useCockpitStore } from "./cockpitStore.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 
 type VoiceActions = Pick<
@@ -84,9 +86,11 @@ function withVoice(run: (actions: VoiceActions) => void) {
   );
 }
 
-export function notifyRemoteVoiceState(command: WireCockpitUiVoiceStateCommand) {
-  const key =
-    command.targetThreadId ?? useCockpitStore.getState().activeThreadId ?? NEW_THREAD_DRAFT_KEY;
+export function notifyRemoteVoiceState(
+  command: WireCockpitUiVoiceStateCommand,
+  activeThreadId: string | null,
+) {
+  const key = command.targetThreadId ?? activeThreadId ?? NEW_THREAD_DRAFT_KEY;
   if (!hooks?.actions) trackPendingRemoteOwner(command, key);
   if (command.phase === "idle" && !loading && !hooks?.actions) return;
   withVoice((actions) => {
@@ -123,8 +127,11 @@ export function notifyRemoteDictation(draftKey: string) {
 export const queueSubmitAfterVoice: VoiceActions["queueSubmitAfterVoice"] = (...args) =>
   hooks?.actions?.queueSubmitAfterVoice(...args);
 
-export function handleVoiceHotkeyKeyDown(event: KeyboardEvent) {
-  const { settings, activeThreadId } = useCockpitStore.getState();
+export function handleVoiceHotkeyKeyDown(
+  event: KeyboardEvent,
+  settings: Pick<WireServerSettings, "voice"> | null,
+  activeThreadId: string | null,
+) {
   const voice = settings?.voice;
   const binding = voice?.shortcut;
   if (

@@ -54,6 +54,7 @@ const DEFAULT_HUD_INTENSITY: HudIntensity = "tactical";
 
 export interface CockpitUiPrefs {
   readonly showRawDelegationTools: boolean;
+  /** Older stored record of `toolGroupingMode`: read to migrate, never written. */
   readonly summarizeRoutineTools?: boolean;
   readonly toolGroupingMode?: ToolGroupingMode;
   readonly streamWidth?: CockpitStreamWidth;
@@ -65,7 +66,6 @@ export interface CockpitUiPrefs {
 
 export interface PersistedUiPrefs {
   readonly showRawDelegationTools: boolean;
-  readonly summarizeRoutineTools: boolean;
   readonly toolGroupingMode: ToolGroupingMode;
   readonly streamWidth: CockpitStreamWidth;
   readonly sidebarCollapsed: boolean;
@@ -80,7 +80,6 @@ export const DEFAULT_COCKPIT_UI_PREFS: CockpitUiPrefs = {
 
 export const DEFAULT_PERSISTED_UI_PREFS: PersistedUiPrefs = {
   showRawDelegationTools: false,
-  summarizeRoutineTools: false,
   toolGroupingMode: DEFAULT_TOOL_GROUPING_MODE,
   streamWidth: "comfortable",
   sidebarCollapsed: false,
@@ -582,7 +581,6 @@ export function resolveCockpitUiPrefs(
       : DEFAULT_TOOL_GROUPING_MODE;
   return {
     showRawDelegationTools: prefs?.showRawDelegationTools === true,
-    summarizeRoutineTools: prefs?.summarizeRoutineTools === true,
     toolGroupingMode,
     streamWidth: isValidStreamWidth(prefs?.streamWidth) ? prefs.streamWidth : "comfortable",
     sidebarCollapsed: prefs?.sidebarCollapsed === true,
@@ -623,9 +621,6 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
 export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike | null): boolean {
   return safeWriteJson(resolveStorage(storage), PERSISTENCE_KEYS.prefs, {
     showRawDelegationTools: prefs.showRawDelegationTools === true,
-    ...(typeof prefs.summarizeRoutineTools === "boolean"
-      ? { summarizeRoutineTools: prefs.summarizeRoutineTools }
-      : {}),
     ...(isToolGroupingMode(prefs.toolGroupingMode)
       ? { toolGroupingMode: prefs.toolGroupingMode }
       : {}),

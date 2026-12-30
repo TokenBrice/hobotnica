@@ -18,15 +18,18 @@ import {
 } from "./councilCompareHelpers.ts";
 import {
   buildDelegationWaveLookups,
-  countAgentOperatorPendingActions,
-  countFleetAttentionAgents,
-  doesFleetAgentNeedAttention,
   extractDelegatedTaskIds,
-  groupFleetAgentsByWave,
-  hasPausedDelegatedTask,
   isCapabilitiesLookupToolItem,
   isDelegationLaunchToolItem,
   matchDelegationToolToWave,
+} from "./fleetDelegationFolding.ts";
+import {
+  countAgentOperatorPendingActions,
+  countFleetAttentionAgents,
+  doesFleetAgentNeedAttention,
+  groupFleetAgentsByWave,
+  hasPausedDelegatedTask,
+  isShellRuntimeRequestOperatorTargeted,
   selectFleetAgentsForThread,
   selectPausedTaskParentThreadIds,
   selectThreadFleet,
@@ -34,6 +37,7 @@ import {
   type FleetAgentEntry,
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
+import { isRuntimeRequestOperatorTargeted } from "./shellReducer.ts";
 import { applyThreadStreamItem, createInitialActiveThreadState } from "./threadSync.ts";
 import {
   detectWorkingSetCollisions,
@@ -2067,6 +2071,27 @@ describe("fleetReducer", () => {
       "child-failed-w3",
       "child-shell-op",
     ]);
+  });
+
+  it("shares the shell audience rule and asks the parent list only when a shell has no counts", () => {
+    const shell = (kind: "command" | "user_input", count?: number, userOnly?: true) =>
+      ({
+        pendingRuntimeRequest: { id: "req", kind, createdAt: T0, ...(userOnly && { userOnly }) },
+        ...(count === undefined ? {} : { pendingOperatorActionCount: count }),
+      }) as unknown as WireOrchestrationV2ThreadShell;
+
+    // The parent answers questions, never approvals, so a zero count hides only the question.
+    for (const [child, expected] of [
+      [shell("user_input", 0), false],
+      [shell("command", 0), true],
+      [shell("user_input", 1), true],
+    ] as const) {
+      expect(isRuntimeRequestOperatorTargeted(child)).toBe(expected);
+      expect(isShellRuntimeRequestOperatorTargeted(child, 1)).toBe(expected);
+    }
+    expect(isShellRuntimeRequestOperatorTargeted(shell("command"), 1)).toBe(false);
+    expect(isShellRuntimeRequestOperatorTargeted(shell("command"), 0)).toBe(true);
+    expect(isShellRuntimeRequestOperatorTargeted(shell("command", undefined, true), 1)).toBe(true);
   });
 
   it("handles truncated pendingOperatorActions (>8) without capping needsYouCount and supports includeCompleted in detectWorkingSetCollisions", () => {

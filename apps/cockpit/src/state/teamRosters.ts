@@ -5,15 +5,13 @@ import type {
   WireTeamRoster,
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { MAX_EACH_WAKE_SEATS, MAX_WAVE_SEATS } from "@hobotnica/shared/wireConstants";
 
 import type { FleetWaveGroup } from "./fleetReducer.ts";
 import { getT } from "../i18n/index.ts";
 import { findEffortDescriptor, resolveModelOptionDescriptors } from "./providerOptions.ts";
 
-// Mirrors MAX_WAVE_SEATS in @hobotnica/contracts (cockpit imports contracts as types only).
-export const MAX_ROSTER_SEATS = 100;
-// Mirrors MAX_EACH_WAKE_SEATS in @hobotnica/contracts.
-const MAX_EACH_WAKE_SEATS = 20;
+export { MAX_WAVE_SEATS as MAX_ROSTER_SEATS };
 
 export interface RosterDraft {
   readonly id: string;
@@ -112,8 +110,8 @@ export function validateRosterDraft(
   if (roster.seats.some((seat) => !Number.isInteger(seat.count ?? 1) || (seat.count ?? 1) < 1)) {
     return t("Seat counts must be positive whole numbers.");
   }
-  if (rosterSeatCount(roster) > MAX_ROSTER_SEATS) {
-    return t("A roster can expand to at most {max} seats.", { max: MAX_ROSTER_SEATS });
+  if (rosterSeatCount(roster) > MAX_WAVE_SEATS) {
+    return t("A roster can expand to at most {max} seats.", { max: MAX_WAVE_SEATS });
   }
   if (roster.wakePolicy === "each" && rosterSeatCount(roster) > MAX_EACH_WAKE_SEATS) {
     return t("Waking after each seat allows at most {max} seats.", { max: MAX_EACH_WAKE_SEATS });

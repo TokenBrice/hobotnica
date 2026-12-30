@@ -1170,7 +1170,6 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
     const store = createTestStore();
     expect(store.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
-      summarizeRoutineTools: false,
       toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
@@ -1178,18 +1177,15 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
       showClaudeVillePortraits: true,
       hudIntensity: "tactical",
     });
-    expect(store.getState().synapseNarrativeFocus).toBe(true);
     expect(store.getState().toolGroupingMode).toBe("turns");
 
     store.getState().setStreamWidth("wide");
     store.getState().setSidebarCollapsed(true);
     store.getState().setSettledShelfExpanded(true);
-    store.getState().setSynapseNarrativeFocus(true);
-    expect(store.getState().synapseNarrativeFocus).toBe(true);
+    store.getState().setToolGroupingMode("routine");
     expect(store.getState().toolGroupingMode).toBe("routine");
     expect(store.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
-      summarizeRoutineTools: true,
       toolGroupingMode: "routine",
       streamWidth: "wide",
       sidebarCollapsed: true,
@@ -1205,11 +1201,9 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
 
     // Fresh store hydrates persisted v1.2 uiPrefs from storage.
     const hydrated = createTestStore();
-    expect(hydrated.getState().synapseNarrativeFocus).toBe(true);
     expect(hydrated.getState().toolGroupingMode).toBe("routine");
     expect(hydrated.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
-      summarizeRoutineTools: true,
       toolGroupingMode: "routine",
       streamWidth: "wide",
       sidebarCollapsed: true,
@@ -1246,11 +1240,9 @@ describe("cockpitStore workspace launches, drafts, persistence, command output, 
 
     store.getState().reset();
     hydrated.getState().reset();
-    expect(store.getState().synapseNarrativeFocus).toBe(true);
     expect(store.getState().toolGroupingMode).toBe("turns");
     expect(store.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
-      summarizeRoutineTools: false,
       toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,

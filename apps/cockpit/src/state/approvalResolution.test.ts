@@ -18,7 +18,6 @@ import {
 } from "../testUtils/cockpitFixtures.ts";
 import {
   APPROVAL_KIND_LABEL,
-  assertRequestsSynchronized,
   buildApprovalSignature,
   confirmsReview,
   deriveRuntimeRequestTurnItemId,
@@ -40,6 +39,7 @@ import {
   toChildCardRuntimeRequest,
   toStrikeApprovalKind,
 } from "./approvalResolution.ts";
+import { assertRequestsSynchronized } from "./store/warmRootCache.ts";
 
 function makeApprovalItem(
   overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {},

@@ -4,6 +4,7 @@ import {
   DEFAULT_PERSISTED_UI_PREFS,
   PERSISTENCE_KEYS,
   prunePersistedDrafts,
+  patchPersistedUiPrefs,
   readCockpitUiPrefs,
   readPersistedBoardOperatorNotes,
   readPersistedDrafts,
@@ -245,7 +246,6 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: false,
-      summarizeRoutineTools: false,
       toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
@@ -267,7 +267,6 @@ describe("localPersistence", () => {
     ).toBe(true);
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: true,
-      summarizeRoutineTools: false,
       toolGroupingMode: "turns",
       streamWidth: "wide",
       sidebarCollapsed: true,
@@ -308,7 +307,6 @@ describe("localPersistence", () => {
     ).toBe(true);
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: false,
-      summarizeRoutineTools: false,
       toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
@@ -333,7 +331,6 @@ describe("localPersistence", () => {
     );
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: true,
-      summarizeRoutineTools: false,
       toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
@@ -343,14 +340,14 @@ describe("localPersistence", () => {
     });
     expect(resolveCockpitUiPrefs(null)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
 
-    expect(
-      writeCockpitUiPrefs(
-        { showRawDelegationTools: false, summarizeRoutineTools: true, hudIntensity: "overdrive" },
-        storage,
-      ),
-    ).toBe(true);
-    expect(readCockpitUiPrefs(storage).summarizeRoutineTools).toBe(true);
-    expect(readPersistedUiPrefs(storage).summarizeRoutineTools).toBe(true);
+    // A record from before `toolGroupingMode` migrates on read and drops the old key on write.
+    storage.data.set(
+      PERSISTENCE_KEYS.prefs,
+      JSON.stringify({ summarizeRoutineTools: true, hudIntensity: "overdrive" }),
+    );
+    expect(readPersistedUiPrefs(storage).toolGroupingMode).toBe("routine");
+    expect(patchPersistedUiPrefs({}, DEFAULT_PERSISTED_UI_PREFS, storage)).toBe(true);
+    expect(readCockpitUiPrefs(storage)).not.toHaveProperty("summarizeRoutineTools");
     expect(readPersistedUiPrefs(storage).toolGroupingMode).toBe("routine");
     expect(readCockpitUiPrefs(storage).hudIntensity).toBe("overdrive");
     expect(readPersistedUiPrefs(storage).hudIntensity).toBe("overdrive");

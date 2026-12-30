@@ -610,24 +610,20 @@ function ownPendingOperatorActionCount(thread: WireOrchestrationV2ThreadShell): 
   return thread.pendingRuntimeRequest !== null ? 1 : 0;
 }
 
-function isRuntimeRequestExcludedByAudience(thread: WireOrchestrationV2ThreadShell): boolean {
+/** Whether the thread's pending runtime request waits for the operator, not a parent agent. */
+export function isRuntimeRequestOperatorTargeted(thread: WireOrchestrationV2ThreadShell): boolean {
   const req = thread.pendingRuntimeRequest;
-  if (req === null) return true;
+  if (req === null) return false;
   if (Array.isArray(thread.pendingOperatorActions)) {
-    if (thread.pendingOperatorActions.some((action) => action.id === req.id)) {
-      return false;
-    }
+    if (thread.pendingOperatorActions.some((action) => action.id === req.id)) return true;
     const totalCount =
       typeof thread.pendingOperatorActionCount === "number" ? thread.pendingOperatorActionCount : 0;
-    if (thread.pendingOperatorActions.length < totalCount && req.kind !== "user_input") {
-      return false;
-    }
-    return true;
+    return thread.pendingOperatorActions.length < totalCount && req.kind !== "user_input";
   }
   if (typeof thread.pendingOperatorActionCount === "number") {
-    return thread.pendingOperatorActionCount <= 0 && req.kind === "user_input";
+    return thread.pendingOperatorActionCount > 0 || req.kind !== "user_input";
   }
-  return false;
+  return true;
 }
 
 /**
@@ -638,7 +634,7 @@ function unlistedPendingRequest(
   thread: WireOrchestrationV2ThreadShell,
 ): WireOrchestrationV2PendingRuntimeRequestSummary | null {
   const request = thread.pendingRuntimeRequest;
-  if (request === null || isRuntimeRequestExcludedByAudience(thread)) return null;
+  if (request === null || !isRuntimeRequestOperatorTargeted(thread)) return null;
   return thread.pendingOperatorActions?.some((action) => action.id === request.id) === true
     ? null
     : request;
@@ -686,7 +682,7 @@ export function indexChildNeedsYouCounts(threadsById: ShellState["threadsById"])
     if (root === null) continue;
     const count = Math.max(
       ownPendingOperatorActionCount(thread),
-      Number(!isRuntimeRequestExcludedByAudience(thread)),
+      Number(isRuntimeRequestOperatorTargeted(thread)),
     );
     if (count > 0) counts.set(root, (counts.get(root) ?? 0) + count);
   }

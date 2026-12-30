@@ -37,6 +37,11 @@ const completed = {
 } as const;
 const original = useCockpitStore.getState();
 
+function pressHotkeyEvent(event: KeyboardEvent) {
+  const { settings, activeThreadId } = useCockpitStore.getState();
+  return handleVoiceHotkeyKeyDown(event, settings, activeThreadId);
+}
+
 function setup() {
   const client = new CockpitRpcClient();
   const unsubscribe = vi.fn();
@@ -268,7 +273,7 @@ describe("voice session", () => {
     const event = new KeyboardEvent("keydown", shortcut);
     try {
       setVoiceShortcutRecorderActive(true);
-      expect(handleVoiceHotkeyKeyDown(event)).toBe(false);
+      expect(pressHotkeyEvent(event)).toBe(false);
       setVoiceShortcutRecorderActive(false);
       for (const patch of [
         { altKey: true },
@@ -276,11 +281,11 @@ describe("voice session", () => {
         { repeat: true },
         { isComposing: true },
       ]) {
-        expect(
-          handleVoiceHotkeyKeyDown(new KeyboardEvent("keydown", { ...shortcut, ...patch })),
-        ).toBe(false);
+        expect(pressHotkeyEvent(new KeyboardEvent("keydown", { ...shortcut, ...patch }))).toBe(
+          false,
+        );
       }
-      expect(handleVoiceHotkeyKeyDown(event)).toBe(true);
+      expect(pressHotkeyEvent(event)).toBe(true);
       expect(subscribe.mock.calls[1]![1]).toEqual({
         projectId: "project",
         draftContext: "а".repeat(4096),
@@ -294,7 +299,7 @@ describe("voice session", () => {
       subscribe.mock.calls[1]![2].onValue(ready);
       if (!stops) {
         expect(stopVoiceCapture).not.toHaveBeenCalled();
-        handleVoiceHotkeyKeyDown(event);
+        pressHotkeyEvent(event);
       }
       expect(stopVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
     } finally {
@@ -314,11 +319,14 @@ describe("voice session", () => {
       startedAtMs: 100,
     } as const;
     handlers.onValue(ready);
-    notifyRemoteVoiceState(state);
-    notifyRemoteVoiceState({ ...state, phase: "idle", captureId: null });
+    notifyRemoteVoiceState(state, useCockpitStore.getState().activeThreadId);
+    notifyRemoteVoiceState(
+      { ...state, phase: "idle", captureId: null },
+      useCockpitStore.getState().activeThreadId,
+    );
     expect(getVoiceSnapshot()).toMatchObject({ remote: false, phase: "recording" });
     handlers.onValue({ type: "cancelled", captureId: "a" });
-    notifyRemoteVoiceState(state);
+    notifyRemoteVoiceState(state, useCockpitStore.getState().activeThreadId);
     expect(getVoiceSnapshot()).toMatchObject({
       remote: true,
       ownerDraftKey: "thread-a",
@@ -328,8 +336,14 @@ describe("voice session", () => {
     const submit = vi.fn();
     queueSubmitAfterVoice("thread-a", "queue", submit);
     expect(stopVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
-    notifyRemoteVoiceState({ ...state, phase: "transcribing", truncatedByCap: true });
-    notifyRemoteVoiceState({ ...state, phase: "cleaning" });
+    notifyRemoteVoiceState(
+      { ...state, phase: "transcribing", truncatedByCap: true },
+      useCockpitStore.getState().activeThreadId,
+    );
+    notifyRemoteVoiceState(
+      { ...state, phase: "cleaning" },
+      useCockpitStore.getState().activeThreadId,
+    );
     expect(getVoiceSnapshot()).toMatchObject({ ownerDraftKey: "thread-a", truncatedByCap: true });
     const skipVoiceCleanup = vi.fn().mockResolvedValue({ skipped: true });
     useCockpitStore.setState({ skipVoiceCleanup });
@@ -337,10 +351,13 @@ describe("voice session", () => {
     expect(skipVoiceCleanup).toHaveBeenCalledWith({ captureId: "a" });
     original.applyExternalDictation({ draftKey: "thread-a", text: "text", mode: "append" });
     notifyRemoteDictation("thread-a");
-    notifyRemoteVoiceState({ ...state, phase: "idle", captureId: null });
+    notifyRemoteVoiceState(
+      { ...state, phase: "idle", captureId: null },
+      useCockpitStore.getState().activeThreadId,
+    );
     await Promise.resolve();
     expect(submit).toHaveBeenCalledExactlyOnceWith("queue");
-    notifyRemoteVoiceState({ ...state, captureId: "b" });
+    notifyRemoteVoiceState({ ...state, captureId: "b" }, useCockpitStore.getState().activeThreadId);
     expect(cancelActiveVoiceCapture()).toBe(true);
     expect(cancelVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "b" });
     expect(getVoiceSnapshot().phase).toBe("idle");

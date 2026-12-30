@@ -1,8 +1,46 @@
 import { getT } from "../../i18n/index.ts";
+import { rootSession } from "../chatWorkspace.ts";
+import { findChildAttentionOwner } from "../shellReducer.ts";
 import type { ActiveThreadState } from "../threadSync.ts";
+import type { CockpitStoreState } from "./types.ts";
 
 export function syncingRequestRefusalMessage(): string {
   return getT("approvals")("This thread is still syncing. Try again in a moment.");
+}
+
+export type RequestSyncState = Pick<
+  CockpitStoreState,
+  "activeThread" | "rootThreadsById" | "shell"
+>;
+
+/**
+ * Whether `threadId`, or the root that owns it, shows a cached projection that has not caught up.
+ * Its pending requests may already be answered, so they stay locked until the root synchronizes.
+ */
+export function isAwaitingRequestSync(state: RequestSyncState, threadId: string): boolean {
+  const isWarming = (id: string | null) => id !== null && rootSession(state, id).warming === true;
+  if (isWarming(threadId)) return true;
+  const thread = state.shell.threadsById[threadId];
+  if (
+    thread?.lineage.relationshipToParent === "subagent" &&
+    (isWarming(thread.lineage.rootThreadId) ||
+      isWarming(findChildAttentionOwner(state.shell.threadsById, thread)))
+  ) {
+    return true;
+  }
+  // The shell may not list the child, while the warming root's own projection still does.
+  return [state.activeThread, ...Object.values(state.rootThreadsById)].some(
+    (root) =>
+      root.warming === true &&
+      root.projection?.subagents.some((subagent) => subagent.childThreadId === threadId) === true,
+  );
+}
+
+/** Refuses an answer to a pending request while its thread is still catching up. */
+export function assertRequestsSynchronized(state: RequestSyncState, threadId: string): void {
+  if (isAwaitingRequestSync(state, threadId)) {
+    throw new Error(syncingRequestRefusalMessage());
+  }
 }
 
 const WARM_ROOT_LIMIT = 3;

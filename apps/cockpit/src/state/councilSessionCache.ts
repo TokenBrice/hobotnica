@@ -1,7 +1,7 @@
 import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { Translator } from "../i18n/index.ts";
-import { useCockpitStore } from "./cockpitStore.ts";
+import { registerSessionTeardown, useCockpitStore } from "./cockpitStore.ts";
 import type { CouncilDigestSeat } from "./councilCompareHelpers.ts";
 import { clearParsedCouncilReports } from "./councilReport.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
@@ -268,14 +268,12 @@ const scopeCache = new Map<string, CouncilScopeMemory>();
 const scopeListeners = new Set<() => void>();
 let totalReportChars = 0;
 let cacheGeneration = 0;
-let lifecycleSubscribed = false;
 
 function emitScopeChange(): void {
   for (const listener of scopeListeners) listener();
 }
 
 export function subscribeCouncilScopeMemory(listener: () => void): () => void {
-  attachStoreLifecycle();
   scopeListeners.add(listener);
   return () => {
     scopeListeners.delete(listener);
@@ -291,6 +289,14 @@ function resetCouncilSessionCache(): void {
   emitScopeChange();
 }
 
+registerSessionTeardown(resetCouncilSessionCache);
+// A failed or refused bootstrap signs out without ending the store session.
+useCockpitStore.subscribe((state, previous) => {
+  if (previous.authStatus === "authenticated" && state.authStatus !== "authenticated") {
+    resetCouncilSessionCache();
+  }
+});
+
 export function resetCouncilSessionCacheForTest(): void {
   reportCache.clear();
   scopeCache.clear();
@@ -300,36 +306,11 @@ export function resetCouncilSessionCacheForTest(): void {
   scopeListeners.clear();
 }
 
-function attachStoreLifecycle(): void {
-  if (lifecycleSubscribed) return;
-  lifecycleSubscribed = true;
-  useCockpitStore.subscribe((state, prev) => {
-    const authDropped =
-      (state.authStatus === "unauthenticated" && prev.authStatus !== "unauthenticated") ||
-      (prev.authStatus === "authenticated" && state.authStatus !== "authenticated");
-    const sessionChanged =
-      state.session !== prev.session && (prev.session !== null || state.session === null);
-    const storeReset =
-      state.authStatus === "unknown" &&
-      state.connectionState === "idle" &&
-      state.session === null &&
-      state.activeThreadId === null &&
-      state.rootThreadsById !== prev.rootThreadsById &&
-      Object.keys(state.rootThreadsById).length === 0 &&
-      state.subagentTelemetryByKey !== prev.subagentTelemetryByKey &&
-      Object.keys(state.subagentTelemetryByKey).length === 0;
-    if (authDropped || sessionChanged || storeReset) {
-      resetCouncilSessionCache();
-    }
-  });
-}
-
 function reportCacheKey(threadId: string, subagentId: string): string {
   return JSON.stringify([threadId, subagentId]);
 }
 
 export function getCouncilCacheGeneration(): number {
-  attachStoreLifecycle();
   return cacheGeneration;
 }
 
@@ -343,7 +324,6 @@ export function readCachedCouncilReport(
   turnItemId: string,
   metaFp: string,
 ): CachedCouncilReport | null {
-  attachStoreLifecycle();
   const key = reportCacheKey(threadId, subagentId);
   const existing = reportCache.get(key);
   if (existing === undefined) return null;
@@ -364,7 +344,6 @@ export function writeCachedCouncilReport(
   entry: Omit<CachedCouncilReport, "contentHash" | "charSize">,
   expectedGeneration?: number,
 ): CachedCouncilReport | null {
-  attachStoreLifecycle();
   if (expectedGeneration !== undefined && expectedGeneration !== cacheGeneration) {
     return null;
   }
@@ -401,7 +380,6 @@ export function writeCachedCouncilReport(
 }
 
 export function readCouncilScopeMemory(scopeKey: string | null): CouncilScopeMemory | null {
-  attachStoreLifecycle();
   if (scopeKey === null) return null;
   return scopeCache.get(scopeKey) ?? null;
 }
@@ -410,7 +388,6 @@ export function patchCouncilScopeMemory(
   scopeKey: string | null,
   patch: Partial<CouncilScopeMemory>,
 ): void {
-  attachStoreLifecycle();
   if (scopeKey === null) return;
   const existing = scopeCache.get(scopeKey) ?? {};
   const next: CouncilScopeMemory = { ...existing, ...patch };

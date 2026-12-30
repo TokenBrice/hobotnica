@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
-import { useCockpitStore } from "./cockpitStore.ts";
 import {
   notifyRemoteDictation,
   notifyRemoteVoiceState,
@@ -23,12 +22,11 @@ let unregister: () => void;
 beforeEach(() => {
   // No actions yet: the lazy voice session has not loaded.
   unregister = registerVoiceBridge({ cancelActive: () => false, onRuntimeReset: () => {} });
-  useCockpitStore.setState({ activeThreadId: "thread-a" });
 });
 
 afterEach(() => {
   unregister();
-  useCockpitStore.getState().reset();
+  notifyVoiceRuntimeReset();
 });
 
 /** Settles the bridge's own import first: both await the same module. */
@@ -39,9 +37,8 @@ async function loadVoiceSession() {
 }
 
 it("pins a remote capture to its draft while the voice session is still loading", async () => {
-  notifyRemoteVoiceState(recording);
-  useCockpitStore.setState({ activeThreadId: "thread-b" });
-  notifyRemoteVoiceState({ ...recording, phase: "transcribing" });
+  notifyRemoteVoiceState(recording, "thread-a");
+  notifyRemoteVoiceState({ ...recording, phase: "transcribing" }, "thread-b");
   expect(remoteVoiceDraftKey()).toBe("thread-a");
   expect(await loadVoiceSession()).toMatchObject({
     remote: true,
@@ -51,17 +48,17 @@ it("pins a remote capture to its draft while the voice session is still loading"
 });
 
 it("completes a dictation that arrives before the voice session has loaded", async () => {
-  notifyRemoteVoiceState(recording);
+  notifyRemoteVoiceState(recording, "thread-a");
   notifyRemoteDictation("thread-a");
   expect(remoteVoiceDraftKey()).toBeNull();
   expect((await loadVoiceSession()).phase).toBe("idle");
 });
 
 it("forgets a pending remote capture on idle and on reset", () => {
-  notifyRemoteVoiceState(recording);
-  notifyRemoteVoiceState({ ...recording, phase: "idle" });
+  notifyRemoteVoiceState(recording, "thread-a");
+  notifyRemoteVoiceState({ ...recording, phase: "idle" }, "thread-a");
   expect(remoteVoiceDraftKey()).toBeNull();
-  notifyRemoteVoiceState(recording);
+  notifyRemoteVoiceState(recording, "thread-a");
   notifyVoiceRuntimeReset();
   expect(remoteVoiceDraftKey()).toBeNull();
 });

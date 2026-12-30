@@ -11,8 +11,9 @@ import type {
   WireServerProviderUsageWindow,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
+import { isGlmAcpConfig } from "@hobotnica/shared/glmConfig";
 import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
+import { EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
 
 export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm" | "grok" | "deepseek";
 
@@ -142,8 +143,7 @@ export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
 
 export const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
 
-import { EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
-export { EFFORT_OPTION_IDS };
+export { EFFORT_OPTION_IDS, isGlmAcpConfig as isGlmConfig };
 
 const CANONICAL_EFFORT_LABELS: Readonly<Record<string, string>> = {
   minimal: "Minimal",
@@ -286,17 +286,6 @@ export function resolveProviderIdentityKey(
   return meta.key === "custom" ? driver || instanceId || "" : meta.key;
 }
 
-// Match the server's isGlmAcpRegistrySettings. A command path overrides the registry agent.
-export function isGlmConfig(config: unknown): boolean {
-  if (!config || typeof config !== "object") return false;
-  const { commandPath, source, agentId } = config as Record<string, unknown>;
-  const path = typeof commandPath === "string" ? commandPath.trim() : "";
-  if (path) return /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i.test(path.split(/[\\/]/u).pop() ?? "");
-  return (
-    source === "registry" && typeof agentId === "string" && agentId.trim() === GLM_REGISTRY_AGENT_ID
-  );
-}
-
 export function findProviderForCanonicalKey(
   providers: ReadonlyArray<WireProviderStatus>,
   key: CanonicalProviderKey,
@@ -308,7 +297,7 @@ export function findProviderForCanonicalKey(
         return CANONICAL_PROVIDER_META[key].driverAliases.includes(driver.toLowerCase());
       const instance = instances?.[instanceId];
       return (
-        driver === "acpRegistry" && instance?.driver === driver && isGlmConfig(instance.config)
+        driver === "acpRegistry" && instance?.driver === driver && isGlmAcpConfig(instance.config)
       );
     }) ?? null
   );

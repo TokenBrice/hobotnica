@@ -8,6 +8,7 @@ import {
   resetClaudeVillePortraitCacheForTest,
   useClaudeVillePortraitStatus,
 } from "./claudevillePortraitCache.ts";
+import { runSessionTeardown } from "./store/sessionTeardown.ts";
 
 let root: Root;
 useCockpitTestRoot((view) => {
@@ -64,3 +65,20 @@ it.each(["unmounted", "disabled"] as const)(
     ]);
   },
 );
+
+it("checks again on the first portrait of the next session instead of trusting the old probe", async () => {
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => Response.json({ available: true, assetVersion: "1" }));
+  const remount = async () => {
+    act(() => root.render(null));
+    act(() => root.render(createElement(Probe)));
+    await act(() => flushMicrotasks());
+  };
+  await remount();
+  await remount();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  runSessionTeardown();
+  await remount();
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+});

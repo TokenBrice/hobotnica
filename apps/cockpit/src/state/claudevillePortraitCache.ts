@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { registerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
 import { createExternalStoreCache } from "./externalStoreCache.ts";
+import { registerSessionTeardown } from "./store/sessionTeardown.ts";
 
 const CLAUDEVILLE_PORTRAIT_MOODS = ["working", "reviewing", "blocked", "paused", "done"] as const;
 export type ClaudeVillePortraitMood = (typeof CLAUDEVILLE_PORTRAIT_MOODS)[number];
@@ -373,16 +374,23 @@ export function buildClaudeVillePortraitUrl(params: ClaudeVillePortraitUrlParams
   return query.length > 0 ? `/api/claudeville/portrait?${query}` : "/api/claudeville/portrait";
 }
 
-export function resetClaudeVillePortraitCacheForTest(
-  options?: ResetClaudeVillePortraitCacheOptions,
-): void {
+/** Drops probes the ended session started, so the next one checks again on its first portrait. */
+function forgetPortraitProbes(): void {
   cacheEpoch += 1;
   requestSeq += 1;
   inFlightPromise = null;
   lastCheckedAtMs = 0;
   lastErrorRefreshAtMs = 0;
-  enabledSubscriberCount = 0;
   cancelErrorRefresh();
+}
+
+registerSessionTeardown(forgetPortraitProbes);
+
+export function resetClaudeVillePortraitCacheForTest(
+  options?: ResetClaudeVillePortraitCacheOptions,
+): void {
+  forgetPortraitProbes();
+  enabledSubscriberCount = 0;
   if (visibilityListenerAttached) {
     if (typeof globalThis.document?.removeEventListener === "function") {
       globalThis.document.removeEventListener("visibilitychange", handleVisibilityChange);

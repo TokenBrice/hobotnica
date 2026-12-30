@@ -306,29 +306,10 @@ export function createUiSlice(ctx: StoreContext) {
           : {}),
       })),
 
-    setSynapseNarrativeFocus: (synapseNarrativeFocus) =>
-      updateUiPrefs(
-        {
-          summarizeRoutineTools: synapseNarrativeFocus,
-          toolGroupingMode: synapseNarrativeFocus ? "routine" : "off",
-        },
-        {
-          synapseNarrativeFocus,
-          toolGroupingMode: synapseNarrativeFocus ? "routine" : "off",
-        },
-      ),
+    setSynapseNarrativeFocus: (focus) => get().setToolGroupingMode(focus ? "routine" : "off"),
 
     setToolGroupingMode: (toolGroupingMode) =>
-      updateUiPrefs(
-        {
-          toolGroupingMode,
-          summarizeRoutineTools: toolGroupingMode !== "off",
-        },
-        {
-          toolGroupingMode,
-          synapseNarrativeFocus: toolGroupingMode !== "off",
-        },
-      ),
+      updateUiPrefs({ toolGroupingMode }, { toolGroupingMode, synapseNarrativeFocus: undefined }),
 
     setSelectedWaveIdForThread: (threadId, waveId) =>
       set((state) => {

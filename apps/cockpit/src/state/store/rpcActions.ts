@@ -1,9 +1,9 @@
 import type { WireServerDrainState } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { assertRequestsSynchronized } from "../approvalResolution.ts";
 import { forward, type StoreContext } from "./context.ts";
 import { withDrainState } from "./storeHelpers.ts";
 import type { CockpitStoreState } from "./types.ts";
+import { assertRequestsSynchronized } from "./warmRootCache.ts";
 
 type RpcActionKeys =
   | "requestDrainAndRestart"

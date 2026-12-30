@@ -55,9 +55,11 @@ import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { formatDurationMs, formatElapsedDuration, useSharedClock } from "../state/elapsedTimer.ts";
 import {
   buildDelegationWaveLookups,
-  groupFleetAgentsByWave,
   isCapabilitiesLookupToolItem,
   matchDelegationToolToWave,
+} from "../state/fleetDelegationFolding.ts";
+import {
+  groupFleetAgentsByWave,
   selectThreadFleet,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
@@ -2179,10 +2181,11 @@ export const Timeline = memo(function Timeline({
     }),
   );
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
-  const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
-  const toolGroupingMode = useCockpitStore((state) => state.toolGroupingMode);
-  const effectiveGroupingMode =
-    showRawDelegationTools || !synapseNarrativeFocus ? "off" : toolGroupingMode;
+  // Production never sets the deprecated flag, so `toolGroupingMode` alone decides there.
+  const toolGroupingMode = useCockpitStore((state) =>
+    state.synapseNarrativeFocus === false ? "off" : state.toolGroupingMode,
+  );
+  const effectiveGroupingMode = showRawDelegationTools ? "off" : toolGroupingMode;
   const narrativeFocus = effectiveGroupingMode !== "off";
   const foldFinishedTurns = effectiveGroupingMode === "turns";
   const projectRoot = useCockpitStore((state) => {

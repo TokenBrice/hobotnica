@@ -21,6 +21,7 @@ import {
 import { makeMemoryStorage } from "../testUtils/cockpitDataFixtures.ts";
 import { CockpitHttpError, fetchAuthSession } from "../wire/httpClient.ts";
 import { createTestCockpitStore as createCockpitStore } from "../testUtils/cockpitStoreHarness.ts";
+import { registerSessionTeardown } from "./cockpitStore.ts";
 import { PERSISTENCE_KEYS } from "./localPersistence.ts";
 import { commandOutputKey } from "./store/commandOutput.ts";
 import type { CockpitStoreDependencies } from "./store/types.ts";
@@ -136,6 +137,25 @@ describe("cockpitStore auth, bootstrap, themes, and lifecycle RPCs", () => {
       }
     },
   );
+
+  it("runs registered session teardowns before publishing a sign-out and a reset", async () => {
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
+    const seen: string[] = [];
+    const unregister = registerSessionTeardown(() => seen.push(store.getState().authStatus));
+    try {
+      const ws = await initialize(store);
+      ws.dropConnection(4401);
+      expect(store.getState().authStatus).toBe("unauthenticated");
+      expect(seen).toEqual(["authenticated"]);
+      store.getState().reset();
+      expect(seen).toEqual(["authenticated", "unauthenticated"]);
+    } finally {
+      unregister();
+    }
+    store.getState().reset();
+    expect(seen).toHaveLength(2);
+  });
 
   it.each([false, true])("shares pending auth bootstrap (reset: %s)", async (reset) => {
     const session = { authenticated: true, mode: "local" } as const;

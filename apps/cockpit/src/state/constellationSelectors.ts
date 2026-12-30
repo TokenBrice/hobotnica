@@ -6,6 +6,7 @@ import type {
 
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { formatCompactTokens } from "./cockpitHelpers.ts";
+import { isProjectActive } from "./constellationTopbarSummary.ts";
 import {
   resolveRootTone,
   selectFleetIndex,
@@ -161,13 +162,6 @@ function toCollision(shared: FleetSharedEditPath): ConstellationCollision {
 
 function isTaskFailed(task: FleetTask): boolean {
   return task.agent.isFailed || task.agent.phase === "failed";
-}
-
-function isProjectActive(
-  projectsById: ConstellationSourceState["shell"]["projectsById"],
-  projectId: string | null,
-): boolean {
-  return projectId === null || projectsById[projectId]?.archivedAt == null;
 }
 
 /**

@@ -4,6 +4,7 @@ import type {
   WireThreadPullRequestKey,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { canonicalRepositoryPath } from "@hobotnica/shared/path";
 
 type ThreadPullRequestKeySource = WireThreadPullRequestKey & {
   readonly authority?: string;
@@ -31,18 +32,6 @@ const BITBUCKET_CHANGE_REQUEST_PATH = /^\/([^/]+\/[^/]+)\/pull-requests\/(\d+)(?
 
 const GITLAB_ALT_SSH_HOST_KEY = /^altssh\.gitlab\.com\/(.+)$/u;
 const BITBUCKET_CLOUD_SSH_HOST_KEY = /^(?:alt)?ssh\.bitbucket\.org\/([^/]+\/[^/]+)$/u;
-
-function canonicalPathSegment(segment: string): string {
-  try {
-    return encodeURIComponent(decodeURIComponent(segment).toLowerCase()).toLowerCase();
-  } catch {
-    return segment.toLowerCase();
-  }
-}
-
-function canonicalRepositoryPath(path: string): string {
-  return path.split("/").map(canonicalPathSegment).join("/");
-}
 
 function canonicalKeyPath(key: string): string {
   const slash = key.indexOf("/");

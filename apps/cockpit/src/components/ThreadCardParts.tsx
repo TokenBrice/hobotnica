@@ -3,6 +3,7 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { EFFORT_OPTION_ID_ORDER } from "@hobotnica/shared/wireConstants";
 import { GitBranch, GitPullRequest } from "lucide-react";
 import {
   memo,
@@ -41,21 +42,11 @@ export function useNowMinute(): number {
 
 export { buildProviderDriverByInstanceId } from "../state/navSelectors.ts";
 
-const PORTRAIT_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
-  "effort",
-  "reasoningEffort",
-  "thought_level",
-  "thinkingLevel",
-  "thinkingEffort",
-  "reasoning",
-  "thinking",
-];
-
 export function extractPortraitEffort(
   options: WireOrchestrationV2ThreadShell["modelSelection"]["options"],
 ): string | null {
   if (!options || options.length === 0) return null;
-  for (const optionId of PORTRAIT_EFFORT_OPTION_IDS) {
+  for (const optionId of EFFORT_OPTION_ID_ORDER) {
     const value = getOptionValue(options, optionId);
     if (typeof value === "string") {
       const trimmed = value.trim();

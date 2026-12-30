@@ -24,7 +24,7 @@ type OwnerResolution =
   | { readonly kind: "hidden" }
   | { readonly kind: "unknown" };
 
-function isProjectActive(
+export function isProjectActive(
   projectsById: ShellState["projectsById"],
   projectId: string | null,
 ): boolean {

@@ -215,8 +215,7 @@ describe("councilSessionCache", () => {
     expect(readCouncilScopeMemory("wave:t:35")?.topicKey).toBe("topic-35");
   });
 
-  it("invalidates cached reports and scope memory on auth reset and store reset, fencing stale writes", () => {
-    useCockpitStore.setState({ authStatus: "authenticated" });
+  it("invalidates cached reports and scope memory on session teardown, fencing stale writes", () => {
     const genBefore = getCouncilCacheGeneration();
     writeCachedCouncilReport("thread-auth", "seat-1", {
       turnItemId: "item-1",
@@ -227,13 +226,13 @@ describe("councilSessionCache", () => {
     });
     patchCouncilScopeMemory("wave:thread-auth:w1", { topicKey: "auth" });
 
-    // Auth drop invalidates everything and advances cache generation.
-    useCockpitStore.setState({ authStatus: "unauthenticated" });
+    // Session teardown invalidates everything and advances cache generation.
+    useCockpitStore.getState().reset();
     expect(getCouncilCacheGeneration()).toBeGreaterThan(genBefore);
     expect(readCachedCouncilReport("thread-auth", "seat-1", "item-1", "fp-1")).toBeNull();
     expect(readCouncilScopeMemory("wave:thread-auth:w1")).toBeNull();
 
-    // Stale in-flight write captured before auth reset is rejected.
+    // Stale in-flight write captured before the teardown is rejected.
     expect(
       writeCachedCouncilReport(
         "thread-auth",

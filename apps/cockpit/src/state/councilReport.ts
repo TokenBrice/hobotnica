@@ -1,3 +1,4 @@
+import { registerSessionTeardown } from "./store/sessionTeardown.ts";
 import { truncatePreview } from "./valueHelpers.ts";
 
 /**
@@ -1803,3 +1804,5 @@ export function clearParsedCouncilReports(): void {
   parsedReports.clear();
   parsedChars = 0;
 }
+
+registerSessionTeardown(clearParsedCouncilReports);

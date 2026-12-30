@@ -1,6 +1,6 @@
 import { rootSession } from "./chatWorkspace.ts";
 import { create } from "zustand";
-import { useCockpitStore } from "./cockpitStore.ts";
+import { registerSessionTeardown, useCockpitStore } from "./cockpitStore.ts";
 import type {
   WireSendableChatAttachment,
   WireOrchestrationV2SecretRequestTurnItem,
@@ -30,7 +30,7 @@ interface QuestionDraft {
 const emptyDraft: QuestionDraft = { uploads: [] };
 const questionDrafts = create<Readonly<Record<string, QuestionDraft>>>(() => ({}));
 const reconcilingDrafts = new Map<string, boolean>();
-let sessionEpoch = useCockpitStore.getState().getVoiceRuntime().epoch;
+let sessionEpoch = 0;
 
 export function useQuestionDraft(key: string) {
   return questionDrafts((state) => state[key] ?? emptyDraft);
@@ -176,16 +176,15 @@ function reconcileDraftFromServer(key: string, threadId: string, requestId: stri
     });
 }
 
+// Drafts and their files belong to the session that ended. Deleting uploads through the store
+// here would open a new connection for the session that just closed.
+registerSessionTeardown(() => {
+  sessionEpoch += 1;
+  reconcilingDrafts.clear();
+  questionDrafts.setState({}, true);
+});
+
 useCockpitStore.subscribe((state, previous) => {
-  // Drafts and their files belong to the session that ended. Deleting uploads through the store
-  // here would open a new connection for the session that just closed.
-  const { epoch } = state.getVoiceRuntime();
-  if (epoch !== sessionEpoch) {
-    sessionEpoch = epoch;
-    reconcilingDrafts.clear();
-    questionDrafts.setState({}, true);
-    return;
-  }
   const shellChanged = state.shell !== previous.shell;
   const projections = [
     [state.activeThread.projection, previous.activeThread.projection],

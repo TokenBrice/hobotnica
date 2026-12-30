@@ -337,7 +337,8 @@ export interface CockpitStoreState {
   readonly compareOrigin: CouncilOrigin | null;
   readonly pinnedTaskIds: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly activeLens: SynapticLens;
-  readonly synapseNarrativeFocus: boolean;
+  /** @deprecated Only component tests set it, with `false` meaning "off". */
+  readonly synapseNarrativeFocus?: boolean | undefined;
   readonly toolGroupingMode: ToolGroupingMode;
   /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */
   readonly selectedWaveIdByThreadId: Readonly<Record<string, string>>;
@@ -455,6 +456,7 @@ export interface CockpitStoreState {
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setActiveLens: (lens: SynapticLens) => void;
+  /** @deprecated Use `setToolGroupingMode`; kept for component tests. */
   readonly setSynapseNarrativeFocus: (focus: boolean) => void;
   readonly setToolGroupingMode: (mode: ToolGroupingMode) => void;
   readonly setSelectedWaveIdForThread: (threadId: string, waveId: string | null) => void;

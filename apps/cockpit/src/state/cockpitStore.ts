@@ -30,7 +30,6 @@ import {
 } from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
-import { assertRequestsSynchronized } from "./approvalResolution.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { triggerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
 import { buildMessageDispatch, newClientId } from "./cockpitHelpers.ts";
@@ -87,6 +86,7 @@ import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { createProjectsSlice } from "./store/projectsSlice.ts";
 import { createRpcActions } from "./store/rpcActions.ts";
 import { createServerSettingsSlice } from "./store/serverSettingsSlice.ts";
+import { runSessionTeardown } from "./store/sessionTeardown.ts";
 import {
   INITIAL_ATTENTION_STATE,
   INITIAL_FOCUS_NEEDS_YOU_TARGET,
@@ -112,7 +112,7 @@ import type {
   InspectedChildTarget,
 } from "./store/types.ts";
 import { createUiSlice } from "./store/uiSlice.ts";
-import { createWarmRootCache } from "./store/warmRootCache.ts";
+import { assertRequestsSynchronized, createWarmRootCache } from "./store/warmRootCache.ts";
 import { applyNeuralTapeFrame } from "./neuralTape.ts";
 import { applyHudIntensity, clearRootThemeTokens, syncServerTheme } from "./themeSync.ts";
 import {
@@ -136,6 +136,8 @@ export type {
   StopWaveResult,
   SynapticLens,
 } from "./store/types.ts";
+
+export { registerSessionTeardown } from "./store/sessionTeardown.ts";
 
 /** State shared by initialization and reset. */
 function createSessionResetState() {
@@ -161,7 +163,6 @@ function createSessionResetState() {
     compareSeatKeysByThreadId: {},
     compareOpen: false,
     activeLens: "synapse" as const,
-    synapseNarrativeFocus: DEFAULT_PERSISTED_UI_PREFS.toolGroupingMode !== "off",
     toolGroupingMode: DEFAULT_PERSISTED_UI_PREFS.toolGroupingMode,
     selectedWaveIdByThreadId: {},
     readingByThreadId: {},
@@ -535,6 +536,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     const markUnauthenticated = () => {
       runtime.epoch += 1;
+      runSessionTeardown();
       initializeInFlight = null;
       pendingThreadLink = null;
       resolvingThreadLink = null;
@@ -1320,7 +1322,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
       if (command.type === "voiceStateChanged") {
-        notifyRemoteVoiceState(command);
+        notifyRemoteVoiceState(command, get().activeThreadId);
         return;
       }
       if (command.type === "insertDictation") {
@@ -1469,7 +1471,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       boardOperatorNotesByKey: readPersistedBoardOperatorNotes(storage),
       uiPrefs: persistedUiPrefs,
       hudIntensity: persistedUiPrefs.hudIntensity,
-      synapseNarrativeFocus: persistedUiPrefs.toolGroupingMode !== "off",
       toolGroupingMode: persistedUiPrefs.toolGroupingMode,
       lastVisitedAtByThreadId:
         initialActiveThreadId !== null ? { [initialActiveThreadId]: new Date().toISOString() } : {},
@@ -1983,6 +1984,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       reset: () => {
         runtime.epoch += 1;
+        runSessionTeardown();
         notifyVoiceRuntimeReset();
         drafts.cancelPersistTimer();
         drafts.forgetUploads();
@@ -2027,7 +2029,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           boardOperatorNotesByKey: {},
           uiPrefs: DEFAULT_PERSISTED_UI_PREFS,
           hudIntensity: DEFAULT_PERSISTED_UI_PREFS.hudIntensity,
-          synapseNarrativeFocus: DEFAULT_PERSISTED_UI_PREFS.toolGroupingMode !== "off",
           toolGroupingMode: DEFAULT_PERSISTED_UI_PREFS.toolGroupingMode,
           pendingLaunch: null,
           failedLaunches: [],

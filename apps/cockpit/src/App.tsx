@@ -1143,7 +1143,8 @@ function CockpitWorkspace() {
 
   useEffect(() => {
     const handleVoice = (event: KeyboardEvent) => {
-      if (!handleVoiceHotkeyKeyDown(event)) return;
+      const { settings, activeThreadId } = useCockpitStore.getState();
+      if (!handleVoiceHotkeyKeyDown(event, settings, activeThreadId)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };

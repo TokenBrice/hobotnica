@@ -1,7 +1,8 @@
 import type { WireOrchestrationV2DynamicToolTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { getT, type Translator } from "../i18n/index.ts";
-import { isDelegationLaunchToolItem, type FleetWaveGroup } from "./fleetReducer.ts";
+import { isDelegationLaunchToolItem } from "./fleetDelegationFolding.ts";
+import type { FleetWaveGroup } from "./fleetReducer.ts";
 import { nonEmptyString, truncatePreview } from "./valueHelpers.ts";
 
 const GENERIC_WAVE_LABEL_REGEX = /^wave\s+\d+$/iu;
