@@ -5,15 +5,42 @@ import {
 } from "./wireConstants.ts";
 
 const normalize = (word: string) => word.trim().normalize("NFC");
-const separator = /(?<=[^\s-])(?:[\s-]+|\.\s+)(?=[^\s-])/gu;
+const letter = String.raw`[\p{L}\p{M}\p{N}_]`;
 const identifier = String.raw`[\p{L}\p{M}\p{N}_-]`;
-const dotted = String.raw`${identifier}*(?:\.${identifier}+)+`;
-const dottedKey = new RegExp(String.raw`^(?!-)${dotted}$`, "u");
+// Flags, paths and dotted names match only as a whole, so a phrase can never rewrite part of one.
+// A path leaves out the punctuation that ends its clause.
+const path = String.raw`(?<!\S)(?=\S*\/)\S*[^\s.,;:!?)\]}"']`;
+const flag = String.raw`(?<!${identifier})--?${letter}[^\s,;()\[\]{}]*`;
+const dotted = String.raw`(?<!${identifier})${identifier}*(?:\.${identifier}+)+`;
+const hyphen = String.raw`(?<=${letter})-(?=${letter})`;
+// Speech recognition may add a stray period inside a phrase. Line breaks always end one.
+const gap = String.raw`[\t\p{Zs}]+|(?<=[^\s-])\.[\t\p{Zs}]+(?=[^\s-])`;
+const tokenPattern = new RegExp(
+  String.raw`(${path}|${flag}|${dotted}|${letter}+)|(${hyphen})|(${gap})|.`,
+  "gsu",
+);
 
-function matchKey(word: string) {
-  const key = normalize(word).toLowerCase().replaceAll("’", "'");
-  return dottedKey.test(key) ? key : key.replace(separator, " ");
+interface Token {
+  readonly index: number;
+  readonly key: string;
+  readonly word: boolean;
+  /** Joins two words, as in `claude-code`. */
+  readonly hyphen: boolean;
 }
+
+function tokenize(text: string): ReadonlyArray<Token> {
+  return Array.from(text.matchAll(tokenPattern), (match) => ({
+    index: match.index,
+    key: match[2] || match[3] ? " " : match[0].toLowerCase().replaceAll("’", "'"),
+    word: !!match[1],
+    hyphen: !!match[2],
+  }));
+}
+
+const matchKey = (word: string) =>
+  tokenize(normalize(word))
+    .map(({ key }) => key)
+    .join("");
 
 function entryKeys(entry: VoiceDictionaryEntry) {
   return new Set([entry.term, ...(entry.aliases ?? [])].map(matchKey).filter(Boolean));
@@ -92,25 +119,6 @@ export function buildVoiceSttPrompt(
   return /[.!?…]$/u.test(prompt) ? prompt : prompt + ".";
 }
 
-// Protected spans must be split out before matching phrases. A phrase could otherwise
-// consume the start of a path, or read the dashes before a flag as a word separator.
-const path = String.raw`(?<!\S)(?=\S*\/)\S+`;
-const flag = String.raw`--?[\p{L}\p{M}\p{N}_][^\s,;()\[\]{}]*`;
-const protectedToken = new RegExp(
-  String.raw`${path}|(?<!${identifier})(?:${flag}|${dotted})`,
-  "gu",
-);
-
-const tokenPattern = new RegExp(String.raw`([\p{L}\p{M}\p{N}_]+)|(${separator.source})|.`, "gsu");
-
-function tokenize(text: string) {
-  return Array.from(text.matchAll(tokenPattern), (match) => ({
-    index: match.index,
-    word: !!match[1],
-    key: match[2] ? " " : match[0] === "’" ? "'" : match[0].toLowerCase(),
-  }));
-}
-
 interface PhraseNode {
   readonly next: Map<string, PhraseNode>;
   term?: string;
@@ -118,7 +126,6 @@ interface PhraseNode {
 
 export interface CompiledVoiceDictionary {
   readonly phrases: ReadonlyMap<string, PhraseNode>;
-  readonly identifiers: ReadonlyMap<string, string>;
 }
 
 // A trie shares phrase prefixes and avoids generating a regex too large for the engine
@@ -127,18 +134,13 @@ export function compileVoiceDictionary(
   entries: ReadonlyArray<VoiceDictionaryEntry>,
 ): CompiledVoiceDictionary {
   const phrases = new Map<string, PhraseNode>();
-  const identifiers = new Map<string, string>();
   for (const entry of entries) {
     const term = normalize(entry.term);
     if (entry.promptOnly || !term) continue;
-    for (const key of entryKeys(entry)) {
-      if (dottedKey.test(key)) {
-        if (!identifiers.has(key)) identifiers.set(key, term);
-        continue;
-      }
+    for (const word of [term, ...(entry.aliases ?? [])]) {
       let next = phrases;
       let node: PhraseNode | undefined;
-      for (const token of tokenize(key)) {
+      for (const token of tokenize(normalize(word))) {
         node = next.get(token.key);
         if (!node) {
           node = { next: new Map() };
@@ -149,35 +151,20 @@ export function compileVoiceDictionary(
       if (node) node.term ??= term;
     }
   }
-  return { phrases, identifiers };
+  return { phrases };
 }
 
-function rewriteProse(text: string, phrases: CompiledVoiceDictionary["phrases"]) {
-  if (!text || !phrases.size) return text;
-  const tokens = tokenize(text);
-  let output = "";
-  let start = 0;
-  for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i - 1]?.word) continue;
-    let next = phrases;
-    let term: string | undefined;
-    let last = i;
-    for (let j = i; j < tokens.length; j++) {
-      const node = next.get(tokens[j]!.key);
-      if (!node) break;
-      if (node.term && !tokens[j + 1]?.word) {
-        term = node.term;
-        last = j;
-      }
-      next = node.next;
-    }
-    if (term) {
-      output += text.slice(start, tokens[i]!.index) + term;
-      start = tokens[last + 1]?.index ?? text.length;
-      i = last;
+/** Whether the match is only a part of the full term already written there, as `opus` in `Opus 4.5`. */
+function isInsideTerm(text: string, start: number, end: number, term: string) {
+  if (term.length <= end - start) return false;
+  const matched = text.slice(start, end).toLowerCase();
+  const full = term.toLowerCase();
+  for (let at = full.indexOf(matched); at !== -1; at = full.indexOf(matched, at + 1)) {
+    if (at <= start && text.slice(start - at, start - at + term.length).toLowerCase() === full) {
+      return true;
     }
   }
-  return output + text.slice(start);
+  return false;
 }
 
 export function applyVoiceDictionary(
@@ -185,14 +172,35 @@ export function applyVoiceDictionary(
   entries: ReadonlyArray<VoiceDictionaryEntry> | CompiledVoiceDictionary,
 ): string {
   const input = text.normalize("NFC");
-  const { phrases, identifiers } = "phrases" in entries ? entries : compileVoiceDictionary(entries);
-  if (!phrases.size && !identifiers.size) return input;
+  const { phrases } = "phrases" in entries ? entries : compileVoiceDictionary(entries);
+  if (!phrases.size) return input;
+  const tokens = tokenize(input);
+  // A hyphen joins the words of a phrase, but a phrase never matches part of a longer compound.
+  const continues = (token: Token | undefined) => !!token && (token.word || token.hyphen);
   let output = "";
-  let start = 0;
-  for (const { 0: token, index } of input.matchAll(protectedToken)) {
-    output += rewriteProse(input.slice(start, index), phrases);
-    output += identifiers.get(token.toLowerCase()) ?? token;
-    start = index + token.length;
+  let written = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (continues(tokens[i - 1])) continue;
+    let next = phrases;
+    let term: string | undefined;
+    let last = i;
+    for (let j = i; j < tokens.length; j++) {
+      const node = next.get(tokens[j]!.key);
+      if (!node) break;
+      if (node.term && !continues(tokens[j + 1])) {
+        term = node.term;
+        last = j;
+      }
+      next = node.next;
+    }
+    if (!term) continue;
+    const start = tokens[i]!.index;
+    const end = tokens[last + 1]?.index ?? input.length;
+    if (!isInsideTerm(input, start, end, term)) {
+      output += input.slice(written, start) + term;
+      written = end;
+    }
+    i = last;
   }
-  return output + rewriteProse(input.slice(start), phrases);
+  return output + input.slice(written);
 }

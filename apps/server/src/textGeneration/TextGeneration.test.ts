@@ -217,6 +217,16 @@ it.effect.each([
   }),
 );
 
+it.effect("never strips dictated JSON that has more than a text field", () =>
+  Effect.gen(function* () {
+    const dictated = '{"text":"hi","lang":"en"}';
+    expect(yield* cleanWith(dictated, dictated)).toBe(dictated);
+    expect(yield* cleanWith(nest(dictated), dictated)).toBe(dictated);
+    // The speaker dictated no JSON, so this is a malformed reply.
+    expect(yield* cleanWith(dictated, "raw words")).toBe("raw words");
+  }),
+);
+
 it.effect("keeps the raw transcript when the model answers instead of editing", () =>
   Effect.gen(function* () {
     const transcript = "how do I sort a list";
@@ -236,7 +246,29 @@ it.effect.each([
   ["open src/app.ts.", "Open `src/app.ts`, please.", true],
   ["look in ./docs/a.md and /etc/hosts", "Look in ./docs/a.md.", false],
   ["I think--maybe later", "I think, maybe later.", true],
+  ["deploy with --target=staging", "Deploy with --target.", false],
+  ["deploy with --target=staging", "Deploy with --target=production.", false],
+  ["deploy with --target=staging", "Deploy with --target=staging-2.", false],
+  ["deploy with --target=staging.", "Deploy with `--target=staging`.", true],
+  ["deploy with --target", "Deploy with --target=staging.", false],
+  ["set --range=^1.2+(a) please", "Set --range=^1.2+(a), please.", true],
+  ['commit with --message="fix it" now', "Commit with --message now.", false],
+  ["open `src/app.ts` now", "Open the app now.", false],
+  ["open `src/app.ts` now", "Open src/app.ts now.", true],
+  ['open "src/app.ts" now', "Open the app now.", false],
+  ["edit ~/config/app.toml", "Edit the config.", false],
+  ["edit ~/config/app.toml", "Edit /config/app.toml.", false],
+  ["edit /config/app.toml", "Edit ~/config/app.toml.", false],
+  ["edit ~/config/app.toml", "Edit `~/config/app.toml`.", true],
   // Negations
+  ["Do not push. Do not delete.", "Do not push. Delete.", false],
+  ["Do not push. Do not delete.", "Don't push and don't delete.", true],
+  ["do not, do not push", "Do not push.", true],
+  ["push without tests", "Push with tests.", false],
+  ["there is no backup", "There is a backup.", false],
+  ["nemoj to da brišeš", "Obriši to.", false],
+  ["немој то да бришеш", "Обриши то.", false],
+  ["nisam to obrisao", "Obrisao sam to.", false],
   ["do not delete it", "Delete it.", false],
   ["do not delete it", "Don’t delete it.", true],
   ["it doesn't work", "It works.", false],
@@ -249,7 +281,13 @@ it.effect.each([
   ["use --force, wait, no, use --dry-run", "Use --dry-run.", true],
   ["do not merge, I mean merge it", "Merge it.", true],
   ["pas demain, plutôt lundi", "Lundi.", true],
+  ["use --force, actually use --dry-run", "Use --dry-run.", true],
+  ["push it, actually don’t push it", "Leave it.", true],
   ["it is factually not done", "It is done.", false],
+  // Emphasis is not a correction
+  ["this actually does not work", "This works.", false],
+  ["actually run it with --dry-run", "Run it.", false],
+  ["actually open src/app.ts", "Open the app.", false],
 ] as const)("guards cleanup of %j as %j: accepted %s", ([transcript, reply, accepted]) =>
   Effect.gen(function* () {
     expect(yield* cleanWith(reply, transcript)).toBe(accepted ? reply : transcript);

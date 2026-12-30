@@ -100,6 +100,8 @@ const generatedThreadTitle = (raw: string) => {
 
 const decodeNestedText = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ text: Schema.String })),
+  // Other keys mean the JSON is what the speaker dictated.
+  { onExcessProperty: "error" },
 );
 const MAX_NESTED_TEXT_LEVELS = 2;
 
@@ -115,18 +117,30 @@ const unwrapNestedText = (raw: string): string => {
   return text;
 };
 
-// `\b` only knows ASCII letters, which would split "plutôt" and miss Cyrillic words.
-const WORD = "[\\p{L}\\p{M}\\p{N}_]";
-const wholeWord = (pattern: string) => new RegExp(`(?<!${WORD})(?:${pattern})(?!${WORD})`, "iu");
+const WRAPPED_REPLY = /^(?:```(?:json)?\s*)?\{\s*"text"\s*:/i;
 
+// `\b` only knows ASCII letters, which would miss Cyrillic words.
+const WORD = "[\\p{L}\\p{M}\\p{N}_]";
+const wholeWord = (pattern: string, flags = "iu") =>
+  new RegExp(`(?<!${WORD})(?:${pattern})(?!${WORD})`, flags);
+
+// A lone "actually" is usually emphasis, so it must not switch the checks off.
 const SELF_CORRECTION = wholeWord(
-  "actually|wait[\\s,.]+no|i\\s+mean|correction|enfin|plutôt".normalize("NFC"),
+  "actually\\s+(?:make|use|change|replace|no|not|never|do|don['’]t|let['’]s)|" +
+    "wait\\s*,?\\s*no|i\\s+mean|scratch\\s+that|never\\s+mind|enfin|plut[oô]t",
 );
 const NEGATION = wholeWord(
-  "not|never|cannot|\\p{L}+n['’]t|ne|n['’]\\p{L}+|pas|jamais|nije|не|није",
+  "not|no|never|cannot|without|\\p{L}+n['’]t|ne|n['’]\\p{L}+|pas|jamais|" +
+    "nije|nisam|nemoj|не|није|нисам|немој",
+  "giu",
 );
-const CLI_FLAG = /(?<![\w-])--[A-Za-z0-9][A-Za-z0-9-]*/g;
-const FILE_PATH = /(?:^|\s)((?:\.?\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]+)/g;
+/** Up to four words said again at once, which cleanup should drop. */
+const STUTTER = wholeWord(
+  `(${WORD}+(?:[^\\p{L}\\p{M}\\p{N}_]+${WORD}+){0,3})(?:[\\s,.…-]+\\1)+`,
+  "giu",
+);
+const CLI_FLAG = /(?<![\w-])--[A-Za-z0-9][A-Za-z0-9-]*(?:=(?:"[^"]*"|'[^']*'|[^\s"'`()]+))?/g;
+const FILE_PATH = /(?<=^|[\s([]|(?<!\w)["'`“‘«])(?:~?\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]+/g;
 
 const hasSelfCorrection = (transcript: string, correctionCue: string | undefined) => {
   const text = transcript.normalize("NFC");
@@ -136,22 +150,25 @@ const hasSelfCorrection = (transcript: string, correctionCue: string | undefined
   return cueWords ? wholeWord(cueWords.join("[^\\p{L}\\p{M}\\p{N}]+")).test(text) : false;
 };
 
-/** Flags and paths, without the full stop that ends their sentence. */
-const literalTokens = (transcript: string) => [
-  ...Array.from(transcript.matchAll(CLI_FLAG), ([flag]) => flag),
-  ...Array.from(transcript.matchAll(FILE_PATH), ([, path = ""]) => path.replace(/\.+$/, "")),
-];
+const countNegations = (text: string) =>
+  text.normalize("NFC").replace(STUTTER, "$1").match(NEGATION)?.length ?? 0;
 
-/** Whether the token appears whole, so `--dry` is not found in `--dry-run`. */
+/** Flags with their values, and paths, without the punctuation that ends their clause. */
+const literalTokens = (transcript: string) =>
+  [CLI_FLAG, FILE_PATH].flatMap((pattern) =>
+    Array.from(transcript.matchAll(pattern), ([token]) => token.replace(/[.,;:!?]+$/, "")),
+  );
+
+/** Whether the token appears whole, so `--dry` is not found in `--dry-run` or `--dry=1`. */
 const containsToken = (text: string, token: string) =>
-  new RegExp(`(?<![\\w./-])${token.replaceAll(".", "\\.")}(?![\\w/-]|\\.\\w)`).test(text);
+  new RegExp(`(?<![\\w./~-])${RegExp.escape(token)}(?![\\w/=-]|[.,:]\\w)`).test(text);
 
 /** Whether the edit still says what was dictated, judged only by checks that need no model. */
 const isFaithfulCleanup = (
   { transcript, correctionCue }: Pick<TranscriptCleanupInput, "transcript" | "correctionCue">,
   cleaned: string,
 ): boolean => {
-  if (/^(?:```(?:json)?\s*)?\{\s*"text"\s*:/i.test(cleaned)) return false;
+  if (WRAPPED_REPLY.test(cleaned) && !WRAPPED_REPLY.test(transcript.trim())) return false;
   // A reply this much longer is usually an answer to the dictation, not an edit of it.
   if (cleaned.length > Math.max(transcript.length * 1.6 + 40, transcript.length + 120)) {
     return false;
@@ -160,7 +177,7 @@ const isFaithfulCleanup = (
   if (hasSelfCorrection(transcript, correctionCue)) return true;
   return (
     literalTokens(transcript).every((token) => containsToken(cleaned, token)) &&
-    (!NEGATION.test(transcript) || NEGATION.test(cleaned))
+    countNegations(cleaned) >= countNegations(transcript)
   );
 };
 

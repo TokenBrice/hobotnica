@@ -105,6 +105,8 @@ type CleanupResult =
   | { readonly outcome: "cleaned"; readonly text: string }
   | { readonly outcome: Exclude<CleanupOutcome, "cleaned"> };
 
+const CLEANUP_SKIPPED: CleanupResult = { outcome: "skipped" };
+
 /** Timings and outcomes only: never add transcripts, audio, prompts, device names or paths. */
 interface CaptureSettlement {
   readonly source: VoiceCaptureSettledTelemetry["source"];
@@ -142,6 +144,8 @@ interface Capture {
   /** The capture ID once the microphone is live, or null when it never started. */
   readonly ready: Deferred.Deferred<string | null>;
   readonly cancel: Deferred.Deferred<void>;
+  /** Decided once and synchronously, so a cancel and an accepted cleanup exclude each other. */
+  fate: "open" | "cancelled" | "cleaned";
   /** The microphone is free for the next capture. */
   readonly released: Deferred.Deferred<void>;
   /** The capture has delivered its text or never will. */
@@ -205,7 +209,7 @@ const make = Effect.gen(function* () {
   const commands = yield* CockpitUiCommandHub;
   const generation = yield* TextGeneration;
   const pending = yield* Ref.make(
-    new Map<string, { owner: symbol; skip: Deferred.Deferred<void> }>(),
+    new Map<string, { owner: symbol; decision: Deferred.Deferred<CleanupResult> }>(),
   );
   const sessions = yield* Ref.make<SessionState>({
     activeRecording: null,
@@ -229,6 +233,7 @@ const make = Effect.gen(function* () {
       captureId: null,
       ready: yield* Deferred.make<string | null>(),
       cancel: yield* Deferred.make<void>(),
+      fate: "open",
       released: yield* Deferred.make<void>(),
       settled: yield* Deferred.make<void>(),
       predecessors: [],
@@ -334,7 +339,7 @@ const make = Effect.gen(function* () {
         mayControl(entry.owner, owner, captureId) &&
         (captureId === undefined || id === captureId)
       ) {
-        return { skipped: yield* Deferred.succeed(entry.skip, undefined) };
+        return { skipped: yield* Deferred.succeed(entry.decision, CLEANUP_SKIPPED) };
       }
     }
     return { skipped: false };
@@ -366,16 +371,20 @@ const make = Effect.gen(function* () {
   const cancelNewest = Effect.fnUntraced(function* (eligible: (target: Capture) => boolean) {
     const target = yield* Ref.modify(sessions, (state) => {
       const { activeRecording, finalizing } = state;
-      if (activeRecording && eligible(activeRecording.capture)) {
-        return [
-          activeRecording.capture,
-          { ...state, activeRecording: { ...activeRecording, stopping: true } },
-        ] as const;
-      }
-      return [finalizing.findLast(eligible) ?? null, state] as const;
+      const recording =
+        activeRecording && eligible(activeRecording.capture) ? activeRecording : null;
+      const chosen =
+        recording?.capture ??
+        finalizing.findLast((entry) => entry.fate !== "cleaned" && eligible(entry));
+      if (!chosen) return [null, state] as const;
+      chosen.fate = "cancelled";
+      return [
+        chosen,
+        recording ? { ...state, activeRecording: { ...recording, stopping: true } } : state,
+      ] as const;
     });
-    if (!target) return null;
-    yield* Deferred.succeed(target.cancel, undefined);
+    // Completing a Deferred resumes its waiters at once, so do it only after the state is stored.
+    if (target) yield* Deferred.succeed(target.cancel, undefined);
     return target;
   }, Effect.uninterruptible);
 
@@ -527,15 +536,15 @@ const make = Effect.gen(function* () {
       ),
     );
     const disabled = yield* Deferred.make<void>();
-    let cleanupRevoked: Deferred.Deferred<void> | undefined;
+    let cleanupDecision: Deferred.Deferred<CleanupResult> | undefined;
     /** Whether the transcript has left the server, after which an abort can only stop its cleanup. */
     let delivery: "pending" | "aborted" | "delivered" = "pending";
     // One reader, because the change subscription hands each change out only once.
     yield* changes.pipe(
       Stream.runForEach(({ voice }) => {
         if (!voice.enabled) return Deferred.succeed(disabled, undefined);
-        return cleanupRevoked && !permittedCleanup(voice)
-          ? Deferred.succeed(cleanupRevoked, undefined)
+        return cleanupDecision && !permittedCleanup(voice)
+          ? Deferred.succeed(cleanupDecision, CLEANUP_SKIPPED)
           : Effect.void;
       }),
       Effect.forkScoped,
@@ -665,9 +674,10 @@ const make = Effect.gen(function* () {
               ...(cleanupPending ? { cleanupPending } : {}),
               ...timing,
             });
-            const skip = yield* Deferred.make<void>();
+            // The first result wins, so an acknowledged skip and an applied cleanup exclude each other.
+            const decision = yield* Deferred.make<CleanupResult>();
             // Watch for revocation before reading the settings, so no change falls in between.
-            cleanupRevoked = skip;
+            cleanupDecision = decision;
             const cleanup = yield* settings.getSettings.pipe(
               Effect.map(({ voice }) => permittedCleanup(voice)),
               Effect.orElseSucceed(() => null),
@@ -676,7 +686,7 @@ const make = Effect.gen(function* () {
             const { modelSelection } = cleanup;
             yield* Effect.acquireRelease(
               Ref.update(pending, (current) =>
-                new Map(current).set(captureId, { owner: ownerConnection, skip }),
+                new Map(current).set(captureId, { owner: ownerConnection, decision }),
               ),
               () =>
                 Ref.update(pending, (current) => {
@@ -689,13 +699,15 @@ const make = Effect.gen(function* () {
               outcome,
             });
             const clean = Effect.gen(function* () {
-              if (yield* Deferred.isDone(skip)) return keepRaw("skipped");
+              if (yield* Deferred.isDone(decision)) return CLEANUP_SKIPPED;
               const result = yield* generation.cleanTranscript({
                 cwd: "",
                 transcript: rawText,
                 draftContext: input.draftContext,
                 language,
-                dictionaryTerms: entries.map(({ term }) => term),
+                dictionaryTerms: entries
+                  .filter(({ promptOnly }) => !promptOnly)
+                  .map(({ term }) => term),
                 contextHints,
                 correctionCue: cleanup.correctionCue,
                 responseTimeout: "18 seconds",
@@ -708,12 +720,30 @@ const make = Effect.gen(function* () {
               if (text === rawText) return keepRaw("unchanged");
               return { outcome: "cleaned", text } satisfies CleanupResult;
             }).pipe(
-              Effect.raceFirst(Deferred.await(skip).pipe(Effect.as(keepRaw("skipped")))),
               Effect.timeoutOrElse({
                 duration: "20 seconds",
                 orElse: () => Effect.succeed(keepRaw("timeout")),
               }),
-              Effect.orElseSucceed(() => keepRaw("failed")),
+              // The provider's own limit is shorter, and it reports a timeout only in the detail.
+              Effect.catch(({ detail }) =>
+                Effect.succeed(
+                  keepRaw(/\btime(?:d[\s-]?|[\s-]?)out\b/iu.test(detail) ? "timeout" : "failed"),
+                ),
+              ),
+              Effect.flatMap((result) =>
+                Effect.sync(() => {
+                  if (Deferred.isDoneUnsafe(decision)) return;
+                  const aborted =
+                    session.fate === "cancelled" ||
+                    Deferred.isDoneUnsafe(session.cancel) ||
+                    Deferred.isDoneUnsafe(disabled);
+                  const settled = aborted ? CLEANUP_SKIPPED : result;
+                  if (settled.outcome === "cleaned") session.fate = "cleaned";
+                  Deferred.doneUnsafe(decision, Effect.succeed(settled));
+                }),
+              ),
+              Effect.andThen(Deferred.await(decision)),
+              Effect.raceFirst(Deferred.await(decision)),
             );
             const cleaned = Effect.gen(function* () {
               const startedAt = yield* Clock.currentTimeMillis;
@@ -780,8 +810,8 @@ const make = Effect.gen(function* () {
       Effect.andThen(
         Effect.suspend(() => {
           if (delivery === "delivered") {
-            const skipped = cleanupRevoked
-              ? Deferred.succeed(cleanupRevoked, undefined)
+            const skipped = cleanupDecision
+              ? Deferred.succeed(cleanupDecision, CLEANUP_SKIPPED)
               : Effect.void;
             return Effect.andThen(skipped, Effect.never);
           }

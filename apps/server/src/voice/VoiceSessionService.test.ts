@@ -449,6 +449,7 @@ it.effect("delivers raw text before cleanup ends and respells the cleaned text",
 it.effect.each([
   ["skip", "skipped"],
   ["timeout", "timeout"],
+  ["provider timeout", "timeout"],
   ["failure", "failed"],
   ["empty", "empty"],
   ["respelled", "unchanged"],
@@ -460,6 +461,14 @@ it.effect.each([
       clean: () => {
         if (scenario === "empty") return Effect.succeed({ text: " " });
         if (scenario === "respelled") return Effect.succeed({ text: "hello" });
+        if (scenario === "provider timeout") {
+          return Effect.fail(
+            new TextGenerationError({
+              operation: "cleanTranscript",
+              detail: "Timed out after 18 seconds.",
+            }),
+          );
+        }
         return scenario === "failure"
           ? Effect.fail(
               new TextGenerationError({ operation: "cleanTranscript", detail: "Ћао failed" }),
@@ -494,12 +503,100 @@ it.effect.each([
     expect(logs.named("voice.capture.settled")).toMatchObject([
       [
         expect.anything(),
-        { cleanupOutcome: reason, finalChars: 3, cleanupMs: reason === "timeout" ? 20_000 : 0 },
+        { cleanupOutcome: reason, finalChars: 3, cleanupMs: scenario === "timeout" ? 20_000 : 0 },
       ],
     ]);
     expect(JSON.stringify(logs.messages)).not.toMatch(/Ћао|context/);
   }).pipe(Effect.provide(logs.layer));
 });
+
+// Each run lets the cleanup advance one more scheduler turn before the skip or cancel arrives.
+// At -1 the reply arrives right after the acknowledgement instead.
+it.effect.each(
+  (["skip", "cancel", "cli cancel"] as const).flatMap((action) =>
+    Array.from({ length: 16 }, (_, index) => [action, index - 1] as const),
+  ),
+)("never applies cleanup after an acknowledged %s, %i turns after the reply", ([action, turns]) =>
+  Effect.gen(function* () {
+    const reply = yield* Deferred.make<{ text: string }>();
+    const { session, hub, stream, owner, entered } = yield* setup(true, 200, {
+      voice: { cleanup },
+      clean: () => Deferred.await(reply),
+    });
+    const queue = yield* hub
+      .subscribe({ ownerConnection: Symbol(), focused: true })
+      .pipe(Stream.toQueue({ capacity: 32 }));
+    const events: VoiceCaptureSessionEvent[] = [];
+    const ready = yield* Deferred.make<void>();
+    const worker = yield* stream.pipe(
+      Stream.runForEach((event) => {
+        events.push(event);
+        return event.type === "ready" ? Deferred.succeed(ready, undefined) : Effect.void;
+      }),
+      Effect.when(Effect.succeed(action !== "cli cancel")),
+      Effect.forkChild,
+    );
+    if (action === "cli cancel") {
+      yield* session.control({ action: "start" });
+      yield* session.control({ action: "stop" });
+    } else {
+      yield* Deferred.await(ready);
+      yield* session.stopCapture(owner);
+    }
+    yield* entered;
+    yield* TestClock.adjust(0);
+
+    const respond = Deferred.succeed(reply, { text: "Cleaned." });
+    if (turns >= 0) yield* respond;
+    for (let turn = 0; turn < turns; turn += 1) yield* Effect.yieldNow;
+    const acknowledged = yield* action === "skip"
+      ? Effect.map(session.skipCleanup(owner), ({ skipped }) => skipped)
+      : action === "cancel"
+        ? Effect.map(session.cancelCapture(owner), ({ cancelled }) => cancelled)
+        : Effect.map(
+            session.control({ action: "cancel" }),
+            (result) => result.ok && result.captureId !== null,
+          );
+    if (turns < 0) yield* respond;
+    yield* TestClock.adjust(0);
+    yield* Fiber.join(worker);
+
+    const applied =
+      action === "cli cancel"
+        ? (yield* Queue.clear(queue)).some(
+            (command) => command.type === "insertDictation" && command.cleanupReplacement,
+          )
+        : events.some(({ type }) => type === "cleanupApplied");
+    expect(applied).toBe(!acknowledged);
+    if (turns < 0) expect(acknowledged).toBe(true);
+  }),
+);
+
+it.effect("does not expand a dotted dictionary term again after cleanup", () =>
+  Effect.gen(function* () {
+    const { stream, owner, session, next, calls } = yield* setup(true, 200, {
+      text: "ask Opus 4.5 now",
+      voice: {
+        cleanup,
+        customWords: [
+          { term: "Opus 4.5", aliases: ["opus"] },
+          { term: "Ћао", promptOnly: true },
+        ],
+      },
+      clean: ({ transcript }) => Effect.succeed({ text: transcript + "." }),
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    yield* next;
+    yield* session.stopCapture(owner);
+    expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+      type: "cleanupApplied",
+      text: "ask Opus 4.5 now.",
+      rawText: "ask Opus 4.5 now",
+    });
+    // A prompt-only term helps speech recognition, but cleanup must not enforce it.
+    expect(calls[0]?.dictionaryTerms).toEqual(["Opus 4.5"]);
+  }),
+);
 
 it.effect.each([{ enabled: false }, { consentedAt: null }, { modelSelection: null }])(
   "requires all cleanup gates %o",

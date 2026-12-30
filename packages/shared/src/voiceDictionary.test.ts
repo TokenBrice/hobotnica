@@ -118,6 +118,8 @@ it("keeps flags, paths, URLs and dotted identifiers intact except for exact dott
       entries[0]!,
     ]),
   ).toBe("use Effect in src/effect/index.ts with --effect and obj.effect");
+  const unrelated = "run --effect on src/effect/index.ts, then foo.effect";
+  expect(applyVoiceDictionary(unrelated, entries)).toBe(unrelated);
   const code = [
     "--use-effect -f --effect=effect --effect.fn (--effect) ./hobotnica/foo",
     "src/effect.fn effect/index.ts https://host/effect?q=effect#effect",
@@ -130,16 +132,61 @@ it("keeps flags, paths, URLs and dotted identifiers intact except for exact dott
   );
 });
 
-it("joins phrases across spaces, hyphens and fragment periods without losing punctuation", () => {
+it("joins phrases across spaces, single hyphens and fragment periods without losing punctuation", () => {
   const entries = [
     { term: "WhisperLiveKit", aliases: ["whisper live kit", "whisper live"] },
     { term: "Claude Code" },
   ];
-  expect(
-    applyVoiceDictionary("whisper. Live-kit, whisper--live\tkit. CLAUDE - code!", entries),
-  ).toBe("WhisperLiveKit, WhisperLiveKit. Claude Code!");
-  expect(applyVoiceDictionary("whisper.live kit, whisper, live kit", entries)).toBe(
-    "whisper.live kit, whisper, live kit",
+  expect(applyVoiceDictionary("whisper. Live-kit, whisper-live\tkit. CLAUDE-code!", entries)).toBe(
+    "WhisperLiveKit, WhisperLiveKit. Claude Code!",
+  );
+  const separate = "whisper.live kit, whisper, live kit, whisper--live kit, claude - code";
+  expect(applyVoiceDictionary(separate, entries)).toBe(separate);
+});
+
+it("matches phrases that contain dotted names and never expands them twice", () => {
+  const entries = [
+    { term: "Opus 4.5", aliases: ["opus"] },
+    { term: "GPT-5.1", aliases: ["gpt 5.1"] },
+    { term: "Next.js App Router", aliases: ["next.js router", "app router"] },
+    { term: "Claude Code", aliases: ["code"] },
+    { term: "CI/CD", aliases: ["ci cd"] },
+    { term: "--dry-run", aliases: ["dry run"] },
+  ];
+  for (const [text, expected] of [
+    ["ask Opus 4.5 now", "ask Opus 4.5 now"],
+    ["ask opus now", "ask Opus 4.5 now"],
+    ["ask opus. 4.5, or opus.", "ask Opus 4.5, or Opus 4.5."],
+    ["Opus 4.5-like, Opus 4.5--the best, Opus 4.5/high", null],
+    ["use gpt 5.1 or gpt-5.1.", "use GPT-5.1 or GPT-5.1."],
+    ["gpt-5.1-mini", null],
+    ["the next.js app router and NEXT.JS router", "the Next.js App Router and Next.js App Router"],
+    ["Next.js App Router", null],
+    ["pre-claude code", null],
+    ["our ci cd, then ci/cd.", "our CI/CD, then CI/CD."],
+    ["a dry run with --dry-run", "a --dry-run with --dry-run"],
+  ] as const) {
+    const once = applyVoiceDictionary(text, entries);
+    expect(once).toBe(expected ?? text);
+    expect(applyVoiceDictionary(once, entries)).toBe(once);
+  }
+});
+
+it("leaves longer kebab-case names and separate lines alone", () => {
+  const entries = [{ term: "Claude Code", aliases: ["claude"] }];
+  for (const text of ["claude-code-review", "fix-claude-code-bug", "fix-claude", "2-claude-code"]) {
+    expect(applyVoiceDictionary(text, entries)).toBe(text);
+  }
+  for (const text of [
+    "- Ask Claude\n- Code it",
+    "Claude\nCode",
+    "Claude.\nCode",
+    "Claude \r\n Code",
+  ]) {
+    expect(applyVoiceDictionary(text, [{ term: "Claude Code" }])).toBe(text);
+  }
+  expect(applyVoiceDictionary("- claude-code\n- claude\u00a0code", entries)).toBe(
+    "- Claude Code\n- Claude Code",
   );
 });
 
