@@ -647,6 +647,58 @@ describe("observability", () => {
         assert.equal(records[0]?.exit?._tag, "Interrupted");
       }),
     );
+
+    it.effect(
+      "redacts URL credentials on any string attribute before forwarding to the delegate",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-local-tracer-" });
+          const tracePath = path.join(tempDir, "shared.trace.ndjson");
+          const forwarded: Array<readonly [string, unknown]> = [];
+          const delegate = Tracer.make({
+            span(spanOptions) {
+              const inner = new Tracer.NativeSpan(spanOptions);
+              return new Proxy(inner, {
+                get(target, prop, receiver) {
+                  if (prop === "attribute") {
+                    return (key: string, value: unknown) => {
+                      forwarded.push([key, value]);
+                      target.attribute(key, value);
+                    };
+                  }
+                  return Reflect.get(target, prop, receiver);
+                },
+              });
+            },
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const tracer = yield* makeLocalFileTracer({
+                filePath: tracePath,
+                maxBytes: 1_000_000,
+                maxFiles: 2,
+                batchWindowMs: 5,
+                delegate,
+              });
+              yield* Effect.annotateCurrentSpan({
+                "custom.url": "ws://127.0.0.1:3873/ws?wsTicket=secret-ticket&dpop=secret-proof",
+                "url.full": "http://127.0.0.1:3873/?wsTicket=other",
+              }).pipe(Effect.withSpan("delegate-redact-span"), Effect.withTracer(tracer));
+            }),
+          );
+
+          assert.deepStrictEqual(
+            forwarded.filter(([key]) => key === "custom.url" || key === "url.full"),
+            [
+              ["custom.url", "ws://127.0.0.1:3873/ws?wsTicket=<redacted>&dpop=<redacted>"],
+              ["url.full", "http://127.0.0.1:3873/?wsTicket=<redacted>"],
+            ],
+          );
+        }),
+    );
   });
 });
 

@@ -35,20 +35,36 @@ const TEMP_WORKTREE_BRANCH_PATTERN = new RegExp(
   `^(?:${WORKTREE_BRANCH_PREFIX}[-/]${TEMP_WORKTREE_HEX_TOKEN}|hobotnica(?:[-/]${TEMP_WORKTREE_HEX_TOKEN}|\\/${TEMP_WORKTREE_UUID_V4_TOKEN}))$`,
 );
 
-function sanitizeBranchFragment(raw: string): string {
-  const normalized = foldLatinDiacritics(raw)
-    .trim()
-    .toLowerCase()
-    .replace(/['"`]/g, "")
-    .replace(/^[./\s_-]+|[./\s_-]+$/g, "");
+function trimEdgeChars(value: string, shouldTrim: (char: string) => boolean): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && shouldTrim(value[start]!)) start += 1;
+  while (end > start && shouldTrim(value[end - 1]!)) end -= 1;
+  return value.slice(start, end);
+}
 
-  const branchFragment = normalized
-    .replace(/[^a-z0-9/_-]+/g, "-")
-    .replace(/\/+/g, "/")
-    .replace(/-+/g, "-")
-    .replace(/^[./_-]+|[./_-]+$/g, "")
-    .slice(0, 64)
-    .replace(/[./_-]+$/g, "");
+function trimTrailingChars(value: string, chars: string): string {
+  let end = value.length;
+  while (end > 0 && chars.includes(value[end - 1]!)) end -= 1;
+  return value.slice(0, end);
+}
+
+function sanitizeBranchFragment(raw: string): string {
+  const normalized = trimEdgeChars(
+    foldLatinDiacritics(raw).trim().toLowerCase().replace(/['"`]/g, ""),
+    (char) => "./_-".includes(char) || /\s/.test(char),
+  );
+
+  const branchFragment = trimTrailingChars(
+    trimEdgeChars(
+      normalized
+        .replace(/[^a-z0-9/_-]+/g, "-")
+        .replace(/\/+/g, "/")
+        .replace(/-+/g, "-"),
+      (char) => "./_-".includes(char),
+    ).slice(0, 64),
+    "./_-",
+  );
 
   return branchFragment.length > 0 ? branchFragment : "update";
 }
@@ -129,7 +145,7 @@ export function canonicalRepositoryPath(path: string): string {
 }
 
 function lowerCaseRemote(value: string, dropSuffix = stripGitSuffix): string {
-  return dropSuffix(value.trim().replace(/\/+$/g, "")).toLowerCase();
+  return dropSuffix(trimTrailingChars(value.trim(), "/")).toLowerCase();
 }
 
 /**
@@ -148,7 +164,7 @@ export function parseGitRemoteRepository(
     try {
       // Apply suffix policy to the path: `.git` may sit before a query or fragment.
       const url = new URL(value.trim().toLowerCase());
-      const repositorySegments = dropSuffix(url.pathname.replace(/\/+$/, ""))
+      const repositorySegments = dropSuffix(trimTrailingChars(url.pathname, "/"))
         .split("/")
         .filter((segment) => segment.length > 0);
       if (url.hostname && repositorySegments.length > 1) {

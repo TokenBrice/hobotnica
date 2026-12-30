@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cloneUrlForProtocol, cloneUrlProtocol } from "./cloneUrl.ts";
+import { cloneUrlForProtocol, cloneUrlProtocol, withoutRemoteUrlCredentials } from "./cloneUrl.ts";
 
 describe("cloneUrlForProtocol", () => {
   it.each([
@@ -183,5 +183,19 @@ describe("cloneUrlForProtocol", () => {
     expect(cloneUrlForProtocol("[2001:db8::1]:/srv/repo.git", "https")).toBeNull();
     expect(cloneUrlForProtocol("/srv/git/repo.git", "https")).toBeNull();
     expect(cloneUrlProtocol("file:///srv/git/repo.git")).toBeNull();
+    expect(cloneUrlProtocol("C:\\work\\repo.git")).toBeNull();
+    expect(cloneUrlProtocol("C:foo/bar")).toBeNull();
+    expect(cloneUrlProtocol("c:/work/repo.git")).toBeNull();
+    expect(cloneUrlForProtocol("C:\\work\\repo.git", "https")).toBeNull();
+  });
+
+  it("strips query and fragment when rewriting HTTPS to SSH and redacts padded credentials", () => {
+    expect(cloneUrlForProtocol("https://github.com/o/r?token=sec#frag", "ssh")).toBe(
+      "git@github.com:o/r",
+    );
+    expect(withoutRemoteUrlCredentials("  https://u:SECRET@github.com/o/r?t=1  ")).toBe(
+      "https://github.com/o/r",
+    );
+    expect(withoutRemoteUrlCredentials("git@github.com:o/r.git")).toBe("git@github.com:o/r.git");
   });
 });

@@ -371,4 +371,13 @@ describe("terminalOutputTail", () => {
     const tail = terminalOutputTail(text, 5);
     expect(tail.text).toBe("bbbb");
   });
+
+  it("bounds CSI column amplification and oversized SGR parameter strings", () => {
+    const amplified = feed(["\u001b[999999Cx\r".repeat(250)], 1_000);
+    expect(amplified.text.length).toBeLessThanOrEqual(1_000);
+    expect(amplified.text.endsWith("x")).toBe(true);
+
+    const longSgr = `\u001b[${"0;".repeat(200)}31mred\u001b[0m`;
+    expect(feed([longSgr]).text).toBe("\u001b[0;31mred\u001b[0m");
+  });
 });

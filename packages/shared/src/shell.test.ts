@@ -14,6 +14,7 @@ import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  buildEnvironmentCaptureCommand,
   CommandAvailability,
   CommandResolutionCache,
   makePathDirectoryListings,
@@ -28,6 +29,7 @@ import {
   readEnvironmentFromLoginShell,
   readEnvironmentFromWindowsShell,
   resolveCommandPath,
+  resolveCommandPaths,
   resolveSpawnCommand,
   resolveWindowsEnvironment,
   runsGitWithoutConsole,
@@ -37,6 +39,7 @@ import {
   type WindowsShellEnvironmentReader,
   XcodeGitLocation,
 } from "./shell.ts";
+import { windowsPowerShellPath } from "./windowsSystem.ts";
 
 const nativeProbe = vi.hoisted(() => ({
   execFile: vi.fn<typeof import("node:child_process").execFile>(),
@@ -210,6 +213,20 @@ describe("readEnvironmentFromLoginShell", () => {
     });
   });
 
+  it("quotes fish PATH entries with backslashes and single quotes safely and accepts explicit env", () => {
+    const command = buildEnvironmentCaptureCommand("/usr/bin/fish", ["PATH"], {
+      PATH: "/tmp/dir\\'$(id):/tmp/a'b:/usr/bin",
+    });
+    expect(command).toContain("set -l __HOBOTNICA_PRINTENV (");
+    expect(command).toContain("'/tmp/dir\\\\\\'$(id):/tmp/a\\'b:/usr/bin'");
+    expect(command).not.toContain("'\\''");
+
+    const bashCommand = buildEnvironmentCaptureCommand("/bin/bash", ["PATH"], {
+      PATH: "/tmp/a'b:/usr/bin",
+    });
+    expect(bashCommand).toContain("'/tmp/a'\\''b:/usr/bin'");
+  });
+
   it("preserves multiline values and surrounding whitespace", () => {
     const execFile = vi.fn<
       (
@@ -303,7 +320,7 @@ describe("readEnvironmentFromWindowsShell", () => {
           expect(patch).toEqual({ PATH: "C:\\Windows;C:\\Roaming\\npm" });
           expect(execFile.mock.calls.slice(-2).map(([file]) => file)).toEqual([
             "pwsh.exe",
-            "powershell.exe",
+            windowsPowerShellPath(HostProcess.Environment.defaultValue()),
           ]);
         } finally {
           execFile.mockClear();
@@ -370,7 +387,10 @@ describe("readEnvironmentFromWindowsShell", () => {
         const fiber = yield* readEnvironmentFromWindowsShell(["PATH"]).pipe(Effect.forkChild);
         yield* Effect.yieldNow;
         yield* TestClock.adjust("6 seconds");
-        expect(execFile.mock.calls.map(([file]) => file)).toEqual(["pwsh.exe", "powershell.exe"]);
+        expect(execFile.mock.calls.map(([file]) => file)).toEqual([
+          "pwsh.exe",
+          windowsPowerShellPath(HostProcess.Environment.defaultValue()),
+        ]);
         yield* TestClock.adjust("6 seconds");
         expect(yield* Fiber.join(fiber)).toEqual({});
         expect(stdout.destroy).toHaveBeenCalledTimes(2);
@@ -503,10 +523,15 @@ describe("readEnvironmentFromWindowsShell", () => {
         encoding: "utf8",
         timeout: 5000,
       });
-      expect(execFile).toHaveBeenNthCalledWith(2, "powershell.exe", expect.any(Array), {
-        encoding: "utf8",
-        timeout: 5000,
-      });
+      expect(execFile).toHaveBeenNthCalledWith(
+        2,
+        windowsPowerShellPath(HostProcess.Environment.defaultValue()),
+        expect.any(Array),
+        {
+          encoding: "utf8",
+          timeout: 5000,
+        },
+      );
     }),
   );
 });
@@ -1710,6 +1735,64 @@ effectIt.layer(NodeServices.layer)("resolveWindowsEnvironment", (it) => {
         FNM_DIR: "C:\\Users\\testuser\\AppData\\Roaming\\fnm",
       });
       expect(commandAvailable).toHaveBeenCalledTimes(1);
+    }),
+  );
+});
+
+effectIt.layer(NodeServices.layer)("shell security and extendEnv regressions", (it) => {
+  it.effect("rejects CR, LF, and NUL in Windows .cmd/.bat shell arguments", () =>
+    Effect.gen(function* () {
+      for (const badArg of ["a\nb", "a\rb", "a\0b"]) {
+        const exit = yield* resolveSpawnCommand("tool", [badArg]).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(HostProcess.Environment, { PATH: "C:\\Tools" }),
+          Effect.provideService(SpawnExecutableResolution, () => "C:\\Tools\\tool.cmd"),
+          Effect.exit,
+        );
+        expect(exit._tag).toBe("Failure");
+      }
+    }),
+  );
+
+  it.effect("honors extendEnv in resolveCommandPath and resolveCommandPaths", () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-extend-env-"));
+      try {
+        const bin = NodePath.join(dir, "my-tool");
+        NodeFS.writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+        NodeFS.chmodSync(bin, 0o755);
+        const found = yield* resolveCommandPath("my-tool", {
+          env: { EXTRA: "1" },
+          extendEnv: true,
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH: dir }),
+          Effect.provideService(CommandResolutionCache, new Map()),
+        );
+        expect(found).toBe(bin);
+
+        const replaced = yield* resolveCommandPath("my-tool", {
+          env: { EXTRA: "1" },
+          extendEnv: false,
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH: dir }),
+          Effect.provideService(CommandResolutionCache, new Map()),
+        );
+        expect(replaced).toBeNull();
+
+        const many = yield* resolveCommandPaths("my-tool", {
+          env: { EXTRA: "1" },
+          extendEnv: true,
+          until: () => false,
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH: dir }),
+        );
+        expect(many).toEqual([bin]);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
     }),
   );
 });

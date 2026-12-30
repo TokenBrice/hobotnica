@@ -19,26 +19,14 @@ function imageEmbed(path: string): string {
 // An unclosed fence or raw HTML block swallows the rest of the reply. Only a root-level block
 // can swallow appended embeds; nested ones end with their container.
 function unclosedBlockEnd(text: string): string | undefined {
-  const last = lastMarkdownBlock(text);
-  const source = last?.source ?? "";
-  if (last?.kind === "html") {
-    const tag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i.exec(source)?.[1];
-    if (tag !== undefined) {
-      return /<\/(?:script|pre|style|textarea)>/i.test(source) ? undefined : `</${tag}>`;
-    }
-    return /^ {0,3}<!--/.test(source) && !source.includes("-->") ? "-->" : undefined;
+  return lastMarkdownBlock(text)?.closing;
+}
+
+function imagePathComparisonKey(path: string): string {
+  if (isWindowsDrivePath(path) || isUncPath(path)) {
+    return normalizeProjectPathForComparison(path);
   }
-  if (last?.kind !== "code") return undefined;
-  const fence = /^ {0,3}(`{3,}|~{3,})/.exec(source)?.[1];
-  if (fence === undefined) return undefined;
-  const lines = source.split(/\r\n|\r|\n/);
-  const closing = /^ {0,3}(`{3,}|~{3,})[\t ]*$/.exec(lines.at(-1) ?? "")?.[1];
-  const closed =
-    lines.length > 1 &&
-    closing !== undefined &&
-    closing[0] === fence[0] &&
-    closing.length >= fence.length;
-  return closed ? undefined : fence;
+  return path;
 }
 
 /** Appends an embed for each saved image the reply does not already show. */
@@ -46,12 +34,12 @@ export function appendGeneratedImageEmbeds(text: string, savedPaths: Iterable<st
   const shown = new Set(
     chatMarkdownImageSources(text).flatMap((source) => {
       const path = markdownDestinationHostPath(source);
-      return path === null ? [] : [normalizeProjectPathForComparison(path)];
+      return path === null ? [] : [imagePathComparisonKey(path)];
     }),
   );
   const missing = new Map<string, string>();
   for (const path of savedPaths) {
-    const key = normalizeProjectPathForComparison(path);
+    const key = imagePathComparisonKey(path);
     if (!shown.has(key) && !missing.has(key)) missing.set(key, path);
   }
   if (missing.size === 0) return text;

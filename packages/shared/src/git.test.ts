@@ -277,4 +277,11 @@ describe("formatGeneratedBranchName", () => {
       }),
     ).toBe("feat/add-search");
   });
+
+  it("handles long repeated separator runs in branch names and remotes linearly", () => {
+    expect(sanitizeFeatureBranchName(`fix${".".repeat(32_000)}`)).toBe("feature/fix");
+    expect(normalizeGitRemoteUrl(`https://github.com/org/repo${"/".repeat(32_000)}`)).toBe(
+      "github.com/org/repo",
+    );
+  });
 });

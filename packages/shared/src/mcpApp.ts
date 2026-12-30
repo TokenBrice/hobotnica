@@ -146,6 +146,43 @@ export function claudeMcpToolName(server: string, tool: string): string {
   return `${claudeMcpToolPrefix(server)}${claudeMcpToolNamePart(tool)}`;
 }
 
+const LEADING_DOCTYPE = /^\uFEFF?\s*(<!doctype[^>]*>)?\s*/i;
+const CSP_HTTP_EQUIV =
+  /(?:^|[\s/])http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy(?=[\s/>]|$))/i;
+
+/** Insertion offset after any leading BOM, whitespace, doctype, and CSP `<meta>` tag. */
+function htmlBootstrapInsertionIndex(html: string): {
+  readonly index: number;
+  readonly hasDoctype: boolean;
+} {
+  const doctypeMatch = LEADING_DOCTYPE.exec(html)!;
+  const hasDoctype = doctypeMatch[1] !== undefined;
+  let index = doctypeMatch[0].length;
+  if (
+    html.slice(index, index + 5).toLowerCase() === "<meta" &&
+    /[\s/]/.test(html[index + 5] ?? "")
+  ) {
+    let cursor = index + 5;
+    while (cursor < html.length) {
+      const ch = html[cursor]!;
+      if (ch === ">") {
+        if (CSP_HTTP_EQUIV.test(html.slice(index + 5, cursor))) {
+          index = cursor + 1;
+        }
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        const close = html.indexOf(ch, cursor + 1);
+        if (close < 0) break;
+        cursor = close + 1;
+        continue;
+      }
+      cursor++;
+    }
+  }
+  return { index, hasDoctype };
+}
+
 /** Opaque origins require authenticating bridge messages by parent window. */
 export function injectMcpAppThemeBootstrap(html: string): string {
   const script = `<script>
@@ -175,24 +212,20 @@ export function injectMcpAppThemeBootstrap(html: string): string {
   });
 })();
 </script>`;
-  const prefix =
-    /^\uFEFF?\s*<!doctype[^>]*>\s*(?:<meta\s+http-equiv="Content-Security-Policy"[^>]*>)?/i.exec(
-      html,
-    );
-  return prefix
-    ? `${prefix[0]}${script}${html.slice(prefix[0].length)}`
-    : `<!doctype html>${script}${html}`;
+  const { index, hasDoctype } = htmlBootstrapInsertionIndex(html);
+  if (hasDoctype) {
+    return `${html.slice(0, index)}${script}${html.slice(index)}`;
+  }
+  const bom = html.startsWith("\uFEFF") ? "\uFEFF" : "";
+  return `${bom}<!doctype html>${html.slice(bom.length, index)}${script}${html.slice(index)}`;
 }
 
 /** Opaque documents throw on cookie reads; analytics startup often expects an empty string instead. */
 export function injectMcpAppCookieBootstrap(html: string): string {
   const bootstrap = `<script>(function(){try{void document.cookie;}catch(error){if(error&&error.name==="SecurityError"){Object.defineProperty(document,"cookie",{configurable:true,get:function(){return "";},set:function(){}});}}})();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
-  const prefix =
-    /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
-      html,
-    )![0];
-  return `${prefix}${bootstrap}${html.slice(prefix.length)}`;
+  const { index } = htmlBootstrapInsertionIndex(html);
+  return `${html.slice(0, index)}${bootstrap}${html.slice(index)}`;
 }
 
 /**
@@ -217,9 +250,6 @@ own.onmessage=function(event){var data=event.data;if(!data)return;if("alive" in 
 host.postMessage({t3:${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)}},"*",[port.port2]);
 })();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
-  const prefix =
-    /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
-      html,
-    )![0];
-  return `${prefix}${bootstrap}${html.slice(prefix.length)}`;
+  const { index } = htmlBootstrapInsertionIndex(html);
+  return `${html.slice(0, index)}${bootstrap}${html.slice(index)}`;
 }

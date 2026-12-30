@@ -335,4 +335,39 @@ describe("MCP App cookie bootstrap", () => {
     expect(() => execute(injectMcpAppCookieBootstrap(vendor), document)).toThrow(failure);
     expect(() => Reflect.get(document, "cookie")).toThrow(failure);
   });
+
+  it.each([
+    [
+      "doctype-less CSP meta",
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'"><p>app</p>`,
+    ],
+    [
+      "BOM and leading whitespace before doctype-less CSP meta",
+      `\uFEFF  \n<meta http-equiv="Content-Security-Policy" content="default-src 'none'"><p>app</p>`,
+    ],
+    [
+      "single-quoted CSP meta",
+      `<meta http-equiv='Content-Security-Policy' content="default-src 'none'"><p>app</p>`,
+    ],
+    [
+      "reversed attribute order with content before http-equiv",
+      `\uFEFF  <meta content="default-src 'none'" http-equiv="Content-Security-Policy"><p>app</p>`,
+    ],
+    [
+      "doctype plus whitespace and reversed CSP meta",
+      `\uFEFF <!DOCTYPE html>\n  <meta content="default-src 'none'" http-equiv='Content-Security-Policy'><p>app</p>`,
+    ],
+  ])("always inserts bootstrap script after CSP meta for %s", (_name, input) => {
+    for (const inject of [
+      injectMcpAppThemeBootstrap,
+      injectMcpAppCookieBootstrap,
+      injectMcpAppDocumentBootstrap,
+    ]) {
+      const output = inject(input);
+      const cspIndex = output.indexOf("Content-Security-Policy");
+      const scriptIndex = output.indexOf("<script>");
+      expect(cspIndex).toBeGreaterThan(-1);
+      expect(scriptIndex).toBeGreaterThan(cspIndex);
+    }
+  });
 });

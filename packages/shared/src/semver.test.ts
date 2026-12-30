@@ -17,6 +17,12 @@ describe("semver helpers", () => {
     expect(satisfiesSemverRange("22.15.9", range)).toBe(false);
     expect(satisfiesSemverRange("23.10.9", range)).toBe(false);
     expect(satisfiesSemverRange("24.9.9", range)).toBe(false);
+    expect(satisfiesSemverRange("26.13.1-alpha.1", ">=26.13.1")).toBe(false);
+    expect(satisfiesSemverRange("26.13.1-alpha.1", "=26.13.1")).toBe(false);
+    expect(satisfiesSemverRange("26.13.1-alpha.1", "^26.13.1")).toBe(false);
+    expect(satisfiesSemverRange("26.13.1-alpha.1", "<26.13.1")).toBe(true);
+    expect(satisfiesSemverRange("26.13.1-alpha.1", "<=26.13.1")).toBe(true);
+    expect(satisfiesSemverRange("26.13.2-alpha.1", ">=26.13.1")).toBe(true);
   });
 
   it("normalizes and parses shorthand major-only versions", () => {
@@ -98,5 +104,8 @@ describe("semver helpers", () => {
     expect(recreated("24.10.0+vendor..1", ">=24.10")).toBe(false);
     expect(recreated("24.9.9+vendor.1", ">=24.10")).toBe(false);
     expect(recreated("24.9.9", ">=24.10")).toBe(false);
+    expect(recreated("26.13.1-alpha.1", ">=26.13.1")).toBe(false);
+    expect(recreated("26.13.1-alpha.1", "^26.13.1")).toBe(false);
+    expect(recreated("26.13.1-alpha.1", "<26.13.1")).toBe(true);
   });
 });

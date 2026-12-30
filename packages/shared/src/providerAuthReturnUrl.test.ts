@@ -14,8 +14,18 @@ describe("provider auth return destinations", () => {
     },
   );
   it.each([
+    "http://localhost:3873/welcome",
+    "http://127.0.0.1:3873/settings/providers?instanceId=work",
+    "http://[::1]:3873/welcome",
+  ])("accepts loopback web return destination %s", (url) => {
+    expect(providerAuthReturnUrl(url)).toBe(url);
+  });
+
+  it.each([
     "hobotnica://attacker/welcome",
     "hobotnica://app/welcome/../evil",
     "https://attacker.example/welcome",
+    "http://0.0.0.0:3873/welcome",
+    "http://0.0.0.0:3873/settings",
   ])("rejects %s", (url) => expect(providerAuthReturnUrl(url)).toBeUndefined());
 });

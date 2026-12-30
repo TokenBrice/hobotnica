@@ -60,6 +60,30 @@ it.each([
     expected: "<pre>\nlog\n</pre>\n\n![](</tmp/a.png>)",
   },
   {
+    name: "indented code starting with tildes is not treated as an unclosed fence",
+    text: "    ~~~",
+    saved: ["/tmp/a.png"],
+    expected: "    ~~~\n\n![](</tmp/a.png>)",
+  },
+  {
+    name: "unclosed processing instruction and CDATA blocks are closed before appending",
+    text: '<?xml version="1.0"',
+    saved: ["/tmp/a.png"],
+    expected: '<?xml version="1.0"\n?>\n\n![](</tmp/a.png>)',
+  },
+  {
+    name: "unclosed CDATA block is closed before appending",
+    text: "<![CDATA[\nraw",
+    saved: ["/tmp/a.png"],
+    expected: "<![CDATA[\nraw\n]]>\n\n![](</tmp/a.png>)",
+  },
+  {
+    name: "distinct POSIX paths with trailing spaces or slashes do not conflate",
+    text: "![](</tmp/chart.png%20>)",
+    saved: ["/tmp/chart.png"],
+    expected: "![](</tmp/chart.png%20>)\n\n![](</tmp/chart.png>)",
+  },
+  {
     name: "Windows, UNC and reserved characters keep their path",
     text: "",
     saved: [

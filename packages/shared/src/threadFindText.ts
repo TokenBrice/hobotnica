@@ -6,8 +6,6 @@ import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "./fileLinks.ts";
 import {
   classifyMarkdownImageSource,
   isMarkdownFileLinkLabel,
-  extractMarkdownLinkHrefs,
-  extractInlineCodeSpans,
   inlineCodeFilePathCandidate,
   resolveMarkdownFileLink,
   shouldRenderMarkdownImageAsFileLink,
@@ -23,9 +21,7 @@ import type { OrchestrationV2ConversationMessage } from "@hobotnica/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "./proposedPlanText.ts";
 import {
   chatMarkdownImageSource,
-  decodeMarkdownLinkEscapes,
   markdownTree,
-  renderCodexInlineDirectivesAsMarkdown,
   type ChatMarkdownImageProperties,
 } from "./markdownText.ts";
 import type { ServerProviderSkill } from "@hobotnica/contracts";
@@ -178,15 +174,51 @@ function markdownThreadFindText(
       ? { breaks: true, singleTilde: false, leadingWhitespace: true }
       : { breaks: lineBreaks, html: true, insights: renderInsights },
   );
-  const paths = [
-    ...extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
-      decodeMarkdownLinkEscapes,
-    ),
-    ...extractInlineCodeSpans(markdown).flatMap((span) => inlineCodeFilePathCandidate(span) ?? []),
-  ].flatMap((href) => {
-    const resolved = resolveMarkdownFileLink(href, cwd);
-    return resolved ? [resolved.position.path] : [];
-  });
+  const eligibleFileCandidate = (node: TextTree, inPre: boolean): string | null => {
+    const href = node.properties?.href ?? node.properties?.src;
+    if (node.tagName === "a" && typeof href === "string") {
+      return href;
+    }
+    if (node.tagName === "img") {
+      const source = chatMarkdownImageSource(node.properties, theme);
+      if (source) {
+        const { authoredSrc, classifiedSrc } = source;
+        if (
+          shouldRenderMarkdownImageAsFileLink(
+            classifyMarkdownImageSource(classifiedSrc, cwd),
+            mediaKindFromPath(classifiedSrc),
+          )
+        ) {
+          return authoredSrc;
+        }
+      }
+      return null;
+    }
+    if (node.tagName === "code" && !inPre && node.properties?.dataInlineCode !== undefined) {
+      return inlineCodeFilePathCandidate(
+        (node.children ?? []).map((child) => child.value ?? "").join(""),
+      );
+    }
+    return null;
+  };
+  const paths: string[] = [];
+  const collectPaths = (node: TextTree, inPre = false) => {
+    const href = node.properties?.href ?? node.properties?.src;
+    if (userMessage && typeof href === "string" && parseComposerContextHref(href)) return;
+    if (node.tagName === "a" && typeof href === "string" && parseAssistantCitationHref(href))
+      return;
+    const candidate = eligibleFileCandidate(node, inPre);
+    if (candidate) {
+      const resolved = resolveMarkdownFileLink(candidate, cwd);
+      if (resolved) {
+        paths.push(resolved.position.path);
+        return;
+      }
+    }
+    if (artifactTemplateFromHastProperties(node.properties)) return;
+    for (const child of node.children ?? []) collectPaths(child, inPre || node.tagName === "pre");
+  };
+  collectPaths(tree);
   const parentSuffixes = buildFileLinkParentSuffixByPath(paths);
   const segments: string[] = [];
   let text = "";
@@ -209,31 +241,7 @@ function markdownThreadFindText(
       return;
     }
     {
-      let candidate: string | null = null;
-      if (node.tagName === "a" && typeof href === "string") {
-        candidate = href;
-      } else if (node.tagName === "img") {
-        const source = chatMarkdownImageSource(node.properties, theme);
-        if (source) {
-          const { authoredSrc, classifiedSrc } = source;
-          if (
-            shouldRenderMarkdownImageAsFileLink(
-              classifyMarkdownImageSource(classifiedSrc, cwd),
-              mediaKindFromPath(classifiedSrc),
-            )
-          ) {
-            candidate = authoredSrc;
-          }
-        }
-      } else if (
-        node.tagName === "code" &&
-        !inPre &&
-        node.properties?.dataInlineCode !== undefined
-      ) {
-        candidate = inlineCodeFilePathCandidate(
-          (node.children ?? []).map((child) => child.value ?? "").join(""),
-        );
-      }
+      const candidate = eligibleFileCandidate(node, inPre);
       const resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
       if (candidate && resolved) {
         const labelText = (node: TextTree): string =>

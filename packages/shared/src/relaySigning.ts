@@ -3,6 +3,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function stableStringify(value: unknown): string {
+  if (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    "toJSON" in value &&
+    typeof (value as { readonly toJSON?: unknown }).toJSON === "function"
+  ) {
+    return stableStringify((value as { toJSON(): unknown }).toJSON());
+  }
   if (Array.isArray(value)) {
     return `[${value.map(stableStringify).join(",")}]`;
   }

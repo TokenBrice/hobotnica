@@ -145,6 +145,24 @@ describe("chatMarkdownImageSources", () => {
       "x.png",
     ]);
   });
+
+  it("ignores authored data-dark-src and data-light-src standalone and inside picture", () => {
+    expect(
+      chatMarkdownImageSources(
+        '<img src="x.png" data-dark-src="/tmp/secret-dark.png" data-light-src="/tmp/secret-light.png">',
+      ),
+    ).toEqual(["x.png"]);
+    expect(
+      chatMarkdownImageSources(
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="/tmp/real-dark.png"><img src="/tmp/fallback.png" data-dark-src="/tmp/spoof-dark.png" data-light-src="/tmp/spoof-light.png"></picture>',
+      ),
+    ).toEqual(["/tmp/fallback.png", "/tmp/real-dark.png"]);
+  });
+
+  it("parses multiline image destinations with CRLF and CR line endings", () => {
+    expect(chatMarkdownImageSources("![a](\r\n/tmp/a.png\r\n)")).toEqual(["/tmp/a.png"]);
+    expect(chatMarkdownImageSources("![a](\r/tmp/b.png\r)")).toEqual(["/tmp/b.png"]);
+  });
 });
 
 describe("searchable text", () => {
@@ -203,6 +221,78 @@ describe("adversarial inline input", () => {
     );
     const dots = markdownTree(`http://a.b/${".".repeat(n)}x${".".repeat(n)}`);
     expect(findElement(dots, "a")?.properties?.href).toBe(`http://a.b/${".".repeat(n)}x`);
+  });
+
+  it("handles pathological HTML tokens, link definitions, headings, escapes, resources, leads, insights, and deep nesting", () => {
+    expect(plainText(markdownTree(`<div>\n${"<a".repeat(4_000)}`, { html: true }))).toContain("<a");
+    expect(plainText(markdownTree(`<div>\n${"<a ".repeat(2_000)}">`, { html: true }))).toContain(
+      "<a ",
+    );
+    expect(plainText(markdownTree(`[a]:${" ".repeat(2_000)}x`))).toBe("");
+    expect(plainText(markdownTree(`# a\u2028b${" ".repeat(4_000)} #`))).toBe("a\u2028b");
+    const escapedWord = `${"a".repeat(10_000)}${"\\.".repeat(5_000)}`;
+    expect(plainText(markdownTree(escapedWord))).toBe(`${"a".repeat(10_000)}${".".repeat(5_000)}`);
+    expect(plainText(markdownTree("[a](".repeat(10_000)))).toBe("[a](".repeat(10_000));
+    expect(plainText(markdownTree("  a\n".repeat(10_000), { leadingWhitespace: true }))).toContain(
+      "  a",
+    );
+    const insights = `★ Insight ───\n${"```\nx\n```\n".repeat(2_500)}───`;
+    expect(plainText(markdownTree(insights, { insights: true }))).toContain("x\n");
+    expect(plainText(markdownTree("a<!--".repeat(10_000), { html: true }))).toContain("a");
+    expect(plainText(markdownTree("a<?".repeat(10_000), { html: true }))).toContain("a");
+    expect(plainText(markdownTree("a<!A".repeat(10_000), { html: true }))).toContain("a");
+    expect(plainText(markdownTree(`${"> ".repeat(5_000)}hi`))).toContain("hi");
+    expect(plainText(markdownTree(`${"+ ".repeat(5_000)}hi`))).toContain("hi");
+    expect(plainText(markdownTree(`${"<div>".repeat(3_000)}hi`, { html: true }))).toContain("hi");
+  });
+});
+
+describe("markdown parser correctness", () => {
+  it("closes short HTML blocks on the opening line", () => {
+    for (const prefix of ["<!-->", "<??>", "<!A>"]) {
+      const tree = markdownTree(`${prefix}\n\nHello`, { html: true });
+      expect(plainText(tree).trim()).toBe("Hello");
+    }
+  });
+
+  it("keeps a lone hash in ATX headings like ## # #", () => {
+    const heading = findElement(markdownTree("## # #"), "h2");
+    expect(heading ? plainText(heading) : undefined).toBe("#");
+    const empty = findElement(markdownTree("## ###"), "h2");
+    expect(empty ? plainText(empty) : undefined).toBe("");
+  });
+
+  it("preserves typed line indentation after a multiline inline code span", () => {
+    expect(
+      searchableMessageSegments({
+        role: "user",
+        text: "`a\nb`\n   indented",
+        streaming: false,
+      }),
+    ).toEqual(["a b", "    indented"]);
+  });
+
+  it("still links bare file paths after self-closing or commented anchors", () => {
+    const collectHrefs = (node: MarkdownNode): string[] => [
+      ...(node.tagName === "a" && typeof node.properties?.href === "string"
+        ? [node.properties.href]
+        : []),
+      ...(node.children ?? []).flatMap(collectHrefs),
+    ];
+    for (const prefix of ["hi <a/> ", 'hi <!-- <a href="x"> --> ']) {
+      const tree = markdownTree(`${prefix}/tmp/sample.ts`, { html: true });
+      expect(collectHrefs(tree)).toEqual(["/tmp/sample.ts"]);
+    }
+  });
+
+  it("respects exact backtick run lengths and paragraph boundaries in Codex directives", () => {
+    const codeSpan = '`a ``` :codex-file-citation{path="foo.ts"} b`';
+    expect(renderCodexInlineDirectivesAsMarkdown(codeSpan)).toBe(codeSpan);
+    const acrossParagraphs =
+      'Unclosed [bracket\n\n:codex-file-citation{path="outputs/report.xlsx"}';
+    expect(renderCodexInlineDirectivesAsMarkdown(acrossParagraphs)).toBe(
+      "Unclosed [bracket\n\n[report.xlsx](<outputs/report.xlsx>)",
+    );
   });
 });
 

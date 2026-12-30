@@ -15,11 +15,11 @@ import * as Path from "effect/Path";
 import * as HostProcess from "./HostProcess.ts";
 import * as Context from "effect/Context";
 import { routineSpan } from "./observability.ts";
+import { windowsPowerShellPath } from "./windowsSystem.ts";
 
 const SHELL_ENV_NAME_PATTERN = /^[A-Z0-9_]+$/;
 const WINDOWS_PATH_DELIMITER = ";";
 const POSIX_PATH_DELIMITER = ":";
-const WINDOWS_SHELL_CANDIDATES = ["pwsh.exe", "powershell.exe"] as const;
 const WINDOWS_SHELL_PROBE_TIMEOUT_MS = 5000;
 // A shell stuck in the kernel survives the kill and holds stdout, so execFile's callback never fires.
 const WINDOWS_SHELL_PROBE_DEADLINE = Duration.millis(WINDOWS_SHELL_PROBE_TIMEOUT_MS + 1000);
@@ -56,9 +56,13 @@ export type CommandAvailabilityChecker = (
 ) => Effect.Effect<boolean, never, FileSystem.FileSystem | Path.Path>;
 
 const WINDOWS_SHELL_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
+const WINDOWS_SHELL_FORBIDDEN_CHARS = /[\r\n\0]/;
 
 // Escape dynamic arguments for both cmd.exe and the target's CommandLineToArgvW parsing.
 function escapeWindowsShellArg(arg: string): string {
+  if (WINDOWS_SHELL_FORBIDDEN_CHARS.test(arg)) {
+    throw new Error("Windows shell arguments cannot contain CR, LF, or NUL characters");
+  }
   let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
   // Double up trailing backslashes so the closing quote is not escaped away.
   escaped = escaped.replace(/(\\*)$/, "$1$1");
@@ -243,17 +247,23 @@ const PRINTENV_LOOKUP_COMMAND = `/bin/sh -c 'command -v printenv || { [ -n "$1" 
 export function buildEnvironmentCaptureCommand(
   shell: string,
   names: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv = HostProcess.Environment.defaultValue(),
 ): string {
   const executableName = NodePath.basename(shell).toLowerCase();
   const isNushell = executableName.startsWith("nu");
   const syntax = PRINTENV_CAPTURE_SYNTAX.get(executableName);
   const supportsFallback = syntax !== undefined;
-  const inheritedPath = resolvePathEnvironmentVariable(process.env)
+  const inheritedPath = resolvePathEnvironmentVariable(env)
     .split(POSIX_PATH_DELIMITER)
     .filter(Boolean)
     .map((entry) => NodePath.posix.resolve(entry))
     .join(POSIX_PATH_DELIMITER);
-  const lookupPrintenv = `${PRINTENV_LOOKUP_COMMAND} '${inheritedPath.replaceAll("'", "'\\''")}'`;
+  // Fish interprets `\` escapes (`\\`, `\'`) inside single quotes, unlike POSIX shells.
+  const quotedInheritedPath =
+    executableName === "fish"
+      ? inheritedPath.replaceAll("\\", "\\\\").replaceAll("'", "\\'")
+      : inheritedPath.replaceAll("'", "'\\''");
+  const lookupPrintenv = `${PRINTENV_LOOKUP_COMMAND} '${quotedInheritedPath}'`;
   const { assignment, orElse } = syntax ?? POSIX_CAPTURE_SYNTAX;
   const resolvePrintenv = `${assignment}${lookupPrintenv}); `;
 
@@ -467,19 +477,16 @@ export const readEnvironmentFromWindowsShell = Effect.fn("shell.readEnvironmentF
       "-Command",
       command,
     ];
-    for (const shell of WINDOWS_SHELL_CANDIDATES) {
+    const env = yield* HostProcess.Environment;
+    const windowsShellCandidates = ["pwsh.exe", windowsPowerShellPath(env)] as const;
+    for (const shell of windowsShellCandidates) {
       const output = yield* execFile(shell, args, {
         encoding: "utf8",
         timeout: WINDOWS_SHELL_PROBE_TIMEOUT_MS,
       }).pipe(Effect.timeoutOption(WINDOWS_SHELL_PROBE_DEADLINE), Effect.map(Option.flatten));
       if (Option.isNone(output)) continue;
 
-      const environment: Partial<Record<string, string>> = {};
-      for (const name of names) {
-        const value = extractEnvironmentValue(output.value, name);
-        if (value !== undefined) environment[name] = value;
-      }
-      return environment;
+      return extractEnvironmentValues(output.value, names);
     }
 
     return {};
@@ -858,15 +865,23 @@ const findOnPath = Effect.fnUntraced(function* (
   return matches;
 });
 
+function resolveCommandEnv(
+  hostEnvironment: NodeJS.ProcessEnv,
+  options: CommandAvailabilityOptions,
+): NodeJS.ProcessEnv {
+  if (options.env === undefined) return hostEnvironment;
+  return options.extendEnv ? { ...hostEnvironment, ...options.env } : options.env;
+}
+
 const resolveCommandPathForPlatform = Effect.fn("shell.resolveCommandPathForPlatform", {
   attributes: routineSpan,
 })(function* (
   command: string,
-  options: CommandAvailabilityOptions & { readonly platform: NodeJS.Platform },
+  options: { readonly env: NodeJS.ProcessEnv; readonly platform: NodeJS.Platform },
 ): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path;
   const platform = options.platform;
-  const env = options.env ?? process.env;
+  const env = options.env;
   const windowsPathExtensions = platform === "win32" ? resolveWindowsPathExtensions(env) : [];
   const commandCandidates = resolveCommandCandidates(
     command,
@@ -920,7 +935,7 @@ export const resolveCommandPath = Effect.fn("shell.resolveCommandPath", {
   attributes: routineSpan,
 })(function* (command: string, options: CommandAvailabilityOptions = {}) {
   return yield* resolveCommandPathForPlatform(command, {
-    env: options.env ?? (yield* HostProcess.Environment),
+    env: resolveCommandEnv(yield* HostProcess.Environment, options),
     platform: yield* HostProcess.Platform,
   });
 });
@@ -934,7 +949,7 @@ export const resolveCommandPaths = Effect.fn("shell.resolveCommandPaths", {
 ) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const env = options.env ?? (yield* HostProcess.Environment);
+  const env = resolveCommandEnv(yield* HostProcess.Environment, options);
   const windowsPathExtensions = platform === "win32" ? resolveWindowsPathExtensions(env) : [];
   const pathValue = resolvePathEnvironmentVariable(env);
   return yield* findOnPath(
@@ -1155,13 +1170,7 @@ export const resolveSpawnCommand = Effect.fnUntraced(function* (
     return { command, args: [...args], shell: false };
   }
 
-  const hostEnvironment = yield* HostProcess.Environment;
-  const env =
-    options.env === undefined
-      ? hostEnvironment
-      : options.extendEnv
-        ? { ...hostEnvironment, ...options.env }
-        : options.env;
+  const env = resolveCommandEnv(yield* HostProcess.Environment, options);
   const resolveExecutable = yield* SpawnExecutableResolution;
   if (isMacosGit) {
     return {

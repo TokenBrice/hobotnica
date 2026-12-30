@@ -25,6 +25,8 @@ function parseCloneUrl(url: string): {
       customPort: !!https[2],
       scp: false,
     };
+  // Reject Windows drive paths (`C:\work\repo.git`, `C:foo/bar`) before SCP-like matching.
+  if (/^[A-Za-z]:/.test(trimmed)) return null;
   const scp = SCP_LIKE_URL.exec(trimmed);
   if (scp) return { protocol: "ssh", host: scp[1]!, path: scp[2]!, customPort: false, scp: true };
   return null;
@@ -35,8 +37,9 @@ function parseCloneUrl(url: string): {
  * their user, which is part of the address.
  */
 export function withoutRemoteUrlCredentials(url: string): string {
-  if (!/^https?:\/\//i.test(url)) return url;
-  return url.replace(/^(https?:\/\/)[^/?#]*@/i, "$1").replace(/\?[^#]*/, "");
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return url;
+  return trimmed.replace(/^(https?:\/\/)[^/?#]*@/i, "$1").replace(/\?[^#]*/, "");
 }
 
 export function cloneUrlProtocol(url: string): CloneProtocol | null {
@@ -71,7 +74,10 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
     : parsed.host;
   // SCP paths are literal; URI paths use percent escapes.
   try {
-    if (protocol === "ssh") return `git@${host}:${decodeURIComponent(parsed.path)}`;
+    if (protocol === "ssh") {
+      const path = parsed.path.replace(/[?#].*$/, "");
+      return path.length > 0 ? `git@${host}:${decodeURIComponent(path)}` : null;
+    }
     const path = parsed.scp
       ? parsed.path.split("/").map(encodeURIComponent).join("/")
       : parsed.path.replaceAll("#", "%23").replaceAll("?", "%3F");

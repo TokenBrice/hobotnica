@@ -50,3 +50,9 @@ it("reads the plan title past a leading byte-order mark", () => {
   }
   expect(proposedPlanTitle("\uFEFF    # Indented code")).toBeNull();
 });
+
+it("handles standalone CR line endings", () => {
+  const markdown = "# CR Plan\r\r## Summary\r\rBody line";
+  expect(proposedPlanTitle(markdown)).toBe("CR Plan");
+  expect(stripDisplayedPlanMarkdown(markdown)).toBe("Body line");
+});

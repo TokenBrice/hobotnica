@@ -23,7 +23,7 @@ export function isWslSharePath(value: string): boolean {
 }
 
 export function isWindowsAbsolutePath(value: string): boolean {
-  return isUncPath(value) || isWindowsDrivePath(value);
+  return isUncPath(value) || /^[a-zA-Z]:[/\\]/.test(value);
 }
 
 export function isExplicitRelativePath(value: string): boolean {

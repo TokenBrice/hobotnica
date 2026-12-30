@@ -4,8 +4,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { resolveSymlinkTarget } from "@hobotnica/shared/symlink";
+import * as HostProcess from "./HostProcess.ts";
+import { resolveSymlinkTarget } from "./symlink.ts";
 
 /** Windows open-file locks block renames; the same codes can mean permanent denial, so bound retries. */
 const isWindowsRenameLock = (error: PlatformError.PlatformError) => {
@@ -16,7 +16,6 @@ const isWindowsRenameLock = (error: PlatformError.PlatformError) => {
 // Bound denial delays to about two seconds because settings saves hold their write lock.
 const LOCKED_RENAME_RETRIES = 20;
 const LOCKED_RENAME_RETRY_DELAY = "100 millis";
-const CHUNK_WRITE_LENGTH = 1 << 20;
 
 // Saves keep the replaced file's mode and create new files owner-only; chmod, since the umask narrows an open mode.
 const replacedMode = (fs: FileSystem.FileSystem, targetPath: string) =>
@@ -33,10 +32,10 @@ const isUnsupportedSync = (error: PlatformError.PlatformError) => {
   return code === "EINVAL" || code === "ENOTSUP" || code === "ENOSYS";
 };
 
-/** Resolves symlink targets before renaming so writes preserve the link. Iterable contents stream in bounded batches. */
+/** Resolves symlink targets before renaming so writes preserve the link. */
 export const writeFileStringAtomically = (input: {
   readonly filePath: string;
-  readonly contents: string | Iterable<string>;
+  readonly contents: string;
   /** Called after rename, before directory sync, with the original file identity when available. */
   readonly onCommit?: (info: FileSystem.File.Info | undefined) => void;
 }) =>
@@ -65,23 +64,7 @@ export const writeFileStringAtomically = (input: {
       const info = yield* Effect.scoped(
         Effect.gen(function* () {
           const file = yield* fs.open(tempPath, { flag: "w" });
-          const encoder = new TextEncoder();
-          const contents = input.contents;
-          if (typeof contents === "string") {
-            yield* file.writeAll(encoder.encode(contents));
-          } else {
-            let batch: string[] = [];
-            let batchLength = 0;
-            for (const chunk of contents) {
-              batch.push(chunk);
-              batchLength += chunk.length;
-              if (batchLength < CHUNK_WRITE_LENGTH) continue;
-              yield* file.writeAll(encoder.encode(batch.join("")));
-              batch = [];
-              batchLength = 0;
-            }
-            if (batchLength > 0) yield* file.writeAll(encoder.encode(batch.join("")));
-          }
+          yield* file.writeAll(new TextEncoder().encode(input.contents));
           if (platform !== "win32") {
             yield* fs.chmod(tempPath, yield* replacedMode(fs, targetPath));
           }

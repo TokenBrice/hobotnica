@@ -70,6 +70,13 @@ describe("thread links", () => {
       "After <hobotnica-thread://v2/other/t2>",
     ].join("\n");
     expect(threadLinkRefs(markdown, local)).toEqual([ref("local", "t1"), ref("other", "t2")]);
+    const indented = [
+      "    <hobotnica-thread://v2/local/in-indented>",
+      "    [x](hobotnica-thread://v1/in-indented-2)",
+      "",
+      "Live <hobotnica-thread://v2/other/t3>",
+    ].join("\n");
+    expect(threadLinkRefs(indented, local)).toEqual([ref("other", "t3")]);
     const nested = [
       "> > ```md",
       ">> <hobotnica-thread://v2/local/in-fence>",

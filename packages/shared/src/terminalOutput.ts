@@ -363,6 +363,8 @@ function escapeLength(input: string, index: number): number {
   return cursor - index + 1;
 }
 
+const MAX_CACHED_SGR_PARAMS_LENGTH = 64;
+const MAX_CURSOR_PADDING_COLS = 4_096;
 const penTransitions = new Map<string, string>();
 
 // Colon color sub-parameters carry an optional color-space id absent from the semicolon form.
@@ -503,21 +505,28 @@ class Terminal {
 
   moveTo(row: number, col: number): void {
     this.row = Math.max(0, Math.min(this.lines.length - 1, row));
-    // A huge column (ESC[999999999C) would otherwise pad a line past any string limit.
-    this.col = Math.max(0, Math.min(2 * TERMINAL_OUTPUT_TAIL_CHARS, col));
+    // Allow addressing existing wide-char columns, while bounding empty-space padding to visible budgets.
+    const maxCol = Math.min(
+      2 * this.maxChars,
+      Math.max(lineWidth(this.lines[this.row]!), Math.min(this.maxChars, MAX_CURSOR_PADDING_COLS)),
+    );
+    this.col = Math.max(0, Math.min(maxCol, col));
   }
 
   csi(params: string, final: string): void {
     if (!/^[\d;:]*$/u.test(params) || (final !== "m" && params.includes(":"))) return;
     if (final === "m") {
-      const key = `${this.pen}|${params}`;
-      let pen = penTransitions.get(key);
+      const cacheable = params.length <= MAX_CACHED_SGR_PARAMS_LENGTH;
+      const key = cacheable ? `${this.pen}|${params}` : "";
+      let pen = cacheable ? penTransitions.get(key) : undefined;
       if (pen === undefined) {
         const attributes = parsePen(this.pen);
         applySgr(attributes, params === "" ? [] : csiParams(params));
         pen = formatPen(attributes);
-        if (penTransitions.size >= 512) penTransitions.clear();
-        penTransitions.set(key, pen);
+        if (cacheable) {
+          if (penTransitions.size >= 512) penTransitions.clear();
+          penTransitions.set(key, pen);
+        }
       }
       this.pen = pen;
       return;

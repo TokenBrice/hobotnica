@@ -1,9 +1,11 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect FileSystem does not expose O_NOFOLLOW or descriptor chmod.
+// @effect-diagnostics nodeBuiltinImport:off -- Effect FileSystem does not expose O_NOFOLLOW, descriptor chmod, or directory fsync.
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as HostProcess from "./HostProcess.ts";
 
 export class PrivatePathError extends Schema.TaggedError<PrivatePathError>()("PrivatePathError", {
   path: Schema.String,
@@ -54,6 +56,31 @@ export const ensurePrivateDirectory = Effect.fn("PrivateFile.ensureDirectory")(f
   });
 }, Effect.uninterruptible);
 
+const IGNORED_DIR_SYNC_CODES = new Set(["EACCES", "EINVAL", "ENOTSUP", "ENOSYS"]);
+
+async function syncParentDirectory(filePath: string): Promise<void> {
+  let directory: NodeFS.promises.FileHandle;
+  try {
+    directory = await NodeFS.promises.open(
+      NodePath.dirname(filePath),
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_DIRECTORY,
+    );
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== undefined && IGNORED_DIR_SYNC_CODES.has(code)) return;
+    throw cause;
+  }
+  try {
+    await directory.sync();
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== undefined && IGNORED_DIR_SYNC_CODES.has(code)) return;
+    throw cause;
+  } finally {
+    await directory.close();
+  }
+}
+
 export const writePrivateFileAtomically = Effect.fn("PrivateFile.writeAtomically")(function* (
   path: string,
   contents: string | Uint8Array,
@@ -64,7 +91,7 @@ export const writePrivateFileAtomically = Effect.fn("PrivateFile.writeAtomically
 ) {
   const random = yield* SecureRandom.SecureRandom;
   const temp = `${path}.${yield* random.uuidV4().pipe(Effect.orDie)}.tmp`;
-  const platform = options?.platform;
+  const platform = options?.platform ?? (yield* HostProcess.Platform);
   yield* Effect.tryPromise({
     try: async () => {
       const file = await NodeFS.promises.open(
@@ -96,6 +123,9 @@ export const writePrivateFileAtomically = Effect.fn("PrivateFile.writeAtomically
           throw new Error("Expected a regular destination file without a symlink.");
         }
         await NodeFS.promises.rename(temp, path);
+        if (options?.sync === true && platform !== "win32") {
+          await syncParentDirectory(path);
+        }
       } finally {
         await NodeFS.promises.unlink(temp).catch(() => undefined);
       }

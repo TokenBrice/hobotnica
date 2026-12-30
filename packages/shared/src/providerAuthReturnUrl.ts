@@ -1,11 +1,11 @@
-import { isLoopbackHost } from "./preview.ts";
+import { isLoopbackHostname } from "./hostClassification.ts";
 
 export function providerAuthReturnUrl(value: string | undefined): string | undefined {
   if (!value) return undefined;
   try {
     const url = new URL(value);
     const desktop = ["hobotnica:", "hobotnica-dev:"].includes(url.protocol) && url.host === "app";
-    const web = ["http:", "https:"].includes(url.protocol) && isLoopbackHost(url.hostname);
+    const web = ["http:", "https:"].includes(url.protocol) && isLoopbackHostname(url.hostname);
     if (
       url.username ||
       url.password ||

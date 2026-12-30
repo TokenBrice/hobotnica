@@ -8,7 +8,7 @@ function headingText(line: string): string | null {
 export function proposedPlanTitle(planMarkdown: string): string | null {
   let fence = "";
   let comment = false;
-  for (const line of planMarkdown.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+  for (const line of planMarkdown.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/)) {
     const [, marker = "", info = ""] = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/) ?? [];
     if (fence) {
       if (marker[0] === fence[0] && marker.length >= fence.length && !info.trim()) fence = "";
@@ -33,7 +33,7 @@ export function stripDisplayedPlanMarkdown(planMarkdown: string): string {
   const lines = planMarkdown
     .replace(/^\uFEFF/, "")
     .trimEnd()
-    .split(/\r?\n/);
+    .split(/\r\n|\r|\n/);
   let start = 0;
   while (lines[start]?.trim().length === 0 || headingText(lines[start] ?? "") === "") {
     start += 1;

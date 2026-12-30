@@ -7,7 +7,6 @@ import {
   isWindowsDrivePathHref,
   normalizeMarkdownLinkDestination,
   parseMarkdownSandboxFileLink,
-  UNFINISHED_DRIVE_PATH,
 } from "./markdownLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
 import { THREAD_LINK_PROTOCOL } from "./mcpIdentity.ts";
@@ -429,8 +428,10 @@ type Container =
   | Extract<Block, { kind: "quote" | "item" | "list" | "footnote" }>
   | { kind: "root"; children: Block[] };
 
+const MAX_NESTING_DEPTH = 64;
+const MAX_BARE_DESTINATION_PAREN_DEPTH = 32;
+
 const THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 const TABLE_DELIMITER = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
@@ -440,10 +441,7 @@ const TAG_NAME = "[A-Za-z][A-Za-z0-9-]*";
 const ATTRIBUTE = `(?:[ \\t\\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t\\n]*=[ \\t\\n]*(?:[^"'=<>\`/\\x00-\\x20]+|'[^']*'|"[^"]*"))?)`;
 const OPEN_TAG = `<${TAG_NAME}${ATTRIBUTE}*[ \\t\\n]*/?>`;
 const CLOSE_TAG = `</${TAG_NAME}[ \\t\\n]*>`;
-const INLINE_HTML = new RegExp(
-  `${OPEN_TAG}|${CLOSE_TAG}|<!---?>|<!--[\\s\\S]*?-->|<\\?[\\s\\S]*?\\?>|<![A-Za-z][^>]*>|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>`,
-  "y",
-);
+const INLINE_OPEN_OR_CLOSE_TAG = new RegExp(`${OPEN_TAG}|${CLOSE_TAG}`, "y");
 const HTML_BLOCK_STARTS: ReadonlyArray<[RegExp, RegExp | null, boolean]> = [
   [/^ {0,3}<(?:script|pre|style|textarea)(?:\s|>|$)/i, /<\/(?:script|pre|style|textarea)>/i, true],
   [/^ {0,3}<!--/, /-->/, true],
@@ -453,6 +451,35 @@ const HTML_BLOCK_STARTS: ReadonlyArray<[RegExp, RegExp | null, boolean]> = [
   [new RegExp(`^ {0,3}</?(?:${HTML_BLOCK_TAGS})(?:\\s|/?>|$)`, "i"), null, true],
   [new RegExp(`^ {0,3}(?:${OPEN_TAG}|${CLOSE_TAG})[ \\t]*$`), null, false],
 ];
+
+/** Linear CommonMark ATX heading parser; avoids regex backtracking and double-stripping `#`. */
+function parseAtxHeading(rest: string): { readonly level: number; readonly text: string } | null {
+  let cursor = 0;
+  let spaces = 0;
+  while (cursor < rest.length && spaces < 3 && rest[cursor] === " ") {
+    cursor++;
+    spaces++;
+  }
+  const hashStart = cursor;
+  while (cursor < rest.length && rest[cursor] === "#") cursor++;
+  const level = cursor - hashStart;
+  if (level < 1 || level > 6) return null;
+  if (cursor < rest.length && rest[cursor] !== " " && rest[cursor] !== "\t") return null;
+  while (cursor < rest.length && (rest[cursor] === " " || rest[cursor] === "\t")) cursor++;
+  let end = rest.length;
+  while (end > cursor && (rest[end - 1] === " " || rest[end - 1] === "\t")) end--;
+  let hashEnd = end;
+  while (hashEnd > cursor && rest[hashEnd - 1] === "#") hashEnd--;
+  if (hashEnd < end) {
+    if (hashEnd === cursor) {
+      end = cursor;
+    } else if (rest[hashEnd - 1] === " " || rest[hashEnd - 1] === "\t") {
+      end = hashEnd;
+      while (end > cursor && (rest[end - 1] === " " || rest[end - 1] === "\t")) end--;
+    }
+  }
+  return { level, text: rest.slice(cursor, end) };
+}
 
 function htmlBlockStart(text: string, interruptsParagraph: boolean) {
   for (const [start, end, interrupts] of HTML_BLOCK_STARTS) {
@@ -616,6 +643,7 @@ function parseMarkdownBlocks(source: string): Block[] {
     let rest = restOf(cursor);
     let lazy = tip?.kind === "paragraph" && matched < open.length;
     for (;;) {
+      if (open.length >= MAX_NESTING_DEPTH) break;
       const indent = indentOf(cursor);
       if (indent >= 4) break;
       const content = rest.slice(indent);
@@ -711,7 +739,7 @@ function parseMarkdownBlocks(source: string): Block[] {
         trimmed !== "" &&
         (indent >= 4 ||
           (!THEMATIC_BREAK.test(rest) &&
-            !ATX_HEADING.test(rest) &&
+            parseAtxHeading(rest) === null &&
             !FENCE_OPEN.test(rest) &&
             !htmlBlockStart(rest, true)));
       // micromark starts an HTML block that cannot interrupt a paragraph inside the lazy containers.
@@ -770,7 +798,7 @@ function parseMarkdownBlocks(source: string): Block[] {
       if (
         indent < 4 &&
         !THEMATIC_BREAK.test(rest) &&
-        !ATX_HEADING.test(rest) &&
+        parseAtxHeading(rest) === null &&
         !FENCE_OPEN.test(rest) &&
         !htmlBlockStart(rest, false)
       ) {
@@ -865,15 +893,13 @@ function parseMarkdownBlocks(source: string): Block[] {
       tipParent = parent;
       continue;
     }
-    const heading = indent < 4 ? ATX_HEADING.exec(rest) : null;
+    const heading = indent < 4 ? parseAtxHeading(rest) : null;
     if (heading) {
       if (tip) closeTip();
-      let text = heading[2] ?? "";
-      if (/^#+$/.test(text)) text = "";
       add({
         kind: "heading",
-        level: heading[1]!.length,
-        text,
+        level: heading.level,
+        text: heading.text,
         start: blockStart,
         end: lineEnd(lineIndex),
         startLine: lineIndex,
@@ -907,7 +933,7 @@ function parseMarkdownBlocks(source: string): Block[] {
         endLine: lineIndex,
       };
       add(block);
-      if (html.end?.test(rest.slice(4))) block.closed = true;
+      if (html.end?.test(rest)) block.closed = true;
       else {
         tip = block;
         tipParent = parent;
@@ -975,32 +1001,161 @@ const emptyDefinitions = (): Definitions => ({
 // Reference definitions apply document-wide, so parsing collects them for the inline pass.
 let definitions = emptyDefinitions();
 
-const LINK_DEFINITION =
-  /^\[((?:[^\\[\]]|\\.){1,999})\]:[ \t]*\n?[ \t]*(<(?:[^\\<>\n]|\\.)*>|[^\s<]\S*)(?:[ \t]*\n?[ \t]*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t]*(?:\n|$)/;
+/** Linear CommonMark link reference definition parser starting at `start`. */
+function readLinkDefinition(
+  text: string,
+  start: number,
+): {
+  readonly label: string;
+  readonly destination: string;
+  readonly title: string | undefined;
+  readonly end: number;
+  readonly lines: number;
+} | null {
+  if (text[start] !== "[") return null;
+  let cursor = start + 1;
+  let labelChars = 0;
+  let labelLines = 0;
+  while (cursor < text.length) {
+    const ch = text[cursor]!;
+    if (ch === "]") break;
+    if (ch === "[") return null;
+    if (ch === "\\") {
+      if (cursor + 1 >= text.length) return null;
+      if (text[cursor + 1] === "\n") labelLines += 1;
+      cursor += 2;
+      labelChars += 1;
+    } else {
+      if (ch === "\n") labelLines += 1;
+      cursor += 1;
+      labelChars += 1;
+    }
+    if (labelChars > 999) return null;
+  }
+  if (labelChars === 0 || text[cursor] !== "]" || text[cursor + 1] !== ":") return null;
+  const rawLabel = text.slice(start + 1, cursor);
+  if (rawLabel.trim() === "") return null;
+  cursor += 2;
+
+  const skipHorizontal = () => {
+    while (cursor < text.length && (text[cursor] === " " || text[cursor] === "\t")) cursor++;
+  };
+  let lines = labelLines;
+  skipHorizontal();
+  if (text[cursor] === "\n") {
+    cursor += 1;
+    lines += 1;
+    skipHorizontal();
+  }
+  if (cursor >= text.length) return null;
+
+  let destination: string;
+  if (text[cursor] === "<") {
+    const destStart = cursor + 1;
+    cursor += 1;
+    while (cursor < text.length) {
+      const ch = text[cursor]!;
+      if (ch === ">") break;
+      if (ch === "<" || ch === "\n") return null;
+      if (ch === "\\") {
+        if (cursor + 1 >= text.length || text[cursor + 1] === "\n") return null;
+        cursor += 2;
+      } else cursor += 1;
+    }
+    if (text[cursor] !== ">") return null;
+    destination = text.slice(destStart, cursor);
+    cursor += 1;
+  } else {
+    const destStart = cursor;
+    while (cursor < text.length && !/\s/.test(text[cursor]!)) cursor++;
+    if (cursor === destStart) return null;
+    destination = text.slice(destStart, cursor);
+  }
+
+  const afterDest = cursor;
+  const linesAfterDest = lines;
+  skipHorizontal();
+  const sawNewlineBeforeTitle = text[cursor] === "\n";
+  if (sawNewlineBeforeTitle) {
+    cursor += 1;
+    lines += 1;
+    skipHorizontal();
+  }
+  const hasSpaceBeforeTitle = cursor > afterDest;
+  const titleOpen = text[cursor];
+  if (hasSpaceBeforeTitle && (titleOpen === '"' || titleOpen === "'" || titleOpen === "(")) {
+    const titleClose = titleOpen === "(" ? ")" : titleOpen;
+    const titleStart = cursor + 1;
+    let titleCursor = titleStart;
+    let titleLines = 0;
+    let validTitle = false;
+    while (titleCursor < text.length) {
+      const ch = text[titleCursor]!;
+      if (ch === titleClose) {
+        validTitle = true;
+        break;
+      }
+      if (titleOpen === "(" && ch === "(") break;
+      if (ch === "\\") {
+        if (titleCursor + 1 >= text.length) break;
+        if (text[titleCursor + 1] === "\n") titleLines += 1;
+        titleCursor += 2;
+      } else {
+        if (ch === "\n") titleLines += 1;
+        titleCursor += 1;
+      }
+    }
+    if (validTitle) {
+      let endCursor = titleCursor + 1;
+      while (endCursor < text.length && (text[endCursor] === " " || text[endCursor] === "\t")) {
+        endCursor++;
+      }
+      if (endCursor === text.length || text[endCursor] === "\n") {
+        const consumedNewline = text[endCursor] === "\n";
+        return {
+          label: rawLabel,
+          destination,
+          title: text.slice(titleStart, titleCursor),
+          end: consumedNewline ? endCursor + 1 : endCursor,
+          lines: lines + titleLines + 1,
+        };
+      }
+    }
+  }
+
+  // No valid title: verify trailing whitespace to line end after destination.
+  cursor = afterDest;
+  skipHorizontal();
+  if (cursor < text.length && text[cursor] !== "\n") return null;
+  const consumedNewline = text[cursor] === "\n";
+  return {
+    label: rawLabel,
+    destination,
+    title: undefined,
+    end: consumedNewline ? cursor + 1 : cursor,
+    lines: linesAfterDest + 1,
+  };
+}
 
 /** Takes link reference definitions off the paragraph's start; drops it if nothing remains. */
 function finishParagraph(paragraph: Extract<Block, { kind: "paragraph" }>, parent: Container) {
   if (!paragraph.lines[0]?.startsWith("[")) return;
   let consumedLines = 0;
-  let text = paragraph.lines.join("\n");
-  while (text !== "") {
-    const definition = LINK_DEFINITION.exec(text);
-    if (!definition || definition[1]!.trim() === "") break;
-    const label = normalizeLabel(definition[1]!);
-    const destination = definition[2]!.startsWith("<")
-      ? definition[2]!.slice(1, -1)
-      : definition[2]!;
-    const url = isWindowsAbsolutePath(destination)
-      ? decodeEntities(destination)
-      : unescapeString(destination);
+  const text = paragraph.lines.join("\n");
+  let offset = 0;
+  while (offset < text.length) {
+    const definition = readLinkDefinition(text, offset);
+    if (!definition) break;
+    const label = normalizeLabel(definition.label);
+    const url = isWindowsAbsolutePath(definition.destination)
+      ? decodeEntities(definition.destination)
+      : unescapeString(definition.destination);
     if (!definitions.links.has(label)) {
-      const title =
-        definition[3] === undefined ? undefined : unescapeString(definition[3].slice(1, -1));
+      const title = definition.title === undefined ? undefined : unescapeString(definition.title);
       definitions.links.set(label, { url, ...(title === undefined ? {} : { title }) });
     }
-    consumedLines +=
-      (definition[0].match(/\n/g) ?? []).length + (definition[0].endsWith("\n") ? 0 : 1);
-    text = text.slice(definition[0].length);
+    consumedLines += definition.lines;
+    offset = definition.end;
   }
   if (consumedLines === 0) return;
   paragraph.lines.splice(0, consumedLines);
@@ -1143,28 +1298,36 @@ function processEmphasis(delimiters: Delimiter[], bottom: number) {
   delimiters.length = bottom;
 }
 
+const RESOURCE_SPACE = /[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)?/y;
+const RESOURCE_ANGLE = /<((?:[^\\<>\r\n]|\\.)*)>/y;
+const RESOURCE_TITLE = /(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\(((?:[^()\\]|\\.)*)\))/y;
+const LABEL_PATTERN = /\[((?:[^\\[\]]|\\.){0,999})\]/y;
+
 /** A link destination and optional title starting at `index` (just past `(`), or undefined. */
 function readResource(source: string, index: number) {
   let cursor = index;
   const skipSpace = () => {
-    const match = /^[ \t]*(?:\n[ \t]*)?/.exec(source.slice(cursor))!;
-    cursor += match[0].length;
+    RESOURCE_SPACE.lastIndex = cursor;
+    const match = RESOURCE_SPACE.exec(source);
+    if (match) cursor = RESOURCE_SPACE.lastIndex;
   };
   skipSpace();
   let raw = "";
   if (source[cursor] === "<") {
-    const end = /^<((?:[^\\<>\n]|\\.)*)>/.exec(source.slice(cursor));
+    RESOURCE_ANGLE.lastIndex = cursor;
+    const end = RESOURCE_ANGLE.exec(source);
     if (!end) return undefined;
     raw = end[1]!;
-    cursor += end[0].length;
+    cursor = RESOURCE_ANGLE.lastIndex;
   } else {
     let depth = 0;
     const start = cursor;
     for (; cursor < source.length; cursor++) {
       const character = source[cursor]!;
       if (character === "\\" && ASCII_PUNCTUATION.test(source[cursor + 1] ?? "")) cursor++;
-      else if (character === "(") depth++;
-      else if (character === ")") {
+      else if (character === "(") {
+        if (++depth > MAX_BARE_DESTINATION_PAREN_DEPTH) return undefined;
+      } else if (character === ")") {
         if (depth === 0) break;
         depth--;
       } else if (/[\s\x00-\x1f]/.test(character)) break;
@@ -1176,12 +1339,11 @@ function readResource(source: string, index: number) {
   skipSpace();
   let title: string | undefined;
   if (cursor > beforeTitle || source[cursor] === ")") {
-    const titleMatch = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\(((?:[^()\\]|\\.)*)\))/.exec(
-      source.slice(cursor),
-    );
-    if (titleMatch && cursor > beforeTitle) {
+    RESOURCE_TITLE.lastIndex = cursor;
+    const titleMatch = cursor > beforeTitle ? RESOURCE_TITLE.exec(source) : null;
+    if (titleMatch) {
       title = unescapeString(titleMatch[1] ?? titleMatch[2] ?? titleMatch[3] ?? "");
-      cursor += titleMatch[0].length;
+      cursor = RESOURCE_TITLE.lastIndex;
       skipSpace();
     }
   }
@@ -1191,8 +1353,9 @@ function readResource(source: string, index: number) {
 }
 
 function readLabel(source: string, index: number) {
-  const match = /^\[((?:[^\\[\]]|\\.){0,999})\]/.exec(source.slice(index));
-  return match ? { label: match[1]!, end: index + match[0].length } : undefined;
+  LABEL_PATTERN.lastIndex = index;
+  const match = LABEL_PATTERN.exec(source);
+  return match ? { label: match[1]!, end: LABEL_PATTERN.lastIndex } : undefined;
 }
 
 function textContent(nodes: readonly MarkdownNode[]): string {
@@ -1201,19 +1364,25 @@ function textContent(nodes: readonly MarkdownNode[]): string {
 
 // Punctuation from CJK Symbols and Punctuation, Halfwidth and Fullwidth Forms, and Arabic script.
 const SCRIPT_PUNCTUATION = /(?=[　-〿＀-￯،؛؟۔])[\p{P}\p{S}]/u;
-const DOMAIN = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/u;
+const AUTOLINK_SCHEME = /(?:https?:\/\/|www\.)/iy;
+const DOMAIN = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/uy;
+const AUTOLINK_BODY_IN_BRACKETS = /[^\s<\]]*/y;
+const AUTOLINK_BODY_PLAIN = /[^\s<]*/y;
 
 /** GFM's bare `http(s)://` and `www.` links, which run to whitespace less trailing punctuation. */
 function readAutolinkLiteral(source: string, index: number, inBrackets: boolean) {
-  const scheme = /^(?:https?:\/\/|www\.)/i.exec(source.slice(index))?.[0];
+  AUTOLINK_SCHEME.lastIndex = index;
+  const scheme = AUTOLINK_SCHEME.exec(source)?.[0];
   if (!scheme) return undefined;
-  const rest = source.slice(index + scheme.length);
-  const domain = DOMAIN.exec(rest)?.[0];
+  const bodyStart = index + scheme.length;
+  DOMAIN.lastIndex = bodyStart;
+  const domain = DOMAIN.exec(source)?.[0];
   if (!domain) return undefined;
   const labels = domain.split(".");
   if (labels.slice(-2).some((label) => label.includes("_"))) return undefined;
-  if (/^www\./i.test(scheme) && labels.length < 1) return undefined;
-  let label = scheme + (inBrackets ? /^[^\s<\]]*/ : /^[^\s<]*/).exec(rest)![0];
+  const bodyPattern = inBrackets ? AUTOLINK_BODY_IN_BRACKETS : AUTOLINK_BODY_PLAIN;
+  bodyPattern.lastIndex = bodyStart;
+  let label = scheme + bodyPattern.exec(source)![0];
   const punctuation = label.search(/[^!-~]/u);
   if (punctuation > 0 && SCRIPT_PUNCTUATION.test(label.charAt(punctuation))) {
     label = label.slice(0, punctuation);
@@ -1244,19 +1413,66 @@ function readAutolinkLiteral(source: string, index: number, inBrackets: boolean)
   return { label, href: /^www\./i.test(label) ? `http://${label}` : label };
 }
 
+const AUTOLINK_TAG = /<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\x00-\x20]*)>/y;
+const EMAIL_TAG =
+  /<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
+const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/y;
+const DRIVE_PREFIX_WITH_SEP = /(?:^|\W)[A-Za-z]:[\\/]/;
+const DRIVE_PREFIX_AT_END = /(?:^|\W)[A-Za-z]:$/;
+
 /** Parses inline markdown into nodes; line endings stay in text unless `breaks` is set. */
-function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
+function parseInline(source: string, options: InlineOptions, depth = 0): MarkdownNode[] {
   const nodes: MarkdownNode[] = [];
   const delimiters: Delimiter[] = [];
   const brackets: Bracket[] = [];
   let buffer = "";
+  let wordDriveLocked = false;
   let line = 0;
+  let noMoreCommentClose = false;
+  let noMorePiClose = false;
+  let noMoreDeclClose = false;
+  let noMoreCdataClose = false;
+  let noMoreTagClose = false;
+  let noClosingBacktickRun: Set<number> | undefined;
+
+  const appendBuffer = (chunk: string) => {
+    if (chunk.length === 0) return;
+    if (chunk.length === 1) {
+      const ch = chunk;
+      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || UNICODE_WHITESPACE.test(ch)) {
+        wordDriveLocked = false;
+      } else if (!wordDriveLocked && (ch === "/" || ch === "\\")) {
+        const tail = buffer.slice(Math.max(0, buffer.length - 3));
+        if (DRIVE_PREFIX_AT_END.test(tail)) wordDriveLocked = true;
+      }
+      buffer += ch;
+      return;
+    }
+    if (/\s/.test(chunk)) {
+      wordDriveLocked = false;
+      const lastWs = chunk.search(/\S*$/);
+      if (lastWs < chunk.length && DRIVE_PREFIX_WITH_SEP.test(chunk.slice(lastWs))) {
+        wordDriveLocked = true;
+      }
+    } else if (!wordDriveLocked && (chunk.includes("/") || chunk.includes("\\"))) {
+      const tail = buffer.slice(Math.max(0, buffer.length - 3));
+      if (DRIVE_PREFIX_WITH_SEP.test(tail + chunk)) wordDriveLocked = true;
+    }
+    buffer += chunk;
+  };
+  const isUnfinishedDrivePath = () => {
+    if (wordDriveLocked) return true;
+    if (buffer.length < 2 || buffer.at(-1) !== ":") return false;
+    return DRIVE_PREFIX_AT_END.test(buffer.slice(Math.max(0, buffer.length - 3)));
+  };
   const flush = () => {
     if (buffer) nodes.push(text(buffer));
     buffer = "";
+    wordDriveLocked = false;
   };
   const lineBreak = (hard: boolean, ending: string) => {
     buffer = buffer.replace(/[ \t]+$/, "");
+    wordDriveLocked = false;
     line += 1;
     if (hard || options.breaks) {
       flush();
@@ -1264,6 +1480,57 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
     } else buffer += ending;
     const lead = options.leads?.[line];
     if (lead) nodes.push({ type: "text", value: "", properties: { lead } });
+  };
+  const readInlineHtmlAt = (at: number): string | undefined => {
+    const next = source[at + 1];
+    if (next === "!") {
+      if (source.startsWith("<!--", at)) {
+        if (source[at + 4] === ">") return source.slice(at, at + 5);
+        if (source[at + 4] === "-" && source[at + 5] === ">") return source.slice(at, at + 6);
+        if (noMoreCommentClose) return undefined;
+        const close = source.indexOf("-->", at + 4);
+        if (close < 0) {
+          noMoreCommentClose = true;
+          return undefined;
+        }
+        return source.slice(at, close + 3);
+      }
+      if (source.startsWith("<![CDATA[", at)) {
+        if (noMoreCdataClose) return undefined;
+        const close = source.indexOf("]]>", at + 9);
+        if (close < 0) {
+          noMoreCdataClose = true;
+          return undefined;
+        }
+        return source.slice(at, close + 3);
+      }
+      if (next === "!" && isAsciiLetter(source.charCodeAt(at + 2))) {
+        if (noMoreDeclClose) return undefined;
+        const close = source.indexOf(">", at + 2);
+        if (close < 0) {
+          noMoreDeclClose = true;
+          return undefined;
+        }
+        return source.slice(at, close + 1);
+      }
+      return undefined;
+    }
+    if (next === "?") {
+      if (noMorePiClose) return undefined;
+      const close = source.indexOf("?>", at + 2);
+      if (close < 0) {
+        noMorePiClose = true;
+        return undefined;
+      }
+      return source.slice(at, close + 2);
+    }
+    if (noMoreTagClose) return undefined;
+    if (source.indexOf(">", at + 1) < 0) {
+      noMoreTagClose = true;
+      return undefined;
+    }
+    INLINE_OPEN_OR_CLOSE_TAG.lastIndex = at;
+    return INLINE_OPEN_OR_CLOSE_TAG.exec(source)?.[0];
   };
 
   let index = 0;
@@ -1278,12 +1545,11 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
         continue;
       }
       if (next !== undefined && ASCII_PUNCTUATION.test(next)) {
-        const word = buffer.slice(buffer.search(/\S*$/));
-        buffer += UNFINISHED_DRIVE_PATH.test(word) ? `\\${next}` : next;
+        appendBuffer(isUnfinishedDrivePath() ? `\\${next}` : next);
         index += 2;
         continue;
       }
-      buffer += character;
+      appendBuffer(character);
       index += 1;
       continue;
     }
@@ -1298,31 +1564,39 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
     if (character === "&") {
       const entity = readEntity(source, index);
       if (entity) {
-        buffer += entity[0];
+        appendBuffer(entity[0]);
         index += entity[1];
         continue;
       }
     }
     if (character === "`") {
-      const run = /^`+/.exec(source.slice(index))![0];
-      let search = index + run.length;
+      let runEnd = index + 1;
+      while (source[runEnd] === "`") runEnd++;
+      const runLength = runEnd - index;
       let end = -1;
-      while (search < source.length) {
-        const next = source.indexOf("`", search);
-        if (next < 0) break;
-        const closing = /^`+/.exec(source.slice(next))![0];
-        if (closing.length === run.length) {
-          end = next;
-          break;
+      if (!noClosingBacktickRun?.has(runLength)) {
+        let search = runEnd;
+        while (search < source.length) {
+          const next = source.indexOf("`", search);
+          if (next < 0) break;
+          let closeEnd = next + 1;
+          while (source[closeEnd] === "`") closeEnd++;
+          if (closeEnd - next === runLength) {
+            end = next;
+            break;
+          }
+          search = closeEnd;
         }
-        search = next + closing.length;
+        if (end < 0) (noClosingBacktickRun ??= new Set()).add(runLength);
       }
       if (end < 0) {
-        buffer += run;
-        index += run.length;
+        appendBuffer(source.slice(index, runEnd));
+        index = runEnd;
         continue;
       }
-      let code = source.slice(index + run.length, end).replace(/\r\n|\r|\n/g, " ");
+      const rawCode = source.slice(runEnd, end);
+      for (const _ of rawCode.matchAll(/\r\n|\r|\n/g)) line += 1;
+      let code = rawCode.replace(/\r\n|\r|\n/g, " ");
       if (
         /^ .*[^ ].* $|^ [^ ] $/s.test(code) ||
         (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "")
@@ -1331,33 +1605,30 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
       }
       flush();
       nodes.push(element("code", { dataInlineCode: "" }, [text(code)]));
-      index = end + run.length;
+      index = end + runLength;
       continue;
     }
     if (character === "<") {
-      const autolink = /^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\x00-\x20]*)>/.exec(
-        source.slice(index),
-      );
-      const email =
-        /^<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/.exec(
-          source.slice(index),
-        );
+      AUTOLINK_TAG.lastIndex = index;
+      const autolink = AUTOLINK_TAG.exec(source);
+      EMAIL_TAG.lastIndex = index;
+      const email = autolink ? null : EMAIL_TAG.exec(source);
       if (autolink || email) {
         flush();
-        const value = (autolink ?? email)![1]!;
+        const match = (autolink ?? email)!;
+        const value = match[1]!;
         nodes.push(
           element("a", { href: normalizeUri(autolink ? value : `mailto:${value}`) }, [text(value)]),
         );
-        index += (autolink ?? email)![0].length;
+        index += match[0].length;
         continue;
       }
-      INLINE_HTML.lastIndex = index;
-      const html = INLINE_HTML.exec(source);
-      if (html) {
+      const html = readInlineHtmlAt(index);
+      if (html !== undefined) {
         flush();
-        nodes.push({ type: "raw", value: html[0] });
-        line += (html[0].match(/\n/g) ?? []).length;
-        index += html[0].length;
+        nodes.push({ type: "raw", value: html });
+        for (const _ of html.matchAll(/\r\n|\r|\n/g)) line += 1;
+        index += html.length;
         continue;
       }
     }
@@ -1389,8 +1660,14 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
               ? element("a", { href: linkHref(link.href), dataCitation: raw }, [text(link.label)])
               : text(raw),
           );
-        } else if (directive.attributes.prompt?.trim() && directive.label?.trim()) {
-          nodes.push(element("span", {}, parseInline(directive.label, { ...options, leads: [] })));
+        } else if (
+          directive.attributes.prompt?.trim() &&
+          directive.label?.trim() &&
+          depth < MAX_NESTING_DEPTH
+        ) {
+          nodes.push(
+            element("span", {}, parseInline(directive.label, { ...options, leads: [] }, depth + 1)),
+          );
         } else nodes.push(text(raw));
         index = directive.end;
         continue;
@@ -1428,7 +1705,11 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
       index += run.length;
       continue;
     }
-    const footnote = character === "[" ? /^\[\^([^\]\s]+)\]/.exec(source.slice(index)) : null;
+    let footnote: RegExpExecArray | null = null;
+    if (character === "[") {
+      FOOTNOTE_REF.lastIndex = index;
+      footnote = FOOTNOTE_REF.exec(source);
+    }
     const footnoteLabel = footnote ? normalizeLabel(footnote[1]!) : undefined;
     if (footnote && footnoteLabel && definitions.footnotes.has(footnoteLabel)) {
       flush();
@@ -1466,12 +1747,12 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
       flush();
       const opener = brackets.pop();
       if (!opener) {
-        buffer += "]";
+        appendBuffer("]");
         index += 1;
         continue;
       }
       if (!opener.active) {
-        buffer += "]";
+        appendBuffer("]");
         index += 1;
         continue;
       }
@@ -1493,7 +1774,7 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
         }
       }
       if (!target) {
-        buffer += "]";
+        appendBuffer("]");
         index += 1;
         continue;
       }
@@ -1515,7 +1796,7 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
       index = target.end;
       continue;
     }
-    buffer += character;
+    appendBuffer(character);
     index += 1;
   }
   flush();
@@ -1557,10 +1838,18 @@ function mergeText(nodes: MarkdownNode[]): MarkdownNode[] {
 function linkAbsoluteFilePaths(nodes: MarkdownNode[], state = { rawAnchors: 0 }): MarkdownNode[] {
   return nodes.flatMap((node): MarkdownNode[] => {
     if (node.type === "raw") {
-      for (const [tag] of (node.value ?? "").matchAll(/<\/?a(?=[\s/>])[^>]*>/gi)) {
-        state.rawAnchors = tag.startsWith("</")
-          ? Math.max(0, state.rawAnchors - 1)
-          : state.rawAnchors + 1;
+      const value = node.value ?? "";
+      const memo = createHtmlTokenMemo(value);
+      let offset = 0;
+      for (;;) {
+        const token = scanHtmlToken(value, offset, memo);
+        if (!token) break;
+        offset = token.end;
+        if (token.kind === "open" && token.tagName === "a" && !token.selfClosing) {
+          state.rawAnchors += 1;
+        } else if (token.kind === "close" && token.tagName === "a") {
+          state.rawAnchors = Math.max(0, state.rawAnchors - 1);
+        }
       }
       return [node];
     }
@@ -1636,23 +1925,33 @@ function breakLinesAroundImages(children: MarkdownNode[]): MarkdownNode[] {
 
 /** Typed indentation shows where the line's content does not already start blank. */
 function settleLeads(nodes: MarkdownNode[]): MarkdownNode[] {
-  return nodes.flatMap((node, index): MarkdownNode[] => {
+  const nextContent: Array<MarkdownNode | undefined> = new Array(nodes.length);
+  let upcoming: MarkdownNode | undefined;
+  for (let index = nodes.length - 1; index >= 0; index--) {
+    nextContent[index] = upcoming;
+    const candidate = nodes[index]!;
+    if (candidate.value !== "" || candidate.type !== "text") upcoming = candidate;
+  }
+  const firstText = (candidate: MarkdownNode | undefined): string | undefined =>
+    candidate === undefined
+      ? undefined
+      : candidate.type === "text"
+        ? candidate.value
+        : candidate.tagName === "br"
+          ? "\n"
+          : firstText(candidate.children?.[0]);
+  const result: MarkdownNode[] = [];
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index]!;
     const lead = node.properties?.lead;
-    if (typeof lead !== "string") return [node];
-    const next = nodes
-      .slice(index + 1)
-      .find((candidate) => candidate.value !== "" || candidate.type !== "text");
-    const firstText = (candidate: MarkdownNode | undefined): string | undefined =>
-      candidate === undefined
-        ? undefined
-        : candidate.type === "text"
-          ? candidate.value
-          : candidate.tagName === "br"
-            ? "\n"
-            : firstText(candidate.children?.[0]);
-    const start = firstText(next);
-    return start === undefined || /^[ \t\r\n]/.test(start) ? [] : [text(lead)];
-  });
+    if (typeof lead !== "string") {
+      result.push(node);
+      continue;
+    }
+    const start = firstText(nextContent[index]);
+    if (start !== undefined && !/^[ \t\r\n]/.test(start)) result.push(text(lead));
+  }
+  return result;
 }
 
 const trimLines = (value: string) => value.replace(/[ \t]*(\r\n|\r|\n)[ \t]*/g, "$1");
@@ -1895,9 +2194,125 @@ const CLOSES_PARAGRAPH = new Set(
     " ",
   ),
 );
-const HTML_TOKEN =
-  /<!--[\s\S]*?(?:-->|$)|<![^>]*(?:>|$)|<\?[^>]*(?:>|$)|<\/([A-Za-z][^\s/>]*)[^>]*>|<([A-Za-z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 const HTML_ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+const LEADING_NEWLINE = /\r\n|\r|\n/y;
+
+interface HtmlTokenMemo {
+  readonly lastGt: number;
+  deadOpenTags: Set<number> | undefined;
+}
+
+type HtmlToken =
+  | { readonly kind: "other"; readonly start: number; readonly end: number }
+  | {
+      readonly kind: "close";
+      readonly start: number;
+      readonly end: number;
+      readonly tagName: string;
+    }
+  | {
+      readonly kind: "open";
+      readonly start: number;
+      readonly end: number;
+      readonly tagName: string;
+      readonly attributes: string;
+      readonly selfClosing: boolean;
+    };
+
+function createHtmlTokenMemo(value: string): HtmlTokenMemo {
+  return { lastGt: value.lastIndexOf(">"), deadOpenTags: undefined };
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameStop(value: string, index: number): boolean {
+  const code = value.charCodeAt(index);
+  if (code === 32 || code === 47 || code === 62 || (code >= 9 && code <= 13)) {
+    return true;
+  }
+  return code > 127 && UNICODE_WHITESPACE.test(value[index]!);
+}
+
+/** Linear HTML tag/comment scanner with memoized dead open-tag starts (O(n) worst case). */
+function scanHtmlToken(value: string, offset: number, memo: HtmlTokenMemo): HtmlToken | null {
+  let cursor = offset;
+  while (cursor < value.length) {
+    const start = value.indexOf("<", cursor);
+    if (start < 0) return null;
+    const nextCode = value.charCodeAt(start + 1);
+    if (nextCode === 33) {
+      if (value.startsWith("<!--", start)) {
+        const close = value.indexOf("-->", start + 4);
+        return { kind: "other", start, end: close >= 0 ? close + 3 : value.length };
+      }
+      const close = value.indexOf(">", start + 2);
+      return { kind: "other", start, end: close >= 0 ? close + 1 : value.length };
+    }
+    if (nextCode === 63) {
+      const close = value.indexOf(">", start + 2);
+      return { kind: "other", start, end: close >= 0 ? close + 1 : value.length };
+    }
+    if (start >= memo.lastGt) return null;
+    if (nextCode === 47 && isAsciiLetter(value.charCodeAt(start + 2))) {
+      let tagEnd = start + 3;
+      while (tagEnd < value.length && !isTagNameStop(value, tagEnd)) tagEnd++;
+      const close = value.indexOf(">", tagEnd);
+      if (close < 0) return null;
+      return {
+        kind: "close",
+        start,
+        end: close + 1,
+        tagName: value.slice(start + 2, tagEnd).toLowerCase(),
+      };
+    }
+    if (isAsciiLetter(nextCode) && !memo.deadOpenTags?.has(start)) {
+      let tagEnd = start + 2;
+      while (tagEnd < value.length && !isTagNameStop(value, tagEnd)) tagEnd++;
+      if (tagEnd < value.length) {
+        let p = tagEnd;
+        let failed = false;
+        let visitedUnquotedLt: number[] | undefined;
+        while (p < value.length) {
+          const ch = value.charCodeAt(p);
+          if (ch === 62) {
+            return {
+              kind: "open",
+              start,
+              end: p + 1,
+              tagName: value.slice(start + 1, tagEnd).toLowerCase(),
+              attributes: value.slice(tagEnd, p),
+              selfClosing: p > tagEnd && value.charCodeAt(p - 1) === 47,
+            };
+          }
+          if (ch === 34 || ch === 39) {
+            const closeQuote = value.indexOf(ch === 34 ? '"' : "'", p + 1);
+            if (closeQuote < 0) {
+              failed = true;
+              break;
+            }
+            p = closeQuote + 1;
+            continue;
+          }
+          if (ch === 60) {
+            (visitedUnquotedLt ??= []).push(p);
+          }
+          p++;
+        }
+        if (failed || p >= value.length) {
+          const dead = (memo.deadOpenTags ??= new Set());
+          dead.add(start);
+          if (visitedUnquotedLt) {
+            for (const lt of visitedUnquotedLt) dead.add(lt);
+          }
+        }
+      }
+    }
+    cursor = start + 1;
+  }
+  return null;
+}
 
 function htmlProperties(source: string): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
@@ -1927,7 +2342,7 @@ interface RawState {
  * tree to an HTML parser: markdown nodes arrive as tokens, raw HTML through the tokenizer, whose
  * raw-text state (inside `<script>`, `<style>`...) outlasts the element it opened.
  */
-function reparseRaw(parent: MarkdownNode, state: RawState): MarkdownNode[] {
+function reparseRaw(parent: MarkdownNode, state: RawState, depth = 0): MarkdownNode[] {
   const output: MarkdownNode[] = [];
   const overflow: MarkdownNode[] = [];
   const stack: MarkdownNode[] = [];
@@ -1956,12 +2371,16 @@ function reparseRaw(parent: MarkdownNode, state: RawState): MarkdownNode[] {
         }
         continue;
       }
-      const spilled = child.type === "element" ? reparseRaw(child, state) : [];
+      const spilled =
+        child.type === "element" && depth < MAX_NESTING_DEPTH
+          ? reparseRaw(child, state, depth + 1)
+          : [];
       append(child);
       spilled.forEach(append);
       continue;
     }
     const value = child.value ?? "";
+    const memo = createHtmlTokenMemo(value);
     let offset = 0;
     const pushText = (end: number) => {
       if (end > offset) append(text(decodeEntities(value.slice(offset, end))));
@@ -1987,36 +2406,35 @@ function reparseRaw(parent: MarkdownNode, state: RawState): MarkdownNode[] {
         state.tag = undefined;
         continue;
       }
-      HTML_TOKEN.lastIndex = offset;
-      const token = HTML_TOKEN.exec(value);
+      const token = scanHtmlToken(value, offset, memo);
       if (!token) break;
-      pushText(token.index);
-      offset = token.index + token[0].length;
-      const [whole, closing, opening, attributes] = token;
-      if (opening !== undefined) {
-        const tagName = opening.toLowerCase();
+      pushText(token.start);
+      offset = token.end;
+      if (token.kind === "open") {
+        const tagName = token.tagName;
         if (CLOSES_PARAGRAPH.has(tagName)) {
           const paragraph = stack.map((node) => node.tagName).lastIndexOf("p");
           if (paragraph >= 0) stack.length = paragraph;
           else if (parent.tagName === "p" && !top()) closed = true;
         }
-        const node = element(tagName, htmlProperties(attributes ?? ""));
+        const node = element(tagName, htmlProperties(token.attributes));
         append(node);
-        if (
-          /^(?:pre|textarea|listing)$/.test(tagName) &&
-          /^(?:\r\n|\r|\n)/.test(value.slice(offset))
-        ) {
-          offset += /^(?:\r\n|\r|\n)/.exec(value.slice(offset))![0].length;
+        if (/^(?:pre|textarea|listing)$/.test(tagName)) {
+          LEADING_NEWLINE.lastIndex = offset;
+          const nl = LEADING_NEWLINE.exec(value);
+          if (nl) offset = LEADING_NEWLINE.lastIndex;
         }
-        if (!VOID_TAGS.has(tagName) && !whole.endsWith("/>")) {
-          stack.push(node);
+        if (!VOID_TAGS.has(tagName) && !token.selfClosing) {
           if (RAW_TEXT_TAGS.test(tagName)) {
+            if (depth + stack.length < MAX_NESTING_DEPTH) stack.push(node);
             state.tag = tagName;
             state.element = node;
+          } else if (depth + stack.length < MAX_NESTING_DEPTH) {
+            stack.push(node);
           }
         }
-      } else if (closing !== undefined) {
-        const tagName = closing.toLowerCase();
+      } else if (token.kind === "close") {
+        const tagName = token.tagName;
         top();
         const at = stack.map((node) => node.tagName).lastIndexOf(tagName);
         if (at >= 0) stack.length = at;
@@ -2089,7 +2507,14 @@ function normalizeLocalFileHref(href: string): string {
 }
 
 /** Image theme variants, local paths and link schemes as the renderer reads them, then the sanitizer. */
-function sanitize(nodes: MarkdownNode[], inTable = false): MarkdownNode[] {
+function sanitize(
+  nodes: MarkdownNode[],
+  inTable = false,
+  pictureThemeSrcs: WeakMap<
+    MarkdownNode,
+    { dataDarkSrc?: string; dataLightSrc?: string }
+  > = new WeakMap(),
+): MarkdownNode[] {
   return nodes.flatMap((node): MarkdownNode[] => {
     if (node.type !== "element") return node.type === "raw" ? [] : [node];
     const tagName = node.tagName!;
@@ -2097,33 +2522,46 @@ function sanitize(nodes: MarkdownNode[], inTable = false): MarkdownNode[] {
     if (tagName === "script" || tagName === "template") return [];
     if (tagName === "picture") {
       const image = node.children?.find((child) => child.tagName === "img");
-      for (const source of node.children ?? []) {
-        if (source.tagName !== "source" || !image) continue;
-        const media = source.properties?.media;
-        const scheme =
-          typeof media === "string"
-            ? COLOR_SCHEME_MEDIA.exec(media)?.[1]?.toLowerCase()
-            : undefined;
-        const candidate = source.properties?.srcSet;
-        const url =
-          typeof candidate === "string"
-            ? candidate.trim().split(/\s/, 1)[0]?.replace(/,+$/, "")
-            : "";
-        const key = scheme === "dark" ? "dataDarkSrc" : "dataLightSrc";
-        if (scheme && url && image.properties?.[key] === undefined) {
-          image.properties![key] = isWindowsDrivePathHref(url)
-            ? `file:///${url.replaceAll("\\", "/")}`
-            : url;
+      if (image) {
+        const derived: { dataDarkSrc?: string; dataLightSrc?: string } = {};
+        for (const source of node.children ?? []) {
+          if (source.tagName !== "source") continue;
+          const media = source.properties?.media;
+          const scheme =
+            typeof media === "string"
+              ? COLOR_SCHEME_MEDIA.exec(media)?.[1]?.toLowerCase()
+              : undefined;
+          const candidate = source.properties?.srcSet;
+          const url =
+            typeof candidate === "string"
+              ? candidate.trim().split(/\s/, 1)[0]?.replace(/,+$/, "")
+              : "";
+          const key = scheme === "dark" ? "dataDarkSrc" : "dataLightSrc";
+          if (scheme && url && derived[key] === undefined) {
+            derived[key] = isWindowsDrivePathHref(url)
+              ? `file:///${url.replaceAll("\\", "/")}`
+              : url;
+          }
         }
+        pictureThemeSrcs.set(image, derived);
       }
       if (node.children)
         node.children = node.children.filter((child) => child.tagName !== "source");
     }
-    const children = sanitize(node.children ?? [], inTable || tagName === "table");
+    const children = sanitize(
+      node.children ?? [],
+      inTable || tagName === "table",
+      pictureThemeSrcs,
+    );
     if (!SANITIZE_TAGS.has(tagName) || (TABLE_ONLY.has(tagName) && !inTable)) return children;
     const properties = { ...node.properties };
     delete properties.dataLocalSrc;
+    delete properties.dataDarkSrc;
+    delete properties.dataLightSrc;
     if (tagName === "img") {
+      const derived = pictureThemeSrcs.get(node);
+      if (derived?.dataDarkSrc !== undefined) properties.dataDarkSrc = derived.dataDarkSrc;
+      if (derived?.dataLightSrc !== undefined) properties.dataLightSrc = derived.dataLightSrc;
       const src = properties.src;
       if (typeof src === "string" && isWindowsDrivePathHref(src)) properties.dataLocalSrc = src;
       for (const key of ["src", "dataDarkSrc", "dataLightSrc"]) {
@@ -2146,26 +2584,51 @@ function sanitize(nodes: MarkdownNode[], inTable = false): MarkdownNode[] {
 const INSIGHT_OPEN = /^( {0,3})(`?)★ Insight[ \t]+─{3,}\2[ \t]*$/u;
 const INSIGHT_CLOSE = /^( {0,3})(`?)─{3,}\2[ \t]*$/u;
 
+function mergeRanges(
+  ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): Array<{ start: number; end: number }> {
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of ranges) {
+    const last = merged.at(-1);
+    if (last && range.start <= last.end) {
+      if (range.end > last.end) last.end = range.end;
+    } else {
+      merged.push({ start: range.start, end: range.end });
+    }
+  }
+  return merged;
+}
+
 /** Rewrites `★ Insight ───` ... `───` callouts outside code, lists and quotes into quotes. */
 function rewriteInsights(source: string, blocks: Block[]): string {
-  const ranges: Array<{ start: number; end: number; code: boolean }> = [];
+  const rawAll: Array<{ start: number; end: number }> = [];
+  const rawCode: Array<{ start: number; end: number }> = [];
   const inspect = (block: Block) => {
     const code = block.kind === "code" || block.kind === "html";
-    if (code || block.kind === "list" || block.kind === "quote") {
-      ranges.push({ start: block.start, end: block.end, code });
+    if (code) {
+      rawAll.push({ start: block.start, end: block.end });
+      rawCode.push({ start: block.start, end: block.end });
+    } else if (block.kind === "list" || block.kind === "quote") {
+      rawAll.push({ start: block.start, end: block.end });
     }
     if ("children" in block) block.children.forEach(inspect);
   };
   blocks.forEach(inspect);
+  const allRanges = mergeRanges(rawAll);
+  const codeRanges = mergeRanges(rawCode);
+  let allCursor = 0;
+  let codeCursor = 0;
   let indent: string | undefined;
   let offset = 0;
   let changed = false;
   const output = source.split(/(?<=\n)|(?<=\r)(?!\n)/u).map((line) => {
     const value = line.replace(/[\r\n]+$/u, "");
-    const blocked = ranges.some(
-      (range) =>
-        offset >= range.start && offset < range.end && (indent === undefined || range.code),
-    );
+    while (allCursor < allRanges.length && allRanges[allCursor]!.end <= offset) allCursor++;
+    while (codeCursor < codeRanges.length && codeRanges[codeCursor]!.end <= offset) codeCursor++;
+    const blocked =
+      indent === undefined
+        ? allCursor < allRanges.length && offset >= allRanges[allCursor]!.start
+        : codeCursor < codeRanges.length && offset >= codeRanges[codeCursor]!.start;
     offset += line.length;
     const opening = indent === undefined && !blocked ? INSIGHT_OPEN.exec(value) : null;
     const closing = indent !== undefined && !blocked ? INSIGHT_CLOSE.exec(value) : null;
@@ -2273,25 +2736,35 @@ function preserveBareAnchorPlaceholders(root: MarkdownNode) {
   let rawTextTag: string | undefined;
   const visit = (node: MarkdownNode) => {
     if (node.type === "raw" && node.value !== undefined) {
-      const tags = /<!--[\s\S]*?(?:-->|$)|<\/?[A-Za-z](?:[^"'<>]|"[^"]*"|'[^']*')*>/g;
+      const value = node.value;
+      const memo = createHtmlTokenMemo(value);
       let offset = 0;
       while (rawTextTag !== "plaintext") {
-        const matcher = rawTextTag ? new RegExp(`</${rawTextTag}\\s*>`, "gi") : tags;
-        matcher.lastIndex = offset;
-        const match = matcher.exec(node.value);
-        if (!match) break;
-        const [tag] = match;
-        offset = matcher.lastIndex;
         if (rawTextTag) {
+          const matcher = new RegExp(`</${rawTextTag}\\s*>`, "gi");
+          matcher.lastIndex = offset;
+          const match = matcher.exec(value);
+          if (!match) break;
+          offset = matcher.lastIndex;
           rawTextTag = undefined;
           continue;
         }
-        if (tag.startsWith("<!--")) continue;
-        const opening = /^<([a-z]+)(?:\s|\/?>)/i.exec(tag)?.[1]?.toLowerCase();
-        if (opening && RAW_TEXT_TAGS.test(opening)) rawTextTag = opening;
-        else if (opening === "a")
-          anchors.push(node.value === tag && /^<a\s*\/?>$/i.test(tag) ? node : null);
-        else if (/^<\/a\s*>$/i.test(tag)) anchors.pop();
+        const token = scanHtmlToken(value, offset, memo);
+        if (!token) break;
+        offset = token.end;
+        if (token.kind === "open") {
+          if (RAW_TEXT_TAGS.test(token.tagName)) rawTextTag = token.tagName;
+          else if (token.tagName === "a") {
+            const whole = value.slice(token.start, token.end);
+            anchors.push(value === whole && /^<a\s*\/?>$/i.test(whole) ? node : null);
+          }
+        } else if (
+          token.kind === "close" &&
+          token.tagName === "a" &&
+          /^<\/a\s*>$/i.test(value.slice(token.start, token.end))
+        ) {
+          anchors.pop();
+        }
       }
     }
     node.children?.forEach(visit);
@@ -2379,10 +2852,23 @@ export function markdownCodeBlocks(markdown: string): MarkdownCodeBlock[] {
 export function lastMarkdownBlock(markdown: string) {
   const block = withDefinitions(() => parseMarkdownBlocks(markdown)).at(-1);
   if (!block) return undefined;
+  let closing: string | undefined;
+  if (block.kind === "code" && !block.closed && block.fence !== undefined) {
+    closing = block.fence;
+  } else if (block.kind === "html" && !block.closed && block.endCondition !== null) {
+    const firstLine = block.lines[0] ?? "";
+    const tag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i.exec(firstLine)?.[1];
+    if (tag !== undefined) closing = `</${tag}>`;
+    else if (/^ {0,3}<!--/.test(firstLine)) closing = "-->";
+    else if (/^ {0,3}<\?/.test(firstLine)) closing = "?>";
+    else if (/^ {0,3}<!\[CDATA\[/.test(firstLine)) closing = "]]>";
+    else if (/^ {0,3}<![A-Za-z]/.test(firstLine)) closing = ">";
+  }
   return {
     kind: block.kind,
     source: markdown.slice(block.start, block.end),
     closed: block.kind === "code" || block.kind === "html" ? block.closed : true,
+    ...(closing === undefined ? {} : { closing }),
   };
 }
 
@@ -2400,13 +2886,21 @@ export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string 
   let cursor = 0;
   let linkDepth = 0;
   let nextCode = 0;
+  let noClosingBacktickRun: Set<number> | undefined;
   for (let index = 0; index < markdown.length; index++) {
     const character = markdown[index]!;
     // Ranges arrive in source order and the scan only moves forward.
     while (nextCode < code.length && code[nextCode]!.end <= index) nextCode++;
     const block = code[nextCode];
     if (block && index >= block.start) {
+      linkDepth = 0;
       index = block.end - 1;
+      continue;
+    }
+    if (character === "\n" || character === "\r") {
+      let nextLine = character === "\r" && markdown[index + 1] === "\n" ? index + 2 : index + 1;
+      while (markdown[nextLine] === " " || markdown[nextLine] === "\t") nextLine++;
+      if (markdown[nextLine] === "\n" || markdown[nextLine] === "\r") linkDepth = 0;
       continue;
     }
     if (character === "\\") {
@@ -2414,9 +2908,26 @@ export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string 
       continue;
     }
     if (character === "`") {
-      const run = /^`+/.exec(markdown.slice(index))![0];
-      const close = markdown.indexOf(run, index + run.length);
-      index = (close < 0 ? index : close) + run.length - 1;
+      let runEnd = index + 1;
+      while (markdown[runEnd] === "`") runEnd++;
+      const runLength = runEnd - index;
+      let close = -1;
+      if (!noClosingBacktickRun?.has(runLength)) {
+        let search = runEnd;
+        while (search < markdown.length) {
+          const next = markdown.indexOf("`", search);
+          if (next < 0) break;
+          let closeEnd = next + 1;
+          while (markdown[closeEnd] === "`") closeEnd++;
+          if (closeEnd - next === runLength) {
+            close = next;
+            break;
+          }
+          search = closeEnd;
+        }
+        if (close < 0) (noClosingBacktickRun ??= new Set()).add(runLength);
+      }
+      index = (close < 0 ? index : close) + runLength - 1;
       continue;
     }
     if (character === "[") linkDepth++;

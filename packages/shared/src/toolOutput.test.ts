@@ -260,6 +260,7 @@ describe("toolOutputIndicatesFailure", () => {
       "exit",
       "not found",
       "the path cannot be found",
+      `exit code${" ".repeat(32_000)}ok`,
     ]) {
       expect(toolOutputIndicatesFailure(text)).toBe(false);
     }

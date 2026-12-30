@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isAbsolutePath,
+  isWindowsAbsolutePath,
   isWslSharePath,
   workspaceRelativeFilePath,
   newProjectFolderName,
@@ -24,6 +26,15 @@ describe("path helpers", () => {
     expect(normalizeProjectPathForComparison("C:")).toBe(normalizeProjectPathForComparison("C:\\"));
     expect(normalizeProjectPathForComparison("C:")).toBe(normalizeProjectPathForComparison("C:/"));
     expect(normalizeProjectPathForComparison("C:\\repo\\")).toBe("c:\\repo");
+  });
+
+  it("requires a drive separator for Windows absolute paths", () => {
+    expect(isWindowsAbsolutePath("C:")).toBe(false);
+    expect(isWindowsAbsolutePath("C:foo\\bar")).toBe(false);
+    expect(isAbsolutePath("C:")).toBe(false);
+    expect(isWindowsAbsolutePath("C:\\")).toBe(true);
+    expect(isWindowsAbsolutePath("C:/work")).toBe(true);
+    expect(isWindowsAbsolutePath("\\\\server\\share")).toBe(true);
   });
 
   it("names a new project's folder from any typed name", () => {

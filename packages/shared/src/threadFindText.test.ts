@@ -375,6 +375,15 @@ it("indexes plain text exactly as the Markdown parse does", () => {
   }
 });
 
+it("derives file disambiguation suffixes from parsed tree links rather than code blocks", () => {
+  expect(
+    assistantSegments("```ts\n[fake](/a/index.ts)\n`/b/index.ts`\n```\n\n[real](/c/index.ts)"),
+  ).toEqual(["[fake](/a/index.ts)\n`/b/index.ts`\n", "real index.ts"]);
+  expect(
+    assistantSegments("[one][r1] and [two][r2]\n\n[r1]: /a/index.ts\n[r2]: /b/index.ts"),
+  ).toEqual(["one index.ts · a and two index.ts · b"]);
+});
+
 describe("formatProviderSkillDisplayName", () => {
   it.each([
     ["mca_lab_status", "mca_lab_status"],

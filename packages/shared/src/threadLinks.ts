@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@hobotnica/contra
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { markdownCodeBlocks } from "./markdownText.ts";
 import { THREAD_LINK_PROTOCOL, THREAD_LINK_SCHEME } from "./mcpIdentity.ts";
 
 const DEFAULT_HOSTED_APP_URL = "https://app.hobotnica.local";
@@ -264,11 +265,26 @@ function replaceThreadLinks(
   // Hermes' matchAll yields matches without `groups`; exec keeps them.
   const pattern = new RegExp(THREAD_LINK_OUTSIDE_CODE);
   const source = threadLinkSource(markdown);
+  const indentedCodeBlocks = markdownCodeBlocks(markdown).filter(
+    (block) => block.fence === undefined,
+  );
+  let indentedCodeIndex = 0;
   let result = "";
   let cursor = 0;
   let lines: ReturnType<typeof codeSpanLines> | undefined;
   let lineIndex = 0;
   for (let match = pattern.exec(source); match !== null; match = pattern.exec(source)) {
+    while (
+      indentedCodeIndex < indentedCodeBlocks.length &&
+      indentedCodeBlocks[indentedCodeIndex]!.end <= match.index
+    ) {
+      indentedCodeIndex++;
+    }
+    const indentedBlock = indentedCodeBlocks[indentedCodeIndex];
+    if (indentedBlock && match.index >= indentedBlock.start) {
+      pattern.lastIndex = indentedBlock.end;
+      continue;
+    }
     const spanTicks = match.groups?.spanTicks;
     if (spanTicks !== undefined) {
       lines ??= codeSpanLines(markdown);

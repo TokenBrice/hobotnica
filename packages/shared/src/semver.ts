@@ -145,12 +145,13 @@ export const satisfiesSemverRange: (rawVersion: string, range: string) => boolea
   function satisfiesSemverRange(rawVersion, range) {
     const normalizedVersion = String(rawVersion).trim().replace(/^v/, "");
     const versionMatch = normalizedVersion.match(
-      /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/,
+      /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/,
     );
     if (!versionMatch) {
       return false;
     }
 
+    const hasPrerelease = versionMatch[4] !== undefined;
     const version = {
       major: Number(versionMatch[1]),
       minor: Number(versionMatch[2] || 0),
@@ -197,7 +198,9 @@ export const satisfiesSemverRange: (rawVersion: string, range: string) => boolea
                 ? version.patch > target.patch
                   ? 1
                   : -1
-                : 0;
+                : hasPrerelease
+                  ? -1
+                  : 0;
         const operator = match[1] || "=";
         switch (operator) {
           case "^":

@@ -742,7 +742,7 @@
     "inlineDirectives": "<img src=\"/tmp/html.png\" alt=\"x\">\n\n<p><img src='/tmp/p.png'></p>"
   },
   "html img themes": {
-    "imageSources": ["/tmp/fallback.png", "/tmp/dark.png", "/tmp/light.png"],
+    "imageSources": ["/tmp/fallback.png"],
     "stripLinks": "<img src=\"/tmp/fallback.png\" data-dark-src=\"/tmp/dark.png\" data-light-src=\"/tmp/light.png\">",
     "user": [
       "<img src=\"/tmp/fallback.png\" data-dark-src=\"/tmp/dark.png\" data-light-src=\"/tmp/light.png\">"
@@ -1502,8 +1502,8 @@
     "imageSources": [],
     "stripLinks": "Saved to /tmp/claude-1000/-home-user--t3-worktrees-app-t3-abc123/session/scratchpad/notes.md and /tmp/other.txt.\n\nSee (/tmp/x/notes.md:12).\n\nSee /tmp/report(1).txt. and /tmp/app/[id]/page.tsx.\n\n(see /tmp/claude-1000/...). and /tmp/claude-1000/….\n\nServed at /index.html; GET /api/users.json; see /tmp/x.md:3.\n\n<a title=\"</a>\" href=\"https://example.com\">/tmp/notes.md</a> and **<a href=\"x\">/tmp/a.md</a>**\n\nConfig lives in /Users/me/Library/Application Support/Acme App/settings.json now.\n\n/chat/settings and https://example.com/tmp/x/notes.md",
     "user": [
-      "Saved to notes.md and other.txt.",
-      "See (notes.md · L12).",
+      "Saved to notes.md · session/scratchpad and other.txt.",
+      "See (notes.md · tmp/x · L12).",
       "See report(1).txt. and page.tsx.",
       "(see /tmp/claude-1000/...). and /tmp/claude-1000/….",
       "Served at /index.html; GET /api/users.json; see x.md · L3.",
@@ -1512,8 +1512,8 @@
       "/chat/settings and https://example.com/tmp/x/notes.md"
     ],
     "assistant": [
-      "Saved to notes.md and other.txt.",
-      "See (notes.md · L12).",
+      "Saved to notes.md · session/scratchpad and other.txt.",
+      "See (notes.md · tmp/x · L12).",
       "See report(1).txt. and page.tsx.",
       "(see /tmp/claude-1000/...). and /tmp/claude-1000/….",
       "Served at /index.html; GET /api/users.json; see x.md · L3.",
@@ -1523,8 +1523,8 @@
     ],
     "plan": [
       "Proposed plan",
-      "Saved to notes.md and other.txt.",
-      "See (notes.md · L12).",
+      "Saved to notes.md · session/scratchpad and other.txt.",
+      "See (notes.md · tmp/x · L12).",
       "See report(1).txt. and page.tsx.",
       "(see /tmp/claude-1000/...). and /tmp/claude-1000/….",
       "Served at /index.html; GET /api/users.json; see x.md · L3.",
@@ -1589,7 +1589,7 @@
     "inlineDirectives": "<p align=\"center\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"C:\\shots\\dark.png\">\n    <img src=\"./light.png\" alt=\"logo\">\n  </picture>\n</p>"
   },
   "html img attributes": {
-    "imageSources": ["t3-context://v1/image/abc", "/tmp/upper.png"],
+    "imageSources": ["/tmp/upper.png"],
     "stripLinks": "<img src=\"javascript:alert(1)\" data-dark-src=\"FILE:///tmp/d.png\" data-light-src=\"t3-context://v1/image/abc\"> <img SRC='/tmp/upper.png'> <img src=/tmp/unquoted.png>",
     "user": [
       "<img src=\"javascript:alert(1)\" data-dark-src=\"FILE:///tmp/d.png\" data-light-src=\"t3-context://v1/image/abc\"> <img SRC='/tmp/upper.png'> <img src=/tmp/unquoted.png>"

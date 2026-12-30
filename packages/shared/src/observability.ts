@@ -410,7 +410,9 @@ function spanToTraceRecord(span: SerializableSpan): EffectTraceRecord {
 const URL_CREDENTIAL_PARAMS = /(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*/g;
 
 const redactUrlCredentials = (text: string) =>
-  text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>");
+  text.includes("wsTicket=") || text.includes("dpop=")
+    ? text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>")
+    : text;
 
 export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: TraceSinkOptions) {
   const sink = yield* makeAsyncRotatingFileSink({
@@ -657,10 +659,7 @@ class LocalFileSpan implements Tracer.Span {
   }
 
   attribute(key: string, value: unknown): void {
-    const recorded =
-      (key === "url.full" || key === "url.query") && typeof value === "string"
-        ? redactUrlCredentials(value)
-        : value;
+    const recorded = typeof value === "string" ? redactUrlCredentials(value) : value;
     this.attributes.set(key, recorded);
     this.delegate.attribute(key, recorded);
   }
