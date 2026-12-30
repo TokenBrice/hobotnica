@@ -1037,6 +1037,44 @@ it.effect(
     }),
 );
 
+it.effect(
+  "retries live batch on the same endpoint when finalPass uses a different model, and deduplicates trailing slashes",
+  () =>
+    Effect.gen(function* () {
+      const models: string[] = [];
+      const { worker } = yield* stopWithFinalPass({
+        voice: dualPassVoice({ baseUrl: `${liveEndpoint.baseUrl}/`, model: "offline-model" }),
+        streamTranscribe: () => Stream.empty,
+        transcribe: ({ model }) => {
+          models.push(model);
+          return model === liveEndpoint.model
+            ? Effect.succeed({ text: "recovered live batch" })
+            : Effect.fail(offlineFailure);
+        },
+      });
+      expect((yield* Fiber.join(worker)).at(-1)).toMatchObject({
+        type: "completed",
+        text: "recovered live batch",
+      });
+      expect(models).toEqual(["offline-model", liveEndpoint.model]);
+
+      let trailingSlashAttempts = 0;
+      const dedup = yield* stopWithFinalPass({
+        voice: dualPassVoice({ baseUrl: `${liveEndpoint.baseUrl}/`, model: liveEndpoint.model }),
+        streamTranscribe: () => Stream.empty,
+        transcribe: () => {
+          trailingSlashAttempts++;
+          return Effect.fail(offlineFailure);
+        },
+      });
+      expect((yield* Fiber.join(dedup.worker)).at(-1)).toMatchObject({
+        type: "error",
+        code: "http_error",
+      });
+      expect(trailingSlashAttempts).toBe(1);
+    }),
+);
+
 it.effect("interrupts realtime that stalls for 15 seconds before the batch fallback", () =>
   Effect.gen(function* () {
     let requestsAtRelease: number | undefined;

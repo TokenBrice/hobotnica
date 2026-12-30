@@ -134,8 +134,13 @@ function joinTranscriptParts(parts: ReadonlyArray<string>): string {
   for (const part of parts) {
     const text = part.trim();
     if (!text) continue;
-    // A trailing apostrophe is a French elision, as in "l'" + "application".
-    const attached = !out || /[([{«„'’]$/u.test(out) || /^[.,!?;:)\]}»”]/u.test(text);
+    // Attach French elisions ("l'" + "application"), contractions/splits before apostrophe or
+    // hyphen ("ouvre l" + "'application", "I don" + "'t", "peut" + "-être"), and punctuation.
+    const attached =
+      !out ||
+      /[([{«„'’]$/u.test(out) ||
+      /^[.,!?;:)\]}»”]/u.test(text) ||
+      (/[\p{L}\p{N}]$/u.test(out) && /^['’-][\p{L}\p{N}]/u.test(text));
     out += attached ? text : ` ${text}`;
   }
   return out;
@@ -483,7 +488,7 @@ const make = Effect.gen(function* () {
     );
     remember(whisperLiveKitEndpoints, key, {
       detected,
-      expiresAt: (yield* Clock.currentTimeMillis) + ENDPOINT_CACHE_TTL_MS,
+      expiresAt: (yield* Clock.currentTimeMillis) + (detected ? ENDPOINT_CACHE_TTL_MS : 5_000),
     });
     return detected;
   });
@@ -617,34 +622,51 @@ const make = Effect.gen(function* () {
               Effect.forkScoped,
             );
             let greeted = false;
-            return yield* readEvents(
-              readFrames,
-              Effect.fnUntraced(function* (event) {
-                switch (event.type) {
-                  case "Results": {
-                    const text = listenTranscript(event);
-                    if (text === null) return;
-                    if (event.is_final === true) transcript.commit(text);
-                    else transcript.setActive(text);
-                    yield* deadline.refresh();
-                    yield* transcript.emitPartial();
-                    return;
-                  }
-                  case "Metadata":
-                    // WhisperLiveKit greets with zero-duration metadata, which can arrive after a
-                    // short capture has already committed. Only the later summary ends the stream.
-                    if (!greeted && event.duration === 0) {
-                      greeted = true;
+            const outcome = yield* Effect.result(
+              readEvents(
+                readFrames,
+                Effect.fnUntraced(function* (event) {
+                  switch (event.type) {
+                    case "Results": {
+                      const text = listenTranscript(event);
+                      if (text === null) return;
+                      if (event.is_final === true) transcript.commit(text);
+                      else transcript.setActive(text);
+                      yield* deadline.refresh();
+                      yield* transcript.emitPartial();
                       return;
                     }
-                    if (!deadline.committed()) return;
-                    yield* transcript.finalize();
-                    return "done" as const;
-                  case "Error":
-                    return yield* failTranscription(event, transcript, !!context);
-                }
-              }),
-            ).pipe(Effect.raceFirst(Deferred.await(senderFailure)));
+                    case "Metadata":
+                      // WhisperLiveKit greets with zero-duration metadata, which can arrive after a
+                      // short capture has already committed. Only the later summary ends the stream.
+                      if (!greeted && event.duration === 0) {
+                        greeted = true;
+                        return;
+                      }
+                      if (!deadline.committed()) return;
+                      yield* transcript.finalize();
+                      return "done" as const;
+                    case "Error":
+                      return yield* failTranscription(event, transcript, !!context);
+                  }
+                }),
+              ).pipe(Effect.raceFirst(Deferred.await(senderFailure))),
+            );
+            if (outcome._tag === "Success") return outcome.success;
+            if (
+              outcome.failure.code === "network_error" &&
+              transcript.isEmpty() &&
+              !deadline.committed() &&
+              audio.canReplay()
+            ) {
+              remember(
+                listenUnsupportedUntil,
+                endpoint,
+                (yield* Clock.currentTimeMillis) + ENDPOINT_CACHE_TTL_MS,
+              );
+              return "unavailable" as const;
+            }
+            return yield* outcome.failure;
           }, Effect.scoped);
 
           const realtime = Effect.fn("VoiceTranscription.realtime")(function* (

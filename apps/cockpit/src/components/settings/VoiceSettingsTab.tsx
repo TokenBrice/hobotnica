@@ -118,6 +118,7 @@ export function VoiceSettingsTab({
   const finalModel = (finalModelInput ?? voice?.local.finalPass.model ?? "").trim();
   const finalPassChanged =
     !!voice &&
+    voice.local.finalPass.enabled &&
     (finalUrl !== (voice.local.finalPass.baseUrl ?? "") ||
       finalModel !== (voice.local.finalPass.model ?? ""));
   useSettingsDraft(changed || finalPassChanged);
@@ -359,9 +360,14 @@ export function VoiceSettingsTab({
           )}
           checked={finalPass.enabled}
           disabled={saving || testing}
-          onToggle={(enabled) =>
-            void runPatch("voice", { voice: { local: { finalPass: { enabled } } } })
-          }
+          onToggle={(enabled) => {
+            if (!enabled) {
+              setFinalUrlInput(null);
+              setFinalModelInput(null);
+              setFinalResult(null);
+            }
+            void runPatch("voice", { voice: { local: { finalPass: { enabled } } } });
+          }}
         />
         {finalPass.enabled ? (
           <>

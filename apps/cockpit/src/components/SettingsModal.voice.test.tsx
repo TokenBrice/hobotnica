@@ -472,6 +472,46 @@ describe("SettingsModal voice", () => {
     expect(useCockpitStore.getState().settingsDirty).toBe(false);
   });
 
+  it("clears hidden dirty state when disabling offline final pass", async () => {
+    const base = voiceSettings();
+    const enabled = {
+      ...base,
+      voice: {
+        ...base.voice!,
+        local: {
+          ...base.voice!.local,
+          finalPass: { ...base.voice!.local.finalPass, enabled: true },
+        },
+      },
+    };
+    const updateSettings = vi.fn().mockResolvedValue(base);
+    useCockpitStore.setState({
+      settings: enabled,
+      updateSettings,
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+    });
+    act(() => {
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    await act(() => vi.dynamicImportSettled());
+
+    act(() => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>("#settings-voice-final-pass-url")!,
+        "http://127.0.0.1:8001",
+      );
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("#settings-voice-final-pass-enabled")!.click();
+    });
+    act(() => {
+      useCockpitStore.setState({ settings: base });
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+  });
+
   it("omits archived project dictionaries and keeps Voice shortcut capture listener stable across re-renders", async () => {
     const settings = voiceSettings();
     useCockpitStore.setState({

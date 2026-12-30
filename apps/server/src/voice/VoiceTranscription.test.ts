@@ -1142,6 +1142,8 @@ it.effect.each([
   [["l'", "application"], "l'application"],
   [["d’", "accord"], "d’accord"],
   [["aujourd'", "hui", "."], "aujourd'hui."],
+  [["ouvre l", "'application", "peut", "-être"], "ouvre l'application peut-être"],
+  [["I don", "'t know"], "I don't know"],
   [["Oui", ", bien", " ?", "« ", "Non", " »", "(", "si", ")"], "Oui, bien? «Non» (si)"],
   [["One", "two"], "One two"],
 ] as const)("joins transcript segments %j as %s", ([segments, text]) =>

@@ -8,6 +8,7 @@ import inspect
 import io
 import logging
 import os
+import re
 import sys
 import wave
 from contextlib import asynccontextmanager
@@ -25,6 +26,36 @@ from whisperlivekit.timed_objects import join_texts
 
 TRANSCRIPTIONS = "/v1/audio/transcriptions"
 MAX_UPLOAD = 25 * 1024 * 1024
+MAX_AUDIO_SAMPLES = 16000 * 600
+MAX_PENDING_OFFLINE = 2
+_SENSITIVE_QUERY = re.compile(r"([?&](?:context|token)=)[^&\s\"']+", re.IGNORECASE)
+
+
+class _SensitiveLogFilter(logging.Filter):
+    """Scrub recognition prompts and tokens from Uvicorn/WLK logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "context=" in message.lower() or "token=" in message.lower():
+            record.msg = _SENSITIVE_QUERY.sub(r"\1***", message)
+            record.args = ()
+        if "Context text:" in message or "context_text" in message:
+            return False
+        return True
+
+
+def install_log_filters():
+    flt = _SensitiveLogFilter()
+    for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access", "whisperlivekit"):
+        logger = logging.getLogger(name)
+        logger.addFilter(flt)
+        for handler in logger.handlers:
+            handler.addFilter(flt)
+    for noisy in (
+        "whisperlivekit.simul_whisper.align_att_base",
+        "whisperlivekit.simul_whisper.simul_whisper",
+    ):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def parse_options():
@@ -123,6 +154,8 @@ def decode_audio(data):
     try:
         with wave.open(source, "rb") as wav:
             if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (16000, 1, 2):
+                if wav.getnframes() > MAX_AUDIO_SAMPLES:
+                    raise ValueError("Audio exceeds maximum duration")
                 pcm = wav.readframes(wav.getnframes())
                 return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
     except (wave.Error, EOFError):
@@ -131,15 +164,19 @@ def decode_audio(data):
     # Keep decoding in memory and disallow external media references.
     source.seek(0)
     resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+    samples = []
+    total_samples = 0
     with av.open(source, container_options={"protocol_whitelist": "pipe"}) as container:
         if not container.streams.audio:
             raise ValueError("Missing audio stream")
-        samples = [
-            chunk.to_ndarray().ravel()
-            for frame in chain(container.decode(audio=0), [None])
-            for chunk in resampler.resample(frame)
-        ]
-    return np.concatenate(samples)
+        for frame in chain(container.decode(audio=0), [None]):
+            for chunk in resampler.resample(frame):
+                arr = chunk.to_ndarray().ravel()
+                total_samples += arr.size
+                if total_samples > MAX_AUDIO_SAMPLES:
+                    raise ValueError("Audio exceeds maximum duration")
+                samples.append(arr)
+    return np.concatenate(samples) if samples else np.empty(0, dtype=np.float32)
 
 
 def transcribe(model, options, data, language, prompt, response_format):
@@ -188,6 +225,7 @@ def create_app(options, config):
         async with original_lifespan(app) as state:
             app.state.offline_model = load_model(app, options)
             app.state.offline_lock = asyncio.Lock()
+            app.state.offline_pending = 0
             try:
                 yield state
             finally:
@@ -206,43 +244,51 @@ def create_app(options, config):
         ):
             raise HTTPException(401, "Invalid or missing API token")
 
-        async with request.form(max_files=1, max_fields=16) as form:
-            response_format = form.get("response_format", "json")
-            language = form.get("language", "")
-            prompt = form.get("prompt", "")
-            if response_format not in ("json", "text", "verbose_json"):
-                raise HTTPException(400, "Unsupported response_format")
-            if not isinstance(language, str) or not isinstance(prompt, str):
-                raise HTTPException(400, "Expected text fields")
-            file = form.get("file")
-            if not isinstance(file, UploadFile):
-                raise HTTPException(400, "Missing audio file")
-            data = await file.read(MAX_UPLOAD + 1)
-            if len(data) > MAX_UPLOAD:
-                raise HTTPException(413, "Audio exceeds 25 MiB")
-            if not data:
-                raise HTTPException(400, "Empty audio file")
+        if app.state.offline_pending >= MAX_PENDING_OFFLINE:
+            raise HTTPException(429, "Too many pending offline transcription requests")
+        app.state.offline_pending += 1
+        try:
+            async with request.form(max_files=1, max_fields=16) as form:
+                response_format = form.get("response_format", "json")
+                language = form.get("language", "")
+                prompt = form.get("prompt", "")
+                if response_format not in ("json", "text", "verbose_json"):
+                    raise HTTPException(400, "Unsupported response_format")
+                if not isinstance(language, str) or not isinstance(prompt, str):
+                    raise HTTPException(400, "Expected text fields")
+                file = form.get("file")
+                if not isinstance(file, UploadFile):
+                    raise HTTPException(400, "Missing audio file")
+                data = await file.read(MAX_UPLOAD + 1)
+                if len(data) > MAX_UPLOAD:
+                    raise HTTPException(413, "Audio exceeds 25 MiB")
+                if not data:
+                    raise HTTPException(400, "Empty audio file")
 
-        async with app.state.offline_lock:
-            worker = asyncio.create_task(
-                asyncio.to_thread(
-                    transcribe,
-                    app.state.offline_model,
-                    options,
-                    data,
-                    language,
-                    prompt,
-                    response_format,
+            async with app.state.offline_lock:
+                if await request.is_disconnected():
+                    raise HTTPException(499, "Client disconnected")
+                worker = asyncio.create_task(
+                    asyncio.to_thread(
+                        transcribe,
+                        app.state.offline_model,
+                        options,
+                        data,
+                        language,
+                        prompt,
+                        response_format,
+                    )
                 )
-            )
-            try:
-                return await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                # Cancelling the request cannot stop a GPU worker already in flight.
-                await worker
-                raise
-            except (ValueError, av.error.FFmpegError) as exc:
-                raise HTTPException(400, "Invalid audio or language") from exc
+                try:
+                    return await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    # Cancelling the request cannot stop a GPU worker already in flight.
+                    await worker
+                    raise
+                except (ValueError, av.error.FFmpegError) as exc:
+                    raise HTTPException(400, "Invalid audio or language") from exc
+        finally:
+            app.state.offline_pending -= 1
 
     return app
 
@@ -259,6 +305,7 @@ def main():
     sys.addaudithook(reject_downloads)
     options, config = parse_options()
     logging.basicConfig(level=config.log_level)
+    install_log_filters()
     uvicorn.run(
         create_app(options, config),
         host=config.host,

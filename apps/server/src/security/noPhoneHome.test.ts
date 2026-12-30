@@ -65,7 +65,7 @@ const EXCLUDED_DIRS = new Set([
 ]);
 
 const APP_AND_PACKAGE_EXTENSIONS = new Set([".ts", ".tsx", ".rs", ".css", ".html"]);
-const PACKAGING_LINUX_EXTENSIONS = new Set([".sh", ".lua", ".service", ".desktop"]);
+const PACKAGING_LINUX_EXTENSIONS = new Set([".sh", ".lua", ".service", ".desktop", ".py"]);
 const SCRIPT_EXTENSIONS = new Set([".ts", ".mjs", ".sh"]);
 const SERVER_SCRIPT_EXTENSIONS = new Set([".ts"]);
 const TEST_FILE_PATTERN = /\.(?:test|testkit)\.[^.]+$/u;

@@ -602,8 +602,12 @@ const make = Effect.gen(function* () {
         settlement.fallbackReason ??= streamed.reason;
       }
 
-      // Don't upload the same audio twice to a failed endpoint.
-      if (!finalError || finalBaseUrl !== baseUrl) {
+      // Don't re-upload to the exact same failed endpoint and model unless the offline pass only timed out.
+      const normalizeUrl = (url: string) => (URL.parse(url)?.href ?? url).replace(/\/+$/, "");
+      const sameOfflineTarget =
+        normalizeUrl(finalBaseUrl) === normalizeUrl(baseUrl) &&
+        (finalPass.model ?? model) === model;
+      if (!finalError || !sameOfflineTarget || finalError.code === "timeout") {
         const batchStartedAt = yield* Clock.currentTimeMillis;
         const batch = yield* Effect.result(speech.transcribe({ ...audio, baseUrl, model }));
         if (batch._tag === "Success") {
