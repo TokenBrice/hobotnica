@@ -353,12 +353,21 @@ describe("SettingsModal voice", () => {
     useCockpitStore.setState({
       settings: { ...settings, voice: { ...settings.voice!, deviceId: "mic0" } },
       getVoiceRuntime: () => ({ epoch: 1, client }),
-      getVoiceStatus: vi.fn().mockResolvedValue(null),
+      getVoiceStatus: vi.fn().mockResolvedValue({
+        platformSupported: true,
+        pwRecordAvailable: true,
+        pipewireSocketPresent: true,
+        micTestSupported: true,
+        activeCaptureId: null,
+        devices: [],
+        issues: [],
+      }),
     });
     act(() =>
       root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
     );
     await act(() => vi.dynamicImportSettled());
+    await act(async () => undefined);
     const start = () => act(() => findButtonByText(container, "Test microphone")!.click());
     const meter = () => container.querySelector('[role="meter"]');
     start();
@@ -480,7 +489,7 @@ describe("SettingsModal voice", () => {
     await act(async () => probe.click());
     expect(speech.querySelector('[data-tone="warn"]')).toBeNull();
     expect(speech.textContent).toContain("Realtime handshake: Unavailable");
-    expect(speech.textContent).toContain("Upgrade refused");
+    expect(findButtonByText(container, "Test microphone")).toBeNull();
     const url = container.querySelector<HTMLInputElement>("#settings-voice-url")!;
     const save = findButtonByText(container, /^Save$/)!;
     for (const invalid of [

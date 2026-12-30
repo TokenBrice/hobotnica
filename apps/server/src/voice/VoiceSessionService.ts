@@ -430,7 +430,16 @@ const make = Effect.gen(function* () {
         ? Math.min(voice.maxDurationMs, MIC_TEST_MAX_MS)
         : voice.maxDurationMs;
       const session = claimed ?? (yield* claimForStream(ownerConnection));
-      const recorder = yield* capture.startCapture({ ownerConnection, deviceId, maxDurationMs });
+      const markStopping = Ref.update(sessions, (current) =>
+        current.activeRecording?.capture === session
+          ? { ...current, activeRecording: { ...current.activeRecording, stopping: true } }
+          : current,
+      );
+      const recorder = yield* capture
+        .startCapture({ ownerConnection, deviceId, maxDurationMs })
+        .pipe(Effect.onInterrupt(() => markStopping));
+      // LIFO scope teardown runs this before VoiceCapture terminates pw-record, so a new capture waits instead of hitting busy.
+      yield* Effect.addFinalizer(() => markStopping);
       const { captureId, startedAtMs, result } = recorder;
       yield* markReady(session, captureId);
       // Follows the recorder rather than the events, so a slow client cannot keep the microphone claimed.

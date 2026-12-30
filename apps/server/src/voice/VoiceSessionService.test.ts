@@ -1901,6 +1901,76 @@ it.effect("logs one settlement without transcript, draft, prompt or device text"
   }).pipe(Effect.provide(logs.layer));
 });
 
+it.effect(
+  "waits for an interrupted test_mic recorder to exit instead of failing the next capture as busy",
+  () =>
+    Effect.gen(function* () {
+      const teardownStarted = yield* Deferred.make<void>();
+      const allowExit = yield* Deferred.make<void>();
+      let starts = 0;
+      const slowExitCapture = Layer.succeed(
+        VoiceCapture.VoiceCapture,
+        VoiceCapture.VoiceCapture.of({
+          getStatus: Effect.succeed({
+            platformSupported: true,
+            pwRecordAvailable: true,
+            pipewireSocketPresent: true,
+            micTestSupported: true,
+            activeCaptureId: null,
+            devices: [],
+            issues: [],
+          }),
+          startCapture: () =>
+            Effect.gen(function* () {
+              const id = String(++starts);
+              if (id === "1") {
+                yield* Effect.addFinalizer(() =>
+                  Deferred.succeed(teardownStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(allowExit)),
+                  ),
+                );
+              }
+              return {
+                captureId: id,
+                startedAtMs: 0,
+                levels: Stream.never,
+                pcmChunks: Stream.never,
+                result: Effect.never,
+              };
+            }),
+          stopCapture: () => Effect.succeed({ stopping: false }),
+          cancelCapture: () => Effect.succeed({ cancelled: false }),
+        }),
+      );
+      const { session, owner } = yield* setup(false, 200, { capture: slowExitCapture });
+      const firstReady = yield* Deferred.make<void>();
+      const first = yield* session.captureSession(owner, { mode: "test_mic" }).pipe(
+        Stream.tap((event) =>
+          event.type === "ready" ? Deferred.succeed(firstReady, undefined) : Effect.void,
+        ),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(firstReady);
+      const interrupting = yield* Fiber.interrupt(first).pipe(Effect.forkChild);
+      yield* Deferred.await(teardownStarted);
+
+      const secondReady = yield* Deferred.make<string>();
+      const second = yield* session.captureSession(owner, { mode: "test_mic" }).pipe(
+        Stream.tap((event) =>
+          event.type === "ready" ? Deferred.succeed(secondReady, event.captureId) : Effect.void,
+        ),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust(0);
+      yield* Deferred.succeed(allowExit, undefined);
+      yield* Fiber.join(interrupting);
+      expect(yield* Deferred.await(secondReady)).toBe("2");
+      yield* Fiber.interrupt(second);
+    }),
+);
+
 it.effect("replaces only retired voice values when loading saved settings", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

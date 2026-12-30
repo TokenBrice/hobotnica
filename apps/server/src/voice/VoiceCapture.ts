@@ -264,6 +264,7 @@ const make = Effect.gen(function* () {
     const devices = status.pipewireSocketPresent ? ((yield* listDevices()) ?? []) : [];
     return {
       ...status,
+      micTestSupported: true,
       devices,
       pwRecordAvailable: recorder !== null,
       activeCaptureId: (yield* Ref.get(active))?.captureId ?? null,

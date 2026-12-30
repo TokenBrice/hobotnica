@@ -307,7 +307,10 @@ function writePendingPartial(session: ActiveSession) {
   const currentText = draftText(draftKey);
   const applied = applyLiveVoiceTranscript(session.liveAnchor, currentText, pendingPartial);
   session.liveAnchor = applied.nextAnchor;
-  if (applied.text === currentText) return;
+  if (applied.text === currentText) {
+    if (session === active) publish(session.state);
+    return;
+  }
   writeAndRestoreCaret(session, applied, () =>
     useCockpitStore.getState().writeLiveDictationDraft(draftKey, applied.text),
   );
@@ -887,6 +890,8 @@ export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: s
     ownerDraftKey: session.draftKey,
     startedAtMs: startedAtMs ?? previous.startedAtMs,
     localStartedAtMs: previous.localStartedAtMs ?? startedAtMs ?? Date.now(),
+    maxDurationMs:
+      previous.maxDurationMs ?? useCockpitStore.getState().settings?.voice?.maxDurationMs ?? null,
     truncatedByCap: truncatedByCap ?? previous.truncatedByCap,
     transport: transport ?? previous.transport,
     errorMessage: errorMessage ?? null,

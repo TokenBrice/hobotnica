@@ -1336,6 +1336,20 @@ describe("voice session", () => {
       expect(draft()).toBe("One");
       expect(getVoiceSnapshot().phase).toBe("idle");
     });
+
+    it("populates maxDurationMs on CLI remote recordings so the last-15s countdown works", () => {
+      useCockpitStore.setState({
+        settings: {
+          voice: { enabled: true, maxDurationMs: 60_000 },
+        } as unknown as WireServerSettings,
+      });
+      notifyRemoteVoiceState(remote, "thread-a");
+      expect(getVoiceSnapshot()).toMatchObject({
+        remote: true,
+        phase: "recording",
+        maxDurationMs: 60_000,
+      });
+    });
   });
 
   it("reports a disconnected socket without starting a capture", () => {

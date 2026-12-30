@@ -76,7 +76,7 @@ function useVoiceStatus() {
 function EndpointTestResult({ result }: { readonly result: WireVoiceTestEndpointResult | null }) {
   const t = useT("preferences");
   if (!result) return null;
-  const { ok, loadedModels, modelMatched, realtimeReady, realtimeDetail } = result;
+  const { ok, loadedModels, modelMatched, realtimeReady } = result;
   return (
     <div className="space-y-2" role={ok ? "status" : "alert"}>
       <div className="stg-note" data-tone={ok ? "ready" : "fail"}>
@@ -92,7 +92,6 @@ function EndpointTestResult({ result }: { readonly result: WireVoiceTestEndpoint
               {realtimeReady
                 ? t("Realtime handshake: Ready")
                 : t("Realtime handshake: Unavailable")}
-              {realtimeDetail && ` · ${realtimeDetail}`}
             </p>
           )}
         </div>
@@ -320,11 +319,13 @@ export function VoiceSettingsTab({
           }
           control={
             <>
-              <MicrophoneTest
-                key={`${epoch}:${deviceId}`}
-                deviceId={voice.deviceId}
-                epoch={epoch}
-              />
+              {status?.micTestSupported === true && (
+                <MicrophoneTest
+                  key={`${epoch}:${deviceId}`}
+                  deviceId={voice.deviceId}
+                  epoch={epoch}
+                />
+              )}
               <button type="button" className="stg-btn" disabled={probing} onClick={refresh}>
                 {t("Refresh")}
               </button>

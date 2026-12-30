@@ -294,6 +294,7 @@ it.effect("checks platform, executable bits and socket, and lists available devi
       platformSupported: true,
       pwRecordAvailable: true,
       pipewireSocketPresent: true,
+      micTestSupported: true,
       activeCaptureId: null,
       devices: [{ id: "mic", label: "Microphone", isDefault: true }],
       issues: [],

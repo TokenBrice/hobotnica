@@ -256,6 +256,7 @@ export const VoiceStatusResult = Schema.Struct({
   platformSupported: Schema.Boolean,
   pwRecordAvailable: Schema.Boolean,
   pipewireSocketPresent: Schema.Boolean,
+  micTestSupported: Schema.optionalKey(Schema.Boolean),
   activeCaptureId: Schema.NullOr(Schema.String),
   devices: Schema.Array(VoiceAudioDevice),
   issues: Schema.Array(VoiceStatusIssue),

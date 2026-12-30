@@ -307,6 +307,11 @@ it.effect.each([
     expect(result.loadedModels).toEqual([id, ...Array.from({ length: 63 }, (_, i) => String(i))]);
     expect(result).not.toHaveProperty("realtimeReady");
     expect(yield* speech.testEndpoint({ ...input, model: " " })).not.toHaveProperty("modelMatched");
+    if (matched) {
+      const sixtyFifth = yield* speech.testEndpoint({ ...input, model: "63" });
+      expect(sixtyFifth.modelMatched).toBe(true);
+      expect(sixtyFifth.loadedModels).toHaveLength(64);
+    }
   }),
 );
 
@@ -328,7 +333,7 @@ it.effect("waits for session.created and closes without sending audio or configu
     socket.pushJson({ type: "session.created" });
     expect(yield* Fiber.join(probe)).toMatchObject({
       ok: true,
-      latencyMs: 250,
+      latencyMs: 0,
       loadedModels: ["model"],
       realtimeReady: true,
       realtimeDetail: "Realtime handshake ready (streaming endpoint accepted session).",
@@ -384,7 +389,7 @@ it.effect("limits the handshake to three seconds after the health fallback", () 
     const result = yield* Fiber.join(probe);
     expect(result).toMatchObject({
       ok: true,
-      latencyMs: 3200,
+      latencyMs: 200,
       realtimeReady: false,
       realtimeDetail: "Realtime handshake unavailable; batch transcription will be used.",
     });

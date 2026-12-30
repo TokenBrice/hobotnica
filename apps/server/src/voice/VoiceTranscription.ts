@@ -419,15 +419,24 @@ const probeRealtime = Effect.fn("VoiceTranscription.probeRealtime")(
 function modelDiagnostics(body: unknown, model: string | undefined) {
   if (!isRecord(body) || !Array.isArray(body.data)) return {};
   const loadedModels: string[] = [];
-  for (const entry of body.data) {
-    if (isRecord(entry) && typeof entry.id === "string") loadedModels.push(entry.id);
-    if (loadedModels.length === 64) break;
-  }
   const configured = model?.trim();
-  if (!loadedModels.length || !configured) return { loadedModels };
-  const modelMatched = loadedModels.some(
-    (id) => id === configured || id.endsWith("/" + configured) || id === "whisper-" + configured,
-  );
+  let modelMatched = false;
+  let totalModels = 0;
+  for (const entry of body.data) {
+    if (!isRecord(entry) || typeof entry.id !== "string") continue;
+    totalModels += 1;
+    if (loadedModels.length < 64) loadedModels.push(entry.id);
+    if (
+      configured &&
+      !modelMatched &&
+      (entry.id === configured ||
+        entry.id.endsWith("/" + configured) ||
+        entry.id === "whisper-" + configured)
+    ) {
+      modelMatched = true;
+    }
+  }
+  if (!totalModels || !configured) return { loadedModels };
   return { loadedModels, modelMatched };
 }
 
@@ -452,12 +461,11 @@ const make = Effect.gen(function* () {
   const globalConstructor = yield* Effect.service(Socket.WebSocketConstructor).pipe(
     Effect.provide(Socket.layerWebSocketConstructorGlobal),
   );
-  const wsConstructor = Option.map(
-    yield* Effect.serviceOption(Socket.WebSocketConstructor),
-    (construct) =>
-      construct === globalConstructor
-        ? (url: string) => new WebSocket(url, { dispatcher })
-        : construct,
+  const rawWsConstructor = yield* Effect.serviceOption(Socket.WebSocketConstructor);
+  const wsConstructor = Option.map(rawWsConstructor, (construct) =>
+    construct === globalConstructor
+      ? (url: string) => new WebSocket(url, { dispatcher })
+      : construct,
   );
   const rejectedPrompts = new Map<string, true>();
   const whisperLiveKitEndpoints = new Map<
@@ -916,13 +924,32 @@ const make = Effect.gen(function* () {
   const testEndpoint = Effect.fn("VoiceTranscription.testEndpoint")(function* (input: ProbeInput) {
     const start = yield* monotonicMillis;
     const result = yield* Effect.result(probe(input));
+    const latencyMs = Math.max(0, (yield* monotonicMillis) - start);
     const realtimeReady =
-      result._tag === "Success" && Option.isSome(wsConstructor)
-        ? yield* probeRealtime(input.baseUrl, wsConstructor.value)
+      result._tag === "Success" && Option.isSome(rawWsConstructor)
+        ? yield* Effect.scoped(
+            Effect.gen(function* () {
+              const construct = rawWsConstructor.value;
+              if (construct !== globalConstructor) {
+                return yield* probeRealtime(input.baseUrl, construct);
+              }
+              // Give each probe its own Agent so hard destroy closes TCP sockets even if a peer ignores WS close frames.
+              const probeAgent = yield* Effect.acquireRelease(
+                Effect.sync(
+                  () => new Agent({ allowH2: false, connect: { lookup: lookupLoopback } }),
+                ),
+                (agent) => Effect.promise(() => agent.destroy()),
+              );
+              return yield* probeRealtime(
+                input.baseUrl,
+                (url: string) => new WebSocket(url, { dispatcher: probeAgent }),
+              );
+            }),
+          )
         : undefined;
     return {
       ok: result._tag === "Success",
-      latencyMs: Math.max(0, (yield* monotonicMillis) - start),
+      latencyMs,
       detail:
         result._tag === "Success"
           ? "The local speech service is reachable."

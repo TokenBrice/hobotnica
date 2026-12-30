@@ -5380,12 +5380,13 @@ export interface WireVoiceStatusIssue {
 }
 
 export interface WireVoiceStatusResult {
-  readonly platformSupported: boolean;
-  readonly pwRecordAvailable: boolean;
-  readonly pipewireSocketPresent: boolean;
   readonly activeCaptureId: string | null;
   readonly devices: ReadonlyArray<WireVoiceAudioDevice>;
   readonly issues: ReadonlyArray<WireVoiceStatusIssue>;
+  readonly platformSupported: boolean;
+  readonly pwRecordAvailable: boolean;
+  readonly pipewireSocketPresent: boolean;
+  readonly micTestSupported?: boolean;
 }
 
 export interface WireVoiceCaptureSessionInput {
