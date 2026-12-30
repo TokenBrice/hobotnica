@@ -145,7 +145,9 @@ const WINDOW_FIELDS = {
 
 /**
  * Publishes only the windows a sparse notification names, read from the merged session snapshot
- * so an omitted plan type keeps its window length. An explicit null removes its window.
+ * so an omitted plan type keeps its window length. Codex also sends null for a value it does not
+ * have, so a null removes a plan window only when this session saw it and the same notification
+ * carries a real window. A null credit limit never removes one.
  */
 export function codexRateLimitsToUpdate(
   notification: CodexRateLimitSnapshot,
@@ -158,9 +160,12 @@ export function codexRateLimitsToUpdate(
     ([, field]) => notification[field] !== undefined,
   );
   const namedIds = new Set(named.map(([id]) => id));
-  const removedWindowIds = named
-    .filter(([, field]) => notification[field] === null && previous?.[field] !== null)
-    .map(([id]) => id);
+  const carriesWindow = named.some(([, field]) => notification[field] !== null);
+  const removedWindowIds = carriesWindow
+    ? (["primary", "secondary"] as const).filter(
+        (id) => notification[id] === null && previous?.[id] != null,
+      )
+    : [];
   // Token ticks repeat session-cached limits that may predate an account probe or reset.
   const windows = codexRateLimitsToWindows(merged).filter((window) => {
     if (!namedIds.has(window.id)) return false;

@@ -7,11 +7,37 @@ import * as Ref from "effect/Ref";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import { toProtocolError } from "./codexAppServer.ts";
-import type { ActiveCodexTurnContext, PendingCodexRootTurn } from "./CodexAdapterV2.types.ts";
+import type {
+  ActiveCodexTurnContext,
+  PendingCodexRootTurn,
+  PendingCodexRootTurnTerminal,
+} from "./CodexAdapterV2.types.ts";
 import { codexTimestamp } from "./CodexAdapterV2.threads.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
 const MAX_PENDING_EARLY_TURN_EVENTS = 256;
+const MAX_PENDING_EARLY_ROOT_TERMINALS = 32;
+
+// Keyed by native turn ID: a late terminal for an earlier turn must not replace the one that the
+// pending start will need once Codex names its turn.
+const earlyRootTerminals = new WeakMap<
+  PendingCodexRootTurn,
+  Map<string, PendingCodexRootTurnTerminal>
+>();
+
+export const recordEarlyRootTerminal = (
+  pending: PendingCodexRootTurn,
+  terminal: PendingCodexRootTurnTerminal,
+) => {
+  const terminals =
+    earlyRootTerminals.get(pending) ?? new Map<string, PendingCodexRootTurnTerminal>();
+  terminals.set(terminal.nativeTurnId, terminal);
+  if (terminals.size > MAX_PENDING_EARLY_ROOT_TERMINALS) {
+    const oldest = terminals.keys().next().value;
+    if (oldest !== undefined) terminals.delete(oldest);
+  }
+  earlyRootTerminals.set(pending, terminals);
+};
 
 export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
   const { adapterOptions } = ctx.adapter;
@@ -286,7 +312,7 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
       const next = new Map(current);
       next.delete(threadId);
       return next;
-    });
+    }).pipe(Effect.andThen(Effect.sync(() => void earlyRootTerminals.delete(pending))));
 
   const admitPendingRootTurn = Effect.fnUntraced(function* (
     threadId: string,
@@ -300,6 +326,7 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
       startedAt: codexTimestamp(turn.startedAt),
       waitForNativeStart,
     });
+    const pendingTerminal = earlyRootTerminals.get(pending)?.get(turn.id);
     yield* clearPendingRootTurn(threadId, pending);
     const earlyEvents = pending.earlyEvents?.splice(0) ?? [];
     for (const entry of earlyEvents) {
@@ -308,9 +335,7 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
       }
     }
     yield* Deferred.succeed(pending.admitted, context);
-    if (pending.terminal !== undefined && pending.terminal.nativeTurnId === turn.id) {
-      const pendingTerminal = pending.terminal;
-      pending.terminal = undefined;
+    if (pendingTerminal !== undefined) {
       const promptDropped =
         pendingTerminal.promptDroppedCandidate && context.promptPending === true;
       const terminal = {

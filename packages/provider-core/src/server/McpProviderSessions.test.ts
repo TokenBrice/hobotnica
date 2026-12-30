@@ -214,6 +214,39 @@ describe("McpProviderSessions session replacement", () => {
     }).pipe(Effect.provide(McpProviderSessions.layer)),
   );
 
+  it.effect("drops a result whose epoch was retired when its session was cleared", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const input = { message: "Late" };
+      yield* sessions.set(session);
+      const epoch = yield* sessions.toolResultEpoch(threadId);
+      yield* sessions.clear(threadId);
+      yield* sessions.recordToolResult(
+        threadId,
+        "send_to_user",
+        input,
+        { sentMessage: "Late" },
+        { providerSessionId: "session-1", epoch },
+      );
+      assert.isUndefined(yield* sessions.takeToolResult(threadId, "send_to_user", input));
+    }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+
+  it.effect("drops a session's result on a thread that never registered a session", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const input = { message: "Unregistered" };
+      yield* sessions.recordToolResult(
+        threadId,
+        "send_to_user",
+        input,
+        { sentMessage: "Unregistered" },
+        { providerSessionId: "session-1" },
+      );
+      assert.isUndefined(yield* sessions.takeToolResult(threadId, "send_to_user", input));
+    }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+
   it.effect.each(["clear", "replace"] as const)(
     "invalidates credential watchers once the %s is committed, even when one throws",
     (action) =>

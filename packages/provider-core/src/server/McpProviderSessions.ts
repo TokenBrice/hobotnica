@@ -224,8 +224,6 @@ const matchingToolResultIndex = (
 
 const make = Effect.gen(function* () {
   const sessions = yield* Ref.make(new Map<ThreadId, McpProviderSessionConfig>());
-  // Threads whose session ended without a replacement, as opposed to never having had one.
-  const clearedThreads = new Set<ThreadId>();
   const credentialWatchers = new Map<ThreadId, Set<() => void>>();
   const htmlRenders = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptHtmlRender>>());
   const toolResults = new Map<ThreadId, ReadonlyArray<KeptToolResult>>();
@@ -263,9 +261,8 @@ const make = Effect.gen(function* () {
       const next = new Map(current);
       if (config !== undefined) {
         next.set(threadId, config);
-        clearedThreads.delete(threadId);
-      } else if (next.delete(threadId)) {
-        clearedThreads.add(threadId);
+      } else {
+        next.delete(threadId);
       }
       if (
         config !== undefined &&
@@ -379,18 +376,19 @@ const make = Effect.gen(function* () {
     recordToolResult: Effect.fn("McpProviderSessions.recordToolResult")(
       function* (threadId, toolName, input, output, options) {
         const providerSessionId = options?.providerSessionId;
+        const expectedEpoch = options?.epoch;
         if (providerSessionId !== undefined) {
           const activeSession = (yield* Ref.get(sessions)).get(threadId);
           // A handler finishing after its session was cleared or replaced must not record a result.
+          // With no session registered, only an epoch can prove that: clearing retires it.
           if (
             activeSession === undefined
-              ? clearedThreads.has(threadId)
+              ? expectedEpoch === undefined
               : activeSession.providerSessionId !== providerSessionId
           ) {
             return;
           }
         }
-        const expectedEpoch = options?.epoch;
         // A handler finishing after its turn closed must not populate the next turn.
         if (expectedEpoch !== undefined && epochs.get(threadId) !== expectedEpoch) return;
         const canonicalTool = resolveHobotnicaMcpToolId(toolName) ?? toolName;

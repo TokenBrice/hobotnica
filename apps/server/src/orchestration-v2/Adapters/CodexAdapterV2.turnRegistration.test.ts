@@ -39,7 +39,11 @@ const makeHarness = Effect.gen(function* () {
   const permit = yield* Semaphore.make(1);
   const compactions: Array<string> = [];
   const appendedDeltas: Array<string> = [];
+  const finalized: Array<string> = [];
   const ops = {
+    retryCapacityFailure: () => Effect.succeed(false),
+    finalizeCodexTurn: (terminal: { readonly nativeTurnId: string; readonly status: string }) =>
+      Effect.sync(() => void finalized.push(`${terminal.nativeTurnId}:${terminal.status}`)),
     completeProviderRetry: () => Effect.void,
     emitCompactionItem: (_context: unknown, _itemId: string, status: string) =>
       Effect.sync(() => void compactions.push(status)),
@@ -58,6 +62,7 @@ const makeHarness = Effect.gen(function* () {
       terminalizedNonCompletedNativeTurns: terminalized,
       turnTerminalizationPermit: permit,
       threadsAwaitingContextRestore: yield* Ref.make(new Set<string>()),
+      interruptingNativeTurns: yield* Ref.make(new Set<string>()),
       unknownOutcomeCommandItemsByTurn: new Map(),
     },
     ops,
@@ -95,6 +100,7 @@ const makeHarness = Effect.gen(function* () {
     permit,
     compactions,
     appendedDeltas,
+    finalized,
     registry,
     notifications: makeCodexNotifications(ctx),
     reservePending,
@@ -220,6 +226,61 @@ describe("Codex turn registration", () => {
           ["completed"],
         );
       }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  const completeTurn = (id: string, status: "completed" | "interrupted") =>
+    ({
+      threadId,
+      turn: makeCodexReplayTurn({ id, status }),
+    }) as unknown as Parameters<CodexOps["onTurnCompleted"]>[0];
+  const priorId = "native-turn-prior";
+
+  it.effect.each([
+    { name: "new then an unknown prior", order: [turnId, priorId], priorEnded: false },
+    { name: "an unknown prior then new", order: [priorId, turnId], priorEnded: false },
+    { name: "new then an ended prior", order: [turnId, priorId], priorEnded: true },
+    { name: "an ended prior then new", order: [priorId, turnId], priorEnded: true },
+  ])("finalizes only the admitted turn when completions arrive as $name", ({ order, priorEnded }) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      if (priorEnded) yield* Ref.set(h.terminalized, new Set([priorId]));
+      const pending = yield* h.reservePending;
+      for (const id of order) {
+        yield* h.notifications.onTurnCompleted(
+          completeTurn(id, id === turnId ? "completed" : "interrupted"),
+        );
+      }
+      assert.deepEqual(h.finalized, []);
+      yield* Ref.set(h.activeTurns, new Map([[turnId, turn]]));
+      const admit = h.permit.withPermits(1)(
+        h.registry.admitPendingRootTurn(threadId, pending, { id: turnId }),
+      );
+      yield* admit;
+      assert.deepEqual(h.finalized, [`${turnId}:completed`]);
+      assert.equal((yield* Ref.get(h.pendingRootTurns)).size, 0);
+      // The start has left, so its saved completions are gone with it.
+      yield* admit;
+      assert.deepEqual(h.finalized, [`${turnId}:completed`]);
+    }),
+  );
+
+  it.effect("late completions of ended turns cannot push out the one the start needs", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      const ended = Array.from({ length: 64 }, (_, index) => `${priorId}-${index}`);
+      yield* Ref.set(h.terminalized, new Set(ended.slice(0, 32)));
+      yield* Ref.set(h.settledTurns, new Map(ended.slice(32).map((id) => [id, turn])));
+      const pending = yield* h.reservePending;
+      yield* h.notifications.onTurnCompleted(completeTurn(turnId, "completed"));
+      for (const id of ended) {
+        yield* h.notifications.onTurnCompleted(completeTurn(id, "interrupted"));
+      }
+      yield* Ref.set(h.activeTurns, new Map([[turnId, turn]]));
+      yield* h.permit.withPermits(1)(
+        h.registry.admitPendingRootTurn(threadId, pending, { id: turnId }),
+      );
+      assert.deepEqual(h.finalized, [`${turnId}:completed`]);
+    }),
   );
 
   it.effect(

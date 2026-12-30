@@ -14,6 +14,7 @@ import {
   ProviderSetupError,
   RunAttemptId,
   RunId,
+  type ServerProviderUsageLimits,
   ThreadId,
 } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -50,6 +51,8 @@ import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { usageHeadroom } from "../../lib/usageLimits.ts";
+import { codexRateLimitsToLimits } from "../../provider/codexUsageLimits.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.testkit.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
@@ -85,6 +88,9 @@ import {
 } from "./CodexAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
+const decodeRecordedEntry = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ frame: Schema.Unknown })),
+);
 const isProviderAdapterEventStreamError = Schema.is(
   ProviderAdapter.ProviderAdapterEventStreamError,
 );
@@ -3618,16 +3624,13 @@ describe("CodexAdapterV2 maxConcurrentDelegatedSessions", () => {
 
 describe("CodexAdapterV2 quota updates, retry budgets, deadlines and eviction", () => {
   it.effect(
-    "passes merged quota snapshots and removedWindowIds cleanly across clears, Free/Go sparse ticks, and non-codex limits",
+    "publishes named quota windows and removedWindowIds across clears, Free/Go sparse ticks, and non-codex limits",
     () =>
       Effect.gen(function* () {
         const nativeThreadId = "quota-updates-thread";
         const nativeTurnId = "quota-updates-turn";
-        const updates: Array<
-          Parameters<NonNullable<CodexAdapterV2Options["onUsageLimits"]>>[0] & {
-            readonly removedWindowIds?: ReadonlyArray<string>;
-          }
-        > = [];
+        const updates: Array<Parameters<NonNullable<CodexAdapterV2Options["onUsageLimits"]>>[0]> =
+          [];
         let published: ReturnType<typeof applyUsageLimitsUpdate> = undefined;
         const readPublished = () => published;
         const rateLimit = (rateLimits: Record<string, unknown>) => ({
@@ -3664,7 +3667,7 @@ describe("CodexAdapterV2 quota updates, retry budgets, deadlines and eviction", 
                 primary: null,
                 secondary: { usedPercent: 12 },
               }),
-              // 5. Clear lone remaining secondary -> still emits removedWindowIds
+              // 5. Lone null window -> unavailable metadata, not a clear
               rateLimit({
                 secondary: null,
               }),
@@ -3705,8 +3708,8 @@ describe("CodexAdapterV2 quota updates, retry budgets, deadlines and eviction", 
         );
         yield* harness.firstTerminal;
 
-        // Exactly 3 updates: initial (1), clear primary + bump secondary (4), clear secondary (5).
-        assert.equal(updates.length, 3);
+        // Exactly 2 updates: initial (1), clear primary + bump secondary (4).
+        assert.equal(updates.length, 2);
         const firstPrimary = updates[0]?.windows.find((window) => window.id === "primary");
         assert.equal(firstPrimary?.kind, "monthly");
         assert.equal(firstPrimary?.windowDurationMins, 43_200);
@@ -3715,10 +3718,156 @@ describe("CodexAdapterV2 quota updates, retry budgets, deadlines and eviction", 
           updates[1]?.windows.map((window) => [window.id, window.usedPercent]),
           [["secondary", 12]],
         );
-        assert.deepEqual(updates[2]?.removedWindowIds, ["secondary"]);
-        assert.deepEqual(updates[2]?.windows, []);
-        assert.deepEqual(readPublished()?.windows, []);
+        assert.deepEqual(
+          readPublished()?.windows.map((window) => [window.id, window.usedPercent]),
+          [["secondary", 12]],
+        );
       }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  const quotaCheckedAt = "2026-07-18T10:00:00.000Z";
+  // Replays rate-limit frames over the published account quota. `probeAfterUpdate` is an account
+  // probe that lands once the session's first update has been published.
+  const replayQuotaFrames = Effect.fn("replayQuotaFrames")(function* (input: {
+    readonly scenario: string;
+    readonly published?: ServerProviderUsageLimits;
+    readonly probeAfterUpdate?: ServerProviderUsageLimits;
+    readonly frames: ReadonlyArray<unknown>;
+  }) {
+    const nativeThreadId = `${input.scenario}-thread`;
+    const nativeTurnId = `${input.scenario}-turn`;
+    let published = input.published;
+    const updates: Array<Parameters<NonNullable<CodexAdapterV2Options["onUsageLimits"]>>[0]> = [];
+    const harness = yield* makeCodexReplayHarness(
+      makeCodexReplayTranscript({
+        scenario: input.scenario,
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "check limits" }),
+          ...input.frames.map((frame) => ({ type: "emit_inbound" as const, frame })),
+          {
+            type: "emit_inbound",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+        ],
+      }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (update) =>
+        Effect.sync(() => {
+          updates.push(update);
+          published = applyUsageLimitsUpdate({
+            previous: published,
+            update,
+            checkedAt: update.checkedAt,
+          });
+          if (updates.length === 1 && input.probeAfterUpdate !== undefined) {
+            published = input.probeAfterUpdate;
+          }
+        }),
+    );
+    yield* harness.runtime.startTurn(
+      makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`${input.scenario}-attempt`),
+        text: "check limits",
+      }),
+    );
+    yield* harness.firstTerminal;
+    return { published, updates };
+  });
+
+  it.effect("keeps the published quota when Codex sends its recorded all-null frame", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const recorded = yield* fileSystem.readFileString(
+        `${import.meta.dirname}/../testkit/fixtures/command_output_streaming/codex_transcript.ndjson`,
+      );
+      const frames = recorded
+        .split("\n")
+        .filter((line) => line.includes('"method":"account/rateLimits/updated"'))
+        .map((line) => decodeRecordedEntry(line).frame);
+      assert.equal(frames.length, 2);
+      const published = codexRateLimitsToLimits({
+        checkedAt: quotaCheckedAt,
+        snapshot: {
+          limitId: "codex",
+          planType: "plus",
+          primary: { usedPercent: 100, windowDurationMins: 300 },
+          secondary: { usedPercent: 40, windowDurationMins: 10_080 },
+          individualLimit: { remainingPercent: 50, resetsAt: 1_800_000_000 },
+        },
+      });
+      const result = yield* replayQuotaFrames({ scenario: "quota-all-null", published, frames });
+      assert.deepEqual(result.updates, []);
+      assert.deepEqual(result.published, published);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("does not replay a cached exhausted primary over a newer account probe", () =>
+    Effect.gen(function* () {
+      const frame = (rateLimits: Record<string, unknown>) => ({
+        method: "account/rateLimits/updated",
+        params: { rateLimits },
+      });
+      const result = yield* replayQuotaFrames({
+        scenario: "quota-interleaved-probe",
+        probeAfterUpdate: codexRateLimitsToLimits({
+          checkedAt: quotaCheckedAt,
+          snapshot: {
+            limitId: "codex",
+            planType: "free",
+            primary: { usedPercent: 12 },
+            secondary: { usedPercent: 20 },
+          },
+        }),
+        frames: [
+          frame({ primary: { usedPercent: 100 }, secondary: { usedPercent: 20 } }),
+          frame({ planType: "free", secondary: { usedPercent: 21 } }),
+        ],
+      });
+      assert.deepEqual(
+        result.updates.map((update) => update.windows.map((window) => window.id)),
+        [["primary", "secondary"], ["secondary"]],
+      );
+      assert.deepEqual(
+        result.published?.windows.map(({ id, kind, usedPercent }) => [id, kind, usedPercent]),
+        [
+          ["secondary", "weekly", 21],
+          ["primary", "monthly", 12],
+        ],
+      );
+      assert.equal(
+        usageHeadroom(
+          {
+            instanceId: CODEX_DEFAULT_INSTANCE_ID,
+            driver: CODEX_DRIVER_KIND,
+            enabled: true,
+            installed: true,
+            version: null,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: quotaCheckedAt,
+            models: [],
+            slashCommands: [],
+            skills: [],
+            ...(result.published === undefined ? {} : { usageLimits: result.published }),
+          },
+          Date.parse(quotaCheckedAt),
+          "gpt-6.1-sol",
+        ),
+        "available",
+      );
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect(

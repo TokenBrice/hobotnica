@@ -1,14 +1,11 @@
-import type {
-  ProviderUsageLimitsUpdate,
-  ServerProvider,
-  ServerSettingsError,
-} from "@hobotnica/contracts";
+import type { ServerProvider, ServerSettingsError } from "@hobotnica/contracts";
 import type * as Effect from "effect/Effect";
 import type * as Stream from "effect/Stream";
 import type { ProviderMaintenanceCapabilities } from "./maintenance.ts";
+import type { UsageLimitsUpdate } from "./usageLimits.ts";
 
 /** authLabel names the plan, for drivers whose usage report carries it. */
-export type ProviderUsageLimitsReport = ProviderUsageLimitsUpdate & {
+export type ProviderUsageLimitsReport = UsageLimitsUpdate & {
   readonly checkedAt: string;
   readonly authLabel?: string;
   /** A full reading replaces sparse windows and clears a previous probe failure. */
@@ -29,6 +26,9 @@ export interface ManagedServerProvider {
   /** A failed turn may also trigger recovery on drivers without a limits probe. */
   readonly refreshUsage?: Effect.Effect<void, ServerSettingsError>;
   readonly streamChanges: Stream.Stream<ServerProvider>;
-  /** Merge windows by ID and set any authLabel; an update with no window leaves the snapshot untouched. */
+  /**
+   * Merge windows by ID, drop any `removedWindowIds` and set any authLabel; an update that neither
+   * carries nor removes a window leaves the published windows untouched.
+   */
   readonly applyUsageLimits: (update: ProviderUsageLimitsReport) => Effect.Effect<void>;
 }

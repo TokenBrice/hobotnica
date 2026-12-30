@@ -40,6 +40,7 @@ import {
   codexFailureItemId,
 } from "./CodexAdapterV2.failures.ts";
 import { codexTimestamp } from "./CodexAdapterV2.threads.ts";
+import { recordEarlyRootTerminal } from "./CodexAdapterV2.turnRegistry.ts";
 import {
   nonEmptyText,
   codexPlanStepStatus,
@@ -219,14 +220,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       }).pipe(Effect.orDie),
     );
 
-  const readStringArrayProperty = (value: unknown, key: string): ReadonlyArray<string> => {
-    if (typeof value !== "object" || value === null) return [];
-    const candidate = Reflect.get(value, key);
-    return Array.isArray(candidate)
-      ? candidate.filter((entry): entry is string => typeof entry === "string")
-      : [];
-  };
-
   const onRateLimitsUpdated: CodexOps["onRateLimitsUpdated"] = (payload) =>
     Effect.gen(function* () {
       const previous = yield* Ref.getAndUpdate(rateLimitSnapshot, (previous) =>
@@ -251,36 +244,12 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         });
       }
       const isMainAllowance = !payload.rateLimits.limitId || payload.rateLimits.limitId === "codex";
-      if (!isMainAllowance || snapshot === undefined || !adapterOptions.onUsageLimits) {
-        return;
-      }
-      // Compute updates from the merged main-allowance snapshot so sparse ticks keep planType.
-      const update = codexRateLimitsToUpdate(snapshot, previous);
-      const clearedWindowIds: Array<string> = [];
-      if (payload.rateLimits.primary === null && previous?.primary !== null) {
-        clearedWindowIds.push("primary");
-      }
-      if (payload.rateLimits.secondary === null && previous?.secondary !== null) {
-        clearedWindowIds.push("secondary");
-      }
-      if (payload.rateLimits.individualLimit === null && previous?.individualLimit !== null) {
-        clearedWindowIds.push("individual");
-      }
-      const removedWindowIds = Array.from(
-        new Set([...readStringArrayProperty(update, "removedWindowIds"), ...clearedWindowIds]),
-      );
-      const windows = update?.windows ?? [];
-      if (windows.length > 0 || removedWindowIds.length > 0) {
-        const checkedAt = DateTime.formatIso(yield* DateTime.now);
-        const report: Parameters<NonNullable<typeof adapterOptions.onUsageLimits>>[0] & {
-          readonly removedWindowIds?: ReadonlyArray<string>;
-        } = {
-          windows,
-          checkedAt,
-          ...(removedWindowIds.length > 0 ? { removedWindowIds } : {}),
-        };
-        yield* adapterOptions.onUsageLimits(report);
-      }
+      if (!isMainAllowance || !adapterOptions.onUsageLimits) return;
+      // Pass the raw notification: the merged snapshot would republish windows it never named.
+      const update = codexRateLimitsToUpdate(payload.rateLimits, previous);
+      if (update === undefined) return;
+      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
     }).pipe(Effect.orDie);
 
   const onTokenUsageUpdated: CodexOps["onTokenUsageUpdated"] = (payload) =>
@@ -1267,11 +1236,17 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           }
           const pendingRoot = (yield* Ref.get(pendingRootTurns)).get(payload.threadId);
           if (pendingRoot !== undefined) {
-            pendingRoot.terminal = {
-              nativeTurnId: payload.turn.id,
-              ...outcome,
-              promptDroppedCandidate,
-            };
+            // A turn that already ended is never the one this start is waiting for.
+            const ended =
+              (yield* Ref.get(settledTurns)).has(payload.turn.id) ||
+              (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(payload.turn.id);
+            if (!ended) {
+              recordEarlyRootTerminal(pendingRoot, {
+                nativeTurnId: payload.turn.id,
+                ...outcome,
+                promptDroppedCandidate,
+              });
+            }
             return undefined;
           }
           // Only retain a terminal for a matching child start awaiting its spawn record.

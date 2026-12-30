@@ -48,10 +48,7 @@ describe("codexRateLimitsToLimits", () => {
         rateLimitsByLimitId: { codex: snapshot },
       }),
     ).toEqual({ checkedAt, windows });
-    expect(codexRateLimitsToUpdate(snapshot)).toEqual({
-      windows,
-      removedWindowIds: ["primary", "secondary"],
-    });
+    expect(codexRateLimitsToUpdate(snapshot)).toEqual({ windows });
   });
 
   it("keeps a seat-based workspace with a zero credit cap usable while its plan windows have room", () => {
@@ -236,39 +233,64 @@ describe("codexRateLimitsToUpdate", () => {
   const headroom = (limits: ServerProviderUsageLimits | undefined) =>
     usageHeadroom(provider(limits), Date.parse(checkedAt), "gpt-6.1-sol");
 
-  it.each([
-    ["with a sparse secondary tick", { usedPercent: 11, windowDurationMins: 10080 }, 12],
-    ["on its own", undefined, undefined],
-  ] as const)("frees an exhausted primary window that Codex clears %s", (_, weekly, nextWeekly) => {
+  it("frees an exhausted primary window that Codex clears with a sparse secondary tick", () => {
     const exhausted: CodexRateLimitSnapshot = {
       limitId: "codex",
       planType: "plus",
       primary: { usedPercent: 100, resetsAt: 1_800_000_000, windowDurationMins: 300 },
-      ...(weekly === undefined ? {} : { secondary: weekly }),
+      secondary: { usedPercent: 11, windowDurationMins: 10080 },
     };
     const published = codexRateLimitsToLimits({ checkedAt, snapshot: exhausted });
     expect(headroom(published)).toBe("exhausted");
 
     const update = codexRateLimitsToUpdate(
-      {
-        primary: null,
-        ...(nextWeekly === undefined
-          ? {}
-          : { secondary: { usedPercent: nextWeekly, windowDurationMins: 10080 } }),
-      },
+      { primary: null, secondary: { usedPercent: 12, windowDurationMins: 10080 } },
       exhausted,
     );
     expect(update?.removedWindowIds).toEqual(["primary"]);
     const cleared = applyUsageLimitsUpdate({ previous: published, update: update!, checkedAt });
-    expect(cleared?.windows.map(({ id, usedPercent }) => [id, usedPercent])).toEqual(
-      nextWeekly === undefined ? [] : [["secondary", nextWeekly]],
-    );
-    expect(headroom(cleared)).not.toBe("exhausted");
+    expect(cleared?.windows.map(({ id, usedPercent }) => [id, usedPercent])).toEqual([
+      ["secondary", 12],
+    ]);
+    expect(headroom(cleared)).toBe("available");
+  });
+
+  const observed: CodexRateLimitSnapshot = {
+    limitId: "codex",
+    planType: "plus",
+    primary: { usedPercent: 100, windowDurationMins: 300 },
+    secondary: { usedPercent: 40, windowDurationMins: 10080 },
+    individualLimit: { remainingPercent: 50, resetsAt: 1_800_000_000 },
+  };
+
+  it.each([
+    ["a frame with no real window", { primary: null, secondary: null, individualLimit: null }],
+    ["a lone null window", { primary: null }],
+    ["a null credit limit", { individualLimit: null }],
+  ] as const)("removes nothing for %s", (_, notification) => {
+    expect(codexRateLimitsToUpdate(notification, observed)).toBeUndefined();
+    expect(codexRateLimitsToUpdate(notification)).toBeUndefined();
+  });
+
+  it("removes only plan windows that this session observed", () => {
+    const secondary = { usedPercent: 41, windowDurationMins: 10080 };
+    const notification = { primary: null, secondary, individualLimit: null };
+    expect(codexRateLimitsToUpdate(notification)?.removedWindowIds).toBeUndefined();
+    expect(
+      codexRateLimitsToUpdate(notification, { secondary: observed.secondary! })?.removedWindowIds,
+    ).toBeUndefined();
+    expect(codexRateLimitsToUpdate(notification, observed)?.removedWindowIds).toEqual(["primary"]);
+  });
+
+  it("does not republish a cached window when only the plan type changes", () => {
+    const cached = { planType: "free", primary: { usedPercent: 100 } };
+    expect(codexRateLimitsToUpdate({ planType: "plus" }, cached)).toBeUndefined();
   });
 
   it("does not repeat a removal that the session already saw", () => {
-    const cleared = { limitId: "codex", primary: null };
-    expect(codexRateLimitsToUpdate({ primary: null }, cleared)).toBeUndefined();
+    const secondary = { usedPercent: 12, windowDurationMins: 10080 };
+    const cleared = { limitId: "codex", primary: null, secondary };
+    expect(codexRateLimitsToUpdate({ primary: null, secondary }, cleared)).toBeUndefined();
   });
 
   it.each(["free", "go"])(
