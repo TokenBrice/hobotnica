@@ -20,9 +20,9 @@ import { truncateUtf8Tail } from "../orchestration-v2/storageCaps.ts";
  */
 export interface VoiceCaptureSettledTelemetry {
   readonly source: "cockpit" | "voice_control";
-  readonly dialect: "openai" | "vllm" | "whisperlivekit" | null;
+  readonly dialect: "openai" | "vllm" | "whisperlivekit" | "deepgram" | null;
   /** Which transcription produced the final text. */
-  readonly path: "realtime" | "batch" | null;
+  readonly path: "realtime" | "batch" | "dual_pass" | null;
   /** Why realtime gave way to batch; `stream_ended` is a clean close without a final transcript. */
   readonly fallbackCode:
     | VoiceTranscriptionError["code"]

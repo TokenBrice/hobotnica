@@ -217,6 +217,23 @@ const PersistedVoiceSettings = Schema.Struct({
       TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
       VOICE_DEFAULT_MODEL,
     ).pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
+    finalPass: Schema.Struct({
+      enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+      baseUrl: persistedVoiceValue(
+        Schema.NullOr(VoiceLocalSttBaseUrl),
+        TrimmedNonEmptyString.check(
+          Schema.isMaxLength(2048),
+          Schema.makeFilter((url) => isValidLoopbackSttBaseUrl(url.replace(/:0+(?=\/|$)/, ""))),
+        ),
+        null,
+      ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+      model: persistedVoiceValue(
+        Schema.NullOr(VoiceLocalSttModel),
+        TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+        null,
+      ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+      sendPrompt: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+    }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 

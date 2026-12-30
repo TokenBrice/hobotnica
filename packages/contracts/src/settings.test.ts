@@ -437,6 +437,12 @@ describe("voice settings", () => {
         local: {
           baseUrl: "http://127.0.0.1:8000",
           model: "large-v3-turbo",
+          finalPass: {
+            enabled: false,
+            baseUrl: null,
+            model: null,
+            sendPrompt: true,
+          },
         },
       },
     );
@@ -487,6 +493,9 @@ describe("voice settings", () => {
   ])("rejects %s", (baseUrl) => {
     expect(isValidLoopbackSttBaseUrl(baseUrl)).toBe(false);
     expect(() => decodeServerSettingsPatch({ voice: { local: { baseUrl } } })).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({ voice: { local: { finalPass: { baseUrl } } } }),
+    ).toThrow();
   });
   it("omits internal causes from both RPC errors", () => {
     const cause = new Error("private");

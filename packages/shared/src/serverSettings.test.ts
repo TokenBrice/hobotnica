@@ -965,9 +965,30 @@ it("merges nested voice changes and explicitly clears a selected device", () => 
   expect(updated.voice).toEqual({
     ...initial.voice,
     deviceId: null,
-    local: { baseUrl: "http://localhost:8888", model: "whisper" },
+    local: {
+      baseUrl: "http://localhost:8888",
+      model: "whisper",
+      finalPass: { enabled: false, baseUrl: null, model: null, sendPrompt: true },
+    },
   });
   expect(initial.voice.deviceId).toBe("mic");
+
+  const withFinalPass = applyServerSettingsPatch(updated, {
+    voice: {
+      local: {
+        finalPass: { enabled: true, baseUrl: "http://127.0.0.1:8001", model: "large-v3" },
+      },
+    },
+  });
+  const toggledPrompt = applyServerSettingsPatch(withFinalPass, {
+    voice: { local: { finalPass: { sendPrompt: false } } },
+  });
+  expect(toggledPrompt.voice.local.finalPass).toEqual({
+    enabled: true,
+    baseUrl: "http://127.0.0.1:8001",
+    model: "large-v3",
+    sendPrompt: false,
+  });
 });
 
 it("replaces voice shortcuts, words and pinned models without retaining previous options", () => {

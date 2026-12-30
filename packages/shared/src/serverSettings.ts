@@ -505,7 +505,14 @@ export function applyServerSettingsPatch(
         : {
             ...current.voice,
             ...voicePatch,
-            local: { ...current.voice.local, ...voicePatch?.local },
+            local: {
+              ...current.voice.local,
+              ...voicePatch?.local,
+              finalPass: {
+                ...current.voice.local.finalPass,
+                ...voicePatch?.local?.finalPass,
+              },
+            },
             cleanup: nextVoiceCleanup,
           },
     favorites,

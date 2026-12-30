@@ -6513,7 +6513,13 @@
             "language": "auto",
             "local": {
               "baseUrl": "http://127.0.0.1:8000",
-              "model": "large-v3-turbo"
+              "model": "large-v3-turbo",
+              "finalPass": {
+                "enabled": false,
+                "baseUrl": null,
+                "model": null,
+                "sendPrompt": true
+              }
             }
           },
           "waylandPresence": false,
@@ -6755,7 +6761,13 @@
             "language": "auto",
             "local": {
               "baseUrl": "http://127.0.0.1:8000",
-              "model": "large-v3-turbo"
+              "model": "large-v3-turbo",
+              "finalPass": {
+                "enabled": false,
+                "baseUrl": null,
+                "model": null,
+                "sendPrompt": true
+              }
             }
           },
           "waylandPresence": false,

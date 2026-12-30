@@ -5329,6 +5329,12 @@ export interface WireCockpitUiVoiceStateCommand {
 export interface WireVoiceLocalSttSettings {
   readonly model: string;
   readonly baseUrl: string;
+  readonly finalPass: {
+    readonly model: string | null;
+    readonly baseUrl: string | null;
+    readonly enabled: boolean;
+    readonly sendPrompt: boolean;
+  };
 }
 
 export interface WireVoiceSettings {
@@ -5579,7 +5585,16 @@ export interface WireClientServerSettingsPatch {
       readonly correctionCue?: string;
     };
     readonly externalDictationBridgeEnabled?: boolean;
-    readonly local?: WireVoiceTestEndpointInput;
+    readonly local?: {
+      readonly model?: string;
+      readonly baseUrl?: string;
+      readonly finalPass?: {
+        readonly model?: string | null;
+        readonly baseUrl?: string | null;
+        readonly enabled?: boolean;
+        readonly sendPrompt?: boolean;
+      };
+    };
   };
   readonly waylandPresence?: boolean;
   readonly desktopNotifications?: "all" | "needs-you" | "off";

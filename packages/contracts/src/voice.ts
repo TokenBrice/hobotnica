@@ -66,11 +66,20 @@ const MaxDuration = Schema.Int.check(
   Schema.isBetween({ minimum: VOICE_MIN_DURATION_MS, maximum: VOICE_MAX_DURATION_MS }),
 );
 
+export const VoiceFinalPassSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  baseUrl: Schema.NullOr(VoiceLocalSttBaseUrl).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  model: Schema.NullOr(VoiceLocalSttModel).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  sendPrompt: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+});
 export const VoiceLocalSttSettings = Schema.Struct({
   baseUrl: VoiceLocalSttBaseUrl.pipe(
     Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_BASE_URL)),
   ),
   model: VoiceLocalSttModel.pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
+  finalPass: VoiceFinalPassSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export const VoiceShortcutBinding = Schema.Struct({
   code: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
@@ -172,6 +181,14 @@ export const VoiceSettingsPatch = Schema.Struct({
     Schema.Struct({
       baseUrl: Schema.optionalKey(VoiceLocalSttBaseUrl),
       model: Schema.optionalKey(VoiceLocalSttModel),
+      finalPass: Schema.optionalKey(
+        Schema.Struct({
+          enabled: Schema.optionalKey(Schema.Boolean),
+          baseUrl: Schema.optionalKey(Schema.NullOr(VoiceLocalSttBaseUrl)),
+          model: Schema.optionalKey(Schema.NullOr(VoiceLocalSttModel)),
+          sendPrompt: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
     }),
   ),
 });
@@ -298,6 +315,7 @@ export const VoiceTestEndpointResult = Schema.Struct({
   latencyMs: NonNegativeInt,
   detail: Schema.optionalKey(Schema.String),
 });
+export type VoiceFinalPassSettings = typeof VoiceFinalPassSettings.Type;
 export type VoiceLocalSttSettings = typeof VoiceLocalSttSettings.Type;
 export type VoiceSettings = typeof VoiceSettings.Type;
 export type VoiceSettingsPatch = typeof VoiceSettingsPatch.Type;

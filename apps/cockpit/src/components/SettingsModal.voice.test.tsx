@@ -33,6 +33,7 @@ describe("SettingsModal voice", () => {
     const local = {
       baseUrl: "http://127.0.0.1:8000",
       model: "mistralai/Voxtral-Mini-4B-Realtime-2602",
+      finalPass: { enabled: false, baseUrl: null, model: null, sendPrompt: true },
     };
     return makeSettings({
       voice: {
@@ -271,7 +272,7 @@ describe("SettingsModal voice", () => {
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { deviceId: "mic0" } } });
     const probe = findButtonByText(container, "Test connection")!;
     await act(async () => probe.click());
-    expect(testVoiceEndpoint).toHaveBeenCalledWith(local);
+    expect(testVoiceEndpoint).toHaveBeenCalledWith({ baseUrl: local.baseUrl, model: local.model });
     expect(container.textContent).toContain("OK · 21 ms");
     const url = container.querySelector<HTMLInputElement>("#settings-voice-url")!;
     const save = findButtonByText(container, /^Save$/)!;
