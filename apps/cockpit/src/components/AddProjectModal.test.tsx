@@ -274,6 +274,8 @@ describe("AddProjectModal", () => {
         settings: config.settings,
       },
       settings: config.settings,
+      projectClonesById: {},
+      lastError: null,
     });
   });
 
@@ -1364,5 +1366,720 @@ describe("AddProjectModal", () => {
     });
     expect(subscribeProjectClones).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[role="status"]')?.textContent).toContain(running.remoteUrl);
+  });
+
+  it("ignores late createNewProject settlements after unmount or reopen and surfaces commitError/rejections via store lastError (W2A-10-05)", async () => {
+    // 1. Unmount mid-create + resolve clean -> no callback hijack, no lastError.
+    const cleanDeferred = createDeferred<{
+      readonly projectId: string;
+      readonly workspaceRoot: string;
+      readonly commitError?: string;
+    }>();
+    useCockpitStore.setState({ createNewProject: vi.fn().mockReturnValue(cleanDeferred.promise) });
+
+    const onClose1 = vi.fn();
+    const onProjectCreated1 = vi.fn();
+    act(() => {
+      root.render(<AddProjectModal open onClose={onClose1} onProjectCreated={onProjectCreated1} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("New project"))!
+        .click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>("#add-project-new-name")!, "Alpha");
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent === "Create project")!
+        .click();
+    });
+
+    // Close and immediately reopen a fresh modal before the first RPC settles.
+    const onClose2 = vi.fn();
+    const onProjectCreated2 = vi.fn();
+    act(() => {
+      root.render(
+        <AddProjectModal open={false} onClose={onClose1} onProjectCreated={onProjectCreated1} />,
+      );
+    });
+    act(() => {
+      root.render(<AddProjectModal open onClose={onClose2} onProjectCreated={onProjectCreated2} />);
+    });
+
+    await act(async () => {
+      cleanDeferred.resolve({
+        projectId: "proj-stale-1",
+        workspaceRoot: "/home/dev/projects/alpha",
+      });
+    });
+    await flushMicrotasks();
+
+    expect(onProjectCreated1).not.toHaveBeenCalled();
+    expect(onClose1).not.toHaveBeenCalled();
+    expect(onProjectCreated2).not.toHaveBeenCalled();
+    expect(onClose2).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(useCockpitStore.getState().lastError).toBeNull();
+
+    // 2. Unmount mid-create + commitError -> surfaced via store lastError, no navigation hijack.
+    const commitErrDeferred = createDeferred<{
+      readonly projectId: string;
+      readonly workspaceRoot: string;
+      readonly commitError?: string;
+    }>();
+    act(() => {
+      useCockpitStore.setState({
+        createNewProject: vi.fn().mockReturnValue(commitErrDeferred.promise),
+      });
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("New project"))!
+        .click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>("#add-project-new-name")!, "Beta");
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent === "Create project")!
+        .click();
+    });
+    act(() => {
+      root.render(
+        <AddProjectModal open={false} onClose={onClose2} onProjectCreated={onProjectCreated2} />,
+      );
+    });
+    await act(async () => {
+      commitErrDeferred.resolve({
+        projectId: "proj-stale-2",
+        workspaceRoot: "/home/dev/projects/beta",
+        commitError: "git user.email missing",
+      });
+    });
+    await flushMicrotasks();
+
+    expect(onProjectCreated2).not.toHaveBeenCalled();
+    expect(onClose2).not.toHaveBeenCalled();
+    expect(useCockpitStore.getState().lastError).toContain("git user.email missing");
+
+    // 3. Unmount mid-create + rejection -> surfaced via store lastError.
+    useCockpitStore.setState({ lastError: null });
+    const rejectDeferred = createDeferred<{
+      readonly projectId: string;
+      readonly workspaceRoot: string;
+    }>();
+    useCockpitStore.setState({ createNewProject: vi.fn().mockReturnValue(rejectDeferred.promise) });
+    const onClose3 = vi.fn();
+    const onProjectCreated3 = vi.fn();
+    act(() => {
+      root.render(<AddProjectModal open onClose={onClose3} onProjectCreated={onProjectCreated3} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("New project"))!
+        .click();
+    });
+    act(() => {
+      setInputValue(container.querySelector<HTMLInputElement>("#add-project-new-name")!, "Gamma");
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent === "Create project")!
+        .click();
+    });
+    act(() => {
+      root.render(
+        <AddProjectModal open={false} onClose={onClose3} onProjectCreated={onProjectCreated3} />,
+      );
+    });
+    await act(async () => {
+      rejectDeferred.reject(new Error("ENOSPC: no space left on device"));
+    });
+    await flushMicrotasks();
+
+    expect(onProjectCreated3).not.toHaveBeenCalled();
+    expect(onClose3).not.toHaveBeenCalled();
+    expect(useCockpitStore.getState().lastError).toBe("ENOSPC: no space left on device");
+  });
+
+  it("ignores late local-directory add settlements after unmount and surfaces rejections via lastError (W2A-10-05)", async () => {
+    const browseDirectories = vi.fn().mockResolvedValue({
+      parentPath: "/home/dev/projects",
+      entries: [],
+    } satisfies WireFilesystemBrowseResult);
+
+    // 1. Unmount mid-add + resolve -> no callback hijack.
+    const resolveDeferred = createDeferred<WireProject>();
+    useCockpitStore.setState({
+      browseDirectories,
+      mutateProject: vi.fn().mockReturnValue(resolveDeferred.promise),
+    });
+    const onClose1 = vi.fn();
+    const onProjectCreated1 = vi.fn();
+    act(() => {
+      root.render(<AddProjectModal open onClose={onClose1} onProjectCreated={onProjectCreated1} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Local folder"))!
+        .click();
+    });
+    await flushMicrotasks();
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent?.trim() === "Add")!
+        .click();
+    });
+    act(() => {
+      root.render(
+        <AddProjectModal open={false} onClose={onClose1} onProjectCreated={onProjectCreated1} />,
+      );
+    });
+    await act(async () => {
+      resolveDeferred.resolve(
+        makeProject({
+          id: "proj-local-stale",
+          title: "projects",
+          workspaceRoot: "/home/dev/projects",
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    expect(onProjectCreated1).not.toHaveBeenCalled();
+    expect(onClose1).not.toHaveBeenCalled();
+    expect(useCockpitStore.getState().lastError).toBeNull();
+
+    // 2. Unmount mid-add + reject -> surfaced via store lastError.
+    const rejectDeferred = createDeferred<WireProject>();
+    useCockpitStore.setState({
+      browseDirectories,
+      mutateProject: vi.fn().mockReturnValue(rejectDeferred.promise),
+    });
+    const onClose2 = vi.fn();
+    const onProjectCreated2 = vi.fn();
+    act(() => {
+      root.render(<AddProjectModal open onClose={onClose2} onProjectCreated={onProjectCreated2} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Local folder"))!
+        .click();
+    });
+    await flushMicrotasks();
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent?.trim() === "Add")!
+        .click();
+    });
+    act(() => {
+      root.render(
+        <AddProjectModal open={false} onClose={onClose2} onProjectCreated={onProjectCreated2} />,
+      );
+    });
+    await act(async () => {
+      rejectDeferred.reject(new Error("EACCES: permission denied"));
+    });
+    await flushMicrotasks();
+
+    expect(onProjectCreated2).not.toHaveBeenCalled();
+    expect(onClose2).not.toHaveBeenCalled();
+    expect(useCockpitStore.getState().lastError).toBe("EACCES: permission denied");
+  });
+
+  it("ignores late startProjectClone resolution after leaving the clone step so background banner stays visible and completion does not auto-close (W2A-10-05)", async () => {
+    const startDeferred = createDeferred<{
+      readonly projectId: string;
+      readonly cwd: string;
+      readonly remoteUrl: string;
+      readonly repository: null;
+    }>();
+    let capturedProjectId = "";
+    const startProjectClone = vi.fn().mockImplementation((input) => {
+      capturedProjectId = input.projectId;
+      return startDeferred.promise;
+    });
+    useCockpitStore.setState({
+      subscribeProjectClones: vi.fn(),
+      unsubscribeProjectClones: vi.fn(),
+      startProjectClone,
+    });
+
+    const onClose = vi.fn();
+    const onProjectCreated = vi.fn();
+    act(() => {
+      root.render(<AddProjectModal open onClose={onClose} onProjectCreated={onProjectCreated} />);
+    });
+
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Git URL"))!
+        .click();
+    });
+    act(() => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>("#add-project-git-url")!,
+        "https://github.com/acme/bg-demo.git",
+      );
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent === "Clone")!
+        .click();
+    });
+    expect(startProjectClone).toHaveBeenCalledTimes(1);
+
+    // Leave clone step while startProjectClone is still pending.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Back to sources"]')!.click();
+    });
+
+    // Server emits running clone snapshot and resolves startProjectClone late.
+    const runningSnapshot: WireProjectCloneSnapshot = {
+      projectId: capturedProjectId,
+      remoteUrl: "https://github.com/acme/bg-demo.git",
+      destinationPath: "/home/dev/projects/bg-demo",
+      repository: null,
+      phase: "running",
+      stage: "receiving",
+      percent: 55,
+      detail: null,
+      error: null,
+      startedAt: T0,
+      endedAt: null,
+      sequence: 1,
+    };
+    act(() => {
+      useCockpitStore.setState({
+        projectClonesById: { [capturedProjectId]: runningSnapshot },
+      });
+    });
+    await act(async () => {
+      startDeferred.resolve({
+        projectId: capturedProjectId,
+        cwd: "/home/dev/projects/bg-demo",
+        remoteUrl: "https://github.com/acme/bg-demo.git",
+        repository: null,
+      });
+    });
+    await flushMicrotasks();
+
+    // Background banner remains visible on Sources view.
+    expect(container.querySelector('input[placeholder*="Filter sources"]')).not.toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "https://github.com/acme/bg-demo.git",
+    );
+
+    // Clone finishes while user is still on Sources view -> MUST NOT auto-close or hijack navigation.
+    act(() => {
+      useCockpitStore.setState({
+        projectClonesById: {
+          [capturedProjectId]: {
+            ...runningSnapshot,
+            phase: "done",
+            percent: 100,
+            endedAt: T0,
+            sequence: 2,
+          },
+        },
+      });
+    });
+    await flushMicrotasks();
+
+    expect(onProjectCreated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("treats initial-commit warning state as terminal: focuses Done, prevents Ctrl/Cmd+Enter duplicate creation, and routes Escape/Close/Back/scrim through onProjectCreated (W2A-10-06)", async () => {
+    const setupWarningState = async (projectId: string) => {
+      const createNewProject = vi.fn().mockResolvedValue({
+        projectId,
+        workspaceRoot: "/home/dev/projects/warn-app",
+        commitError: "git user.name is not configured",
+      });
+      useCockpitStore.setState({ createNewProject });
+      const onClose = vi.fn();
+      const onProjectCreated = vi.fn();
+      act(() => {
+        root.render(<AddProjectModal open onClose={onClose} onProjectCreated={onProjectCreated} />);
+      });
+      act(() => {
+        Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+          .find((btn) => btn.textContent?.includes("New project"))!
+          .click();
+      });
+      act(() => {
+        setInputValue(
+          container.querySelector<HTMLInputElement>("#add-project-new-name")!,
+          "Warn App",
+        );
+      });
+      await act(async () => {
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+          .find((btn) => btn.textContent === "Create project")!
+          .click();
+      });
+      await flushMicrotasks();
+      return { createNewProject, onClose, onProjectCreated };
+    };
+
+    // 1. Focus moves to Done, footer shows Done (not Create), and Ctrl+Enter finishes without re-creating.
+    const ctrlCase = await setupWarningState("proj-warn-ctrl");
+    const doneBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent === "Done",
+    )!;
+    expect(document.activeElement).toBe(doneBtn);
+    const footerText = Array.from(container.querySelectorAll("kbd"))
+      .map((el) => `${el.textContent}:${el.nextElementSibling?.textContent ?? ""}`)
+      .join(" ");
+    expect(footerText).toContain("Done");
+    expect(footerText).not.toContain("Create");
+
+    await act(async () => {
+      doneBtn.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await flushMicrotasks();
+    expect(ctrlCase.createNewProject).toHaveBeenCalledTimes(1);
+    expect(ctrlCase.onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(ctrlCase.onProjectCreated).toHaveBeenCalledWith("proj-warn-ctrl");
+    expect(ctrlCase.onClose).toHaveBeenCalledTimes(1);
+
+    // 2. Cmd+Enter on a fresh warning state finishes once without duplicate createNewProject.
+    act(() => {
+      root.render(<AddProjectModal open={false} onClose={vi.fn()} />);
+    });
+    const metaCase = await setupWarningState("proj-warn-meta");
+    const doneBtnMeta = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent === "Done",
+    )!;
+    await act(async () => {
+      doneBtnMeta.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await flushMicrotasks();
+    expect(metaCase.createNewProject).toHaveBeenCalledTimes(1);
+    expect(metaCase.onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(metaCase.onProjectCreated).toHaveBeenCalledWith("proj-warn-meta");
+    expect(metaCase.onClose).toHaveBeenCalledTimes(1);
+
+    // 3. Escape hands off onProjectCreated once and ignores repeated Escape keydown.
+    act(() => {
+      root.render(<AddProjectModal open={false} onClose={vi.fn()} />);
+    });
+    const escCase = await setupWarningState("proj-warn-esc");
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(escCase.onProjectCreated).not.toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(escCase.createNewProject).toHaveBeenCalledTimes(1);
+    expect(escCase.onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(escCase.onProjectCreated).toHaveBeenCalledWith("proj-warn-esc");
+    expect(escCase.onClose).toHaveBeenCalledTimes(1);
+
+    // 4. Header Close, Header Back, and Scrim dismiss all hand off onProjectCreated once.
+    act(() => {
+      root.render(<AddProjectModal open={false} onClose={vi.fn()} />);
+    });
+    const backCase = await setupWarningState("proj-warn-back");
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Back to sources"]')!.click();
+    });
+    expect(backCase.onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(backCase.onProjectCreated).toHaveBeenCalledWith("proj-warn-back");
+    expect(backCase.onClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(<AddProjectModal open={false} onClose={vi.fn()} />);
+    });
+    const closeCase = await setupWarningState("proj-warn-close");
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Close add project dialog"]')!
+        .click();
+    });
+    expect(closeCase.onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(closeCase.onProjectCreated).toHaveBeenCalledWith("proj-warn-close");
+    expect(closeCase.onClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(<AddProjectModal open={false} onClose={vi.fn()} />);
+    });
+    const scrimCase = await setupWarningState("proj-warn-scrim");
+    const scrim = container.firstElementChild as HTMLDivElement;
+    act(() => {
+      scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(scrimCase.onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(scrimCase.onProjectCreated).toHaveBeenCalledWith("proj-warn-scrim");
+    expect(scrimCase.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears stale direct-path browse results on failure while preserving non-direct zero-RPC filtering (W2A-10-08)", async () => {
+    const browseDirectories = vi.fn().mockImplementation((query: string) => {
+      if (query === "/home/dev/projects/") {
+        return Promise.resolve({
+          parentPath: "/home/dev/projects",
+          entries: [
+            { name: "alpha", fullPath: "/home/dev/projects/alpha" },
+            { name: "beta", fullPath: "/home/dev/projects/beta" },
+          ],
+        } satisfies WireFilesystemBrowseResult);
+      }
+      if (query === "/a") {
+        return Promise.resolve({
+          parentPath: "/a",
+          entries: [{ name: "folder-from-a", fullPath: "/a/folder-from-a" }],
+        } satisfies WireFilesystemBrowseResult);
+      }
+      if (query === "/b") {
+        return Promise.reject(new Error("ENOENT: /b does not exist"));
+      }
+      return Promise.resolve({
+        parentPath: query,
+        entries: [],
+      } satisfies WireFilesystemBrowseResult);
+    });
+    useCockpitStore.setState({ browseDirectories });
+
+    act(() => {
+      root.render(<AddProjectModal open onClose={vi.fn()} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Local folder"))!
+        .click();
+    });
+    await flushMicrotasks();
+
+    const filterInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Filter folders or paste path..."]',
+    )!;
+
+    // Non-direct substring filtering issues zero extra RPCs.
+    expect(browseDirectories).toHaveBeenCalledTimes(1);
+    act(() => {
+      setInputValue(filterInput, "alp");
+    });
+    await flushMicrotasks();
+    expect(browseDirectories).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("alpha");
+    expect(container.textContent).not.toContain("beta");
+
+    // Direct path /a succeeds and displays its entry.
+    act(() => {
+      setInputValue(filterInput, "/a");
+    });
+    await flushMicrotasks();
+    expect(container.textContent).toContain("folder-from-a");
+    expect(container.querySelectorAll('[role="option"]').length).toBe(1);
+
+    // Direct path /b fails -> shows error and leaves ZERO clickable entries from /a.
+    act(() => {
+      setInputValue(filterInput, "/b");
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "ENOENT: /b does not exist",
+    );
+    expect(container.textContent).not.toContain("folder-from-a");
+    expect(container.querySelectorAll('[role="option"]').length).toBe(0);
+  });
+
+  it("picks up late-hydrated settings.addProjectBaseDirectory when opening Local folder (W2A-10-08)", async () => {
+    const browseDirectories = vi.fn().mockResolvedValue({
+      parentPath: "/srv/repos",
+      entries: [{ name: "svc", fullPath: "/srv/repos/svc" }],
+    } satisfies WireFilesystemBrowseResult);
+
+    useCockpitStore.setState({
+      browseDirectories,
+      settings: null,
+      serverConfig: {
+        ...useCockpitStore.getState().serverConfig,
+        config: null,
+        settings: null,
+      },
+    });
+
+    act(() => {
+      root.render(<AddProjectModal open onClose={vi.fn()} />);
+    });
+
+    // Hydrate settings AFTER the modal opened.
+    const hydratedSettings = {
+      ...makeServerConfig().settings,
+      addProjectBaseDirectory: "/srv/repos",
+    };
+    act(() => {
+      useCockpitStore.setState({
+        settings: hydratedSettings,
+        serverConfig: {
+          ...useCockpitStore.getState().serverConfig,
+          config: makeServerConfig({ settings: hydratedSettings }),
+          settings: hydratedSettings,
+        },
+      });
+    });
+
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Local folder"))!
+        .click();
+    });
+    await flushMicrotasks();
+
+    expect(browseDirectories).toHaveBeenCalledWith("/srv/repos/", { showHidden: false });
+    expect(container.textContent).toContain("svc");
+  });
+
+  it("surfaces cancelProjectClone failures inline on both active clone progress and background banner and clears on retry/settlement (W2A-10-08)", async () => {
+    const cancelProjectClone = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("active cancel failed"))
+      .mockResolvedValueOnce({ applied: true })
+      .mockRejectedValueOnce(new Error("background cancel failed"))
+      .mockResolvedValueOnce({ applied: true });
+
+    let activeProjectId = "";
+    const startProjectClone = vi.fn().mockImplementation(async (input) => {
+      activeProjectId = input.projectId;
+      const snapshot: WireProjectCloneSnapshot = {
+        projectId: input.projectId,
+        remoteUrl: input.remoteUrl ?? "",
+        destinationPath: input.destinationPath,
+        repository: null,
+        phase: "running",
+        stage: "receiving",
+        percent: 30,
+        detail: null,
+        error: null,
+        startedAt: T0,
+        endedAt: null,
+        sequence: 1,
+      };
+      useCockpitStore.setState({
+        projectClonesById: { [input.projectId]: snapshot },
+      });
+      return {
+        projectId: input.projectId,
+        cwd: input.destinationPath,
+        remoteUrl: input.remoteUrl ?? "",
+        repository: null,
+      };
+    });
+
+    useCockpitStore.setState({
+      subscribeProjectClones: vi.fn(),
+      unsubscribeProjectClones: vi.fn(),
+      startProjectClone,
+      cancelProjectClone,
+    });
+
+    act(() => {
+      root.render(<AddProjectModal open onClose={vi.fn()} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Git URL"))!
+        .click();
+    });
+    act(() => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>("#add-project-git-url")!,
+        "https://github.com/acme/cancel-test.git",
+      );
+    });
+    await act(async () => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent === "Clone")!
+        .click();
+    });
+    await flushMicrotasks();
+
+    // 1. Reject cancel on active progress card -> inline alert renders inside progress card.
+    const activeCancelBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.textContent === "Cancel")!;
+    await act(async () => {
+      activeCancelBtn.click();
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("active cancel failed");
+
+    // Retrying cancel clears the error when it succeeds.
+    await act(async () => {
+      activeCancelBtn.click();
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    // Leave clone step so the running clone moves to the background banner.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Back to sources"]')!.click();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "https://github.com/acme/cancel-test.git",
+    );
+
+    // 2. Reject cancel on background banner -> inline alert renders in banner.
+    const bgCancelBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent === "Cancel",
+    )!;
+    await act(async () => {
+      bgCancelBtn.click();
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("background cancel failed");
+
+    // Retrying cancel clears the banner error on success, and settlement removes the banner.
+    await act(async () => {
+      bgCancelBtn.click();
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    act(() => {
+      const current = useCockpitStore.getState().projectClonesById[activeProjectId]!;
+      useCockpitStore.setState({
+        projectClonesById: {
+          [activeProjectId]: {
+            ...current,
+            phase: "cancelled",
+            endedAt: T0,
+            sequence: 2,
+          },
+        },
+      });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="status"]')).toBeNull();
   });
 });

@@ -339,6 +339,7 @@ interface AddProjectModalDialogProps {
 }
 
 interface ScopedBrowseState {
+  readonly browseKey: string;
   readonly targetDir: string;
   readonly isDirectPath: boolean;
   readonly result: WireFilesystemBrowseResult;
@@ -540,7 +541,8 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     readonly commitError: string;
   } | null>(null);
 
-  const [browseTargetDir, setBrowseTargetDir] = useState(defaultLocalStart);
+  const [browseTargetDir, setBrowseTargetDir] = useState<string | null>(null);
+  const effectiveBrowseTargetDir = browseTargetDir ?? defaultLocalStart;
   const [localFilterText, setLocalFilterText] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [browseState, setBrowseState] = useState<ScopedBrowseState | null>(null);
@@ -562,32 +564,73 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const [cloneDestEdited, setCloneDestEdited] = useState(false);
   const [cloneProtocol, setCloneProtocol] = useState<WireSourceControlCloneProtocol>("auto");
   const [startingClone, setStartingClone] = useState(false);
-  const [cancellingClone, setCancellingClone] = useState(false);
+  const [cancellingCloneId, setCancellingCloneId] = useState<string | null>(null);
+  const [cancelCloneErrorById, setCancelCloneErrorById] = useState<
+    Readonly<Record<string, string>>
+  >({});
   const [cloneError, setCloneError] = useState<CloneErrorState | null>(null);
   const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const sourcesInputRef = useRef<HTMLInputElement | null>(null);
   const newNameInputRef = useRef<HTMLInputElement | null>(null);
+  const newWarningDoneBtnRef = useRef<HTMLButtonElement | null>(null);
   const localFilterInputRef = useRef<HTMLInputElement | null>(null);
   const gitUrlInputRef = useRef<HTMLInputElement | null>(null);
   const githubInputRef = useRef<HTMLInputElement | null>(null);
   const sourceOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const localOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const mountedRef = useRef(true);
+  const stepActionSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
   const lookupSeqRef = useRef(0);
   const latestGithubInputRef = useRef("");
   const completedCloneHandledRef = useRef<string | null>(null);
+  const finishedWarningProjectIdRef = useRef<string | null>(null);
 
   useRestoreFocus(true, sourcesInputRef);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and drops pending GitHub lookups on unmount
+  const finishNewProjectWarning = useCallback(() => {
+    if (newProjectWarning === null) return;
+    if (finishedWarningProjectIdRef.current === newProjectWarning.projectId) return;
+    finishedWarningProjectIdRef.current = newProjectWarning.projectId;
+    onProjectCreated?.(newProjectWarning.projectId);
+    onClose();
+  }, [newProjectWarning, onClose, onProjectCreated]);
+
+  const dismissModal = useCallback(() => {
+    if (newProjectWarning !== null) {
+      finishNewProjectWarning();
+      return;
+    }
+    onClose();
+  }, [finishNewProjectWarning, newProjectWarning, onClose]);
+
+  const clearCancelCloneError = useCallback((cloneId: string) => {
+    setCancelCloneErrorById((prev) => {
+      if (!(cloneId in prev)) return prev;
+      const next = { ...prev };
+      delete next[cloneId];
+      return next;
+    });
+  }, []);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifecycle across async RPCs and invalidates in-flight step actions and GitHub lookups on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stepActionSeqRef.current += 1;
+      lookupSeqRef.current += 1;
+    };
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (isUnclaimedEscape(event)) {
+      if (isUnclaimedEscape(event) && !event.repeat) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        dismissModal();
         return;
       }
       handleModalFocusTrap(event, dialogRef.current);
@@ -595,9 +638,8 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
-      lookupSeqRef.current += 1;
     };
-  }, [onClose]);
+  }, [dismissModal]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- holds the clone progress stream exactly while the dialog is mounted
   useEffect(() => {
@@ -607,14 +649,16 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     return () => unsubscribeProjectClones();
   }, [subscribeProjectClones, unsubscribeProjectClones]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses primary input whenever modal switches views
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses primary control whenever modal switches views or shows the initial-commit warning
   useEffect(() => {
     if (view === "sources") sourcesInputRef.current?.focus();
-    else if (view === "new") newNameInputRef.current?.focus();
-    else if (view === "local") localFilterInputRef.current?.focus();
+    else if (view === "new") {
+      if (newProjectWarning !== null) newWarningDoneBtnRef.current?.focus();
+      else newNameInputRef.current?.focus();
+    } else if (view === "local") localFilterInputRef.current?.focus();
     else if (view === "git-url") gitUrlInputRef.current?.focus();
     else if (view === "github") githubInputRef.current?.focus();
-  }, [view]);
+  }, [newProjectWarning, view]);
 
   const existingWorkspaceRoots = useMemo(() => {
     const roots = new Set<string>();
@@ -634,11 +678,11 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const browseQuery = useMemo(() => {
     if (localFilterIsDirectPath) return trimmedLocalFilter;
-    if (trimmedLocalFilter.length > 0 && truncatedForDir === browseTargetDir) {
-      return `${ensureTrailingSlash(browseTargetDir)}${trimmedLocalFilter}`;
+    if (trimmedLocalFilter.length > 0 && truncatedForDir === effectiveBrowseTargetDir) {
+      return `${ensureTrailingSlash(effectiveBrowseTargetDir)}${trimmedLocalFilter}`;
     }
-    return ensureTrailingSlash(browseTargetDir);
-  }, [browseTargetDir, localFilterIsDirectPath, trimmedLocalFilter, truncatedForDir]);
+    return ensureTrailingSlash(effectiveBrowseTargetDir);
+  }, [effectiveBrowseTargetDir, localFilterIsDirectPath, trimmedLocalFilter, truncatedForDir]);
 
   const activeBrowseKey =
     view === "local" ? `${browseQuery}\0${effectiveShowHidden ? "1" : "0"}` : null;
@@ -654,23 +698,29 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     if (view !== "local" || activeBrowseKey === null) return;
     const seq = ++requestSeqRef.current;
     const isUnfilteredDirQuery =
-      !localFilterIsDirectPath && browseQuery === ensureTrailingSlash(browseTargetDir);
+      !localFilterIsDirectPath && browseQuery === ensureTrailingSlash(effectiveBrowseTargetDir);
     void browseDirectories(browseQuery, { showHidden: effectiveShowHidden })
       .then((result) => {
         if (requestSeqRef.current !== seq) return;
         setBrowseState({
-          targetDir: browseTargetDir,
+          browseKey: activeBrowseKey,
+          targetDir: effectiveBrowseTargetDir,
           isDirectPath: localFilterIsDirectPath,
           result,
         });
         if (isUnfilteredDirQuery) {
-          setTruncatedForDir(result.truncated === true ? browseTargetDir : null);
+          setTruncatedForDir(result.truncated === true ? effectiveBrowseTargetDir : null);
         }
         setBrowseFetchError(null);
         setSettledBrowseKey(activeBrowseKey);
       })
       .catch((error: unknown) => {
         if (requestSeqRef.current !== seq) return;
+        setBrowseState((current) =>
+          current !== null && (localFilterIsDirectPath || current.browseKey === activeBrowseKey)
+            ? null
+            : current,
+        );
         setBrowseFetchError({ key: activeBrowseKey, message: errorMessageOf(error) });
         setSettledBrowseKey(activeBrowseKey);
       });
@@ -681,7 +731,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     activeBrowseKey,
     browseDirectories,
     browseQuery,
-    browseTargetDir,
+    effectiveBrowseTargetDir,
     effectiveShowHidden,
     localFilterIsDirectPath,
     view,
@@ -713,10 +763,26 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     [defaultCloneBase],
   );
 
+  const leaveCurrentStep = useCallback((nextView: ModalView = "sources") => {
+    stepActionSeqRef.current += 1;
+    lookupSeqRef.current += 1;
+    setCreatingNew(false);
+    setAddingLocal(false);
+    setStartingClone(false);
+    setActiveCloneId(null);
+    setView(nextView);
+  }, []);
+
   const navigateToView = useCallback(
     (nextView: ModalView, prefill?: string) => {
+      stepActionSeqRef.current += 1;
+      lookupSeqRef.current += 1;
+      setCreatingNew(false);
+      setAddingLocal(false);
+      setStartingClone(false);
       setView(nextView);
       if (nextView === "new") {
+        finishedWarningProjectIdRef.current = null;
         setNewProjectError(null);
         setNewProjectWarning(null);
         if (newProjectParent.length === 0 && defaultNewParent.length > 0) {
@@ -749,7 +815,6 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       if (nextView === "github") {
         setCloneError(null);
         setActiveCloneId(null);
-        lookupSeqRef.current += 1;
         setResolvedRepo(null);
         setLookingUpRepo(false);
         if (prefill) {
@@ -839,7 +904,8 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const submitNewProject = async () => {
     const trimmedName = newProjectName.trim();
-    if (trimmedName.length === 0 || creatingNew) return;
+    if (trimmedName.length === 0 || creatingNew || newProjectWarning !== null) return;
+    const seq = stepActionSeqRef.current;
     setCreatingNew(true);
     setNewProjectError(null);
     setNewProjectWarning(null);
@@ -851,7 +917,18 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         name: trimmedName,
         ...(customParent ? { parentPath: customParent } : {}),
       });
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
+        if (result.commitError) {
+          useCockpitStore.getState().setLastError(
+            `${t("Project created at {path}, but the initial Git commit failed.", {
+              path: shortenHomePath(result.workspaceRoot),
+            })} ${result.commitError}`,
+          );
+        }
+        return;
+      }
       if (result.commitError) {
+        finishedWarningProjectIdRef.current = null;
         setNewProjectWarning({
           projectId: result.projectId,
           workspaceRoot: result.workspaceRoot,
@@ -862,9 +939,16 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         onClose();
       }
     } catch (error: unknown) {
-      setNewProjectError(errorMessageOf(error));
+      const message = errorMessageOf(error);
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
+        useCockpitStore.getState().setLastError(message);
+        return;
+      }
+      setNewProjectError(message);
     } finally {
-      setCreatingNew(false);
+      if (mountedRef.current && stepActionSeqRef.current === seq) {
+        setCreatingNew(false);
+      }
     }
   };
 
@@ -875,16 +959,17 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const matchingBrowseResult =
     browseState !== null &&
+    browseFetchError?.key !== activeBrowseKey &&
     (localFilterIsDirectPath
-      ? browseState.isDirectPath
-      : !browseState.isDirectPath && browseState.targetDir === browseTargetDir)
+      ? browseState.isDirectPath && browseState.browseKey === activeBrowseKey
+      : !browseState.isDirectPath && browseState.targetDir === effectiveBrowseTargetDir)
       ? browseState.result
       : null;
 
   const activeDir =
     !localFilterIsDirectPath && matchingBrowseResult !== null
       ? matchingBrowseResult.parentPath
-      : browseTargetDir;
+      : effectiveBrowseTargetDir;
   const breadcrumbs = useMemo(() => buildPathBreadcrumbs(activeDir), [activeDir]);
 
   const visibleEntries = useMemo(() => {
@@ -921,6 +1006,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const handleAddLocalDirectory = async () => {
     if (addingLocal || addTargetDir.trim().length === 0) return;
+    const seq = stepActionSeqRef.current;
     setAddingLocal(true);
     setLocalActionError(null);
     try {
@@ -931,19 +1017,33 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         title: inferFolderBasename(addTargetDir),
         workspaceRoot: addTargetDir,
       });
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) return;
       onProjectCreated?.(created.id);
       onClose();
     } catch (error: unknown) {
-      setLocalActionError(errorMessageOf(error));
+      const message = errorMessageOf(error);
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
+        useCockpitStore.getState().setLastError(message);
+        return;
+      }
+      setLocalActionError(message);
     } finally {
-      setAddingLocal(false);
+      if (mountedRef.current && stepActionSeqRef.current === seq) {
+        setAddingLocal(false);
+      }
     }
   };
 
   const handleOpenInFiles = () => {
     setLocalActionError(null);
+    const seq = stepActionSeqRef.current;
     void openInEditor({ editor: "file-manager", cwd: activeDir }).catch((error: unknown) => {
-      setLocalActionError(errorMessageOf(error));
+      const message = errorMessageOf(error);
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
+        useCockpitStore.getState().setLastError(message);
+        return;
+      }
+      setLocalActionError(message);
     });
   };
 
@@ -998,7 +1098,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       if (parent !== null && parent !== activeDir) {
         navigateLocalDir(parent);
       } else {
-        setView("sources");
+        leaveCurrentStep("sources");
       }
     }
   };
@@ -1010,9 +1110,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   };
 
   const leaveCloneStep = () => {
-    lookupSeqRef.current += 1;
-    setActiveCloneId(null);
-    setView("sources");
+    leaveCurrentStep("sources");
   };
 
   const trimmedGithubInput = githubRepoInput.trim();
@@ -1035,7 +1133,11 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         provider: "github",
         repository: trimmedRepo,
       });
-      if (lookupSeqRef.current !== seq || latestGithubInputRef.current.trim() !== trimmedRepo) {
+      if (
+        !mountedRef.current ||
+        lookupSeqRef.current !== seq ||
+        latestGithubInputRef.current.trim() !== trimmedRepo
+      ) {
         return;
       }
       setResolvedRepo({ forInput: trimmedRepo, repo: info });
@@ -1046,13 +1148,17 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         }
       }
     } catch (error: unknown) {
-      if (lookupSeqRef.current !== seq || latestGithubInputRef.current.trim() !== trimmedRepo) {
+      if (
+        !mountedRef.current ||
+        lookupSeqRef.current !== seq ||
+        latestGithubInputRef.current.trim() !== trimmedRepo
+      ) {
         return;
       }
       setResolvedRepo(null);
       setCloneError({ kind: "external", message: errorMessageOf(error) });
     } finally {
-      if (lookupSeqRef.current === seq) {
+      if (mountedRef.current && lookupSeqRef.current === seq) {
         setLookingUpRepo(false);
       }
     }
@@ -1074,6 +1180,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       return;
     }
 
+    const seq = stepActionSeqRef.current;
     setStartingClone(true);
     setCloneError(null);
     completedCloneHandledRef.current = null;
@@ -1104,11 +1211,19 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               destinationPath: trimmedDest,
               protocol: cloneProtocol,
             });
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) return;
       setActiveCloneId(result.projectId);
     } catch (error: unknown) {
-      setCloneError({ kind: "external", message: errorMessageOf(error) });
+      const message = errorMessageOf(error);
+      if (!mountedRef.current || stepActionSeqRef.current !== seq) {
+        useCockpitStore.getState().setLastError(message);
+        return;
+      }
+      setCloneError({ kind: "external", message });
     } finally {
-      setStartingClone(false);
+      if (mountedRef.current && stepActionSeqRef.current === seq) {
+        setStartingClone(false);
+      }
     }
   };
 
@@ -1120,14 +1235,22 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
   const handleCancelClone = async (cloneIdOverride?: string) => {
     const targetCloneId = cloneIdOverride ?? activeCloneId;
-    if (targetCloneId === null || cancellingClone) return;
-    setCancellingClone(true);
+    if (targetCloneId === null || cancellingCloneId !== null) return;
+    setCancellingCloneId(targetCloneId);
+    clearCancelCloneError(targetCloneId);
     try {
       await cancelProjectClone(targetCloneId);
     } catch (error: unknown) {
-      setCloneError({ kind: "external", message: errorMessageOf(error) });
+      const message = errorMessageOf(error);
+      if (!mountedRef.current) {
+        useCockpitStore.getState().setLastError(message);
+        return;
+      }
+      setCancelCloneErrorById((prev) => ({ ...prev, [targetCloneId]: message }));
     } finally {
-      setCancellingClone(false);
+      if (mountedRef.current) {
+        setCancellingCloneId((current) => (current === targetCloneId ? null : current));
+      }
     }
   };
 
@@ -1148,6 +1271,9 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   }, [activeCloneSnapshot, projectClonesById]);
 
   const handleRetryClone = () => {
+    if (activeCloneId !== null) {
+      clearCancelCloneError(activeCloneId);
+    }
     setActiveCloneId(null);
     setCloneError(null);
     if (view === "git-url" || view === "github") {
@@ -1237,13 +1363,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 </span>
                 <button
                   type="button"
-                  disabled={cancellingClone}
-                  onClick={() => void handleCancelClone()}
+                  disabled={cancellingCloneId !== null}
+                  onClick={() => void handleCancelClone(snapshot.projectId)}
                   className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
                   {t("Cancel")}
                 </button>
               </div>
+              <AddProjectStepError message={cancelCloneErrorById[snapshot.projectId] ?? null} />
             </div>
           ) : null}
 
@@ -1315,10 +1442,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             { keycap: "Esc", label: t("Close") },
           ]
         : view === "new"
-          ? [
-              { keycap: "Ctrl+Enter", label: t("Create") },
-              { keycap: "Esc", label: t("Close") },
-            ]
+          ? newProjectWarning !== null
+            ? [{ keycap: "Enter / Esc", label: t("Done") }]
+            : [
+                { keycap: "Ctrl+Enter", label: t("Create") },
+                { keycap: "Esc", label: t("Close") },
+              ]
           : activeCloneSnapshot !== null
             ? [{ keycap: "Esc", label: t("Close") }]
             : view === "github" && activeResolvedRepo === null
@@ -1335,39 +1464,41 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     <ModalShell
       label={t("Add project")}
       dialogRef={dialogRef}
-      onDismiss={onClose}
+      onDismiss={dismissModal}
       focusable
       className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden"
     >
       {backgroundRunningClone !== null ? (
-        <div
-          role="status"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]"
-        >
-          <span className="min-w-0 truncate">
-            {renderWithSlot(
-              t("Cloning {repo} ({stage})", {
-                repo: "\0",
-                stage: `${cloneStageLabel(backgroundRunningClone.stage, t)}${
-                  backgroundRunningClone.percent !== null
-                    ? ` · ${backgroundRunningClone.percent}%`
-                    : ""
-                }`,
-              }),
-              <span className="font-mono text-[var(--ink-primary)]">
-                {backgroundRunningClone.repository?.nameWithOwner ??
-                  backgroundRunningClone.remoteUrl}
-              </span>,
-            )}
-          </span>
-          <button
-            type="button"
-            disabled={cancellingClone}
-            onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
-            className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-          >
-            {t("Cancel")}
-          </button>
+        <div className="shrink-0 space-y-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]">
+          <div role="status" className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate">
+              {renderWithSlot(
+                t("Cloning {repo} ({stage})", {
+                  repo: "\0",
+                  stage: `${cloneStageLabel(backgroundRunningClone.stage, t)}${
+                    backgroundRunningClone.percent !== null
+                      ? ` · ${backgroundRunningClone.percent}%`
+                      : ""
+                  }`,
+                }),
+                <span className="font-mono text-[var(--ink-primary)]">
+                  {backgroundRunningClone.repository?.nameWithOwner ??
+                    backgroundRunningClone.remoteUrl}
+                </span>,
+              )}
+            </span>
+            <button
+              type="button"
+              disabled={cancellingCloneId !== null}
+              onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
+              className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+          <AddProjectStepError
+            message={cancelCloneErrorById[backgroundRunningClone.projectId] ?? null}
+          />
         </div>
       ) : null}
       {view === "sources" ? (
@@ -1472,15 +1603,29 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       {view === "new" ? (
         <div
           className="flex min-h-0 flex-1 flex-col"
-          onKeyDown={(event) =>
+          onKeyDown={(event) => {
+            if (newProjectWarning !== null) {
+              if (event.key === "Enter" && !event.altKey && !event.shiftKey) {
+                event.preventDefault();
+                finishNewProjectWarning();
+                return;
+              }
+              handleStepKeyDown(event, finishNewProjectWarning, finishNewProjectWarning);
+              return;
+            }
             handleStepKeyDown(
               event,
               () => void submitNewProject(),
-              () => setView("sources"),
-            )
-          }
+              () => leaveCurrentStep("sources"),
+            );
+          }}
         >
-          <AddProjectStepHeader onBack={() => setView("sources")} onClose={onClose}>
+          <AddProjectStepHeader
+            onBack={() =>
+              newProjectWarning !== null ? finishNewProjectWarning() : leaveCurrentStep("sources")
+            }
+            onClose={dismissModal}
+          >
             <span className="text-sm font-semibold text-[var(--ink-primary)]">
               {t("New project")}
             </span>
@@ -1511,11 +1656,9 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               </div>
               <div className="flex justify-end">
                 <button
+                  ref={newWarningDoneBtnRef}
                   type="button"
-                  onClick={() => {
-                    onProjectCreated?.(newProjectWarning.projectId);
-                    onClose();
-                  }}
+                  onClick={finishNewProjectWarning}
                   className={STEP_CTA_CLASS}
                 >
                   {t("Done")}
@@ -1555,7 +1698,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
               <AddProjectStepError message={newProjectError} />
 
-              <AddProjectStepActions onBack={() => setView("sources")}>
+              <AddProjectStepActions onBack={() => leaveCurrentStep("sources")}>
                 <button
                   type="submit"
                   disabled={newProjectName.trim().length === 0 || creatingNew}
@@ -1575,7 +1718,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setView("sources")}
+                onClick={() => leaveCurrentStep("sources")}
                 aria-label={t("Back to sources")}
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
