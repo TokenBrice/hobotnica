@@ -4,6 +4,14 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { isImeKeyEvent } from "./cockpitHelpers.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
+import type { CockpitStoreState } from "./store/types.ts";
+
+export interface RemoteDictationInput {
+  readonly text: string;
+  readonly mode: "append" | "replace";
+  readonly rawText?: string | undefined;
+  readonly cleaned?: boolean | undefined;
+}
 
 type VoiceActions = Pick<
   typeof import("./voiceSession.ts"),
@@ -12,7 +20,7 @@ type VoiceActions = Pick<
   | "pressHotkey"
   | "releaseHotkey"
   | "queueSubmitAfterVoice"
-  | "completeRemoteDictation"
+  | "deliverRemoteDictation"
 >;
 interface VoiceHooks {
   readonly cancelActive: () => boolean;
@@ -61,6 +69,10 @@ export function registerVoicePaneTarget(draftKey: string, target: VoicePaneTarge
   return () => {
     if (targets.get(draftKey) === target) targets.delete(draftKey);
   };
+}
+
+export function getVoicePaneTarget(draftKey: string): VoicePaneTarget | undefined {
+  return targets.get(draftKey);
 }
 
 export function cancelActiveVoiceCapture(): boolean {
@@ -118,11 +130,28 @@ export function remoteVoiceDraftKey() {
   return snapshot?.remote && snapshot.phase !== "error" ? snapshot.ownerDraftKey : null;
 }
 
-export function notifyRemoteDictation(draftKey: string) {
+export function deliverRemoteDictation(
+  draftKey: string,
+  input: RemoteDictationInput,
+  applyDictation?: CockpitStoreState["applyExternalDictation"],
+) {
   pendingRemoteOwner = null;
-  // Queued behind the states that are still waiting for the session to load.
-  if (loading) withVoice((actions) => actions.completeRemoteDictation(draftKey));
-  else hooks?.actions?.completeRemoteDictation(draftKey);
+  if (hooks?.actions) {
+    hooks.actions.deliverRemoteDictation(draftKey, input, applyDictation);
+    return;
+  }
+  if (loading) {
+    // Queued behind the states that are still waiting for the session to load.
+    withVoice((actions) => actions.deliverRemoteDictation(draftKey, input, applyDictation));
+    return;
+  }
+  applyDictation?.({
+    draftKey,
+    text: input.text,
+    mode: input.mode,
+    rawText: input.rawText,
+    cleaned: input.cleaned,
+  });
 }
 
 export const queueSubmitAfterVoice: VoiceActions["queueSubmitAfterVoice"] = (...args) =>

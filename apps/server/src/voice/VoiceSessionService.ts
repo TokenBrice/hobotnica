@@ -348,7 +348,7 @@ const make = Effect.gen(function* () {
       captureId: string | null,
       extra: Pick<
         CockpitUiVoiceStateCommand,
-        "startedAtMs" | "truncatedByCap" | "errorMessage"
+        "startedAtMs" | "truncatedByCap" | "partialText" | "errorMessage"
       > = {},
     ) =>
       commands.dispatchVoiceState({
@@ -372,16 +372,24 @@ const make = Effect.gen(function* () {
         error: code,
       };
     });
+    let startedAtMs: number | undefined;
     const handle = Effect.fnUntraced(function* (event: VoiceCaptureSessionEvent) {
       const { captureId } = event;
       switch (event.type) {
         case "ready":
           remoteId = event.captureId;
-          yield* state("recording", captureId, { startedAtMs: event.startedAtMs });
+          startedAtMs = event.startedAtMs;
+          yield* state("recording", captureId, { startedAtMs });
           yield* Deferred.succeed(started, { ok: true, status: "recording", captureId });
           break;
         case "level":
+          break;
         case "partial":
+          // Preserve startedAtMs so CockpitUiCommandHub coalescing never drops the timer start.
+          yield* state("recording", captureId, {
+            ...(startedAtMs === undefined ? {} : { startedAtMs }),
+            partialText: event.text,
+          });
           break;
         case "transcribing":
           yield* state("transcribing", captureId, { truncatedByCap: event.truncatedByCap });

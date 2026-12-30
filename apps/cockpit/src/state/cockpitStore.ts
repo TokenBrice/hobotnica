@@ -23,9 +23,9 @@ import {
   uploadAttachmentFile as defaultUploadAttachmentFile,
 } from "../wire/httpClient.ts";
 import {
+  deliverRemoteDictation,
   notifyVoiceRuntimeReset,
   notifyRemoteVoiceState,
-  notifyRemoteDictation,
   remoteVoiceDraftKey,
 } from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
@@ -1335,14 +1335,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           (remote ? remoteVoiceDraftKey() : null) ??
           get().activeThreadId ??
           NEW_THREAD_DRAFT_KEY;
-        get().applyExternalDictation({
-          draftKey,
+        const dictation = {
           text: command.text,
           mode: command.mode,
           rawText: command.rawText,
           cleaned: command.cleaned,
-        });
-        if (remote) notifyRemoteDictation(draftKey);
+        };
+        if (remote) {
+          deliverRemoteDictation(draftKey, dictation, get().applyExternalDictation);
+        } else {
+          get().applyExternalDictation({ draftKey, ...dictation });
+        }
         return;
       }
       if (command.type === "insertDraft") {

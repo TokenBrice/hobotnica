@@ -830,7 +830,14 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       source: "voice_control",
       phase: "cleaning",
     } satisfies WireCockpitUiVoiceStateCommand;
+    const partialState = {
+      ...state,
+      phase: "recording",
+      startedAtMs: 100,
+      partialText: "Hel",
+    } satisfies WireCockpitUiVoiceStateCommand;
     expect(decodeVoiceState(state)).toEqual(goldenFixture.auxiliary.voiceState);
+    expect(decodeVoiceState(partialState)).toEqual(partialState);
     expect(decodeVoiceStatusResult(status)).toEqual(goldenFixture.auxiliary.voiceStatus);
     expect(decodeVoiceCaptureSessionEvent(completed)).toEqual(
       goldenFixture.auxiliary.voiceCaptureEvent,

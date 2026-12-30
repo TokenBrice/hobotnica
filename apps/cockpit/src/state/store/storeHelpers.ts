@@ -114,7 +114,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
     )
       return null;
     if (record.type === "voiceStateChanged") {
-      const { phase, captureId, startedAtMs, truncatedByCap, errorMessage } = record;
+      const { phase, captureId, startedAtMs, truncatedByCap, partialText, errorMessage } = record;
       if (
         source !== "voice_control" ||
         (phase !== "idle" &&
@@ -130,6 +130,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
         (startedAtMs !== undefined &&
           (typeof startedAtMs !== "number" || !Number.isFinite(startedAtMs) || startedAtMs < 0)) ||
         (truncatedByCap !== undefined && typeof truncatedByCap !== "boolean") ||
+        (partialText !== undefined && typeof partialText !== "string") ||
         (errorMessage !== undefined && typeof errorMessage !== "string")
       )
         return null;
@@ -141,6 +142,7 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
         targetThreadId,
         ...(startedAtMs !== undefined && { startedAtMs }),
         ...(truncatedByCap !== undefined && { truncatedByCap }),
+        ...(partialText !== undefined && { partialText: sanitizeDictation(partialText) }),
         ...(errorMessage !== undefined && { errorMessage: sanitizeDictation(errorMessage, 1024) }),
       };
     }

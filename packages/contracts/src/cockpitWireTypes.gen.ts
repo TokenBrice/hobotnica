@@ -5322,6 +5322,7 @@ export interface WireCockpitUiVoiceStateCommand {
   readonly targetThreadId: string | null;
   readonly startedAtMs?: number;
   readonly truncatedByCap?: boolean;
+  readonly partialText?: string;
   readonly errorMessage?: string;
 }
 

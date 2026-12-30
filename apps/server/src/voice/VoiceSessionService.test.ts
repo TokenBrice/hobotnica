@@ -596,3 +596,77 @@ it.effect("clears the previous window when CLI dictation moves to a newly focuse
     expect(yield* Queue.take(first)).toMatchObject({ type: "focus" });
   }),
 );
+
+it.effect(
+  "forwards live dictionary-corrected partials with startedAtMs during CLI voice control",
+  () =>
+    Effect.gen(function* () {
+      const done = yield* Deferred.make<void>();
+      const { session, hub, write, requests } = yield* setup(true, 200, {
+        streamTranscribe: (input) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const firstChunk = yield* Deferred.make<void>();
+              yield* input.pcmChunks.pipe(
+                Stream.tap(() => Deferred.succeed(firstChunk, undefined)),
+                Stream.runDrain,
+                Effect.andThen(Deferred.succeed(done, undefined)),
+                Effect.forkScoped,
+              );
+              return Stream.concat(
+                Stream.fromEffect(Deferred.await(firstChunk)).pipe(
+                  Stream.as({ type: "partial" as const, text: "hello world" }),
+                ),
+                Stream.fromEffect(Deferred.await(done)).pipe(
+                  Stream.as({ type: "final" as const, text: "hello world!" }),
+                ),
+              );
+            }),
+          ),
+      });
+      const queue = yield* hub
+        .subscribe({ ownerConnection: Symbol(), focused: true })
+        .pipe(Stream.toQueue({ capacity: 8 }));
+      const started = yield* session.control({ action: "toggle", threadId: "target" });
+      expect(started).toMatchObject({ ok: true, status: "recording" });
+      const readyState = yield* Queue.take(queue);
+      expect(readyState).toMatchObject({
+        type: "voiceStateChanged",
+        phase: "recording",
+        targetThreadId: "target",
+      });
+      if (readyState.type !== "voiceStateChanged" || readyState.startedAtMs === undefined) {
+        return yield* Effect.die("Expected initial recording voiceStateChanged with startedAtMs");
+      }
+      yield* write(Uint8Array.of(0, 128, 0, 64));
+      expect(yield* Queue.take(queue)).toMatchObject({
+        type: "voiceStateChanged",
+        phase: "recording",
+        targetThreadId: "target",
+        startedAtMs: readyState.startedAtMs,
+        partialText: "Хоботница world",
+      });
+      expect(yield* session.control({ action: "toggle", threadId: "target" })).toMatchObject({
+        ok: true,
+        status: "stopping",
+      });
+      expect(yield* Queue.take(queue)).toMatchObject({
+        type: "voiceStateChanged",
+        phase: "transcribing",
+      });
+      expect(yield* Queue.take(queue)).toMatchObject({
+        type: "insertDictation",
+        source: "voice_control",
+        targetThreadId: "target",
+        text: "Хоботница world!",
+        rawText: "Хоботница world!",
+        cleaned: false,
+      });
+      expect(yield* Queue.take(queue)).toMatchObject({
+        type: "voiceStateChanged",
+        phase: "idle",
+        captureId: null,
+      });
+      expect(requests).toEqual([]);
+    }),
+);

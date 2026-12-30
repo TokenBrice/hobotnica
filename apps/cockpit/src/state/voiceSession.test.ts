@@ -4,11 +4,11 @@ import { CockpitRpcClient, CockpitRpcError } from "../wire/rpcClient.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import {
   cancelActiveVoiceCapture,
+  deliverRemoteDictation,
   handleVoiceHotkeyKeyDown,
   handleVoiceHotkeyKeyUp,
   handleVoiceWindowBlur,
   notifyRemoteVoiceState,
-  notifyRemoteDictation,
   registerVoicePaneTarget,
   setVoiceShortcutRecorderActive,
 } from "./voiceBridge.ts";
@@ -397,18 +397,91 @@ describe("voice session", () => {
     useCockpitStore.setState({ skipVoiceCleanup });
     await skipCleanup();
     expect(skipVoiceCleanup).toHaveBeenCalledWith({ captureId: "a" });
-    original.applyExternalDictation({ draftKey: "thread-a", text: "text", mode: "append" });
-    notifyRemoteDictation("thread-a");
+    deliverRemoteDictation("thread-a", { text: "text", mode: "append" });
     notifyRemoteVoiceState(
       { ...state, phase: "idle", captureId: null },
       useCockpitStore.getState().activeThreadId,
     );
     await Promise.resolve();
     expect(submit).toHaveBeenCalledExactlyOnceWith("queue");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old! text");
     notifyRemoteVoiceState({ ...state, captureId: "b" }, useCockpitStore.getState().activeThreadId);
     expect(cancelActiveVoiceCapture()).toBe(true);
     expect(cancelVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "b" });
     expect(getVoiceSnapshot().phase).toBe("idle");
+  });
+
+  it("streams remote CLI partial text into the composer, finalizes cleanly, and reverts on cancel or error", async () => {
+    const { handlers } = setup();
+    handlers.onValue({ type: "cancelled", captureId: "a" });
+    const base = {
+      type: "voiceStateChanged",
+      source: "voice_control",
+      phase: "recording",
+      targetThreadId: null,
+      captureId: "r1",
+      startedAtMs: 250,
+    } as const;
+    // First event may already carry a partial if the hub coalesced ready + partial.
+    notifyRemoteVoiceState({ ...base, partialText: "hello" }, "thread-a");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old! hello");
+    expect(getVoiceSnapshot()).toMatchObject({
+      remote: true,
+      phase: "recording",
+      ownerDraftKey: "thread-a",
+      startedAtMs: 250,
+    });
+    notifyRemoteVoiceState({ ...base, partialText: "hello world" }, "thread-b");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe(
+      "Ћ old! hello world",
+    );
+    const submit = vi.fn();
+    queueSubmitAfterVoice("thread-a", "send", submit);
+    notifyRemoteVoiceState({ ...base, phase: "transcribing" }, "thread-b");
+    deliverRemoteDictation("thread-a", {
+      text: "Hello world.",
+      mode: "append",
+      rawText: "hello world",
+      cleaned: true,
+    });
+    notifyRemoteVoiceState({ ...base, phase: "idle", captureId: null }, "thread-b");
+    await Promise.resolve();
+    const state = useCockpitStore.getState();
+    expect(state.draftsByThreadId["thread-a"]?.text).toBe("Ћ old! Hello world.");
+    expect(state.lastDictationUndo).toMatchObject({
+      draftKey: "thread-a",
+      previousText: "Ћ old!",
+      insertedText: "Hello world.",
+      cleaned: true,
+      rawDraftText: "Ћ old! hello world",
+    });
+    expect(submit).toHaveBeenCalledExactlyOnceWith("send");
+    expect(state.useRawDictationTranscript("thread-a")).toBe(true);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe(
+      "Ћ old! hello world",
+    );
+    expect(useCockpitStore.getState().undoLastDictation("thread-a")).toBe(true);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+
+    // Remote cancel (idle) reverts unedited live partial text.
+    notifyRemoteVoiceState({ ...base, captureId: "r2", partialText: "draft" }, "thread-a");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old! draft");
+    notifyRemoteVoiceState({ ...base, captureId: null, phase: "idle" }, "thread-a");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+
+    // Remote error reverts unedited live partial text, but preserves manual edits.
+    notifyRemoteVoiceState({ ...base, captureId: "r3", partialText: "temp" }, "thread-a");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old! temp");
+    notifyRemoteVoiceState(
+      { ...base, captureId: "r3", phase: "error", errorMessage: "failed" },
+      "thread-a",
+    );
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+
+    notifyRemoteVoiceState({ ...base, captureId: "r4", partialText: "keep" }, "thread-a");
+    original.updateThreadDraft("thread-a", (draft) => ({ ...draft, text: "manual edit" }));
+    notifyRemoteVoiceState({ ...base, captureId: null, phase: "idle" }, "thread-a");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("manual edit");
   });
 
   it.each(["cancel", "error", "reset", "clear"])("drops queued intent on %s", async (reason) => {

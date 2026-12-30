@@ -1318,8 +1318,11 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
       startedAtMs: 0,
       truncatedByCap: false,
     };
-    expect(validateCockpitUiCommand({ ...command, errorMessage: "a\u0000b" })).toEqual({
+    expect(
+      validateCockpitUiCommand({ ...command, partialText: "a\u0000b", errorMessage: "a\u0000b" }),
+    ).toEqual({
       ...command,
+      partialText: "ab",
       errorMessage: "ab",
     });
     for (const invalid of [
@@ -1330,6 +1333,7 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
       { targetThreadId: "constructor" },
       { startedAtMs: -1 },
       { startedAtMs: Infinity },
+      { partialText: 42 },
       { errorMessage: true },
       { truncatedByCap: 1 },
     ]) {

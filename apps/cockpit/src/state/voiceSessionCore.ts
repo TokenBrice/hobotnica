@@ -9,7 +9,13 @@ import type { RpcSubscriptionHandle } from "../wire/rpcClient.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import { errorMessageOf } from "./valueHelpers.ts";
 import type { ComposerSendIntent } from "./cockpitHelpers.ts";
-import { registerVoiceBridge, type VoicePaneTarget } from "./voiceBridge.ts";
+import {
+  getVoicePaneTarget,
+  registerVoiceBridge,
+  type RemoteDictationInput,
+  type VoicePaneTarget,
+} from "./voiceBridge.ts";
+import type { CockpitStoreState } from "./store/types.ts";
 import {
   applyLiveVoiceTranscript,
   createLiveVoiceAnchor,
@@ -152,6 +158,30 @@ function current(session: ActiveSession) {
   return false;
 }
 
+function restoreTextareaCursor(
+  draftKey: string,
+  getTextarea: () => HTMLTextAreaElement | null,
+  offset: number,
+  text: string,
+) {
+  if (typeof requestAnimationFrame !== "function") return;
+  // Wait for the controlled value to commit without stealing focus from another pane or dialog.
+  requestAnimationFrame(() => {
+    const target = getTextarea();
+    if (!target?.isConnected || target.dataset.draftKey !== draftKey || target.value !== text)
+      return;
+    if (offset === text.length) {
+      target.scrollTop = target.scrollHeight;
+    }
+    const canFocus =
+      document.activeElement === document.body && !target.closest('[data-pane-active="false"]');
+    if (document.activeElement === target || canFocus) {
+      target.setSelectionRange(offset, offset);
+      if (canFocus) target.focus();
+    }
+  });
+}
+
 export function startFromPane(
   draftKey: string,
   { projectId, threadId, getTextarea }: VoicePaneTarget,
@@ -165,20 +195,7 @@ export function startFromPane(
     baselineText: field.value,
     selectionStart: field.selectionStart,
     selectionEnd: field.selectionEnd,
-    restoreCursor: (offset, text) => {
-      // Wait for the controlled value to commit without stealing focus from another pane or dialog.
-      requestAnimationFrame(() => {
-        const target = getTextarea();
-        if (!target?.isConnected || target.dataset.draftKey !== draftKey || target.value !== text)
-          return;
-        const canFocus =
-          document.activeElement === document.body && !target.closest('[data-pane-active="false"]');
-        if (document.activeElement === target || canFocus) {
-          target.setSelectionRange(offset, offset);
-          if (canFocus) target.focus();
-        }
-      });
-    },
+    restoreCursor: (offset, text) => restoreTextareaCursor(draftKey, getTextarea, offset, text),
   });
 }
 
@@ -373,7 +390,56 @@ function complete(draftKey: string) {
   });
 }
 
-export function completeRemoteDictation(draftKey: string) {
+export function deliverRemoteDictation(
+  draftKey: string,
+  input: RemoteDictationInput,
+  applyDictation?: CockpitStoreState["applyExternalDictation"],
+) {
+  const state = useCockpitStore.getState();
+  const apply = applyDictation ?? state.applyExternalDictation;
+  const session = active;
+  if (
+    session &&
+    snapshot.remote &&
+    session.draftKey === draftKey &&
+    session.liveAnchor &&
+    session.liveAnchor.lastRenderedText !== null
+  ) {
+    const currentText = state.draftsByThreadId[draftKey]?.text ?? "";
+    const finalMerged = applyLiveVoiceTranscript(session.liveAnchor, currentText, input.text);
+    const rawDraftText =
+      input.cleaned && input.rawText && input.rawText !== input.text
+        ? applyLiveVoiceTranscript(session.liveAnchor, currentText, input.rawText).text
+        : undefined;
+    apply({
+      draftKey,
+      text: finalMerged.text,
+      mode: "replace",
+      previousText: finalMerged.previousText,
+      insertedText: input.text,
+      rawText: input.rawText,
+      cleaned: input.cleaned,
+      rawDraftText,
+    });
+    complete(draftKey);
+    const paneTarget = getVoicePaneTarget(draftKey);
+    if (paneTarget) {
+      restoreTextareaCursor(
+        draftKey,
+        paneTarget.getTextarea,
+        finalMerged.cursorOffset,
+        finalMerged.text,
+      );
+    }
+    return;
+  }
+  apply({
+    draftKey,
+    text: input.text,
+    mode: input.mode,
+    rawText: input.rawText,
+    cleaned: input.cleaned,
+  });
   if (snapshot.remote && snapshot.ownerDraftKey === draftKey) complete(draftKey);
 }
 
@@ -390,9 +456,11 @@ export async function skipCleanup() {
 
 export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: string) {
   if (active && !snapshot.remote) return;
-  const { phase, captureId, startedAtMs, errorMessage, truncatedByCap } = command;
+  const { phase, captureId, startedAtMs, errorMessage, truncatedByCap, partialText } = command;
   if (phase === "idle") {
-    if (snapshot.remote && (!captureId || snapshot.captureId === captureId)) finish();
+    if (snapshot.remote && (!captureId || snapshot.captureId === captureId)) {
+      finish(idle, { restoreLiveDraft: true });
+    }
     return;
   }
   const same = active && snapshot.captureId === captureId;
@@ -400,20 +468,52 @@ export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: s
   const previous = same ? snapshot : idle;
   const ownerDraftKey = previous.ownerDraftKey ?? draftKey;
   if (phase === "error") {
-    finish({
-      ...idle,
-      remote: true,
-      phase,
-      captureId,
-      ownerDraftKey,
-      errorMessage: errorMessage || getT("shell")("Voice capture failed."),
-    });
+    finish(
+      {
+        ...idle,
+        remote: true,
+        phase,
+        captureId,
+        ownerDraftKey,
+        errorMessage: errorMessage || getT("shell")("Voice capture failed."),
+      },
+      { restoreLiveDraft: true },
+    );
     return;
   }
   if (!same) {
-    active = { epoch: useCockpitStore.getState().getVoiceRuntime().epoch, stopping: false };
+    const baselineText = useCockpitStore.getState().draftsByThreadId[ownerDraftKey]?.text ?? "";
+    active = {
+      epoch: useCockpitStore.getState().getVoiceRuntime().epoch,
+      draftKey: ownerDraftKey,
+      liveAnchor: createLiveVoiceAnchor({
+        baselineText,
+        selectionStart: baselineText.length,
+        selectionEnd: baselineText.length,
+      }),
+      stopping: false,
+    };
     levels.fill(0);
     publishLevel(0);
+  }
+  const partial = partialText?.trim();
+  if (partial && active?.liveAnchor) {
+    const state = useCockpitStore.getState();
+    const currentText = state.draftsByThreadId[ownerDraftKey]?.text ?? "";
+    const applied = applyLiveVoiceTranscript(active.liveAnchor, currentText, partial);
+    active.liveAnchor = applied.nextAnchor;
+    if (applied.text !== currentText) {
+      state.updateThreadDraft(ownerDraftKey, (draft) => ({ ...draft, text: applied.text }));
+      const paneTarget = getVoicePaneTarget(ownerDraftKey);
+      if (paneTarget) {
+        restoreTextareaCursor(
+          ownerDraftKey,
+          paneTarget.getTextarea,
+          applied.cursorOffset,
+          applied.text,
+        );
+      }
+    }
   }
   publish({
     ...previous,
@@ -467,7 +567,7 @@ registerVoiceBridge({
     releaseHotkey,
     remoteState,
     queueSubmitAfterVoice,
-    completeRemoteDictation,
+    deliverRemoteDictation,
   },
 });
 useCockpitStore.subscribe((state, previous) => {

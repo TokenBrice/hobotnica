@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import {
-  notifyRemoteDictation,
+  deliverRemoteDictation,
   notifyRemoteVoiceState,
   notifyVoiceRuntimeReset,
   registerVoiceBridge,
@@ -48,10 +48,18 @@ it("pins a remote capture to its draft while the voice session is still loading"
 });
 
 it("completes a dictation that arrives before the voice session has loaded", async () => {
+  const applyDictation = vi.fn();
   notifyRemoteVoiceState(recording, "thread-a");
-  notifyRemoteDictation("thread-a");
+  deliverRemoteDictation("thread-a", { text: "hello", mode: "append" }, applyDictation);
   expect(remoteVoiceDraftKey()).toBeNull();
   expect((await loadVoiceSession()).phase).toBe("idle");
+  expect(applyDictation).toHaveBeenCalledExactlyOnceWith({
+    draftKey: "thread-a",
+    text: "hello",
+    mode: "append",
+    rawText: undefined,
+    cleaned: undefined,
+  });
 });
 
 it("forgets a pending remote capture on idle and on reset", () => {

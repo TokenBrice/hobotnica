@@ -101,6 +101,7 @@ export const CockpitUiVoiceStateCommand = Schema.Struct({
   targetThreadId: Schema.NullOr(ThreadId),
   startedAtMs: Schema.optionalKey(NonNegativeInt),
   truncatedByCap: Schema.optionalKey(Schema.Boolean),
+  partialText: Schema.optionalKey(Schema.String),
   errorMessage: Schema.optionalKey(Schema.String),
 });
 export type CockpitUiVoiceStateCommand = typeof CockpitUiVoiceStateCommand.Type;

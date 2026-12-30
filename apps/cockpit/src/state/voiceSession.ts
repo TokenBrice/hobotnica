@@ -2,7 +2,7 @@
 export {
   cancelRecording,
   clearQueuedSubmit,
-  completeRemoteDictation,
+  deliverRemoteDictation,
   dismissError,
   getVoiceLevelSnapshot,
   getVoiceSnapshot,
