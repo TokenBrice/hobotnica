@@ -122,6 +122,18 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     expect(applyOrchestrationV2ProjectionEvent(emptyProjection, event)).toBe(emptyProjection);
   });
 
+  it("keeps the activity time a repeated Chief of Staff change carries", () => {
+    const thread = { ...emptyProjection.thread, chiefOfStaffScope: "global" as const };
+    const next = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "chief-of-staff",
+      type: "thread.chief-of-staff-updated",
+      threadId,
+      occurredAt: later,
+      payload: thread,
+    });
+    expect(next).toEqual({ ...emptyProjection, thread });
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): WireThreadPullRequestLink => ({
       host: "github.com",

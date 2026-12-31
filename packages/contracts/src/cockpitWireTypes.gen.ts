@@ -2360,7 +2360,7 @@ export type WireOrchestrationV2NotificationSource =
       readonly watchId: string;
       readonly targetThreadId: string;
       readonly requestId?: string;
-      readonly requestKind?: WireProviderRequestKind;
+      readonly requestKind?: WireOrchestrationV2RuntimeRequestKind;
       readonly targetThreadIds?: ReadonlyArray<string>;
     };
 

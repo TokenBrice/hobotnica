@@ -20,6 +20,7 @@ type Deps = ProjectionServices & ProjectionReads & ShellQueries & ShellDecoder;
 /** Threads that automatic settlement may settle. */
 export const makeSettlementReads = (ctx: Deps) => {
   const {
+    displayJsonField,
     isIdleCompactionMessage,
     isSilentShellRun,
     sql,
@@ -72,20 +73,19 @@ export const makeSettlementReads = (ctx: Deps) => {
             )
             WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
               AND t.archived_at IS NULL
-              AND json_extract(t.payload_json, '$.settledOverride') IS NULL
-              AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
-              AND NOT (
-                json_valid(t.payload_json)
-                AND json_extract(t.payload_json, '$.chiefOfStaffScope') IS NOT NULL
-              )
+              -- SQLite may evaluate terms in any order, so each extraction guards itself too.
+              AND json_valid(t.payload_json)
+              AND ${displayJsonField("t.payload_json", "$.settledOverride")} IS NULL
+              AND ${displayJsonField("t.payload_json", "$.autoSettleDisabledAt")} IS NULL
+              AND ${displayJsonField("t.payload_json", "$.chiefOfStaffScope")} IS NULL
               AND (
-                json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+                ${displayJsonField("t.payload_json", "$.lineage.relationshipToParent")} IS NOT 'subagent'
                 OR NOT EXISTS (
                   SELECT 1 FROM orchestration_v2_projection_threads parent
-                  WHERE parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                  WHERE parent.thread_id = ${displayJsonField("t.payload_json", "$.lineage.parentThreadId")}
                     AND parent.deleted_at IS NULL
-                    AND json_extract(parent.payload_json, '$.archivedAt') IS NULL
-                    AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'settled'
+                    AND ${displayJsonField("parent.payload_json", "$.archivedAt")} IS NULL
+                    AND ${displayJsonField("parent.payload_json", "$.settledOverride")} IS NOT 'settled'
                 )
                 -- A long-lived parent may never settle, so a child also settles once
                 -- its own run has ended and its parent holds every result it produced. A

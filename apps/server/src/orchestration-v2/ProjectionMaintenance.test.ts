@@ -509,7 +509,8 @@ it.effect("a deleted thread keeps only its tombstone", () =>
       INSERT INTO orchestration_v2_thread_watches
         (watch_id, watcher_thread_id, target_thread_id, target_run_id, state, created_at, updated_at)
       VALUES ('watcher-deleted', ${deleted.id}, ${live.id}, 'run', 'active', 'now', 'now'),
-        ('target-deleted', ${live.id}, ${deleted.id}, 'run', 'settled_delivered', 'now', 'now'),
+        ('target-active', ${live.id}, ${deleted.id}, 'run', 'active', 'now', 'now'),
+        ('target-delivered', ${live.id}, ${deleted.id}, 'run', 'settled_delivered', 'now', 'now'),
         ('unrelated', ${live.id}, 'thread:purge-other', 'run', 'active', 'now', 'now')
     `;
 
@@ -522,9 +523,15 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     `,
       [],
     );
-    assert.deepEqual(yield* sql`SELECT watch_id FROM orchestration_v2_thread_watches`, [
-      { watch_id: "unrelated" },
-    ]);
+    // A live watcher keeps its watches when their target goes away.
+    assert.deepEqual(
+      yield* sql`SELECT watch_id, state FROM orchestration_v2_thread_watches ORDER BY watch_id`,
+      [
+        { watch_id: "target-active", state: "active" },
+        { watch_id: "target-delivered", state: "settled_delivered" },
+        { watch_id: "unrelated", state: "active" },
+      ],
+    );
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
     assert.deepEqual(yield* indexed, []);

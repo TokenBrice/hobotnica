@@ -126,7 +126,8 @@ export function deletedThreadContentPredicate(
         WHERE parent_thread_id = ${thread} OR child_thread_id = ${thread}
       )`;
     case "orchestration_v2_thread_watches":
-      return sql`watcher_thread_id = ${thread} OR target_thread_id = ${thread}`;
+      // The watcher owns the watch: a grouped wake still counts a deleted target.
+      return sql`watcher_thread_id = ${thread}`;
     default:
       return sql`thread_id = ${thread}`;
   }

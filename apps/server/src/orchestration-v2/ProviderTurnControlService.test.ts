@@ -143,6 +143,7 @@ function layerProjectionStore(
       listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
       listActiveThreads: () => Effect.die("unused listActiveThreads"),
       findChiefOfStaffThreadId: () => Effect.die("unused findChiefOfStaffThreadId"),
+      listChiefOfStaffThreadIds: () => Effect.die("unused listChiefOfStaffThreadIds"),
       listChiefOfStaffByProject: () => Effect.die("unused listChiefOfStaffByProject"),
       countActiveLaunchedByThreadId: () => Effect.die("unused countActiveLaunchedByThreadId"),
       listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),

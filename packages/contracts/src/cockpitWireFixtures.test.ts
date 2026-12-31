@@ -1848,6 +1848,21 @@ function buildCockpitWireGoldenFixtures() {
     summary: "Watched thread needs approval",
   };
 
+  const turnItemNotificationThreadWatchQuestion: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-notif-thread-watch-question", 2_000_035),
+    type: "notification",
+    source: {
+      kind: "thread_watch",
+      watchId: "watch-3",
+      targetThreadId: THREAD_SETTLED_ID,
+      eventKind: "blocked",
+      requestId: RUNTIME_REQ_2_ID,
+      requestKind: "user_input",
+    },
+    outcome: "updated",
+    summary: "Watched thread asks a question",
+  };
+
   const turnItemSystemNotice: OrchestrationV2TurnItem = {
     ...run2ItemBase("item-r2-system-notice", 2_000_023),
     type: "system_notice",
@@ -2402,6 +2417,7 @@ function buildCockpitWireGoldenFixtures() {
       turnItemRunInterruptResult,
       turnItemNotificationThreadWatchSettled,
       turnItemNotificationThreadWatchBlocked,
+      turnItemNotificationThreadWatchQuestion,
     ].map((turnItem, offset) => turnItemUpdatedEvent(turnItem, 156 + offset)),
   ];
 

@@ -205,7 +205,6 @@ export function applyToProjection(
     case "thread.snoozed":
     case "thread.unsnoozed":
     case "thread.auto-settle-set":
-    case "thread.chief-of-staff-updated":
     case "thread.pinned":
     case "thread.unpinned":
     case "thread.pin-reordered":
@@ -222,8 +221,9 @@ export function applyToProjection(
           ...recordedWorktreeCleanup(projection.thread),
         },
       };
-    // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
+    // Reordering, repeated role changes and PR refreshes keep the orchestrator's activity time.
     case "thread.active-reordered":
+    case "thread.chief-of-staff-updated":
     case "thread.tags-updated":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
@@ -512,6 +512,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listActiveSubagentThreadIds,
       listActiveThreads,
       findChiefOfStaffThreadId,
+      listChiefOfStaffThreadIds,
       listChiefOfStaffByProject,
       countActiveLaunchedByThreadId,
       listAppOwnedChildThreadIds,
@@ -544,6 +545,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),
       findChiefOfStaffThreadId: readOnReader(findChiefOfStaffThreadId),
+      listChiefOfStaffThreadIds: readOnReader(listChiefOfStaffThreadIds),
       listChiefOfStaffByProject: readOnReader(listChiefOfStaffByProject),
       countActiveLaunchedByThreadId: readOnReader(countActiveLaunchedByThreadId),
       readShellSnapshot: readOnReader(readShellSnapshot),

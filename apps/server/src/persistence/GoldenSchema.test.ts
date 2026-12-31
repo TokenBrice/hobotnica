@@ -880,6 +880,12 @@ describe("GoldenSchema", () => {
         );
         yield* projectionStore.getSettlementCandidates();
         yield* projectionStore.listActiveShellIndex();
+        for (const lookup of [{ scope: "global" }, { scope: "project", projectId }] as const) {
+          yield* projectionStore.findChiefOfStaffThreadId(lookup);
+          yield* projectionStore.listChiefOfStaffThreadIds(lookup);
+        }
+        yield* projectionStore.listChiefOfStaffByProject();
+        yield* projectionStore.countActiveLaunchedByThreadId(threadId);
         yield* ProjectionStore.listActivePendingOperatorActions;
         yield* projectionStore.getUsageLimitObservations(now);
         yield* KeepAwake.hasActiveWork;

@@ -363,7 +363,6 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.snoozed":
     case "thread.unsnoozed":
     case "thread.auto-settle-set":
-    case "thread.chief-of-staff-updated":
     case "thread.pinned":
     case "thread.unpinned":
     case "thread.pin-reordered":
@@ -379,6 +378,13 @@ export function applyOrchestrationV2ProjectionEvent(
       return {
         ...base,
         thread: event.payload,
+      };
+    // A repeated role change keeps the activity time its payload carries.
+    case "thread.chief-of-staff-updated":
+      return {
+        ...base,
+        thread: event.payload,
+        updatedAt: event.payload.updatedAt,
       };
     // Visited tracking and tags are not activity: skip the updatedAt bump.
     case "thread.visited":

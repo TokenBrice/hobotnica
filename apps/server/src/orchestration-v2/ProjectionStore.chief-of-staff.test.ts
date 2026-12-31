@@ -158,6 +158,54 @@ it.effect("finds the active thread holding each Chief of Staff scope", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("lists every active holder of a scope, oldest first", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const list = store.listChiefOfStaffThreadIds;
+    const inA = { scope: "project", projectId: projectA } as const;
+    assert.deepEqual(yield* list({ scope: "global" }), []);
+    assert.deepEqual(yield* list(inA), []);
+
+    const project = { chiefOfStaffScope: "project" } as const;
+    const newest = yield* createThread("a-newest", {
+      ...project,
+      createdAt: DateTime.add(at, { minutes: 1 }),
+    });
+    const second = yield* createThread("c", project);
+    const first = yield* createThread("b", project);
+    const elsewhere = yield* createThread("elsewhere", { ...project, projectId: projectB });
+    const globals = [
+      yield* createThread("global-a", { chiefOfStaffScope: "global" }),
+      yield* createThread("global-b", { chiefOfStaffScope: "global", projectId: projectB }),
+    ];
+    yield* createThread("deleted", { ...project, deletedAt: at });
+    yield* createThread("archived", { ...project, archivedAt: at });
+    yield* damagePayload(yield* createThread("damaged", project));
+
+    assert.deepEqual(yield* list(inA), [first, second, newest]);
+    assert.equal(yield* store.findChiefOfStaffThreadId(inA), first);
+    assert.deepEqual(yield* list({ scope: "project", projectId: projectB }), [elsewhere]);
+    assert.deepEqual(yield* list({ scope: "global" }), globals);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reports a failed Chief of Staff read as a projection store error", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DROP INDEX orchestration_v2_threads_cos_scope_idx`;
+    yield* sql`DROP INDEX orchestration_v2_threads_launched_by_idx`;
+    for (const error of [
+      yield* store.findChiefOfStaffThreadId({ scope: "global" }).pipe(Effect.flip),
+      yield* store.listChiefOfStaffThreadIds({ scope: "global" }).pipe(Effect.flip),
+      yield* store.listChiefOfStaffByProject().pipe(Effect.flip),
+      yield* store.countActiveLaunchedByThreadId(launcher).pipe(Effect.flip),
+    ]) {
+      assert.equal(error._tag, "ProjectionStoreReadError");
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("counts the active threads a launcher still has working", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -207,6 +255,14 @@ it.effect("Chief of Staff reads go through migration 020's partial indexes", () 
       [
         store
           .findChiefOfStaffThreadId({ scope: "project", projectId: projectA })
+          .pipe(Effect.asVoid),
+        scopeIndex,
+        "project_id=?",
+      ],
+      [store.listChiefOfStaffThreadIds({ scope: "global" }).pipe(Effect.asVoid), scopeIndex, ""],
+      [
+        store
+          .listChiefOfStaffThreadIds({ scope: "project", projectId: projectA })
           .pipe(Effect.asVoid),
         scopeIndex,
         "project_id=?",

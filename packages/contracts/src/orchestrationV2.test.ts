@@ -703,6 +703,14 @@ describe("background work kinds from older or newer servers", () => {
         requestId: "request-1",
         requestKind: "command",
       },
+      ...["user_input", "auth_refresh", "dynamic_tool_call"].map((requestKind) => ({
+        kind: "thread_watch",
+        watchId: "watch-3",
+        targetThreadId: "thread-2",
+        eventKind: "blocked",
+        requestId: "request-2",
+        requestKind,
+      })),
     ]) {
       const item = decodeOrchestrationV2TurnItemJson(storedNotification(source));
       expect(item).toMatchObject({ source });

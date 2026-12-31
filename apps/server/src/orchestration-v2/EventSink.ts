@@ -1,6 +1,7 @@
 import * as WaveCoordinator from "./WaveCoordinator.ts";
 import {
   CommandId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2Run,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -702,6 +703,37 @@ const layerBase: Layer.Layer<
       );
     });
 
+    // Provider writes rebind a thread and bump its activity without the command lock. Role events
+    // carry the whole thread as the command read it, so keep the stored row and change only what
+    // the command decides. The enclosing commit span already traces this.
+    const rebaseChiefOfStaffEvents = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    ) {
+      const threads = new Map<ThreadId, OrchestrationV2AppThread>();
+      return yield* Effect.forEach(events, (event) =>
+        Effect.gen(function* () {
+          if (event.type !== "thread.chief-of-staff-updated" && event.type !== "thread.unsettled")
+            return event;
+          const stored =
+            threads.get(event.threadId) ?? (yield* projectionStore.findThread(event.threadId));
+          if (stored === null) return event;
+          const { chiefOfStaffScope: storedScope, ...rest } = stored;
+          const { chiefOfStaffScope, settledOverride, settledAt, unsettledAt } = event.payload;
+          const scope = event.type === "thread.unsettled" ? storedScope : chiefOfStaffScope;
+          const payload: OrchestrationV2AppThread = {
+            ...rest,
+            ...(scope === undefined ? {} : { chiefOfStaffScope: scope }),
+            ...(event.type === "thread.unsettled"
+              ? { settledOverride, settledAt, unsettledAt }
+              : {}),
+            updatedAt: DateTime.max(stored.updatedAt, event.payload.updatedAt),
+          };
+          threads.set(event.threadId, payload);
+          return { ...event, payload };
+        }),
+      );
+    });
+
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0],
     ) {
@@ -1157,10 +1189,14 @@ const layerBase: Layer.Layer<
           }
 
           const runId = input.updateDelegatedCompletionOnlyRunId;
+          const events =
+            input.commandType === "thread.chief-of-staff.set"
+              ? yield* rebaseChiefOfStaffEvents(input.events)
+              : input.events;
           const normalized = yield* normalizeEvents(
             runId === undefined
-              ? input.events
-              : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
+              ? events
+              : yield* updateDelegatedCompletionOnly(events, (id) => id === runId),
             { snapshot: true },
           );
           const storedEvents = yield* eventStore.append({

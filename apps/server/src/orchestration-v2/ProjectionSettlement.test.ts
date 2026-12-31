@@ -339,6 +339,28 @@ it.effect("sql: Chief of Staff threads are never candidates, idle or with a merg
   }).pipe(Effect.provide(layerSql)),
 );
 
+it.effect("sql: an unreadable thread row does not hide the other candidates", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const readable = yield* createThread("readable");
+    const damaged = yield* createThread("damaged");
+    // Its live parent cannot be read, so the child is not known to be done.
+    yield* createThread("child-of-damaged", {
+      lineage: { parentThreadId: damaged, relationshipToParent: "subagent", rootThreadId: damaged },
+    });
+    for (const threadId of [readable, damaged]) yield* createRun(threadId);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
+      WHERE thread_id = ${damaged}`;
+
+    assert.deepEqual(
+      (yield* store.getSettlementCandidates()).map((thread) => thread.id),
+      [readable],
+    );
+    assert.deepEqual(yield* store.getSettlementCandidates(damaged), []);
+  }).pipe(Effect.provide(layerSql)),
+);
+
 it.effect("sql: the resuming message time counts MCP sends and ignores agent notifications", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

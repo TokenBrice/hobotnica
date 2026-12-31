@@ -1102,15 +1102,18 @@ export function isQueuedProviderThreadPlaceholder(
   );
 }
 
+export const RuntimeRequestKind = Schema.Union([
+  ProviderRequestKind,
+  Schema.Literals(["dynamic_tool_call", "user_input", "auth_refresh"]),
+]);
+export type RuntimeRequestKind = typeof RuntimeRequestKind.Type;
+
 export const OrchestrationV2RuntimeRequest = Schema.Struct({
   id: RuntimeRequestId,
   nodeId: NodeId,
   providerTurnId: Schema.NullOr(ProviderTurnId),
   nativeRequestRef: Schema.NullOr(OrchestrationV2ProviderRef),
-  kind: Schema.Union([
-    ProviderRequestKind,
-    Schema.Literals(["dynamic_tool_call", "user_input", "auth_refresh"]),
-  ]),
+  kind: RuntimeRequestKind,
   status: Schema.Literals(["pending", "resolved", "expired", "cancelled"]),
   responseCapability: Schema.Union([
     Schema.Struct({
@@ -1204,7 +1207,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       targetThreadId: ThreadId,
       eventKind: Schema.Literals(["settled", "blocked"]),
       requestId: Schema.optional(RuntimeRequestId),
-      requestKind: Schema.optional(ProviderRequestKind),
+      requestKind: Schema.optional(RuntimeRequestKind),
       targetThreadIds: Schema.optional(Schema.Array(ThreadId)),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),

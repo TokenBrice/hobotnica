@@ -5445,6 +5445,44 @@
             "summary": "Watched thread needs approval"
           }
         }
+      },
+      {
+        "kind": "event",
+        "sequence": 164,
+        "event": {
+          "id": "evt-164",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-notif-thread-watch-question",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000035,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "notification",
+            "source": {
+              "kind": "thread_watch",
+              "watchId": "watch-3",
+              "targetThreadId": "thread-settled-2",
+              "eventKind": "blocked",
+              "requestId": "rreq-approval-2",
+              "requestKind": "user_input"
+            },
+            "outcome": "updated",
+            "summary": "Watched thread asks a question"
+          }
+        }
       }
     ],
     "forwardCompatibility": {

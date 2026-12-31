@@ -572,15 +572,15 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     );
   });
 
-  /** The live thread other than `threadId` that holds `scope`; `projectId` applies to "project". */
-  const findExistingChiefOfStaffHolder = Effect.fn("Orchestrator.findExistingChiefOfStaffHolder")(
+  /** The live threads other than `threadId` that hold `scope`; `projectId` applies to "project". */
+  const findOtherChiefOfStaffHolders = Effect.fn("Orchestrator.findOtherChiefOfStaffHolders")(
     function* (input: {
       readonly scope: OrchestrationV2ChiefOfStaffScope;
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
     }) {
-      const holderId = yield* projectionStore
-        .findChiefOfStaffThreadId(
+      const holderIds = yield* projectionStore
+        .listChiefOfStaffThreadIds(
           input.scope === "global"
             ? { scope: "global" }
             : { scope: "project", projectId: input.projectId },
@@ -590,34 +590,34 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
             (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
           ),
         );
-      if (holderId === null || holderId === input.threadId) return null;
-      const thread = yield* findThread(holderId);
-      return thread?.chiefOfStaffScope === input.scope ? thread : null;
+      return holderIds.filter((holderId) => holderId !== input.threadId);
     },
   );
 
-  // Replacing a holder writes to both threads, so both stay locked.
+  // Replacing holders writes to every one of them, so all stay locked with the target.
   const withChiefOfStaffLocks = <A, E, R>(
     command: Extract<OrchestrationV2Command, { type: "thread.chief-of-staff.set" }>,
     dispatch: Effect.Effect<A, E, R>,
   ) => {
     const { scope, threadId } = command;
-    const attempt = Effect.gen(function* () {
+    const readTarget = Effect.gen(function* () {
       const target = yield* findThread(threadId);
-      const holder =
+      const holderIds =
         target === null || scope === null
-          ? null
-          : yield* findExistingChiefOfStaffHolder({
-              scope,
-              projectId: target.projectId,
-              threadId,
-            });
+          ? []
+          : yield* findOtherChiefOfStaffHolders({ scope, projectId: target.projectId, threadId });
+      return { projectId: target?.projectId, holderIds };
+    });
+    const attempt = Effect.gen(function* () {
+      const target = yield* readTarget;
+      const locked = new Set([threadId, ...target.holderIds]);
       return yield* withOrderedLocks(
-        new Set(holder === null ? [threadId] : [threadId, holder.id]),
+        locked,
         Effect.gen(function* () {
-          // A folder move can commit before the lock, leaving another project's holder unlocked.
-          const live = yield* findThread(threadId);
-          return live?.projectId === target?.projectId
+          // A folder move can commit before the locks, leaving a current holder unlocked.
+          const live = yield* readTarget;
+          return live.projectId === target.projectId &&
+            live.holderIds.every((holderId) => locked.has(holderId))
             ? Option.some(yield* dispatch)
             : Option.none<A>();
         }),
@@ -675,7 +675,14 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       return yield* threadDispatch.withLock(command.parentThreadId, dispatch);
     }
     if (command.type === "thread.chief-of-staff.set") {
-      return yield* withChiefOfStaffLocks(command, dispatchWithReceiptEffect(command));
+      const setChiefOfStaff = dispatchWithReceiptEffect(command);
+      // A replay writes nothing, so it must not depend on reading the current holders.
+      const receipt = yield* commandReceipts
+        .getByCommandId(command.commandId)
+        .pipe(mapDispatchError(command));
+      return yield* Option.isSome(receipt)
+        ? setChiefOfStaff
+        : withChiefOfStaffLocks(command, setChiefOfStaff);
     }
     if (command.type === "thread.delegatedTask.resume") {
       return yield* threadDispatch.withLock(
@@ -753,7 +760,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     readInheritedSideChatItems,
     readSwitchHandoffItems,
     prepareSwitchHandoff,
-    findExistingChiefOfStaffHolder,
+    findOtherChiefOfStaffHolders,
     findThread,
     getProjectionWithPendingEvents,
     makeSystemEvent,

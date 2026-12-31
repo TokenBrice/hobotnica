@@ -2,6 +2,7 @@ import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -9,6 +10,9 @@ import {
   type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2Notification,
   ProjectId,
+  ProviderDriverKind,
+  ProviderThreadId,
+  RunAttemptId,
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
@@ -16,6 +20,7 @@ import { makeSubagentChildThread } from "@hobotnica/provider-core/server/subagen
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EventSink from "./EventSink.ts";
@@ -27,7 +32,8 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
-import { commands, runFixture } from "./testkit/OrchestrationBuilders.ts";
+import { commands, providerThreadFixture, runFixture } from "./testkit/OrchestrationBuilders.ts";
+import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 
 // Every test gets its own database: the global role is unique across all of its threads.
 const layerTest = makeLayerTest(undefined, undefined, SqliteTestkit.layerMemory);
@@ -209,6 +215,198 @@ it.effect("replaces the new project's holder when the target moves before its lo
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("replaces every holder of a duplicated scope in one commit", () =>
+  Effect.gen(function* () {
+    for (const threadId of [one, two, three]) {
+      yield* createThread(threadId, projectA);
+      yield* TestClock.adjust("1 second");
+    }
+    yield* setChief(one, "project");
+    yield* patchThread(two, { chiefOfStaffScope: "project" });
+
+    assert.deepEqual(eventTypes(yield* setChief(three, "project")), [
+      ["thread.chief-of-staff-updated", one],
+      ["thread.chief-of-staff-updated", two],
+      ["thread.chief-of-staff-updated", three],
+    ]);
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    assert.deepEqual(
+      yield* store.listChiefOfStaffThreadIds({ scope: "project", projectId: projectA }),
+      [three],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("locks the holders again when a new one appears before its locks", () =>
+  Effect.gen(function* () {
+    for (const threadId of [one, two, three]) {
+      yield* createThread(threadId, projectA);
+      yield* TestClock.adjust("1 second");
+    }
+    yield* setChief(one, "project");
+
+    const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const context = yield* Effect.context<
+      EventSink.EventSinkV2 | ProjectionStore.ProjectionStoreV2
+    >();
+    const withLock = executor.withLock;
+    const locked: Array<ThreadId> = [];
+    const promoteBeforeFirstLock: typeof withLock = (threadId, effect) =>
+      Effect.suspend(() => {
+        locked.push(threadId);
+        const promote =
+          locked.length === 1
+            ? patchThread(two, { chiefOfStaffScope: "project" }).pipe(
+                Effect.provide(context),
+                Effect.orDie,
+              )
+            : Effect.void;
+        return Effect.andThen(promote, withLock(threadId, effect));
+      });
+    const spy = vi.spyOn(executor, "withLock").mockImplementation(promoteBeforeFirstLock);
+    const result = yield* setChief(three, "project").pipe(
+      Effect.ensuring(Effect.sync(() => spy.mockRestore())),
+    );
+
+    assert.deepEqual(locked, [one, three, one, three, two]);
+    assert.deepEqual(eventTypes(result), [
+      ["thread.chief-of-staff-updated", one],
+      ["thread.chief-of-staff-updated", two],
+      ["thread.chief-of-staff-updated", three],
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("replays an accepted command after the role moved on, even to an unreadable thread", () =>
+  Effect.gen(function* () {
+    yield* createThread(one, projectA);
+    yield* createThread(two, projectA);
+    const first = yield* setChief(one, "global");
+    yield* setChief(two, "global");
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_remove(payload_json, '$.lineage')
+      WHERE thread_id = ${two}
+    `;
+
+    const repeated = yield* setChief(one, "global");
+    assert.isTrue(repeated.replayed);
+    assert.equal(repeated.sequence, first.sequence);
+    assert.deepEqual(eventTypes(repeated), eventTypes(first));
+    assert.notProperty(yield* getThread(one), "chiefOfStaffScope");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { change: "replacing it", prepare: setChief(one, "project"), promoted: two },
+  { change: "promoting it from settled", prepare: settle(one), promoted: one },
+])("keeps a provider binding written before $change commits", ({ prepare, promoted }) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    yield* createThread(one, projectA);
+    yield* createThread(two, projectA);
+    const now = yield* DateTime.now;
+    const providerRun = (ordinal: number) => {
+      const providerThread = providerThreadFixture({
+        id: ProviderThreadId.make(`provider-thread:${ordinal}`),
+        appThreadId: one,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: modelSelection.instanceId,
+        firstRunOrdinal: ordinal,
+        lastRunOrdinal: ordinal,
+        status: "idle",
+        createdAt: now,
+      });
+      const run = runFixture({
+        id: RunId.make(`run:${ordinal}`),
+        threadId: one,
+        ordinal,
+        providerThreadId: providerThread.id,
+        activeAttemptId: RunAttemptId.make(`attempt:${ordinal}`),
+        userMessageId: MessageId.make(`message:${ordinal}`),
+        modelSelection,
+        status: "completed",
+        queuePosition: null,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+      });
+      return { providerThread, run };
+    };
+    const older = providerRun(1);
+    const newer = providerRun(2);
+    yield* sink.write({
+      events: [older, newer].flatMap(({ providerThread, run }) => [
+        {
+          id: EventId.make(`event:${providerThread.id}`),
+          type: "provider-thread.updated" as const,
+          threadId: one,
+          occurredAt: now,
+          payload: providerThread,
+        },
+        {
+          id: EventId.make(`event:${run.id}`),
+          type: "run.created" as const,
+          threadId: one,
+          runId: run.id,
+          occurredAt: now,
+          payload: run,
+        },
+      ]),
+    });
+    yield* prepare;
+    assert.equal((yield* getThread(one)).activeProviderThreadId, newer.providerThread.id);
+
+    const rebind = Effect.gen(function* () {
+      yield* TestClock.adjust("2 seconds");
+      const updatedAt = yield* DateTime.now;
+      const { committed } = yield* sink.writeIfProviderThreadOwner({
+        providerThreadId: older.providerThread.id,
+        runId: older.run.id,
+        activeAttemptId: RunAttemptId.make("attempt:1"),
+        expectedLastRunOrdinal: 1,
+        events: [
+          {
+            id: EventId.make("event:rebind"),
+            type: "provider-thread.updated",
+            threadId: one,
+            runId: older.run.id,
+            occurredAt: updatedAt,
+            payload: { ...older.providerThread, updatedAt },
+          },
+        ],
+      });
+      assert.isTrue(committed);
+    });
+    const commitCommand = sink.commitCommand;
+    const spy = vi
+      .spyOn(sink, "commitCommand")
+      .mockImplementation((input) => Effect.andThen(Effect.orDie(rebind), commitCommand(input)));
+    const { storedEvents } = yield* setChief(promoted, "project", "race").pipe(
+      Effect.ensuring(Effect.sync(() => spy.mockRestore())),
+    );
+
+    const latest = {
+      activeProviderThreadId: older.providerThread.id,
+      updatedAt: yield* DateTime.now,
+    };
+    const thread = yield* getThread(one);
+    assert.deepInclude(thread, latest);
+    assert.equal(thread.chiefOfStaffScope, promoted === one ? "project" : undefined);
+    if (promoted === one) {
+      assert.deepInclude(thread, { settledOverride: "active", settledAt: null });
+    }
+    for (const { event } of storedEvents) {
+      if (event.threadId === one) assert.deepInclude(event.payload, latest);
+    }
+    const replay = yield* ProjectionReplay.ProjectionReplay;
+    assert.isTrue((yield* replay.verify).valid);
+    assert.isTrue((yield* replay.rebuild).valid);
+    assert.deepEqual(yield* getThread(one), thread);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("un-settles a settled thread it promotes", () =>
   Effect.gen(function* () {
     yield* createThread(one, projectA);
@@ -234,11 +432,14 @@ it.effect("clears the role, and repeats of either command still commit", () =>
   Effect.gen(function* () {
     yield* createThread(one, projectA);
     yield* setChief(one, "project");
-    const { updatedAt } = yield* getThread(one);
+    const before = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(one);
+    const { updatedAt } = before.thread;
     yield* TestClock.adjust("1 second");
-    assert.deepEqual(eventTypes(yield* setChief(one, "project", "repeat")), [
-      ["thread.chief-of-staff-updated", one],
-    ]);
+    const repeat = yield* setChief(one, "project", "repeat");
+    assert.deepEqual(eventTypes(repeat), [["thread.chief-of-staff-updated", one]]);
+    // A live reducer keeps the same activity time as a reload.
+    const reduced = ProjectionStore.applyToProjection(before, repeat.storedEvents[0]!.event);
+    assert.deepEqual(reduced.updatedAt, updatedAt);
     const repeated = yield* getThread(one);
     assert.equal(repeated.chiefOfStaffScope, "project");
     assert.deepEqual(repeated.updatedAt, updatedAt);
@@ -266,6 +467,22 @@ it.effect("refuses threads that cannot hold the role and keeps the current holde
     yield* patchThread(subagent, {
       lineage: { parentThreadId: one, relationshipToParent: "subagent", rootThreadId: one },
     });
+    const remote = ThreadId.make("thread:remote");
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create:remote"),
+        threadId: remote,
+        projectId: projectA,
+        title: "Remote",
+        modelSelection,
+        linkOrigin: { sessionId: "remote-session", label: "Remote" },
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment:remote"),
+          threadId: ThreadId.make("thread:elsewhere"),
+          title: "Elsewhere",
+        },
+      }),
+    );
     const sideChat = yield* make("side-chat");
     yield* markHistoricalSideChat(sideChat, one);
     const step = yield* make("workflow-step");
@@ -288,6 +505,7 @@ it.effect("refuses threads that cannot hold the role and keeps the current holde
 
     for (const [threadId, cause] of [
       [subagent, "is a subagent and cannot be Chief of Staff."],
+      [remote, "is a subagent and cannot be Chief of Staff."],
       [sideChat, "is a side chat and cannot be Chief of Staff."],
       [step, "is a workflow step and cannot be Chief of Staff."],
       [archived, "is archived."],

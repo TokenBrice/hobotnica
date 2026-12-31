@@ -6,6 +6,7 @@ import {
   type OrchestrationV2Run,
   CommandId,
   type ThreadId,
+  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
 } from "@hobotnica/contracts";
 import {
@@ -98,7 +99,7 @@ function unsettledThread(
 function chiefOfStaffProblem(thread: OrchestrationV2AppThread): string | null {
   if (thread.deletedAt !== null) return "is deleted.";
   if (thread.archivedAt !== null) return "is archived.";
-  if (thread.lineage.relationshipToParent === "subagent") {
+  if (isDelegatedAppThread(thread)) {
     return "is a subagent and cannot be Chief of Staff.";
   }
   if (thread.lineage.sideChat === true) return "is a side chat and cannot be Chief of Staff.";
@@ -124,7 +125,7 @@ export interface ThreadLifecycleCommandsDeps
       OrchestratorCore,
       | "appOwnedSubagentParentThreadId"
       | "emit"
-      | "findExistingChiefOfStaffHolder"
+      | "findOtherChiefOfStaffHolders"
       | "findThread"
       | "loadProjectionForCommand"
       | "mapDispatchError"
@@ -151,7 +152,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     effectOutbox,
     emit,
     eventSink,
-    findExistingChiefOfStaffHolder,
+    findOtherChiefOfStaffHolders,
     findThread,
     idAllocator,
     loadProjectionForCommand,
@@ -332,7 +333,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     });
   });
 
-  /** The caller holds the locks of the target and of the holder it replaces. */
+  /** The caller holds the locks of the target and of every holder it replaces. */
   const dispatchChiefOfStaffSet = Effect.fn("orchestrationV2.dispatch.chiefOfStaffSet")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.chief-of-staff.set" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -371,12 +372,14 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
       });
       return;
     }
-    const previous = yield* findExistingChiefOfStaffHolder({
+    const replaced = yield* findOtherChiefOfStaffHolders({
       scope,
       projectId: thread.projectId,
       threadId,
     });
-    if (previous !== null) {
+    for (const holderId of replaced) {
+      const previous = yield* findThread(holderId);
+      if (previous === null) continue;
       yield* publish("thread.chief-of-staff-updated", {
         ...withoutChiefOfStaffScope(previous),
         updatedAt: now,
