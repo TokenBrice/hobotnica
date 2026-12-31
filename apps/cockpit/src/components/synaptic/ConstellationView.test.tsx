@@ -266,6 +266,54 @@ describe("ConstellationView", () => {
     expect(loadOlder).toHaveBeenCalledWith(undefined);
   });
 
+  it("orders command cards by tier and keeps launch origins, counts and selection connected to the map", async () => {
+    seedFleet({
+      extraThreads: [
+        makeNavThread("head", "proj-b", { title: "Control", chiefOfStaffScope: "global" }),
+        makeNavThread("project", "proj-a", {
+          title: "Project lead",
+          chiefOfStaffScope: "project",
+          launchedByThreadId: "head",
+        }),
+        makeNavThread("launch", "proj-a", { title: "Docs", launchedByThreadId: "project" }),
+      ],
+    });
+    renderView();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-star-id="thread:project"]')!.click(),
+    );
+    act(() => container.querySelector<HTMLButtonElement>('button[data-mode="cards"]')!.click());
+    const cards = container.querySelectorAll<HTMLElement>(
+      '[data-slot="constellation-system-card"]',
+    );
+    expect(cards[0]!.dataset.threadId).toBe("head");
+    expect(cards[0]!.textContent).toContain("Global Chief of Staff");
+    expect(cards[1]!.dataset.threadId).toBe("project");
+    expect(cards[1]!.textContent).toContain("Launched by Control");
+    expect(cards[1]!.textContent).toContain("Launched · 1");
+    const roster = container.querySelector('[data-slot="constellation-launches"]')!;
+    act(() => roster.querySelector<HTMLButtonElement>('[data-thread-id="launch"] button')!.click());
+    expect(
+      container
+        .querySelector('[data-slot="constellation-inspector"]')
+        ?.getAttribute("data-selection"),
+    ).toBe("thread:launch");
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(cards[0]!.textContent).toContain("Глобални шеф кабинета");
+      expect(cards[1]!.textContent).toContain("Шеф кабинета пројекта");
+      expect(
+        container.querySelector('[data-slot="constellation-launcher"]')?.textContent,
+      ).toContain("Покренуто из нити Project lead");
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+
   it("switches to orchestrator-first Cards view, persists choice, and migrates legacy flat/index storage", () => {
     for (const stored of ["flat", "index"]) {
       act(() => {

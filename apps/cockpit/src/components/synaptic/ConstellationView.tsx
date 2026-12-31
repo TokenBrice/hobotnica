@@ -36,7 +36,7 @@ import { groupFleetAgentsByWave, selectThreadFleet } from "../../state/fleetRedu
 import { resolveStorage } from "../../state/localPersistence.ts";
 import { resolveProviderIdentityMeta } from "../../state/providerOptions.ts";
 import { useElementSize, useObservedMeasurement } from "../../state/useElementSize.ts";
-import { selectOlderSettledCursorForScope } from "../../state/shellReducer.ts";
+import { chiefOfStaffRank, selectOlderSettledCursorForScope } from "../../state/shellReducer.ts";
 import {
   describeAgentStatus,
   resolveAgentCwd,
@@ -64,6 +64,7 @@ import {
 import {
   buildConstellationScene,
   classifySeat,
+  commandTierLabel,
   directOwnerThreadId,
   seatLabel,
   seatSelection,
@@ -443,6 +444,8 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
   const [collisionsExpanded, setCollisionsExpanded] = useState(false);
 
   const threadId = system.thread.thread.id;
+  const tier = commandTierLabel(system.chiefOfStaffScope, t);
+  const launchedCount = system.launchedThreadIds.length;
   const selectedTaskId =
     selection?.kind === "seat" && selection.threadId === threadId ? selection.taskId : null;
   const satellites = useMemo(
@@ -465,10 +468,26 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
     <section
       className="syn-const-system-card"
       data-slot="constellation-system-card"
+      data-scope={system.chiefOfStaffScope ?? undefined}
       data-thread-id={threadId}
       data-collision={system.collisions.length > 0 ? "true" : "false"}
       aria-label={system.thread.thread.title}
     >
+      {tier !== null || launchedCount > 0 || system.launchedByThreadId !== null ? (
+        <header className="syn-const-command-head">
+          {tier !== null ? <strong>{tier}</strong> : null}
+          {system.launchedByThreadId !== null ? (
+            <span>
+              {t("Launched by {title}", {
+                title: system.launcher?.title || system.launchedByThreadId,
+              })}
+            </span>
+          ) : null}
+          {launchedCount > 0 || tier !== null ? (
+            <span>{t("Launched · {count}", { count: launchedCount })}</span>
+          ) : null}
+        </header>
+      ) : null}
       <div
         className="syn-const-row"
         data-slot="constellation-thread-group"
@@ -1337,18 +1356,22 @@ export function ConstellationView({
       return (
         <div ref={cardsScrollRef} onScroll={onCardsScroll} className="syn-const-cards-scroll">
           <div className="syn-const-clusters">
-            {shownSystems.map((system) => (
-              <OrchestratorSystemCard
-                key={system.thread.thread.id}
-                system={system}
-                selection={selection}
-                onSelect={setSelection}
-                onOpenThread={(threadId) => useCockpitStore.getState().selectThread(threadId)}
-                effectivePaneOrder={effectivePaneOrder}
-                nowMs={nowMs}
-                providerDriverByInstanceId={providerDriverByInstanceId}
-              />
-            ))}
+            {shownSystems
+              .toSorted(
+                (a, b) => chiefOfStaffRank(a.thread.thread) - chiefOfStaffRank(b.thread.thread),
+              )
+              .map((system) => (
+                <OrchestratorSystemCard
+                  key={system.thread.thread.id}
+                  system={system}
+                  selection={selection}
+                  onSelect={setSelection}
+                  onOpenThread={(threadId) => useCockpitStore.getState().selectThread(threadId)}
+                  effectivePaneOrder={effectivePaneOrder}
+                  nowMs={nowMs}
+                  providerDriverByInstanceId={providerDriverByInstanceId}
+                />
+              ))}
             {unownedTasks.length > 0 ? (
               <UnownedCardsSection
                 tasks={unownedTasks}

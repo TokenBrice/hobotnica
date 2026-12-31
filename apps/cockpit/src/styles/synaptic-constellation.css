@@ -200,6 +200,37 @@
   background-color: color-mix(in oklab, var(--surface-panel) 54%, var(--surface-canvas));
 }
 
+.syn-const-system-card[data-scope] {
+  border-color: var(--syn-brand-border);
+}
+
+.syn-const-command-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 12px;
+  color: var(--ink-secondary);
+  font: 500 11px/1.35 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.syn-const-command-head strong,
+.syn-const-tier {
+  padding: 3px 7px;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: var(--radius-chip);
+  color: var(--accent-brand);
+  background-color: var(--syn-brand-surface);
+  font: 600 11px/1.3 var(--font-mono);
+  align-self: flex-start;
+}
+
+[data-scope="global"] .syn-const-command-head strong,
+.syn-const-tier[data-scope="global"] {
+  border-inline-start: 3px solid var(--syn-cyan);
+}
+
 .syn-const-system-card[data-collision="true"] {
   border-color: color-mix(in oklab, var(--syn-const-rose) 38%, transparent);
 }

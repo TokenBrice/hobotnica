@@ -3,6 +3,8 @@ import {
   COLLISION_PATH_FONT,
   TETHER_CORNER_RADIUS,
   chamferedRectPoints,
+  commandBezel,
+  commandVector,
   computeCollisionPillLayout,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
@@ -717,6 +719,50 @@ export function paintConstellationLive(
     ctx.restore();
   }
 
+  for (const link of scene.commandLinks) {
+    const from = systemByThread.get(link.fromThreadId)!;
+    const to = systemByThread.get(link.toThreadId)!;
+    const vector = commandVector(link, from, to, selectedThreadId, hoveredThreadId);
+    const { start, control, end, arrow } = vector;
+    ctx.save();
+    ctx.beginPath();
+    ctx.setLineDash(vector.dash);
+    ctx.moveTo(start.x, start.y);
+    ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
+    if (arrow !== null) {
+      ctx.moveTo(arrow[0].x, arrow[0].y);
+      ctx.lineTo(end.x, end.y);
+      ctx.lineTo(arrow[2].x, arrow[2].y);
+    }
+    ctx.strokeStyle = rgba(tokens.brand, vector.alpha);
+    ctx.lineWidth = vector.width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    if (
+      rich &&
+      options.timeSec !== undefined &&
+      link.kind === "launched" &&
+      (from.severity === "active" || to.severity === "active")
+    ) {
+      visibleEffects ||= visibleSightline(vector, camera, width, height);
+      const t = (timeSec * 0.44) % 1;
+      const u = 1 - t;
+      const x = u * u * start.x + 2 * u * t * control.x + t * t * end.x;
+      const y = u * u * start.y + 2 * u * t * control.y + t * t * end.y;
+      ctx.beginPath();
+      ctx.arc(x, y, 5, 0, TAU);
+      ctx.fillStyle = rgba(tokens.brand, vector.alpha * 0.46);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x, y, 2.3, 0, TAU);
+      ctx.fillStyle = rgba(tokens.inkPrimary, vector.alpha);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   for (const liveSystem of frame.systems) {
     const sys = liveSystem.mark;
     const isSystemSelected = selectedThreadId === sys.threadId;
@@ -729,7 +775,7 @@ export function paintConstellationLive(
     ctx.save();
     ctx.globalAlpha = dim;
 
-    if (sys.shellRadii.length === 0) {
+    if (sys.shellRadii.length === 0 && sys.chiefOfStaffScope === null) {
       ctx.beginPath();
       ctx.setLineDash([2.5, 4.5]);
       ctx.arc(sys.center.x, sys.center.y, sys.coronaRadius, 0, TAU);
@@ -749,7 +795,7 @@ export function paintConstellationLive(
       ctx.strokeStyle = rgba(sevColor, 0.38);
       ctx.lineWidth = 1;
       ctx.stroke();
-    } else {
+    } else if (sys.shellRadii.length > 0) {
       for (let s = 0; s < sys.shellRadii.length; s += 1) {
         const r = sys.shellRadii[s]!;
         const ringColor = s % 2 === 0 ? tokens.cyan : tokens.brand;
@@ -835,28 +881,58 @@ export function paintConstellationLive(
     ctx.arc(sys.center.x, sys.center.y, auraR, 0, TAU);
     ctx.fill();
 
-    const ringOuter = sys.coreRadius + 6;
-    ctx.beginPath();
-    ctx.arc(sys.center.x, sys.center.y, ringOuter, 0, TAU);
-    ctx.strokeStyle = rgba(
-      sys.severity === "failed" || sys.severity === "attention" ? sevColor : tokens.brand,
-      isCoreSelected || isCoreHovered ? 0.9 : 0.6,
-    );
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
+    if (sys.chiefOfStaffScope !== null) {
+      const bezel = commandBezel(sys);
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash(bezel.dash);
+      ctx.lineDashOffset = bezel.offset;
+      ctx.arc(sys.center.x, sys.center.y, bezel.radius, 0, TAU);
+      ctx.strokeStyle = rgba(tokens.brand, 1);
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (bezel.inner !== null) {
+        ctx.beginPath();
+        ctx.arc(sys.center.x, sys.center.y, bezel.inner, 0, TAU);
+        ctx.strokeStyle = rgba(tokens.cyan, 1);
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      for (const [a, tip, b] of bezel.ticks) {
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.lineJoin = "miter";
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      const ringOuter = sys.coreRadius + 6;
+      ctx.beginPath();
+      ctx.arc(sys.center.x, sys.center.y, ringOuter, 0, TAU);
+      ctx.strokeStyle = rgba(
+        sys.severity === "failed" || sys.severity === "attention" ? sevColor : tokens.brand,
+        isCoreSelected || isCoreHovered ? 0.9 : 0.6,
+      );
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
 
-    ctx.beginPath();
-    for (let i = 0; i < 24; i += 1) {
-      const a = (i * TAU) / 24;
-      const major = i % 6 === 0;
-      const r0 = ringOuter + 1.5;
-      const r1 = ringOuter + (major ? 5.5 : 3);
-      ctx.moveTo(sys.center.x + Math.cos(a) * r0, sys.center.y + Math.sin(a) * r0);
-      ctx.lineTo(sys.center.x + Math.cos(a) * r1, sys.center.y + Math.sin(a) * r1);
+      ctx.beginPath();
+      for (let i = 0; i < 24; i += 1) {
+        const a = (i * TAU) / 24;
+        const major = i % 6 === 0;
+        const r0 = ringOuter + 1.5;
+        const r1 = ringOuter + (major ? 5.5 : 3);
+        ctx.moveTo(sys.center.x + Math.cos(a) * r0, sys.center.y + Math.sin(a) * r0);
+        ctx.lineTo(sys.center.x + Math.cos(a) * r1, sys.center.y + Math.sin(a) * r1);
+      }
+      ctx.strokeStyle = rgba(tokens.brand, 0.45);
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
-    ctx.strokeStyle = rgba(tokens.brand, 0.45);
-    ctx.lineWidth = 1;
-    ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(sys.center.x, sys.center.y, sys.coreRadius, 0, TAU);

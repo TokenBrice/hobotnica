@@ -32,7 +32,7 @@ import {
   evaluateOrbitalFrame,
 } from "./constellationScene.ts";
 
-function makeSystems(withActiveOrbit = true) {
+function makeSystems(withActiveOrbit = true, command = false) {
   const t1 = makeThreadShell("t1", {
     projectId: "proj-a",
     title: "Refactor auth",
@@ -50,7 +50,13 @@ function makeSystems(withActiveOrbit = true) {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: { "proj-a": makeProject({ id: "proj-a", title: "fire-sharker" }) },
-      threadsById: { t1, t2 },
+      threadsById: command
+        ? {
+            t1: { ...t1, chiefOfStaffScope: "global" },
+            t2: { ...t2, chiefOfStaffScope: "project", pendingOperatorActionCount: 1 },
+            t3: makeThreadShell("t3", { projectId: "proj-b", launchedByThreadId: "t2" }),
+          }
+        : { t1, t2 },
     },
     activeThread: createInitialActiveThreadState(),
     subagentTelemetryByKey: withActiveOrbit
@@ -129,6 +135,35 @@ describe("ConstellationField", () => {
         request.mock.calls.at(-1)?.[0](16);
       });
   }
+
+  it("renders command rings, status, link styles, emphasis and legend on the static SVG map", () => {
+    const systems = makeSystems(false, true);
+    renderField({ systems });
+    const legend = container.querySelector('[data-slot="constellation-legend"]')!;
+    expect(legend.textContent).toContain("Command link");
+    expect(legend.textContent).toContain("Tier link");
+    expect(legend.textContent).toContain("Same repo");
+    expect(container.querySelector(".syn-star-svg-repo-link")).toBeNull();
+    const global = container.querySelector('.syn-star-svg-bezel[data-scope="global"]')!;
+    const project = container.querySelector('.syn-star-svg-bezel[data-scope="project"]')!;
+    expect(global.querySelectorAll("circle")).toHaveLength(2);
+    expect(project.querySelectorAll("circle")).toHaveLength(1);
+    expect(global.querySelectorAll("polyline")).toHaveLength(4);
+    expect(project.querySelectorAll("polyline")).toHaveLength(4);
+    expect(project.parentElement?.getAttribute("data-severity")).toBe("attention");
+    const tier = container.querySelector('.syn-star-svg-command[data-kind="tier"]')!;
+    expect(tier.querySelector("polyline")).toBeNull();
+    expect(tier.querySelector("path")?.getAttribute("stroke-dasharray")).toBe("10 7");
+    const launch = container.querySelector('.syn-star-svg-command[data-kind="launched"]')!;
+    expect(launch.querySelector("polyline")).not.toBeNull();
+    expect(launch.querySelector("path")?.getAttribute("stroke-dasharray")).toBeNull();
+    const alpha = Number(launch.getAttribute("opacity"));
+    renderField({ systems, selection: { kind: "thread", threadId: "t3" } });
+    expect(Number(launch.getAttribute("opacity"))).toBeGreaterThan(alpha);
+    renderField({ systems: makeSystems(false) });
+    expect(legend.textContent).not.toContain("Command link");
+    expect(container.querySelector(".syn-star-svg-bezel")).toBeNull();
+  });
 
   it("renders the SVG fallback star-chart with orchestrators, orbiting seats, same-repo link, and keyboard navigation", () => {
     const onSelect = vi.fn();

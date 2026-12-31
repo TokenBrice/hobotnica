@@ -86,6 +86,35 @@
   opacity: 0.78;
 }
 
+.syn-star-svg-command,
+.syn-star-svg-bezel {
+  fill: none;
+  stroke: var(--accent-brand);
+}
+
+.syn-star-svg-command {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.syn-star-svg-bezel {
+  stroke-width: 2.6;
+}
+
+.syn-star-svg-apex,
+.syn-star-svg-bezel[data-scope="global"] polyline {
+  stroke: var(--syn-cyan);
+}
+
+.syn-star-svg-apex {
+  stroke-width: 1.6;
+}
+
+[data-hud="stealth"] .syn-star-svg-command,
+[data-hud="stealth"] .syn-star-svg-bezel {
+  shape-rendering: geometricPrecision;
+}
+
 .syn-star-svg-system[data-dimmed="true"] {
   opacity: 0.34;
 }
@@ -518,6 +547,17 @@
   letter-spacing: 1px;
 }
 
+.syn-star-legend-glyph[data-kind="command"] {
+  font-size: 16px;
+  line-height: 0.75;
+  color: var(--accent-brand);
+}
+
+.syn-star-legend-glyph[data-kind="tier"] {
+  width: 18px;
+  border-top: 2px dashed var(--accent-brand);
+}
+
 .syn-star-unowned-pill,
 .syn-star-reset-view {
   display: inline-flex;
@@ -932,6 +972,51 @@
   color: var(--syn-cyan);
 }
 
+.syn-const-origin {
+  padding: 5px 8px;
+  border-inline-start: 2px solid var(--accent-brand);
+  background-color: var(--syn-brand-surface);
+  color: var(--ink-primary);
+  text-align: left;
+  overflow-wrap: anywhere;
+  font: 500 12px/1.35 var(--font-sans);
+  cursor: pointer;
+}
+
+.syn-const-origin:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.syn-const-origin:disabled {
+  color: var(--ink-muted);
+  cursor: default;
+}
+
+.syn-const-launches {
+  display: grid;
+  gap: 6px;
+}
+
+.syn-const-launch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding-block: 4px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.syn-const-launch .syn-const-owner-link {
+  overflow-wrap: anywhere;
+  min-height: 28px;
+}
+
+.syn-const-launch .syn-orbit-status {
+  padding: 2px 6px;
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, currentColor 12%, transparent);
+}
+
 .syn-const-owner-direct,
 .syn-const-owner-seat,
 .syn-const-owner-meta {
@@ -982,6 +1067,22 @@
 }
 
 @media (forced-colors: active) {
+  .syn-star-svg-command,
+  .syn-star-svg-bezel {
+    stroke: Highlight;
+    opacity: 1;
+  }
+
+  .syn-star-svg-apex,
+  .syn-star-svg-bezel[data-scope="global"] polyline {
+    stroke: CanvasText;
+  }
+
+  .syn-const-origin,
+  .syn-const-launch .syn-orbit-status {
+    border: 1px solid CanvasText;
+  }
+
   .syn-star-svg-blueprint-bg {
     opacity: 0.35;
   }

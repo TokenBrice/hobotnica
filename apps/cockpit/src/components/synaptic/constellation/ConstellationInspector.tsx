@@ -33,6 +33,7 @@ import {
 import {
   SEAT_STATE_LABEL,
   classifySeat,
+  commandTierLabel,
   directOwnerThreadId,
   seatLabel,
   seatSelection,
@@ -591,6 +592,7 @@ function CardHeader({
 
 function ThreadDetailBody({
   system,
+  systems,
   selection,
   hiddenSeatIds,
   showMapOverflowHint,
@@ -603,6 +605,7 @@ function ThreadDetailBody({
   onOpenBeside,
 }: {
   readonly system: ConstellationSystem;
+  readonly systems: ReadonlyArray<ConstellationSystem>;
   readonly selection: Extract<ConstellationSelection, { readonly kind: "thread" | "seats" }>;
   readonly hiddenSeatIds: ReadonlySet<string> | null;
   readonly showMapOverflowHint: boolean;
@@ -615,7 +618,15 @@ function ThreadDetailBody({
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const t = useT("constellation");
-  const { thread, agents } = system;
+  const { thread, agents, launcher, launchedByThreadId, launchedThreads } = system;
+  const tier = commandTierLabel(system.chiefOfStaffScope, t);
+  const visit = (threadId: string, beside: boolean, open = false) => {
+    const state = useCockpitStore.getState();
+    if (beside) (onOpenBeside ?? state.openThreadBeside)(threadId);
+    else if (!open && systems.some((entry) => entry.thread.thread.id === threadId)) {
+      onSelect({ kind: "thread", threadId });
+    } else state.selectThread(threadId);
+  };
   const { paneNumber, allPanesOccupied, hasDraft } = useDestinationPane(thread.thread.id);
   const attention = useCockpitStore((state) =>
     attentionFor(
@@ -649,6 +660,27 @@ function ThreadDetailBody({
         title={thread.thread.title}
         onClose={onClose}
       />
+      {tier !== null ? (
+        <strong className="syn-const-tier" data-scope={system.chiefOfStaffScope}>
+          {tier}
+        </strong>
+      ) : null}
+      {launchedByThreadId !== null ? (
+        <button
+          type="button"
+          className="syn-const-origin"
+          data-slot="constellation-launcher"
+          disabled={launcher?.deletedAt != null}
+          title={
+            launcher?.deletedAt != null
+              ? t("Launcher no longer available")
+              : t("Shift+click to open beside")
+          }
+          onClick={(event) => visit(launchedByThreadId, event.shiftKey)}
+        >
+          {t("Launched by {title}", { title: launcher?.title || launchedByThreadId })}
+        </button>
+      ) : null}
       <p className="syn-orbit-status" data-severity={threadSeverity(thread, agents)}>
         {threadStatusLabel(thread, t)} ·{" "}
         {t(agents.length === 1 ? "{count} seat" : "{count} seats", { count: agents.length })}
@@ -692,6 +724,42 @@ function ThreadDetailBody({
         paneNumber={paneNumber}
         allPanesOccupied={allPanesOccupied}
       />
+      {tier !== null || launchedThreads.length > 0 ? (
+        <section className="syn-const-launches" data-slot="constellation-launches">
+          <h3 className="syn-orbit-kicker">{t("Launched Orchestrators")}</h3>
+          {launchedThreads.length === 0 ? (
+            <p className="syn-orbit-muted">{t("No launches loaded")}</p>
+          ) : null}
+          {launchedThreads.map((child) => (
+            <div
+              className="syn-const-launch"
+              key={child.thread.id}
+              data-thread-id={child.thread.id}
+            >
+              <button
+                type="button"
+                className="syn-const-owner-link"
+                title={t("Shift+click to open beside")}
+                onClick={(event) => visit(child.thread.id, event.shiftKey)}
+              >
+                {child.thread.title}
+              </button>
+              <span className="syn-orbit-status" data-severity={threadSeverity(child)}>
+                {threadStatusLabel(child, t)}
+              </span>
+              <button
+                type="button"
+                className="syn-orbit-action"
+                title={t("Shift+click to open beside")}
+                aria-label={t("Open {title}", { title: child.thread.title })}
+                onClick={(event) => visit(child.thread.id, event.shiftKey, true)}
+              >
+                {t("Open")}
+              </button>
+            </div>
+          ))}
+        </section>
+      ) : null}
       {selection.kind === "seats" && showMapOverflowHint ? (
         <p className="syn-orbit-muted">
           {t("The map counts some seats in a +N mark. Select one to place it on the map.")}
@@ -1499,6 +1567,7 @@ export function ConstellationInspector({
       content = (
         <ThreadDetailBody
           system={system}
+          systems={systems}
           selection={selection}
           hiddenSeatIds={hiddenSeatIds}
           showMapOverflowHint={showMapOverflowHint}

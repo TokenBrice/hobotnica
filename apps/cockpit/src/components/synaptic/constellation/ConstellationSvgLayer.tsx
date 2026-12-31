@@ -2,6 +2,8 @@ import { useId, useMemo } from "react";
 
 import {
   chamferedPolygonAttr,
+  commandBezel,
+  commandVector,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
   computeSatelliteCalloutLayout,
@@ -238,8 +240,32 @@ export function ConstellationSvgLayer({
             </g>
           );
         })}
+        {scene.commandLinks.map((link) => {
+          const from = systemByThread.get(link.fromThreadId)!;
+          const to = systemByThread.get(link.toThreadId)!;
+          const vector = commandVector(link, from, to, selectedThread, hoveredThreadId);
+          const { start, control, end, arrow } = vector;
+          return (
+            <g
+              key={link.id}
+              className="syn-star-svg-command"
+              data-kind={link.kind}
+              strokeWidth={vector.width}
+              opacity={vector.alpha}
+            >
+              <path
+                d={`M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`}
+                strokeDasharray={vector.dash.join(" ") || undefined}
+              />
+              {arrow !== null ? (
+                <polyline points={arrow.map((p) => `${p.x},${p.y}`).join(" ")} />
+              ) : null}
+            </g>
+          );
+        })}
         {frame.systems.map((liveSys, sysIndex) => {
           const sys = liveSys.mark;
+          const bezel = sys.chiefOfStaffScope === null ? null : commandBezel(sys);
           const isSelected = selectedThread === sys.threadId;
           const dimmed = selectedThread !== null && !isSelected;
           const logoUrl = logoUrlsByProjectId.get(sys.projectId);
@@ -253,7 +279,7 @@ export function ConstellationSvgLayer({
               data-severity={sys.severity}
               data-dimmed={dimmed ? "true" : undefined}
             >
-              {sys.shellRadii.length === 0 ? (
+              {sys.shellRadii.length === 0 && bezel === null ? (
                 <circle
                   cx={sys.center.x}
                   cy={sys.center.y}
@@ -272,10 +298,36 @@ export function ConstellationSvgLayer({
                   />
                 ))
               )}
-              <path
-                d={svgCoreCrosshairPath(sys.center, sys.coreRadius)}
-                className="syn-star-svg-crosshair"
-              />
+              {bezel === null ? (
+                <path
+                  d={svgCoreCrosshairPath(sys.center, sys.coreRadius)}
+                  className="syn-star-svg-crosshair"
+                />
+              ) : (
+                <g className="syn-star-svg-bezel" data-scope={sys.chiefOfStaffScope}>
+                  <circle
+                    cx={sys.center.x}
+                    cy={sys.center.y}
+                    r={bezel.radius}
+                    strokeDasharray={bezel.dash.join(" ")}
+                    strokeDashoffset={bezel.offset}
+                  />
+                  {bezel.inner !== null ? (
+                    <circle
+                      cx={sys.center.x}
+                      cy={sys.center.y}
+                      r={bezel.inner}
+                      className="syn-star-svg-apex"
+                    />
+                  ) : null}
+                  {bezel.ticks.map((tick) => (
+                    <polyline
+                      key={`${tick[1].x}:${tick[1].y}`}
+                      points={tick.map((p) => `${p.x},${p.y}`).join(" ")}
+                    />
+                  ))}
+                </g>
+              )}
               <circle
                 cx={sys.center.x}
                 cy={sys.center.y}

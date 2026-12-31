@@ -130,6 +130,14 @@ export function seatStateLabel(state: SeatState, t: Translator = getT("constella
   return t(SEAT_STATE_LABEL[state]);
 }
 
+export function commandTierLabel(
+  scope: ConstellationSystem["chiefOfStaffScope"],
+  t: Translator = getT("constellation"),
+) {
+  if (scope === null) return null;
+  return scope === "global" ? t("Global Chief of Staff") : t("Project Chief of Staff");
+}
+
 export function threadStatusLabel(
   node: ConstellationThreadNode,
   t: Translator = getT("constellation"),
@@ -273,6 +281,10 @@ export interface CollisionMark {
 export interface StarSystemMark {
   readonly id: string;
   readonly threadId: string;
+  readonly chiefOfStaffScope: ConstellationSystem["chiefOfStaffScope"];
+  readonly launchedByThreadId: string | null;
+  readonly launchedThreadIds: ReadonlyArray<string>;
+  readonly inCommandBand: boolean;
   readonly projectId: string;
   readonly projectTitle: string;
   readonly title: string;
@@ -294,15 +306,21 @@ export interface StarSystemMark {
   readonly hiddenUrgentLabelCount: number;
 }
 
-export interface RepoConstellationLink {
+interface ConstellationLink {
   readonly id: string;
-  readonly projectId: string;
-  readonly projectTitle: string;
   readonly fromThreadId: string;
   readonly toThreadId: string;
   readonly from: StarPoint;
   readonly to: StarPoint;
 }
+
+export interface RepoConstellationLink extends ConstellationLink {
+  readonly projectId: string;
+  readonly projectTitle: string;
+}
+
+export type CommandConstellationLink = ConstellationLink &
+  ({ readonly kind: "launched" } | { readonly kind: "tier" });
 
 export interface ConstellationFocusItem {
   readonly id: string;
@@ -317,6 +335,7 @@ export interface ConstellationScene {
   readonly height: number;
   readonly systems: ReadonlyArray<StarSystemMark>;
   readonly repoLinks: ReadonlyArray<RepoConstellationLink>;
+  readonly commandLinks: ReadonlyArray<CommandConstellationLink>;
   readonly focusOrder: ReadonlyArray<ConstellationFocusItem>;
   readonly hasMovingSatellites: boolean;
   readonly severity: NodeSeverity;
@@ -816,11 +835,120 @@ function resolvePlatePlate(
   return true;
 }
 
+/** Pack siblings around their launcher's x. Each generation reserves its tallest plate before
+ * the next generation starts, leaving the shared collision pass free to adjust within bands. */
+function seedCommandBands(
+  ordered: ReadonlyArray<ConstellationSystem>,
+  anchors: PlacedAnchor[],
+  innerW: number,
+  gap: number,
+): void {
+  const index = new Map(ordered.map((system, i) => [system.thread.thread.id, i]));
+  const global: number[] = [];
+  const projects: number[] = [];
+  const other: number[] = [];
+  const children = new Map<number, number[]>();
+  for (const [i, system] of ordered.entries()) {
+    const parent =
+      system.launchedByThreadId === null ? undefined : index.get(system.launchedByThreadId);
+    if (system.chiefOfStaffScope === "global") global.push(i);
+    else if (system.chiefOfStaffScope === "project") projects.push(i);
+    else if (parent === undefined || parent === i) other.push(i);
+    else {
+      const siblings = children.get(parent) ?? [];
+      siblings.push(i);
+      children.set(parent, siblings);
+    }
+  }
+
+  const columns = Math.max(
+    3,
+    Math.floor(innerW / (MIN_FIT_ZOOM * (2 * anchors[0]!.plateHalfW + gap))),
+  );
+  const halfWidths = anchors.map((a) => Math.max(a.orbitRadius, a.plateHalfW));
+  // Reserve space in the project band for adjacent sibling groups that fit on a single row.
+  if (projects.reduce((n, i) => n + (children.get(i)?.length ?? 0), 0) <= columns) {
+    for (const project of projects) {
+      const group = children.get(project);
+      if (group === undefined) continue;
+      const width = group.reduce((sum, child) => sum + 2 * halfWidths[child]! + gap, -gap);
+      halfWidths[project] = Math.max(halfWidths[project]!, width / 2);
+    }
+  }
+  const step = (a: number, b: number) => halfWidths[a]! + halfWidths[b]! + gap;
+  const placed = new Set<number>();
+  let top = 0;
+  function centerGroup(group: number[], x: number) {
+    let span = 0;
+    for (const [k, i] of group.entries()) {
+      if (k > 0) span += step(group[k - 1]!, i);
+      anchors[i]!.x = span;
+    }
+    for (const i of group) anchors[i]!.x += x - span / 2;
+  }
+  function placeRow(row: number[]) {
+    if (row.length === 0) return;
+    const y = top + Math.max(...row.map((i) => anchors[i]!.orbitRadius));
+    // Average left-to-right and right-to-left packing to share displacement between launchers.
+    const right = row.map((i) => anchors[i]!.x);
+    for (let k = 1; k < row.length; k++) {
+      right[k] = Math.max(right[k]!, right[k - 1]! + step(row[k - 1]!, row[k]!));
+    }
+    let left = Infinity;
+    for (let k = row.length - 1; k >= 0; k--) {
+      const i = row[k]!;
+      const anchor = anchors[i]!;
+      if (k < row.length - 1) left -= step(i, row[k + 1]!);
+      left = Math.min(left, anchor.x);
+      anchor.x = (left + right[k]!) / 2;
+      anchor.y = y;
+      top = Math.max(top, y + anchor.plateBottom + gap);
+      placed.add(i);
+    }
+  }
+  function placeDescendants(parents: number[]) {
+    while (parents.length > 0) {
+      const next: number[] = [];
+      for (const parent of parents.toSorted((a, b) => anchors[a]!.x - anchors[b]!.x)) {
+        const group = children.get(parent);
+        if (group === undefined) continue;
+        centerGroup(group, anchors[parent]!.x);
+        next.push(...group);
+      }
+      for (let k = 0; k < next.length; k += columns) {
+        const row = next.slice(k, k + columns);
+        if (next.length > columns) centerGroup(row, 0);
+        placeRow(row);
+      }
+      parents = next;
+    }
+  }
+
+  centerGroup(global, 0);
+  placeRow(global);
+  centerGroup(projects, 0);
+  placeRow(projects);
+  placeDescendants([...global, ...projects]);
+  for (let k = 0; k < other.length; k += columns) {
+    const row = other.slice(k, k + columns);
+    centerGroup(row, 0);
+    placeRow(row);
+  }
+  placeDescendants(other);
+  // A corrupt cycle has no root. Keep its systems accessible without following it.
+  if (placed.size < anchors.length) {
+    const remaining = [...index.values()].filter((i) => !placed.has(i));
+    centerGroup(remaining, 0);
+    placeRow(remaining);
+  }
+}
+
 function placeStarCenters(
   ordered: ReadonlyArray<ConstellationSystem>,
   footprints: ReadonlyArray<SystemFootprint>,
   width: number,
   height: number,
+  inCommandBand: boolean,
 ): ReadonlyArray<StarPoint> {
   const count = ordered.length;
   if (count === 0) return [];
@@ -840,7 +968,15 @@ function placeStarCenters(
   const plateGap = count <= 4 ? 28 : 24;
 
   let anchors: PlacedAnchor[];
-  if (count === 2) {
+  if (inCommandBand) {
+    anchors = ordered.map((system, i) => ({
+      x: 0,
+      y: 0,
+      ...footprints[i]!,
+      projectId: system.projectId,
+    }));
+    seedCommandBands(ordered, anchors, innerW, orbitGap);
+  } else if (count === 2) {
     const presets: ReadonlyArray<readonly [number, number]> = portrait
       ? [
           [0.46, 0.32],
@@ -920,7 +1056,7 @@ function placeStarCenters(
   }
 
   // Phase 1 (only for 5+ systems): mild neighbor-only cohesion for adjacent same-repo indices.
-  if (count >= 5) {
+  if (!inCommandBand && count >= 5) {
     for (let step = 0; step < 10; step += 1) {
       for (let i = 0; i < anchors.length - 1; i += 1) {
         const left = anchors[i]!;
@@ -971,7 +1107,7 @@ function placeStarCenters(
     minY = Math.min(minY, anchor.y - anchor.orbitRadius);
     maxY = Math.max(maxY, anchor.y + anchor.plateBottom);
   }
-  const shiftX = cx - (minX + maxX) / 2;
+  const shiftX = inCommandBand ? cx : cx - (minX + maxX) / 2;
   const shiftY = cy - (minY + maxY) / 2;
 
   return anchors.map((anchor) => ({
@@ -984,6 +1120,7 @@ let cachedPlacement: {
   readonly key: string;
   readonly centers: ReadonlyArray<StarPoint>;
   readonly repoLinks: ReadonlyArray<RepoConstellationLink>;
+  readonly commandLinks: ReadonlyArray<CommandConstellationLink>;
 } | null = null;
 
 export function resetConstellationSceneCacheForTest(): void {
@@ -1004,9 +1141,60 @@ function placementKey(
   for (let i = 0; i < ordered.length; i += 1) {
     const sys = ordered[i]!;
     const fp = footprints[i]!;
-    key += `|${sys.thread.thread.id}:${sys.projectId}:${sys.projectTitle}:${fp.orbitRadius}:${fp.plateHalfW}:${fp.plateTop}:${fp.plateBottom}`;
+    key += JSON.stringify([
+      sys.thread.thread.id,
+      sys.projectId,
+      sys.projectTitle,
+      sys.chiefOfStaffScope,
+      sys.launchedByThreadId,
+      fp.orbitRadius,
+      fp.plateHalfW,
+      fp.plateTop,
+      fp.plateBottom,
+    ]);
   }
   return key;
+}
+
+function buildConstellationLinks(
+  ordered: ReadonlyArray<ConstellationSystem>,
+  centers: ReadonlyArray<StarPoint>,
+) {
+  const global = ordered.find((sys) => sys.chiefOfStaffScope === "global")?.thread.thread.id;
+  const byId = new Map(ordered.map((sys, i) => [sys.thread.thread.id, centers[i]!]));
+  const commandLinks: CommandConstellationLink[] = [];
+  const pairs = new Set<string>();
+  const pair = (a: string, b: string) => JSON.stringify(a < b ? [a, b] : [b, a]);
+  for (const [i, sys] of ordered.entries()) {
+    const toThreadId = sys.thread.thread.id;
+    const add = (kind: CommandConstellationLink["kind"], fromThreadId: string) => {
+      const from = byId.get(fromThreadId);
+      if (from === undefined || fromThreadId === toThreadId) return;
+      commandLinks.push({
+        id: `${kind}:${toThreadId}`,
+        kind,
+        fromThreadId,
+        toThreadId,
+        from,
+        to: centers[i]!,
+      });
+      pairs.add(pair(fromThreadId, toThreadId));
+    };
+    if (sys.launchedByThreadId !== null) add("launched", sys.launchedByThreadId);
+    if (
+      global !== undefined &&
+      sys.chiefOfStaffScope === "project" &&
+      sys.launchedByThreadId !== global
+    ) {
+      add("tier", global);
+    }
+  }
+  const mst = buildRepoConstellationLinks(ordered, centers);
+  const repoLinks =
+    pairs.size === 0
+      ? mst
+      : mst.filter((link) => !pairs.has(pair(link.fromThreadId, link.toThreadId)));
+  return { repoLinks, commandLinks };
 }
 
 /** O(n^2) Prim minimum spanning tree per project with deterministic tie-breaking. */
@@ -1211,7 +1399,11 @@ export function computeFitCamera(
   return {
     zoom: round2(zoom),
     panX: round2(targetCx - boundsCx * zoom),
-    panY: round2(targetCy - boundsCy * zoom),
+    panY: round2(
+      scene.systems[0]?.inCommandBand && bh * zoom > availH
+        ? SAFE_MARGIN_TOP - scene.bounds.minY * zoom
+        : targetCy - boundsCy * zoom,
+    ),
   };
 }
 
@@ -1362,16 +1554,12 @@ function layoutConstellationScene(
 
   const footprints = prepared.map((entry) => entry.footprint);
   const pKey = placementKey(ordered, footprints, width, height);
-  let centers: ReadonlyArray<StarPoint>;
-  let repoLinks: ReadonlyArray<RepoConstellationLink>;
-  if (cachedPlacement !== null && cachedPlacement.key === pKey) {
-    centers = cachedPlacement.centers;
-    repoLinks = cachedPlacement.repoLinks;
-  } else {
-    centers = placeStarCenters(ordered, footprints, width, height);
-    repoLinks = buildRepoConstellationLinks(ordered, centers);
-    cachedPlacement = { key: pKey, centers, repoLinks };
+  const inCommandBand = count > 1 && ordered.some((system) => system.chiefOfStaffScope !== null);
+  if (cachedPlacement?.key !== pKey) {
+    const centers = placeStarCenters(ordered, footprints, width, height, inCommandBand);
+    cachedPlacement = { key: pKey, centers, ...buildConstellationLinks(ordered, centers) };
   }
+  const { centers, repoLinks, commandLinks } = cachedPlacement;
 
   let worstSeverity: NodeSeverity = "quiet";
   let hasMovingSatellites = false;
@@ -1559,6 +1747,10 @@ function layoutConstellationScene(
     return {
       id: `thread:${threadId}`,
       threadId,
+      chiefOfStaffScope: system.chiefOfStaffScope,
+      launchedByThreadId: system.launchedByThreadId,
+      launchedThreadIds: system.launchedThreadIds,
+      inCommandBand,
       projectId: system.projectId,
       projectTitle: system.projectTitle,
       title: system.thread.thread.title,
@@ -1579,9 +1771,21 @@ function layoutConstellationScene(
     };
   });
 
+  // Preserve the centered command axis when only one side has a large launch roster.
+  if (inCommandBand) {
+    const axis = SAFE_MARGIN_X + Math.max(240, width - SAFE_MARGIN_X * 2) / 2;
+    const radius = Math.max(axis - minX, maxX - axis);
+    minX = axis - radius;
+    maxX = axis + radius;
+  }
+
   const focusOrder: ConstellationFocusItem[] = [];
-  for (const mark of systemMarks) {
+  const keyboardOrder = inCommandBand
+    ? systemMarks.toSorted((a, b) => a.center.y - b.center.y || a.center.x - b.center.x)
+    : systemMarks;
+  for (const mark of keyboardOrder) {
     const statusText = threadStatusLabel(mark.system.thread, t);
+    const tier = commandTierLabel(mark.chiefOfStaffScope, t);
     const seatCountText =
       mark.system.agents.length === 1
         ? t("{count} subagent", { count: 1 })
@@ -1591,7 +1795,9 @@ function layoutConstellationScene(
       threadId: mark.threadId,
       kind: "thread",
       selection: { kind: "thread", threadId: mark.threadId },
-      label: `${mark.title} · ${statusText} · ${seatCountText} · ${mark.projectTitle}`,
+      label: [mark.title, tier, statusText, seatCountText, mark.projectTitle]
+        .filter(Boolean)
+        .join(" · "),
     });
     for (const sat of mark.satellites) {
       focusOrder.push({
@@ -1653,6 +1859,7 @@ function layoutConstellationScene(
     height,
     systems: systemMarks,
     repoLinks,
+    commandLinks,
     focusOrder,
     hasMovingSatellites,
     severity: worstSeverity,

@@ -161,6 +161,36 @@ const ALL_THREADS = [alphaRunning, alphaIdle, betaNeedsYou, betaSettled, childSh
 const ALL_SEATS = [seatClaude, seatCodex, seatDone, betaSeat];
 
 describe("selectConstellationSystems", () => {
+  it("keeps loaded launch children across scopes, excluding delegates and archived threads", () => {
+    const launcher = { ...alphaRunning, chiefOfStaffScope: "global" as const };
+    const origin = { launchedByThreadId: launcher.id };
+    const systems = selectConstellationSystems(
+      buildSource(
+        [
+          launcher,
+          { ...betaSettled, ...origin },
+          { ...betaNeedsYou, ...origin, chiefOfStaffScope: "project" },
+          { ...childShell, ...origin },
+          { ...alphaIdle, ...origin, archivedAt: LATER },
+        ],
+        [],
+      ),
+    );
+    expect(systems).toHaveLength(2);
+    expect(systems[0]).toMatchObject({
+      chiefOfStaffScope: "global",
+      launchedByThreadId: null,
+      launchedThreadIds: [betaNeedsYou.id, betaSettled.id],
+      launchedThreads: [{ tone: "needs_you" }, { settled: true }],
+    });
+    expect(systems[1]).toMatchObject({
+      chiefOfStaffScope: "project",
+      ...origin,
+      launcher,
+      launchedThreadIds: [],
+    });
+  });
+
   it("flattens orchestrator threads across projects with repo metadata, seats, PRs, and collisions", () => {
     const systems = selectConstellationSystems(buildSource(ALL_THREADS, ALL_SEATS));
 

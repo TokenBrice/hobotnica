@@ -4,6 +4,7 @@ import {
   STAR_PLATE_ESTIMATED_HEIGHT,
   STAR_PLATE_ORBIT_GAP,
   STAR_PLATE_WIDTH,
+  TAU,
   hashString,
   isDenseLabelSystem,
   rankUrgentSatellites,
@@ -11,6 +12,7 @@ import {
   shouldShowSatelliteLabel,
   starPlateScale,
   type CollisionMark,
+  type CommandConstellationLink,
   type ConstellationScene,
   type LiveCollisionChord,
   type LiveSatellitePosition,
@@ -255,6 +257,91 @@ export function computeRepoSightlineArc(
   };
 }
 
+/** Four notches on the compass axes. The global command star has a second, cyan ring. */
+export function commandBezel(sys: StarSystemMark) {
+  const apex = sys.chiefOfStaffScope === "global";
+  const radius = sys.coronaRadius * (apex ? 0.88 : 0.76);
+  const notch = radius * (apex ? 0.26 : 0.19);
+  const dash = [(radius * TAU) / 4 - notch, notch];
+  const inner = apex ? radius * 0.81 : null;
+  const ticks = (
+    [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ] as const
+  ).map(([dx, dy]) => {
+    const point = (r: number, w: number) => ({
+      x: sys.center.x + dx * r - dy * w,
+      y: sys.center.y + dy * r + dx * w,
+    });
+    const arm = radius * (apex ? 0.15 : 0.11);
+    return [
+      point(radius - arm * 0.5, -arm),
+      point(radius + arm, 0),
+      point(radius - arm * 0.5, arm),
+    ] as const;
+  });
+  return { radius, dash, offset: -notch / 2, inner, ticks };
+}
+
+/** Bow around the upper star's plate, then meet the target corona head-on. */
+export function commandVector(
+  link: CommandConstellationLink,
+  from: StarSystemMark,
+  to: StarSystemMark,
+  selected: string | null,
+  hovered: string | null,
+) {
+  const dx = link.to.x - link.from.x;
+  const dy = link.to.y - link.from.y;
+  const upper = dy < 0 ? link.to : link.from;
+  const sign = (dy < 0 ? -dx : dx) < 0 ? -1 : 1;
+  const control = {
+    x:
+      Math.abs(dy) < 60
+        ? link.from.x + dx / 2
+        : upper.x + sign * Math.max(STAR_PLATE_WIDTH * 1.24, Math.abs(dx) * 0.56),
+    y: link.from.y + dy / 2 - (Math.abs(dy) < 60 ? 36 : 0),
+  };
+  const towardControl = (point: StarPoint) => {
+    const x = control.x - point.x;
+    const y = control.y - point.y;
+    const length = Math.hypot(x, y) || 1;
+    return { x: x / length, y: y / length };
+  };
+  const startDir = towardControl(link.from);
+  const endDir = towardControl(link.to);
+  const start = {
+    x: link.from.x + startDir.x * (from.coronaRadius + 6),
+    y: link.from.y + startDir.y * (from.coronaRadius + 6),
+  };
+  const end = {
+    x: link.to.x + endDir.x * (to.coronaRadius + 7),
+    y: link.to.y + endDir.y * (to.coronaRadius + 7),
+  };
+  const wing = (w: number) => ({
+    x: end.x + endDir.x * 10 - endDir.y * w,
+    y: end.y + endDir.y * 10 + endDir.x * w,
+  });
+  const emphasized =
+    selected === from.threadId ||
+    selected === to.threadId ||
+    hovered === from.threadId ||
+    hovered === to.threadId;
+  const launched = link.kind === "launched";
+  return {
+    start,
+    control,
+    end,
+    arrow: launched ? ([wing(-5), end, wing(5)] as const) : null,
+    dash: launched ? [] : [10, 7],
+    width: (launched ? 2.1 : 1.55) + (emphasized ? 0.9 : 0),
+    alpha: emphasized ? (launched ? 1 : 0.85) : selected !== null ? 0.25 : launched ? 0.83 : 0.52,
+  };
+}
+
 /** 8-vertex chamfered/notched octagon path shared by canvas and SVG collision badges & pills. */
 export function chamferedRectPoints(
   x: number,
@@ -308,7 +395,10 @@ export function screenToWorld(point: StarPoint, camera: StarCamera): StarPoint {
  * Shared by the DOM card overlay and the canvas satellite-callout obstacle pass.
  */
 export function computeStarPlatePlacement(
-  sys: Pick<StarSystemMark, "center" | "shellRadii" | "envelopeRadius" | "coronaRadius">,
+  sys: Pick<
+    StarSystemMark,
+    "center" | "shellRadii" | "envelopeRadius" | "coronaRadius" | "inCommandBand"
+  >,
   camera: StarCamera,
   viewportWidth: number,
   viewportHeight: number,
@@ -325,14 +415,17 @@ export function computeStarPlatePlacement(
   const centeredX = centerScreen.x - width / 2;
   const inHorizontalView =
     centerScreen.x >= -width / 2 && centerScreen.x <= viewportWidth + width / 2;
-  const x = inHorizontalView
-    ? Math.max(8, Math.min(viewportWidth - width - 8, centeredX))
-    : centeredX;
+  // Keep plates in their reserved cells when panning. Edge clamping or flipping into the
+  // previous band would stack several adjacent command cards on top of one another.
+  const x =
+    !sys.inCommandBand && inHorizontalView
+      ? Math.max(8, Math.min(viewportWidth - width - 8, centeredX))
+      : centeredX;
 
   const belowY = centerScreen.y + orbitClearance;
   const aboveAnchorY = centerScreen.y - orbitClearance;
   const aboveY = aboveAnchorY - height;
-  const above = belowY + height > viewportHeight - 10 && aboveY >= 10;
+  const above = !sys.inCommandBand && belowY + height > viewportHeight - 10 && aboveY >= 10;
 
   return {
     x,
@@ -1096,15 +1189,28 @@ export function visibleSegment(
 }
 
 export function visibleSightline(
-  arc: RepoSightlineArc,
+  arc: Pick<RepoSightlineArc, "start" | "control" | "end">,
   camera: StarCamera,
   width: number,
   height: number,
 ) {
-  // With bow <= 56 and zoom <= 2.2, eight chords deviate by less than one screen pixel.
+  // Subdivide long command arcs more finely than the shallow repository sightlines.
+  const steps = Math.max(
+    8,
+    Math.ceil(
+      Math.sqrt(
+        (camera.zoom *
+          Math.hypot(
+            arc.start.x - 2 * arc.control.x + arc.end.x,
+            arc.start.y - 2 * arc.control.y + arc.end.y,
+          )) /
+          4,
+      ),
+    ),
+  );
   let from = worldToScreen(arc.start, camera);
-  for (let i = 1; i <= 8; i++) {
-    const t = i / 8;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
     const u = 1 - t;
     const to = worldToScreen(
       {

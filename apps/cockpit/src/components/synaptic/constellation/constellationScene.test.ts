@@ -82,6 +82,129 @@ function seat(
 }
 
 describe("constellationScene", () => {
+  it("places a centered apex, balanced project band, nested launch groups and unattached roots in order", () => {
+    const threads = [
+      makeThreadShell("head", { projectId: "proj-c", chiefOfStaffScope: "global" }),
+      makeThreadShell("alpha", {
+        projectId: "proj-a",
+        chiefOfStaffScope: "project",
+        launchedByThreadId: "head",
+      }),
+      makeThreadShell("beta", { projectId: "proj-b", chiefOfStaffScope: "project" }),
+      makeThreadShell("a1", { projectId: "proj-a", launchedByThreadId: "alpha" }),
+      makeThreadShell("a2", { projectId: "proj-a", launchedByThreadId: "alpha" }),
+      makeThreadShell("a3", { projectId: "proj-a", launchedByThreadId: "a1" }),
+      makeThreadShell("solo", { projectId: "proj-b", launchedByThreadId: "missing" }),
+      makeThreadShell("solo-child", { projectId: "proj-c", launchedByThreadId: "solo" }),
+    ];
+    const options = { width: 1440, height: 900 };
+    const scene = buildConstellationScene(buildSystems(threads), options);
+    const mark = (id: string) => scene.systems.find((sys) => sys.threadId === id)!;
+    const point = (id: string) => mark(id).center;
+    expect(mark("alpha")).toMatchObject({
+      chiefOfStaffScope: "project",
+      launchedByThreadId: "head",
+      launchedThreadIds: ["a1", "a2"],
+    });
+    expect(point("head").x).toBe(720);
+    expect(scene.focusOrder.slice(0, 3).map((item) => item.threadId)).toEqual([
+      "head",
+      "alpha",
+      "beta",
+    ]);
+    expect(scene.focusOrder[0]!.label).toContain("Global Chief of Staff");
+    expect(point("head").y).toBeLessThan(point("alpha").y);
+    expect(point("alpha").y).toBe(point("beta").y);
+    expect((point("alpha").x + point("beta").x) / 2).toBeCloseTo(720);
+    expect(point("a1").y).toBeGreaterThan(point("alpha").y);
+    expect(point("a1").y).toBe(point("a2").y);
+    expect((point("a1").x + point("a2").x) / 2).toBeCloseTo(point("alpha").x, 1);
+    expect(point("a3").x).toBe(point("a1").x);
+    expect(point("a3").y).toBeGreaterThan(point("a1").y);
+    expect(point("solo").y).toBeGreaterThan(point("a3").y);
+    expect(point("solo-child").y).toBeGreaterThan(point("solo").y);
+    expect(
+      scene.commandLinks.map((link) => [link.kind, link.fromThreadId, link.toThreadId]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["launched", "head", "alpha"],
+        ["tier", "head", "beta"],
+        ["launched", "alpha", "a1"],
+        ["launched", "alpha", "a2"],
+        ["launched", "a1", "a3"],
+        ["launched", "solo", "solo-child"],
+      ]),
+    );
+    expect(scene.commandLinks).toHaveLength(6);
+    for (const link of scene.commandLinks) {
+      expect(link.from).toBe(point(link.fromThreadId));
+      expect(link.to).toBe(point(link.toThreadId));
+      expect(
+        scene.repoLinks.some(
+          (repo) =>
+            [repo.fromThreadId, repo.toThreadId].includes(link.fromThreadId) &&
+            [repo.fromThreadId, repo.toThreadId].includes(link.toThreadId),
+        ),
+      ).toBe(false);
+    }
+    expect(scene.repoLinks.some((repo) => repo.projectId === "proj-b")).toBe(true);
+    const same = buildConstellationScene(buildSystems(threads.toReversed()), options);
+    expect(same.commandLinks).toBe(scene.commandLinks);
+    expect(same.systems.map((sys) => sys.center)).toEqual(scene.systems.map((sys) => sys.center));
+  });
+
+  it("reserves room for sibling clusters under adjacent project chiefs", () => {
+    const branches = ["a", "b"].flatMap((id) => [
+      makeThreadShell(id, { projectId: id, chiefOfStaffScope: "project" }),
+      makeThreadShell(id + "1", { projectId: id, launchedByThreadId: id }),
+      makeThreadShell(id + "2", { projectId: id, launchedByThreadId: id }),
+    ]);
+    const scene = buildConstellationScene(buildSystems(branches), { width: 1280, height: 720 });
+    for (const chief of scene.systems.filter((sys) => sys.chiefOfStaffScope === "project")) {
+      const [first, second] = scene.systems.filter(
+        (sys) => sys.launchedByThreadId === chief.threadId,
+      );
+      expect((first!.center.x + second!.center.x) / 2).toBeCloseTo(chief.center.x, 1);
+      expect(first!.center.y).toBeGreaterThan(chief.center.y);
+    }
+  });
+
+  it("invalidates placement for changed roles and launchers, restoring the ordinary preset when roles clear", () => {
+    const options = { width: 1280, height: 760 };
+    const a = makeThreadShell("a", { projectId: "proj-a" });
+    const b = makeThreadShell("b", { projectId: "proj-a" });
+    const c = makeThreadShell("c", { projectId: "proj-a" });
+    const build = (...threads: WireOrchestrationV2ThreadShell[]) =>
+      buildConstellationScene(buildSystems(threads), options);
+    const plain = build(a, b, c);
+    const project = { ...b, chiefOfStaffScope: "project" as const };
+    const apex = { ...a, chiefOfStaffScope: "global" as const };
+    const tier = build(apex, project, c);
+    expect(tier.commandLinks).toMatchObject([{ kind: "tier", fromThreadId: "a", toThreadId: "b" }]);
+    const explicit = build(apex, { ...project, launchedByThreadId: "a" }, c);
+    expect(explicit.commandLinks).toMatchObject([
+      { kind: "launched", fromThreadId: "a", toThreadId: "b" },
+    ]);
+    const otherLauncher = build(apex, { ...project, launchedByThreadId: "c" }, c);
+    expect(otherLauncher.commandLinks).toMatchObject([
+      { kind: "launched", fromThreadId: "c", toThreadId: "b" },
+      { kind: "tier", fromThreadId: "a", toThreadId: "b" },
+    ]);
+    const projectOnly = build(a, project, { ...c, launchedByThreadId: "b" });
+    expect(projectOnly.commandLinks).toHaveLength(1);
+    const [unattached, chief, launched] = projectOnly.systems;
+    expect(chief!.center.y).toBeLessThan(launched!.center.y);
+    expect(launched!.center.y).toBeLessThan(unattached!.center.y);
+    const ordinary = build(a, b, { ...c, launchedByThreadId: "b" });
+    expect(ordinary.commandLinks).toMatchObject([
+      { kind: "launched", fromThreadId: "b", toThreadId: "c" },
+    ]);
+    expect(ordinary.systems.map((sys) => sys.center)).toEqual(
+      plain.systems.map((sys) => sys.center),
+    );
+    expect(build(a, b, c).commandLinks).toHaveLength(0);
+  });
+
   it("builds orchestrator star-systems with same-repo MST sightlines and no project hub nodes", () => {
     const t1 = makeThreadShell("t1", {
       projectId: "proj-a",
@@ -1342,6 +1465,18 @@ describe("constellationScene", () => {
             )
           : [];
       const systems = buildSystems(threads, seats);
+      const commandSystems = buildSystems(
+        threads.map((thread, i) =>
+          i === 0
+            ? { ...thread, chiefOfStaffScope: "global" }
+            : i <= 2
+              ? { ...thread, chiefOfStaffScope: "project" }
+              : i % 4 === 0
+                ? thread
+                : { ...thread, launchedByThreadId: threads[i % 3]!.id },
+        ),
+        seats,
+      );
       const viewports: ReadonlyArray<readonly [number, number]> =
         count <= 9
           ? [
@@ -1353,6 +1488,19 @@ describe("constellationScene", () => {
         const scene = buildConstellationScene(systems, { width, height });
         const fit = computeFitCamera(scene, width, height);
         assertNoPlateOverlaps(scene, fit, width, height, 4);
+        const command = buildConstellationScene(commandSystems, { width, height });
+        const camera = computeFitCamera(command, width, height);
+        assertNoPlateOverlaps(command, camera, width, height, 4);
+        for (const zoom of [0.42, 0.85, 1, 2.2]) {
+          assertNoPlateOverlaps(command, { ...camera, panX: -75, zoom }, width, height, 4);
+        }
+        for (const [i, a] of command.systems.entries()) {
+          for (const b of command.systems.slice(i + 1)) {
+            expect(
+              Math.hypot(a.center.x - b.center.x, a.center.y - b.center.y),
+            ).toBeGreaterThanOrEqual(a.envelopeRadius + b.envelopeRadius);
+          }
+        }
       }
     }
   });

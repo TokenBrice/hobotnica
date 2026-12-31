@@ -16,6 +16,8 @@ import {
   makeThreadShell,
 } from "../../../testUtils/cockpitDataFixtures.ts";
 import {
+  commandBezel,
+  commandVector,
   computeCollisionPillLayout,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
@@ -80,6 +82,114 @@ function makeMockCanvasContext() {
 }
 
 describe("constellationPainter", () => {
+  it("paints distinct command crowns, dashed tiers and directed launch photons only on active Overdrive links", () => {
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        threadsById: {
+          apex: makeThreadShell("apex", { projectId: "p1", chiefOfStaffScope: "global" }),
+          project: makeThreadShell("project", { projectId: "p2", chiefOfStaffScope: "project" }),
+          child: makeThreadShell("child", {
+            projectId: "p3",
+            launchedByThreadId: "project",
+            status: "running",
+            activeRunId: "live",
+          }),
+        },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [],
+    };
+    const systems = selectConstellationSystems(source);
+    const scene = buildConstellationScene(systems, { width: 1280, height: 760 });
+    const palette = createStarPalette();
+    const camera = computeFitCamera(scene, 1280, 760);
+    function paint(
+      rich: boolean,
+      timeSec?: number,
+      panX = camera.panX,
+      selected: string | null = null,
+    ) {
+      const { ctx } = makeMockCanvasContext();
+      const strokes: Array<[unknown, number]> = [];
+      ctx.stroke = () => {
+        strokes.push([ctx.strokeStyle, ctx.lineWidth]);
+      };
+      const visible = paintConstellationLive(
+        ctx,
+        1280,
+        760,
+        scene,
+        evaluateOrbitalFrame(scene, new Map()),
+        {
+          rich,
+          timeSec,
+          palette,
+          camera: { ...camera, panX },
+          selectedId: null,
+          selectedThreadId: selected,
+          focusedId: null,
+          hoveredId: null,
+          hoveredThreadId: null,
+          inspectorPort: null,
+          labels: {
+            sharedEdit: "shared edit",
+            needsYou: "NEEDS YOU",
+            paused: "PAUSED",
+            failed: "FAILED",
+            moreUrgent,
+          },
+        },
+      );
+      return { ctx, visible, strokes };
+    }
+    const { ctx, visible, strokes } = paint(true, 0);
+    expect(visible).toBe(true);
+    const [apex, project, child] = scene.systems;
+    const crown = commandBezel(apex!);
+    const ring = commandBezel(project!);
+    expect(crown.radius).toBeGreaterThan(ring.radius);
+    expect(crown.inner).not.toBeNull();
+    expect(ring.inner).toBeNull();
+    expect(ctx.arc).toHaveBeenCalledWith(
+      apex!.center.x,
+      apex!.center.y,
+      crown.inner,
+      0,
+      Math.PI * 2,
+    );
+    expect(ctx.setLineDash).toHaveBeenCalledWith(crown.dash);
+    expect(ctx.setLineDash).toHaveBeenCalledWith(ring.dash);
+    expect(ctx.setLineDash).toHaveBeenCalledWith([10, 7]);
+    const launch = scene.commandLinks.find((link) => link.kind === "launched")!;
+    const vector = commandVector(launch, project!, child!, null, null);
+    expect(strokes).toContainEqual([
+      palette.rgba(palette.tokens.brand, vector.alpha),
+      vector.width,
+    ]);
+    const highlighted = commandVector(launch, project!, child!, "child", null);
+    expect(highlighted.width).toBeGreaterThan(vector.width);
+    expect(paint(false, 0, camera.panX, "child").strokes).toContainEqual([
+      palette.rgba(palette.tokens.brand),
+      highlighted.width,
+    ]);
+    expect(ctx.lineTo).toHaveBeenCalledWith(vector.end.x, vector.end.y);
+    expect(ctx.lineTo).toHaveBeenCalledWith(vector.arrow![2].x, vector.arrow![2].y);
+    expect(ctx.arc).toHaveBeenCalledWith(vector.start.x, vector.start.y, 2.3, 0, Math.PI * 2);
+    expect(paint(true, 1).ctx.arc).not.toHaveBeenCalledWith(
+      vector.start.x,
+      vector.start.y,
+      2.3,
+      0,
+      Math.PI * 2,
+    );
+    expect(paint(false, 1).visible).toBe(false);
+    expect(paint(true).visible).toBe(false);
+    expect(paint(true, 1, 5000).visible).toBe(false);
+  });
+
   it("parses CSS color formats and caps backing DPR for ultra-wide viewports", () => {
     expect(parseCssColor("#2ef2ff")).toEqual({ r: 46, g: 242, b: 255 });
     expect(parseCssColor("#0af")).toEqual({ r: 0, g: 170, b: 255 });

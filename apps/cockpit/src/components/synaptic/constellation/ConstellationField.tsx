@@ -521,7 +521,11 @@ export function ConstellationField({
     });
   }, [camera, scene.systems, stageHeight, stageWidth]);
 
-  const plateResetKey = `${stageWidth}x${stageHeight}|${camera.panX.toFixed(1)},${camera.panY.toFixed(1)},${camera.zoom.toFixed(3)}|${scene.systems.map((sys) => sys.id).join(",")}`;
+  // Reassigning a launcher can move an existing plate without resizing it or changing the camera.
+  const platePositions = scene.systems
+    .map((sys) => `${sys.id}:${sys.center.x}:${sys.center.y}:${sys.envelopeRadius}`)
+    .join("|");
+  const plateResetKey = `${stageWidth}x${stageHeight}|${camera.panX.toFixed(1)},${camera.panY.toFixed(1)},${camera.zoom.toFixed(3)}|${platePositions}`;
   const plateTargets = useCallback(() => [stageRef.current, ...plateRefs.current.values()], []);
   const measuredPlateRects = useObservedMeasurement<ReadonlyArray<StarScreenRect>>({
     enabled: scene.systems.length > 0,
@@ -657,7 +661,7 @@ export function ConstellationField({
           projectLogos: props.projectLogosById,
           plateRects: props.plateRects,
           collisionPillLayout: pillLayout,
-          timeSec: overdriveTimeSecRef.current,
+          timeSec: props.allowMotion ? overdriveTimeSecRef.current : undefined,
         },
       );
       return true;
@@ -1535,6 +1539,21 @@ export function ConstellationField({
             </span>
             {t("Same repo")}
           </span>
+          {scene.commandLinks.length > 0 ||
+          scene.systems.some((sys) => sys.chiefOfStaffScope !== null) ? (
+            <>
+              <span className="syn-star-legend-item">
+                <span className="syn-star-legend-glyph" data-kind="command">
+                  →
+                </span>
+                {t("Command link")}
+              </span>
+              <span className="syn-star-legend-item">
+                <span className="syn-star-legend-glyph" data-kind="tier" />
+                {t("Tier link")}
+              </span>
+            </>
+          ) : null}
         </div>
         {unownedCount > 0 && onSelectUnowned !== undefined ? (
           <button

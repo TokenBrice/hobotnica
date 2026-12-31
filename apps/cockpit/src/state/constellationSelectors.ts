@@ -84,6 +84,12 @@ export interface ConstellationPullRequestBadge {
 /** One orchestrating root thread and its orbiting subagents, without a wrapping project hub node. */
 export interface ConstellationSystem {
   readonly thread: ConstellationThreadNode;
+  readonly chiefOfStaffScope: "global" | "project" | null;
+  readonly launchedByThreadId: string | null;
+  readonly launcher: WireOrchestrationV2ThreadShell | null;
+  /** Loaded roots, including settled children hidden by the current map scope. */
+  readonly launchedThreadIds: ReadonlyArray<string>;
+  readonly launchedThreads: ReadonlyArray<ConstellationThreadNode>;
   readonly projectId: string;
   readonly project: WireOrchestrationProjectShell | null;
   readonly projectTitle: string;
@@ -260,18 +266,39 @@ export function selectConstellationSystems(
   state: ConstellationSourceState,
   filter: Pick<ConstellationFilter, "includeSettled" | "settledOnly"> = {},
 ): ReadonlyArray<ConstellationSystem> {
-  const scope = selectConstellationScope(state, {
-    includeSettled: filter.includeSettled,
-    settledOnly: filter.settledOnly,
-  });
+  const index = selectFleetIndex(state);
+  const scope = selectFleetScope(index, filter);
+  const children = new Map<string, ConstellationThreadNode[]>();
+  for (const root of index.roots) {
+    const { launchedByThreadId, id, projectId } = root.thread;
+    if (
+      launchedByThreadId == null ||
+      launchedByThreadId === id ||
+      !isProjectActive(state.shell.projectsById, projectId)
+    )
+      continue;
+    const group = children.get(launchedByThreadId) ?? [];
+    group.push(buildThreadNode(root));
+    children.set(launchedByThreadId, group);
+  }
   return scope.roots
     .filter((root) => isProjectActive(state.shell.projectsById, root.thread.projectId))
     .map((root): ConstellationSystem => {
       const thread = buildThreadNode(root);
       const agents = buildAgentNodes(root);
       const project = state.shell.projectsById[root.thread.projectId] ?? null;
+      const launchedByThreadId = root.thread.launchedByThreadId ?? null;
+      const launchedThreads = children.get(root.thread.id)?.sort(compareThreadNodes) ?? [];
       return {
         thread,
+        chiefOfStaffScope: root.thread.chiefOfStaffScope ?? null,
+        launchedByThreadId,
+        launcher:
+          launchedByThreadId === null
+            ? null
+            : (state.shell.threadsById[launchedByThreadId] ?? null),
+        launchedThreadIds: launchedThreads.map((child) => child.thread.id),
+        launchedThreads,
         projectId: root.thread.projectId,
         project,
         projectTitle: project?.title ?? root.thread.projectId,
