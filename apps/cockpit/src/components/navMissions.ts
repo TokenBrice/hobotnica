@@ -122,6 +122,25 @@ export function resolveNavSummaryStatus(
   });
 }
 
+/** Whether a thread still waits on threads of its own, which also holds back the wake it owes. */
+export function isSupervising(
+  thread: Pick<WireOrchestrationV2ThreadShell, "activeThreadWatches">,
+): boolean {
+  return (thread.activeThreadWatches?.length ?? 0) > 0;
+}
+
+/** A mission's status, where a quiet thread that still watches its own missions is waiting. */
+export function resolveMissionStatus(
+  summary: FlatNavThreadSummary,
+  telemetrySummary: TelemetryChildSummary | undefined,
+): ThreadCardStatus {
+  const { thread } = summary;
+  const status = resolveNavSummaryStatus(summary, telemetrySummary, thread.lastVisitedAt ?? null);
+  return missionBucket(status) === null && isSupervising(thread)
+    ? { ...status, kind: "waiting", label: "Waiting" }
+    : status;
+}
+
 /** The one state count an unsettled mission adds to, in the sidebar, header pill and strip. */
 export function missionBucket(status: ThreadCardStatus): "live" | "blocked" | "failed" | null {
   switch (status.kind) {
@@ -154,15 +173,10 @@ export function createMissionStatsReader() {
     for (const [supervisorId, missions] of bySupervisor) {
       const stats = { total: missions.length, live: 0, blocked: 0, failed: 0, watching: 0 };
       for (const { summary, watched } of missions) {
-        const { thread } = summary;
         const bucket = summary.settled
           ? null
           : missionBucket(
-              resolveNavSummaryStatus(
-                summary,
-                telemetryByRootThreadId.get(thread.id),
-                thread.lastVisitedAt ?? null,
-              ),
+              resolveMissionStatus(summary, telemetryByRootThreadId.get(summary.thread.id)),
             );
         if (bucket !== null) stats[bucket] += 1;
         else if (watched) stats.watching += 1;

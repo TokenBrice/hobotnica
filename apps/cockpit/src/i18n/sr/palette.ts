@@ -188,7 +188,7 @@ export default {
   "Remove Chief of Staff": "Уклони улогу шефа кабинета",
   "The Chief of Staff role changed before you confirmed. {title} holds it now, so nothing was replaced.":
     "Улога шефа кабинета се променила пре ваше потврде. Сада је држи нит {title}, па ништа није замењено.",
-  "Filter to missions from {title}": "Прикажи само мисије које је покренула нит {title}",
+  "Filter to missions from {title}": "Прикажи само мисије нити {title}",
   "Clear missions filter": "Уклони филтер мисија",
   "Open workspace in editor": "Отвори радни простор у уређивачу",
   "Actions for {title}": "Радње за {title}",

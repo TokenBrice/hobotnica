@@ -422,6 +422,54 @@ describe("ChiefOfStaffMissionsStrip", () => {
     expect(topLevel()).toEqual(["nightly", "phase-1", "solo", "earlier"]);
   });
 
+  it("holds a wake group open while a watched Chief of Staff still watches its own worker", () => {
+    const show = (projectChief: Mission) =>
+      act(
+        () =>
+          void seed(
+            {},
+            {
+              chiefOfStaffScope: "global",
+              activeThreadWatches: [watch("pharos-chief", "phase-1")],
+            },
+            {
+              "pharos-chief": {
+                chiefOfStaffScope: "project",
+                projectId: "pharos",
+                latestRunCompletedAt: T1,
+                lastVisitedAt: T0,
+                ...projectChief,
+              },
+              worker: {
+                projectId: "pharos",
+                status: "running",
+                launchedByThreadId: "pharos-chief",
+              },
+            },
+          ),
+      );
+    const readout = () => [
+      container.querySelector(".cos-missions-counts")?.textContent,
+      row("pharos-chief").querySelector("[data-mission-state]")?.textContent,
+      ...Array.from(
+        container.querySelectorAll('[data-wake-group="phase-1"] [data-wake-count]'),
+        (count) => count.textContent,
+      ),
+    ];
+    const activeThreadWatches = [watch("worker")];
+    show({ activeThreadWatches });
+    act(() => root.render(<Harness scope="global" />));
+    act(() => toggle().click());
+    expect(readout()).toEqual(["1 LIVE", "Waiting", "0/1 settled"]);
+
+    // The server holds the wake for a failed run's watches too.
+    show({ status: "failed", activeThreadWatches });
+    expect(readout()).toEqual(["1 FAILED", "Failed", "0/1 settled", "1 failed"]);
+
+    show({});
+    expect(readout()).toEqual(["1 WATCHING", "Done", "1/1 settled"]);
+  });
+
   it("lists a watched Project Chief of Staff the global one never launched", () => {
     seed(
       {},

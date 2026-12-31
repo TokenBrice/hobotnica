@@ -799,7 +799,6 @@
   line-height: 14px;
   font-variant-numeric: tabular-nums;
   text-align: left;
-  pointer-events: auto;
   cursor: pointer;
 }
 /* Four counts can outgrow a card, so the pill breaks between them, never inside one. */

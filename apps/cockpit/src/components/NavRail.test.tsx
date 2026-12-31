@@ -3227,6 +3227,40 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       expect(cardIds()).toEqual(all);
     });
 
+    it("stacks the missions pill above the select button that covers the card", () => {
+      seedMissions();
+      render();
+      const selectThread = vi.fn();
+      useCockpitStore.setState({ selectThread: selectThread as never });
+      const chief = card("global");
+      const select = chief.querySelector<HTMLElement>(":scope > button")!;
+      expect(select.className).toMatch(/\babsolute inset-0\b/);
+      expect(select.className).not.toMatch(/(^|\s)-?z-/);
+      /**
+       * What a pointer over `el` hits. Without layout this follows the utilities that decide it: only
+       * a positioned layer after the select button paints over it, and it must accept pointers.
+       */
+      const hit = (el: Element): Element => {
+        const layer = el.closest(".relative, .absolute")!;
+        const isAbove =
+          layer !== chief &&
+          (select.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        const events = el.closest(".pointer-events-auto, .pointer-events-none");
+        return isAbove && !events?.classList.contains("pointer-events-none") ? el : select;
+      };
+
+      click(hit(pill("global")!) as HTMLElement);
+      expect(cardIds()).toEqual(["global", "m-live", "m-wait"]);
+      expect(selectThread).not.toHaveBeenCalled();
+      click(hit(chief.querySelector("[data-thread-title]")!) as HTMLElement);
+      expect(selectThread.mock.calls).toEqual([["global"]]);
+
+      // Tab reaches the card, its pill, then the row actions.
+      const [first, second] = chief.querySelectorAll("button");
+      expect([first, second]).toEqual([select, pill("global")]);
+      expect(chief.querySelector("[tabindex]")).toBeNull();
+    });
+
     it("counts missions of other projects but filters them within the selected project", () => {
       seedMissions();
       act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-a"));

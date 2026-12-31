@@ -696,7 +696,7 @@ function MissionPill({
         event.stopPropagation();
         onToggle(threadId);
       }}
-      className="nav-mission-pill"
+      className="nav-mission-pill pointer-events-auto"
     >
       {parts.map(({ tone, label }, index) => (
         <span key={tone} data-mission-count={tone}>
@@ -932,7 +932,8 @@ const ThreadCard = memo(function ThreadCard({
         </button>
       )}
       {isLayered ? (
-        <div className="pointer-events-none px-2.5 py-2 text-left">{cardInner}</div>
+        // Positioned so its controls paint over the select button, which takes every other click.
+        <div className="pointer-events-none relative px-2.5 py-2 text-left">{cardInner}</div>
       ) : null}
       {confirmChiefScope !== null ? (
         <RowChiefOfStaffConfirm

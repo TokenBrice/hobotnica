@@ -822,33 +822,44 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       expect(review()).toBeNull();
     });
 
-    it("falls back to counts only for a capped list or a wake without a request id", () => {
-      const listed: Shell = { pendingOperatorActions: [approval("a"), approval("b")] };
+    it("never guesses which capped list hides a request the wake names", () => {
+      const capped = (...ids: ReadonlyArray<string>): Shell => ({
+        pendingOperatorActions: ids.map(approval),
+        pendingOperatorActionCount: ids.length + 1,
+      });
+      const first = { ...capped("a", "b"), ...subagentOf("mission") };
+      // Either subagent could hold it, and an answered request looks the same.
       show("hidden", {
         mission: {},
-        child: { ...listed, pendingOperatorActionCount: 3, ...subagentOf("mission") },
+        first,
+        second: { ...capped("c", "d"), ...subagentOf("mission") },
       });
-      // The child's own view lists every request, so Review opens that.
+      expect(review()).toBeNull();
+      show("answered", { mission: {}, first });
+      expect(review()).toBeNull();
+      show("answered", { mission: capped("a", "b") });
+      expect(review()).toBeNull();
+
+      // A request the second list names opens there, whatever the first one leaves out.
+      show("wanted", {
+        mission: {},
+        first,
+        second: { ...capped("c", "wanted"), ...subagentOf("mission") },
+      });
       expect(reviewed()).toEqual([
         [
-          "child",
+          "mission",
           {
-            requestId: "hidden",
-            childKey: null,
-            sourceAction: { threadId: "child", kind: "approval" },
+            requestId: "wanted",
+            childKey: "second",
+            sourceAction: { threadId: "second", kind: "approval" },
           },
         ],
       ]);
-      // The most urgent request is always reported, so it accounts for the missing one here.
-      show("hidden", {
-        mission: {
-          ...listed,
-          pendingOperatorActionCount: 3,
-          pendingRuntimeRequest: { id: "urgent", kind: "command", createdAt: T0 },
-        },
-      });
-      expect(review()).toBeNull();
+    });
 
+    it("reviews whatever waits when the wake names no request", () => {
+      const listed: Shell = { pendingOperatorActions: [approval("a"), approval("b")] };
       show(undefined, { mission: { ...listed, pendingOperatorActionCount: 2 } });
       expect(reviewed()).toEqual([["mission", expect.objectContaining({ requestId: "a" })]]);
       show(undefined, { mission: {} });
