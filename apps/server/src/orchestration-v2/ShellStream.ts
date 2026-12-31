@@ -530,6 +530,13 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
     : { sequence: stored.sequence, event: { threadId: stored.event.threadId } };
 }
 
+/** Watch changes are outside the event log. A shell refresh must never advance its replay cursor. */
+export function shellWatchRefreshes(
+  threadIds: ReadonlyArray<ThreadId>,
+): ReadonlyArray<ShellApplicationEvent> {
+  return threadIds.map((threadId) => ({ sequence: 0, event: { threadId } }));
+}
+
 export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   events: ReadonlyArray<A>,
 ): ReadonlyArray<A> {

@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Stream from "effect/Stream";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -50,6 +51,7 @@ import {
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
+  shellWatchRefreshes,
   loadSubscriberShellSnapshot,
   canResumeShellFrom,
   resumeIdentityRoots,
@@ -617,6 +619,17 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
 
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
+    const watches = Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadWatchStore.ThreadWatchStore),
+    );
+    // Acquire before the snapshot. A lazy subscription would miss changes until the first live pull.
+    const watchBatches =
+      watches === undefined
+        ? undefined
+        : Stream.fromSubscription(yield* watches.subscribeChanges).pipe(
+            Stream.groupedWithin(64, Duration.millis(25)),
+            Stream.map(shellWatchRefreshes),
+          );
     const loadProjectMetadataSnapshot = Effect.fn("ws.orchestrationV2.loadProjectMetadataSnapshot")(
       function* (snapshotSequence: number) {
         const enriched = yield* enrichProjectShells(yield* projects.listShells());
@@ -724,25 +737,31 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       );
     });
 
-    const toShellStream = <E, R>(stream: Stream.Stream<ShellApplicationEvent, E, R>) =>
-      stream.pipe(
-        Stream.groupedWithin(512, Duration.millis(50)),
-        Stream.mapEffect((events) => projectShellItems(Array.from(events))),
+    const toShellStream = <E, R>(
+      batches: Stream.Stream<ReadonlyArray<ShellApplicationEvent>, E, R>,
+    ) =>
+      batches.pipe(
+        Stream.mapEffect(projectShellItems),
         Stream.flatMap(Stream.fromIterable),
         skipUnchangedThreadShells,
       );
 
-    const readLive = (afterSequence: number) =>
-      bufferShellLiveStream(
+    const readLive = (afterSequence: number) => {
+      const eventBatches = applicationEvents
+        .streamProjectedApplicationEvents({
+          afterSequence,
+          project: toShellApplicationEvent,
+          filter: filterSubagentTranscript,
+          failOnPruned: true,
+        })
+        .pipe(Stream.groupedWithin(512, Duration.millis(50)));
+      // Merge before reading shells so a slower event read cannot overwrite a newer watch refresh.
+      return bufferShellLiveStream(
         toShellStream(
-          applicationEvents.streamProjectedApplicationEvents({
-            afterSequence,
-            project: toShellApplicationEvent,
-            filter: filterSubagentTranscript,
-            failOnPruned: true,
-          }),
+          watchBatches === undefined ? eventBatches : Stream.merge(eventBatches, watchBatches),
         ),
       );
+    };
 
     const enrichmentRefreshes = Stream.fromSubscription(enrichmentChanges).pipe(
       Stream.filter((change) => change.repositoryIdentityResolved),
@@ -884,7 +903,14 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       ) {
         return yield* fromSnapshot;
       }
-      const replay = toShellStream(Stream.fromIterable(replayed));
+      const watcherIds =
+        watches === undefined ? [] : yield* watches.listWatcherThreadIds(input.afterSequence);
+      const replay = toShellStream(
+        Stream.concat(
+          Stream.fromIterable(replayed).pipe(Stream.grouped(512)),
+          Stream.fromIterable(watcherIds).pipe(Stream.grouped(64), Stream.map(shellWatchRefreshes)),
+        ),
+      );
       return composeShellStreamWithEnrichment({
         initial: initialEnrichmentItems({
           snapshot: loaded.snapshot,

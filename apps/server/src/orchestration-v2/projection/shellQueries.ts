@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { ProjectionStoreReadError } from "./errors.ts";
 import {
   type PayloadRow,
+  type ShellActiveThreadWatchRow,
   type ShellItemCountRow,
   type ShellPendingOperatorActionRow,
   type ShellPendingTurnItemRow,
@@ -413,6 +414,15 @@ export const makeShellQueries = (ctx: Deps) => {
         GROUP BY s.thread_id
       `;
 
+  const selectShellActiveThreadWatches = (threadIds: ReadonlyArray<ThreadId>) =>
+    sql<ShellActiveThreadWatchRow>`
+      SELECT watcher_thread_id, watch_id, target_thread_id, wake_group
+      FROM orchestration_v2_thread_watches
+      WHERE state = 'active'
+        AND watcher_thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+      ORDER BY created_at ASC, watch_id ASC
+    `;
+
   const selectShellPendingOperatorActions = (
     threadIds: ReadonlyArray<ThreadId>,
     includeSummaries = true,
@@ -520,6 +530,7 @@ export const makeShellQueries = (ctx: Deps) => {
       providerThreadRows,
       pendingTurnItemRows,
       activeSubagentCountRows,
+      activeThreadWatchRows,
       pendingOperatorActionRows,
     ] = yield* Effect.all([
       readForThreadIds(selectShellRunRows, forkSourceIds),
@@ -545,6 +556,7 @@ export const makeShellQueries = (ctx: Deps) => {
         ),
       ),
       readForThreadIds(selectShellActiveSubagentCounts),
+      readForThreadIds(selectShellActiveThreadWatches),
       readForThreadIds(selectShellPendingOperatorActions),
     ]);
     return {
@@ -557,6 +569,7 @@ export const makeShellQueries = (ctx: Deps) => {
       providerThreadRows,
       pendingTurnItemRows,
       activeSubagentCountRows,
+      activeThreadWatchRows,
       pendingOperatorActionRows,
     };
   });

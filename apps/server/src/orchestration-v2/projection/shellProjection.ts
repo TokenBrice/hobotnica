@@ -1,6 +1,7 @@
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 import { truncateBoundedText } from "../subagentDiagnostics.ts";
 import {
+  type OrchestrationV2ActiveThreadWatchSummary,
   type OrchestrationV2AppThread,
   type OrchestrationV2PendingOperatorAction,
   type OrchestrationV2PendingRuntimeRequestSummary,
@@ -196,6 +197,7 @@ export type ShellThreadState = {
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly activeSubagentCount: number;
+  readonly activeThreadWatches: ReadonlyArray<OrchestrationV2ActiveThreadWatchSummary>;
   readonly pendingOperatorActionCount: number;
   readonly pendingOperatorActions: ReadonlyArray<OrchestrationV2PendingOperatorAction>;
   readonly latestUserMessageAt: DateTime.Utc | null;
@@ -409,6 +411,9 @@ export function shellFromState(input: {
     }),
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     activeSubagentCount: input.state.activeSubagentCount,
+    ...(input.state.activeThreadWatches.length > 0
+      ? { activeThreadWatches: input.state.activeThreadWatches }
+      : {}),
     pendingOperatorActionCount: input.state.pendingOperatorActionCount,
     ...(input.state.pendingOperatorActions.length > 0
       ? { pendingOperatorActions: input.state.pendingOperatorActions }

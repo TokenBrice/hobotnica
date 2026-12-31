@@ -1,9 +1,11 @@
 import { threadErrorSummary } from "@hobotnica/shared/orchestrationV2ThreadError";
 import {
+  type OrchestrationV2ActiveThreadWatchSummary,
   type OrchestrationV2PendingOperatorAction,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   RunId,
+  SHELL_ACTIVE_THREAD_WATCHES_MAX_ITEMS,
   ThreadId,
   ProviderInstanceId,
 } from "@hobotnica/contracts";
@@ -16,6 +18,7 @@ import * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import {
   type PayloadRow,
+  type ShellActiveThreadWatchRow,
   type ShellItemCountRow,
   type ShellPendingOperatorActionRow,
   type ShellPendingTurnItemRow,
@@ -48,6 +51,22 @@ import type { ProjectionReads } from "./ProjectionReads.ts";
 import type { ShellRows } from "./shellQueries.ts";
 
 type Deps = Pick<ProjectionReads, "isolateDisplayRow">;
+
+function groupActiveThreadWatches(rows: ReadonlyArray<ShellActiveThreadWatchRow>) {
+  const grouped = new Map<ThreadId, Array<OrchestrationV2ActiveThreadWatchSummary>>();
+  for (const row of rows) {
+    const watcher = ThreadId.make(row.watcher_thread_id);
+    const watches = grouped.get(watcher) ?? [];
+    if (watches.length >= SHELL_ACTIVE_THREAD_WATCHES_MAX_ITEMS) continue;
+    watches.push({
+      watchId: row.watch_id,
+      targetThreadId: ThreadId.make(row.target_thread_id),
+      ...(row.wake_group?.trim() ? { wakeGroup: row.wake_group } : {}),
+    });
+    grouped.set(watcher, watches);
+  }
+  return grouped;
+}
 
 /** Decodes stored shell rows into thread shells. */
 export const makeShellDecoder = (ctx: Deps) => {
@@ -212,6 +231,10 @@ export const makeShellDecoder = (ctx: Deps) => {
         ReadonlyArray<OrchestrationV2TurnItem>
       >;
       readonly activeSubagentCountsByThreadId: ReadonlyMap<ThreadId, number>;
+      readonly activeThreadWatchesByThreadId: ReadonlyMap<
+        ThreadId,
+        ShellThreadState["activeThreadWatches"]
+      >;
       readonly pendingOperatorActionsByThreadId: ReadonlyMap<
         ThreadId,
         {
@@ -228,6 +251,7 @@ export const makeShellDecoder = (ctx: Deps) => {
         providerThreadsByThreadId,
         pendingTurnItemsByThreadId,
         activeSubagentCountsByThreadId,
+        activeThreadWatchesByThreadId,
         pendingOperatorActionsByThreadId,
       } = input;
       const thread = yield* decodeThreadPayload(row.payload_json);
@@ -351,6 +375,7 @@ export const makeShellDecoder = (ctx: Deps) => {
         ),
         pendingRuntimeRequest,
         activeSubagentCount: activeSubagentCountsByThreadId.get(thread.id) ?? 0,
+        activeThreadWatches: activeThreadWatchesByThreadId.get(thread.id) ?? [],
         pendingOperatorActionCount: pendingOperatorActionsByThreadId.get(thread.id)?.count ?? 0,
         pendingOperatorActions: pendingOperatorActionsByThreadId.get(thread.id)?.actions ?? [],
         latestUserMessageAt: yield* decodeNullableTimestamp(row.latest_user_message_at),
@@ -387,6 +412,7 @@ export const makeShellDecoder = (ctx: Deps) => {
       providerThreadRows,
       pendingTurnItemRows,
       activeSubagentCountRows,
+      activeThreadWatchRows,
       pendingOperatorActionRows,
     }: ShellRows,
     strict: boolean,
@@ -399,6 +425,7 @@ export const makeShellDecoder = (ctx: Deps) => {
     });
     const shellItemCountsByThreadId = shellItemCountMap(shellItemCountRows);
     const activeSubagentCountsByThreadId = shellThreadCountMap(activeSubagentCountRows);
+    const activeThreadWatchesByThreadId = groupActiveThreadWatches(activeThreadWatchRows);
     const pendingOperatorActionsByThreadId =
       yield* pendingOperatorActionsByThreadIdFromRows(pendingOperatorActionRows);
     const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
@@ -419,6 +446,7 @@ export const makeShellDecoder = (ctx: Deps) => {
             providerThreadsByThreadId,
             pendingTurnItemsByThreadId,
             activeSubagentCountsByThreadId,
+            activeThreadWatchesByThreadId,
             pendingOperatorActionsByThreadId,
           }),
         ),

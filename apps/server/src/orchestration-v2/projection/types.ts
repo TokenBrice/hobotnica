@@ -847,6 +847,13 @@ export type ShellThreadCountRow = {
   readonly count: number;
 };
 
+export type ShellActiveThreadWatchRow = {
+  readonly watcher_thread_id: string;
+  readonly watch_id: string;
+  readonly target_thread_id: string;
+  readonly wake_group: string | null;
+};
+
 export type ShellPendingOperatorActionRow = {
   readonly thread_id: string;
   readonly kind: OrchestrationV2PendingOperatorAction["kind"];

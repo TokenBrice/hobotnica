@@ -779,6 +779,7 @@ const make = Effect.gen(function* () {
         source: {
           kind: "thread_watch",
           watchId: first.watchId,
+          wakeGroup,
           targetThreadId: first.targetThreadId,
           eventKind: "settled",
           targetThreadIds,
@@ -894,6 +895,9 @@ const make = Effect.gen(function* () {
           source: {
             kind: "thread_watch",
             watchId: watch.watchId,
+            ...(watch.wakeGroup !== null && watch.wakeGroup.trim().length > 0
+              ? { wakeGroup: watch.wakeGroup }
+              : {}),
             targetThreadId: watch.targetThreadId,
             eventKind: "blocked",
             requestId: request.id,

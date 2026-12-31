@@ -994,7 +994,9 @@ it.layer(layerTest)("thread watches", (it) => {
       assert.equal(yield* stateOf(rows[0]!), "active");
 
       yield* block(targets[1]!.threadId, "command");
-      assert.equal((yield* wakes(chief.threadId))[0]!.source.eventKind, "blocked");
+      const [blocked] = yield* wakes(chief.threadId);
+      assert.equal(blocked!.source.eventKind, "blocked");
+      assert.equal(blocked!.source.wakeGroup, "release");
       yield* finish(chief.threadId);
 
       yield* finish(targets[1]!.threadId, "failed");
@@ -1002,6 +1004,7 @@ it.layer(layerTest)("thread watches", (it) => {
         (wake) => wake.source.eventKind === "settled",
       );
       assert.lengthOf(settled, 1);
+      assert.equal(settled[0]!.source.wakeGroup, "release");
       assert.deepEqual(
         settled[0]!.source.targetThreadIds,
         targets.map((target) => target.threadId),

@@ -3,9 +3,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 
 export class ThreadWatchStoreError extends Schema.TaggedError<ThreadWatchStoreError>()(
@@ -49,6 +52,11 @@ export interface CreateThreadWatchInput extends Pick<
 export class ThreadWatchStore extends Context.Service<
   ThreadWatchStore,
   {
+    readonly changes: Stream.Stream<ThreadId>;
+    readonly subscribeChanges: Effect.Effect<PubSub.Subscription<ThreadId>, never, Scope.Scope>;
+    readonly listWatcherThreadIds: (
+      afterSequence: number,
+    ) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadWatchStoreError>;
     /** Returns the stored row unchanged when `watchId` already exists, whatever its state. */
     readonly create: (
       input: CreateThreadWatchInput,
@@ -124,6 +132,7 @@ export const layer = Layer.effect(
   ThreadWatchStore,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const changes = yield* PubSub.unbounded<ThreadId>();
 
     const select = (where: Statement.Fragment) =>
       sql`
@@ -149,17 +158,44 @@ export const layer = Layer.effect(
       where: Statement.Fragment,
       updatedAt: string,
     ) =>
-      sql`
+      sql<{ readonly watcher_thread_id: string }>`
         UPDATE orchestration_v2_thread_watches
         SET state = ${state}, updated_at = ${updatedAt}
         WHERE state = 'active' AND ${where}
-        RETURNING watch_id
-      `.pipe(Effect.map((rows) => rows.length));
+        RETURNING watch_id, watcher_thread_id
+      `.pipe(
+        Effect.tap((rows) =>
+          PubSub.publishAll(
+            changes,
+            new Set(rows.map((row) => ThreadId.make(row.watcher_thread_id))),
+          ),
+        ),
+        Effect.map((rows) => rows.length),
+      );
 
     return ThreadWatchStore.of({
+      changes: Stream.fromPubSub(changes),
+      subscribeChanges: PubSub.subscribe(changes),
+      // A later event on the watcher itself refreshes its shell. Other threads can advance
+      // the cursor without clearing a disconnected client's last watch. Refresh on ties or pruning.
+      listWatcherThreadIds: Effect.fn("ThreadWatchStore.listWatcherThreadIds")(function* (
+        afterSequence,
+      ) {
+        const rows = yield* sql<{ readonly watcher_thread_id: string }>`
+          SELECT watcher_thread_id FROM orchestration_v2_thread_watches
+          GROUP BY watcher_thread_id
+          HAVING MAX(state = 'active') OR MAX(updated_at) >= COALESCE((
+            SELECT occurred_at FROM orchestration_events
+            WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+              AND stream_id = watcher_thread_id AND sequence <= ${afterSequence}
+            ORDER BY sequence DESC LIMIT 1
+          ), '')
+        `.pipe(NodeSqliteClient.readOnly);
+        return rows.map((row) => ThreadId.make(row.watcher_thread_id));
+      }, mapError("listWatcherThreadIds")),
       create: Effect.fn("ThreadWatchStore.create")(
         function* (input) {
-          yield* sql`
+          const inserted = yield* sql`
             INSERT OR IGNORE INTO orchestration_v2_thread_watches (
               watch_id, watcher_thread_id, target_thread_id, target_run_id, wake_group,
               notify_on_blocked, state, created_at, updated_at
@@ -169,11 +205,17 @@ export const layer = Layer.effect(
               ${input.notifyOnBlocked === false ? 0 : 1}, 'active',
               ${input.createdAt}, ${input.createdAt}
             )
+            RETURNING watcher_thread_id
           `;
           const [row] = yield* select(sql`watch_id = ${input.watchId}`);
-          return row ?? (yield* Effect.fail("Thread watch insert stored no row."));
+          if (row === undefined) return yield* Effect.fail("Thread watch insert stored no row.");
+          return { row, inserted: inserted.length > 0 };
         },
         sql.withTransaction,
+        Effect.tap(({ row, inserted }) =>
+          inserted ? PubSub.publish(changes, row.watcherThreadId) : Effect.void,
+        ),
+        Effect.map(({ row }) => row),
         mapError("create"),
       ),
       getById: Effect.fn("ThreadWatchStore.getById")(function* (watchId) {

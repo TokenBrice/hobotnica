@@ -3,6 +3,7 @@ import { RunId, ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
@@ -39,6 +40,43 @@ const stateOf = (watchId: string) =>
     const row = Option.getOrThrow(yield* store.getById(watchId));
     return [row.state, row.updatedAt];
   });
+
+it.effect("invalidates each affected watcher once per change to active membership", () =>
+  Effect.gen(function* () {
+    const store = yield* ThreadWatchStore.ThreadWatchStore;
+    const changes = yield* store.subscribeChanges;
+    const drain = PubSub.takeUpTo(changes, 100);
+    for (const id of ["a", "b", "c", "d", "e", "f", "g"]) {
+      yield* store.create(watch(id, { wakeGroup: "group" }));
+    }
+    assert.deepEqual(yield* drain, Array(7).fill(watcher));
+    yield* store.create(watch("a"));
+    yield* store.recordNotifiedBlocker("a", "question", t1);
+    assert.deepEqual(yield* drain, []);
+
+    yield* store.markSettledDelivered("a", t1);
+    yield* store.markSettledDelivered("a", t2);
+    yield* store.create(watch("a"));
+    assert.deepEqual(yield* drain, [watcher]);
+    yield* store.markGroupSettledDelivered(watcher, "group", ["b", "c"], t1);
+    assert.deepEqual(yield* drain, [watcher]);
+    yield* store.markManyDelivered(["d", "e"], t1);
+    assert.deepEqual(yield* drain, [watcher]);
+    yield* store.cancel("f", t1);
+    yield* store.cancel("f", t2);
+    assert.deepEqual(yield* drain, [watcher]);
+
+    yield* store.create(watch("h", { watcherThreadId: otherWatcher }));
+    yield* store.create(watch("i", { watcherThreadId: otherWatcher }));
+    yield* store.create(watch("j", { watcherThreadId: otherWatcher, targetThreadId: otherTarget }));
+    assert.deepEqual(yield* drain, [otherWatcher, otherWatcher, otherWatcher]);
+    yield* store.cancelByTarget(target, t1);
+    assert.sameMembers(yield* drain, [watcher, otherWatcher]);
+    yield* store.cancelByWatcher(otherWatcher, t2);
+    yield* store.cancelByTarget(target, t2);
+    assert.deepEqual(yield* drain, [otherWatcher]);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("creates a watch once and returns the stored row for a repeated id", () =>
   Effect.gen(function* () {

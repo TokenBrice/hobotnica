@@ -11,6 +11,8 @@ import {
   isLiveSubagentShell,
   ProjectId,
   ProviderInstanceId,
+  RunId,
+  SHELL_ACTIVE_THREAD_WATCHES_MAX_ITEMS,
   ThreadId,
 } from "@hobotnica/contracts";
 import type * as Cause from "effect/Cause";
@@ -27,6 +29,8 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { layerTest, recordsThreadCreated } from "./ProjectionStore.testkit.ts";
+import * as ThreadWatchStore from "./ThreadWatchStore.ts";
 import {
   bufferShellLiveStream,
   composeShellStreamWithEnrichment,
@@ -46,6 +50,53 @@ const emptyShellSnapshot = {
   threads: [],
   archivedThreads: [],
 } as OrchestrationV2ShellSnapshot;
+
+it.effect("limits active watches per shell in creation order and omits empty fields", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const watches = yield* ThreadWatchStore.ThreadWatchStore;
+    const watcher = ThreadId.make("watcher");
+    const other = ThreadId.make("other");
+    const target = ThreadId.make("target");
+    for (const id of [watcher, other, target]) yield* store.apply(recordsThreadCreated(id));
+    const common = {
+      watcherThreadId: watcher,
+      targetThreadId: target,
+      targetRunId: RunId.make("run"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const ids = Array.from(
+      { length: SHELL_ACTIVE_THREAD_WATCHES_MAX_ITEMS },
+      (_, i) => `watch-${String(i).padStart(2, "0")}`,
+    );
+    for (const watchId of ids.toReversed()) yield* watches.create({ ...common, watchId });
+    yield* watches.create({
+      ...common,
+      watchId: "z-first",
+      createdAt: "2025-12-31T23:59:59.000Z",
+      wakeGroup: "release",
+    });
+    yield* watches.create({ ...common, watcherThreadId: other, watchId: "other", wakeGroup: " " });
+
+    const { threads } = yield* store.getShellSnapshot();
+    const byId = new Map(threads.map((thread) => [thread.id, thread]));
+    expect(byId.get(watcher)?.activeThreadWatches).toStrictEqual([
+      { watchId: "z-first", targetThreadId: target, wakeGroup: "release" },
+      ...ids.slice(0, -1).map((watchId) => ({ watchId, targetThreadId: target })),
+    ]);
+    expect(byId.get(other)?.activeThreadWatches).toStrictEqual([
+      { watchId: "other", targetThreadId: target },
+    ]);
+    expect(byId.get(target)).not.toHaveProperty("activeThreadWatches");
+
+    yield* watches.markSettledDelivered("z-first", common.createdAt);
+    expect(
+      (yield* store.getThreadShell(watcher))?.activeThreadWatches?.map((row) => row.watchId),
+    ).toEqual(ids);
+    yield* watches.cancelByWatcher(watcher, common.createdAt);
+    expect(yield* store.getThreadShell(watcher)).not.toHaveProperty("activeThreadWatches");
+  }).pipe(Effect.provide(ThreadWatchStore.layer.pipe(Layer.provideMerge(layerTest)))),
+);
 
 describe("subagent shell events", () => {
   const stored = (threadId: string, type: string, itemType = "command_execution") =>
