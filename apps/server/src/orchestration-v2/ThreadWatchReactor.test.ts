@@ -8,6 +8,7 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2RuntimeRequest,
   ProviderSessionId,
+  type RunId,
   RuntimeRequestId,
   type RuntimeRequestKind,
   type ThreadId,
@@ -155,23 +156,31 @@ const finish = Effect.fnUntraced(function* (
   yield* handle(yield* latestRunEvent(threadId));
 });
 
-/** Ends every open run of the thread, oldest first, until none is left. */
-const endTurns = Effect.fnUntraced(function* (threadId: ThreadId) {
+/** Ends one run of the thread, whatever is queued behind it, and hands the reactor its event. */
+const endTurn = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sink = yield* EventSink.EventSinkV2;
   const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+  const run = runs.find((candidate) => candidate.id === runId)!;
+  const now = yield* DateTime.now;
+  const event = events.runUpdated({
+    id: `event:${run.id}:turn-ended`,
+    threadId,
+    runId: run.id,
+    occurredAt: now,
+    payload: { ...run, status: "completed", startedAt: run.startedAt ?? now, completedAt: now },
+  });
+  yield* sink.write({ events: [event] });
+  yield* handle(event);
+});
+
+/** Ends every open run of the thread, oldest first, until none is left. */
+const endTurns = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
   for (const run of runs) {
     if (["completed", "failed", "interrupted", "cancelled"].includes(run.status)) continue;
-    const now = yield* DateTime.now;
-    const event = events.runUpdated({
-      id: `event:${run.id}:turn-ended`,
-      threadId,
-      runId: run.id,
-      occurredAt: now,
-      payload: { ...run, status: "completed", startedAt: run.startedAt ?? now, completedAt: now },
-    });
-    yield* sink.write({ events: [event] });
-    yield* handle(event);
+    yield* endTurn(threadId, run.id);
   }
 });
 
@@ -387,6 +396,7 @@ const readPullRequest = Effect.fnUntraced(function* (
   threadId: ThreadId,
   number: number,
   read: Pick<ThreadPullRequestWatch, "checksPending"> | null,
+  wake?: string,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
@@ -398,11 +408,18 @@ const readPullRequest = Effect.fnUntraced(function* (
     ...pullRequestKey(number),
     startedAt: watched.startedAt,
     watch: read === null ? null : { ...watched, ...read },
+    ...(wake === undefined
+      ? {}
+      : {
+          wake: {
+            messageId: MessageId.make(`message:${threadId}:pr-wake:${number}`),
+            text: wake,
+            notification: { source: { kind: "monitor" }, outcome: "failed", summary: wake },
+          },
+        }),
   });
-  assert.deepEqual(
-    storedEvents.map(({ event }) => event.type),
-    ["thread.pull-request-link-updated"],
-  );
+  assert.equal(storedEvents[0]!.event.type, "thread.pull-request-link-updated");
+  if (wake === undefined) assert.lengthOf(storedEvents, 1);
   for (const { event } of storedEvents) yield* handle(event);
 });
 
@@ -485,8 +502,34 @@ const layerGated = (gate: {
     ),
   );
 
+/** Sends an agent's message to a thread that may be idle. */
+const sendUnwatched = Effect.fnUntraced(function* (
+  sender: Seeded,
+  threadId: ThreadId,
+  name: string,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`command:${threadId}:${name}`),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}:${name}`),
+      text: name,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: sender.threadId,
+    }),
+  );
+});
+
 /** Queues a message behind the target's active run, as an agent's watched send does. */
-const sendQueued = Effect.fnUntraced(function* (sender: Seeded, threadId: ThreadId, name: string) {
+const sendQueued = Effect.fnUntraced(function* (
+  sender: Seeded,
+  threadId: ThreadId,
+  name: string,
+  options: { readonly freshContext?: true } = {},
+) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch(
     commands.messageDispatch({
@@ -499,6 +542,7 @@ const sendQueued = Effect.fnUntraced(function* (sender: Seeded, threadId: Thread
       creationSource: "mcp",
       senderThreadId: sender.threadId,
       explicitQueue: true,
+      ...options,
     }),
   );
   const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
@@ -943,7 +987,13 @@ it.layer(layerTest)("thread watches", (it) => {
       yield* evaluate(row);
       const [wake] = yield* wakes(chief.threadId);
       assert.include(wake!.text, 'Structured output: {"verdict":"ship"');
-      assert.include(wake!.text, "hobotnica_thread_read");
+      // `hobotnica_thread_read` returns no structured output.
+      assert.isTrue(
+        wake!.text.endsWith(
+          `Read more with hobotnica_thread_wait, threadId ${target.threadId}, runId ${asked.id}.`,
+        ),
+      );
+      assert.notInclude(wake!.text, "hobotnica_thread_read");
       assert.isAtMost(Buffer.byteLength(wake!.text), 4096);
     }),
   );
@@ -1025,6 +1075,116 @@ it.layer(layerTest)("thread watches", (it) => {
         assert.equal(yield* stateOf(row), "settled_delivered", how);
       }
       assert.lengthOf(yield* wakes(chief.threadId), 5);
+    }),
+  );
+
+  it.effect("wait for the fix of an awaited pull request across an unrelated turn", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("pr-fix-chief");
+      for (const openedBy of ["mission", "earlier run"] as const) {
+        const target = yield* seed(`pr-fix-${openedBy}`);
+        const { threadId } = target;
+        yield* say(threadId, "Opened it.");
+        yield* TestClock.adjust("1 second");
+        yield* linkPullRequest(threadId, 7);
+        yield* TestClock.adjust("1 second");
+        let targetRunId = target.runId;
+        if (openedBy === "earlier run") {
+          yield* finish(threadId);
+          yield* TestClock.adjust("1 minute");
+          targetRunId = (yield* send(threadId, "addendum")).id;
+          yield* say(threadId, "Noted.");
+          yield* TestClock.adjust("1 second");
+        }
+        const row = yield* watch(chief, target, { targetRunId });
+        yield* finish(threadId);
+        yield* TestClock.adjust("1 minute");
+        yield* send(threadId, "unrelated");
+        yield* say(threadId, "Unrelated answer.");
+        yield* TestClock.adjust("1 second");
+        yield* finish(threadId);
+        assert.equal(yield* stateOf(row), "active", openedBy);
+
+        yield* TestClock.adjust("1 minute");
+        yield* readPullRequest(threadId, 7, { checksPending: false }, "Checks failed on #7");
+        yield* evaluate(row);
+        assert.equal(yield* stateOf(row), "active", openedBy);
+        yield* say(threadId, "The checks are fixed.");
+        yield* TestClock.adjust("1 second");
+        yield* finish(threadId);
+        assert.equal(yield* stateOf(row), "settled_delivered", openedBy);
+        const wake = (yield* wakes(chief.threadId)).at(-1)!;
+        assert.include(wake.text, "Final message: The checks are fixed.");
+      }
+      assert.lengthOf(yield* wakes(chief.threadId), 2);
+    }),
+  );
+
+  it.effect("keep whole recovery ids within the limit however long they are", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      // The link percent-encodes each of these three-byte characters into nine.
+      for (const length of [250, 680]) {
+        for (const wakeGroup of [null, "long"]) {
+          for (const body of ["message", "output", "two runs"] as const) {
+            const chief = yield* seedIdle(`long-chief-${length}-${wakeGroup}-${body}`);
+            const target = yield* seed(`${wakeGroup}-${body}-${"語".repeat(length)}`);
+            const { threadId } = target;
+            yield* linkPullRequest(threadId, 7);
+            yield* readPullRequest(threadId, 7, { checksPending: false });
+            const text = "é".repeat(4000);
+            let ids = `threadId ${threadId}`;
+            if (body === "output") {
+              yield* finishRun(threadId);
+              yield* orchestrator.dispatch(
+                commands.messageDispatch({
+                  commandId: CommandId.make(`command:${threadId}:ask`),
+                  messageId: MessageId.make(`message:${threadId}:ask`),
+                  threadId,
+                  text: "Return a verdict",
+                  outputSchema: { type: "object" },
+                }),
+              );
+              const asked = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+              yield* watch(chief, target, { wakeGroup, targetRunId: asked.id });
+              yield* orchestrator.dispatch({
+                type: "run.output.submit",
+                commandId: CommandId.make(`command:${threadId}:submit`),
+                threadId,
+                runId: asked.id,
+                value: { text },
+              });
+              if (length === 250) ids += `, runId ${asked.id}`;
+            } else {
+              yield* watch(chief, target, { wakeGroup });
+              const itemId = yield* report(threadId, text);
+              if (body === "message" && length === 250) ids += `, itemId ${itemId}`;
+            }
+            if (body === "two runs") {
+              yield* finishRun(threadId);
+              const second = yield* send(threadId, "again");
+              yield* watch(chief, target, {
+                wakeGroup,
+                watchId: `watch:${threadId}:again`,
+                targetRunId: second.id,
+              });
+            }
+            yield* finish(threadId);
+            const [wake, ...others] = yield* wakes(chief.threadId);
+            assert.lengthOf(others, 0);
+            assert.isAtMost(Buffer.byteLength(wake!.text, "utf8"), 4096);
+            assert.include(wake!.text, `${ids}.`);
+            assert.include(wake!.text, "settled");
+            if (body !== "two runs") {
+              assert.include(wake!.text, "settled with status completed.");
+              assert.include(
+                wake!.text,
+                body === "output" ? 'Structured output: {"text":"é' : "Final message: é",
+              );
+            }
+          }
+        }
+      }
     }),
   );
 
@@ -1544,6 +1704,7 @@ it.layer(layerTest)("thread watches", (it) => {
         ];
         const [first, orchestratorThread] = [targets[0]!, targets[1]!];
         yield* say(threadId, "Launched them.");
+        yield* say(orchestratorThread.threadId, "Merged without the addendum.");
         yield* TestClock.adjust("1 second");
         const wakeGroup = forward === "grouped" ? "launches" : null;
         const launches = yield* Effect.forEach(targets, (target) =>
@@ -1586,12 +1747,27 @@ it.layer(layerTest)("thread watches", (it) => {
         assert.equal(yield* stateOf(outer), "active", forward);
 
         yield* TestClock.adjust("1 minute");
+        if (forward !== "watched") {
+          // The launch covers the addendum too, so its first answer alone is no news.
+          yield* endTurn(orchestratorThread.threadId, orchestratorThread.runId);
+          assert.equal(yield* stateOf(launches[1]!), "active", forward);
+          assert.lengthOf(yield* wakes(threadId), 0);
+          assert.equal(yield* stateOf(outer), "active", forward);
+          yield* TestClock.adjust("1 second");
+          yield* say(orchestratorThread.threadId, "Merged with the addendum.");
+          yield* TestClock.adjust("1 second");
+        }
         yield* endTurns(orchestratorThread.threadId);
         if (forward === "grouped") {
           yield* finish(first.threadId);
           assert.equal((yield* wakes(threadId))[0]!.source.targetThreadId, first.threadId);
         } else assert.equal(yield* stateOf(launches[0]!), "active");
         assert.equal(yield* stateOf(launches[1]!), "settled_delivered", forward);
+        if (forward !== "watched") {
+          const [launched] = yield* wakes(threadId);
+          assert.include(launched!.text, "Final message: Merged with the addendum.");
+          assert.notInclude(launched!.text, "without the addendum");
+        }
         // The older watch's wake carries the mission on, so its answer is the one to report.
         assert.equal(yield* stateOf(outer), "active", forward);
         yield* TestClock.adjust("1 second");
@@ -1602,6 +1778,211 @@ it.layer(layerTest)("thread watches", (it) => {
         assert.include(wake.text, "Final message: The addendum is merged.");
       }
       assert.lengthOf(yield* wakes(globalChief.threadId), 4);
+    }),
+  );
+
+  it.effect("do not take over a watch that settled, or one from an earlier conversation", () =>
+    Effect.gen(function* () {
+      const globalChief = yield* seed("untaken-global");
+      for (const how of ["settled", "fresh", "after fresh"] as const) {
+        const repoChief = yield* seed(`untaken-repo-${how}`);
+        const worker = yield* seed(`untaken-worker-${how}`);
+        const { threadId } = repoChief;
+        yield* say(threadId, "Launched it.");
+        yield* TestClock.adjust("1 second");
+        const launch = yield* watch(repoChief, worker, { createdAt: yield* now });
+        yield* TestClock.adjust("1 second");
+        yield* finish(threadId);
+        yield* TestClock.adjust("1 minute");
+        if (how === "after fresh") {
+          yield* send(threadId, "start over", { freshContext: true });
+          yield* say(threadId, "Started over.");
+          yield* TestClock.adjust("1 second");
+          yield* finish(threadId);
+          yield* TestClock.adjust("1 minute");
+        }
+
+        const mission = yield* send(
+          threadId,
+          "next mission",
+          how === "fresh" ? { freshContext: true } : {},
+        );
+        const outer = yield* watch(globalChief, repoChief, {
+          targetRunId: mission.id,
+          createdAt: yield* now,
+        });
+        yield* say(threadId, "Gave it more work.");
+        yield* TestClock.adjust("1 second");
+        if (how === "settled") {
+          yield* finish(worker.threadId);
+          assert.equal(yield* stateOf(launch), "settled_delivered");
+          assert.deepEqual(kinds(yield* wakes(threadId)), [["settled", "queued"]]);
+          yield* TestClock.adjust("1 second");
+        }
+        yield* sendUnwatched(repoChief, worker.threadId, "more work");
+        yield* TestClock.adjust("1 second");
+        yield* endTurn(threadId, mission.id);
+        assert.equal(yield* stateOf(outer), "settled_delivered", how);
+        const wake = (yield* wakes(globalChief.threadId)).at(-1)!;
+        assert.include(wake.text, "Final message: Gave it more work.");
+      }
+      assert.lengthOf(yield* wakes(globalChief.threadId), 3);
+    }),
+  );
+
+  it.effect("credit every mission behind a joint wake, whichever watch it names", () =>
+    Effect.gen(function* () {
+      const globalChief = yield* seed("joint-global");
+      const repoChief = yield* seed("joint-repo");
+      const worker = yield* seed("joint-worker");
+      const { threadId } = repoChief;
+      const outer = yield* watch(globalChief, repoChief);
+      yield* say(threadId, "Launched it.");
+      yield* TestClock.adjust("1 second");
+      const older = yield* watch(repoChief, worker, {
+        watchId: "watch:joint:older",
+        createdAt: yield* now,
+      });
+      yield* TestClock.adjust("1 second");
+      yield* finish(threadId);
+      yield* TestClock.adjust("1 minute");
+
+      yield* send(threadId, "someone else's request");
+      yield* say(threadId, "Asked it something else.");
+      yield* TestClock.adjust("1 second");
+      const queued = yield* sendQueued(repoChief, worker.threadId, "something else");
+      const newer = yield* watch(repoChief, worker, {
+        watchId: "watch:joint:newer",
+        targetRunId: queued.id,
+        createdAt: yield* now,
+      });
+      yield* TestClock.adjust("1 second");
+      yield* finish(threadId);
+      assert.equal(yield* stateOf(outer), "active");
+
+      // Both runs end before the reactor looks, and it starts from the newer watch.
+      const sink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const at = yield* DateTime.now;
+      const { runs } = yield* orchestrator.getThreadRecords(worker.threadId, ["runs"]);
+      yield* sink.write({
+        events: runs.map((run) =>
+          events.runUpdated({
+            id: `event:${run.id}:ended-unseen`,
+            threadId: worker.threadId,
+            runId: run.id,
+            occurredAt: at,
+            payload: {
+              ...run,
+              status: "completed",
+              startedAt: run.startedAt ?? at,
+              completedAt: at,
+            },
+          }),
+        ),
+      });
+      yield* TestClock.adjust("1 second");
+      yield* evaluate(newer);
+      const [joint, ...others] = yield* wakes(threadId);
+      assert.lengthOf(others, 0);
+      assert.equal(joint!.source.watchId, newer.watchId);
+      assert.isUndefined(joint!.source.wakeGroup);
+      assert.equal(yield* stateOf(older), "settled_delivered");
+      yield* evaluate(outer);
+      assert.equal(yield* stateOf(outer), "active");
+
+      yield* say(threadId, "Both are merged.");
+      yield* finish(threadId);
+      const [wake] = yield* wakes(globalChief.threadId);
+      assert.include(wake!.text, "Final message: Both are merged.");
+    }),
+  );
+
+  it.effect("let the watcher's latest open watch report what it sends unwatched", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("latest-chief");
+      for (const how of ["fresh", "watched", "after watched"] as const) {
+        const target = yield* seed(`latest-${how}`);
+        const { threadId } = target;
+        const row = yield* watch(chief, target);
+        yield* say(threadId, "First answer.");
+        yield* TestClock.adjust("1 second");
+        const second = yield* sendQueued(
+          chief,
+          threadId,
+          "second",
+          how === "fresh" ? { freshContext: true } : {},
+        );
+        const later =
+          how === "fresh"
+            ? undefined
+            : yield* watch(chief, target, { watchId: `watch:${how}`, targetRunId: second.id });
+        if (how === "after watched") yield* sendQueued(chief, threadId, "third");
+        yield* TestClock.adjust("1 second");
+
+        // None of these is the first watch's to report.
+        yield* endTurn(threadId, target.runId);
+        assert.equal(yield* stateOf(row), "settled_delivered", how);
+        assert.include((yield* wakes(chief.threadId)).at(-1)!.text, "Final message: First answer.");
+        if (later === undefined) continue;
+        yield* TestClock.adjust("1 second");
+        if (how === "after watched") {
+          yield* endTurn(threadId, second.id);
+          assert.equal(yield* stateOf(later), "active");
+          yield* TestClock.adjust("1 second");
+        }
+        yield* say(threadId, "Last answer.");
+        yield* finish(threadId);
+        assert.equal(yield* stateOf(later), "settled_delivered");
+        assert.include((yield* wakes(chief.threadId)).at(-1)!.text, "Final message: Last answer.");
+      }
+    }),
+  );
+
+  it.effect("report an unwatched addendum's answer over a result submitted before it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const chief = yield* seed("stale-output-chief");
+      for (const submitted of ["before", "during"] as const) {
+        const target = yield* seed(`stale-output-${submitted}`);
+        const { threadId } = target;
+        yield* finishRun(threadId);
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`command:${threadId}:ask`),
+            messageId: MessageId.make(`message:${threadId}:ask`),
+            threadId,
+            text: "Return a verdict",
+            outputSchema: { type: "object" },
+          }),
+        );
+        const asked = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+        const row = yield* watch(chief, target, { targetRunId: asked.id });
+        const submit = orchestrator.dispatch({
+          type: "run.output.submit",
+          commandId: CommandId.make(`command:${threadId}:submit`),
+          threadId,
+          runId: asked.id,
+          value: { verdict: "ship" },
+        });
+        if (submitted === "before") yield* submit;
+        const addendum = yield* sendQueued(chief, threadId, "addendum");
+        yield* TestClock.adjust("1 second");
+        yield* endTurn(threadId, asked.id);
+        assert.equal(yield* stateOf(row), "active");
+        yield* TestClock.adjust("1 second");
+        yield* say(threadId, "The addendum changes nothing.");
+        yield* TestClock.adjust("1 second");
+        if (submitted === "during") yield* submit;
+        yield* endTurn(threadId, addendum.id);
+        const wake = (yield* wakes(chief.threadId)).at(-1)!;
+        assert.include(
+          wake.text,
+          submitted === "before"
+            ? "Final message: The addendum changes nothing."
+            : 'Structured output: {"verdict":"ship"}',
+        );
+      }
     }),
   );
 

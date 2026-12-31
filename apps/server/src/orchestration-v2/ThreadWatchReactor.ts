@@ -54,6 +54,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { monitorPullRequestStamps } from "./pullRequestWatchHelpers.ts";
 import {
   defaultOperatorActionSummary,
   operatorActionSummaryForTurnItem,
@@ -75,13 +76,17 @@ export class ThreadWatchReactor extends Context.Service<
 const MAX_WAKE_BYTES = 4096;
 const MAX_TITLE_BYTES = 160;
 const MAX_PULL_REQUEST_BYTES = 1024;
-const MIN_GROUP_BODY_BYTES = 48;
+const MIN_BODY_BYTES = 48;
 const STREAM_RETRY_MIN_MS = 250;
 const STREAM_RETRY_MAX_MS = 30_000;
 
 const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
 
 const epochOf = (iso: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(iso));
+
+/** When the watch stopped following its target; only an open one can take on more of its work. */
+const endedAtOf = (watch: ThreadWatchStore.ThreadWatchRow) =>
+  watch.state === "active" ? Infinity : epochOf(watch.updatedAt);
 
 const wasRunning = (run: OrchestrationV2Run, at: number) =>
   run.startedAt !== null &&
@@ -122,6 +127,8 @@ interface Settlement {
   readonly body: string | undefined;
   /** The turn item that holds the whole of a `body` the thread said. */
   readonly bodyItemId?: TurnItemId | undefined;
+  /** The run whose structured output `body` shows. */
+  readonly outputRunId?: RunId | undefined;
   /** Questions a settled thread can still be answered. */
   readonly openQuestionIds: ReadonlySet<RuntimeRequestId>;
 }
@@ -166,11 +173,34 @@ function distinctResults(settlements: ReadonlyArray<Settlement>): ReadonlyArray<
   });
 }
 
+/** The thread's name and pull requests in `render`, cut down until they fit in `maxBytes`. */
+function fitHead(
+  { link, title, pullRequests }: Pick<Settlement, "link" | "title" | "pullRequests">,
+  maxBytes: number,
+  render: (thread: string) => string,
+): string {
+  for (const thread of [link, `"${title}"`]) {
+    const head = render(thread);
+    const room = maxBytes - byteLength(head);
+    if (room < 0) continue;
+    return head + pullRequestText(pullRequests, Math.min(MAX_PULL_REQUEST_BYTES, room / 2));
+  }
+  return truncateUtf8Head(render(`"${title}"`), maxBytes, "…");
+}
+
 function settledText(results: ReadonlyArray<Settlement>): string {
   const settlement = results[0]!;
   if (results.length > 1) {
     return resultLines({
-      heading: `Watched thread ${settlement.link} settled after ${results.length} watched runs.${pullRequestText(settlement.pullRequests, MAX_PULL_REQUEST_BYTES)} Read more with hobotnica_thread_read, threadId ${settlement.watch.targetThreadId}.`,
+      heading: (maxBytes) => {
+        const tail = ` Read more with hobotnica_thread_read, threadId ${settlement.watch.targetThreadId}.`;
+        const head = fitHead(
+          settlement,
+          maxBytes - byteLength(tail),
+          (thread) => `Watched thread ${thread} settled after ${results.length} watched runs.`,
+        );
+        return `${head}${tail}`;
+      },
       overflow: (count) => `...and ${count} more runs.`,
       lines: results.map((result) => ({
         ...result,
@@ -184,13 +214,21 @@ function settledText(results: ReadonlyArray<Settlement>): string {
 
 function groupText(wakeGroup: string, results: ReadonlyArray<Settlement>): string {
   const name = truncateUtf8Head(wakeGroup, 96, "…");
-  if (results.length === 1) return resultText(results[0]!, ` in wake group "${name}"`);
+  const first = results[0]!;
+  if (results.length === 1) return resultText(first, ` in wake group "${name}"`);
   const threads = new Set(results.map(({ watch }) => watch.targetThreadId)).size;
   return resultLines({
-    heading:
-      threads === 1
-        ? `Watched thread ${results[0]!.link} in wake group "${name}" settled. Read more with hobotnica_thread_read.`
-        : `All ${threads} watched threads in wake group "${name}" settled. Read more of one with hobotnica_thread_read.`,
+    heading: (maxBytes) => {
+      if (threads > 1)
+        return `All ${threads} watched threads in wake group "${name}" settled. Read more of one with hobotnica_thread_read.`;
+      const tail = ` Read more with hobotnica_thread_read, threadId ${first.watch.targetThreadId}.`;
+      const head = fitHead(
+        { ...first, pullRequests: [] },
+        maxBytes - byteLength(tail),
+        (thread) => `Watched thread ${thread} in wake group "${name}" settled.`,
+      );
+      return `${head}${tail}`;
+    },
     overflow: (count) => `...and ${count} more; find them with hobotnica_thread_list.`,
     lines: results.map((result) => ({
       ...result,
@@ -201,33 +239,47 @@ function groupText(wakeGroup: string, results: ReadonlyArray<Settlement>): strin
 
 /** One result with its Markdown intact, and the ids that read all of it in one call. */
 function resultText(settlement: Settlement, group = ""): string {
-  const { watch, link, status, pullRequests, body, bodyItemId } = settlement;
-  const head = `Watched thread ${link}${group} settled with status ${status}.${pullRequestText(pullRequests, MAX_PULL_REQUEST_BYTES)}`;
-  const item = bodyItemId === undefined ? "" : `, itemId ${bodyItemId}`;
-  const tail = `Read more with hobotnica_thread_read, threadId ${watch.targetThreadId}${item}.`;
-  if (body === undefined) return truncateUtf8Head(`${head}\n\n${tail}`, MAX_WAKE_BYTES);
+  const { watch, title, status, body, bodyItemId, outputRunId } = settlement;
+  const render = (thread: string) =>
+    `Watched thread ${thread}${group} settled with status ${status}.`;
+  // Only `hobotnica_thread_wait` returns a run's structured output.
+  const [tool, part] =
+    outputRunId !== undefined
+      ? ["hobotnica_thread_wait", `, runId ${outputRunId}`]
+      : ["hobotnica_thread_read", bodyItemId === undefined ? "" : `, itemId ${bodyItemId}`];
+  const read = `Read more with ${tool}, threadId ${watch.targetThreadId}`;
+  const kept = body === undefined ? 0 : Math.min(byteLength(body), MIN_BODY_BYTES) + 2;
+  const headRoom = (tail: string) => MAX_WAKE_BYTES - byteLength(tail) - 2 - kept;
+  // An id cut short finds nothing, and the thread's alone still leads to the result.
+  const tail =
+    byteLength(render(`"${title}"`)) <= headRoom(`${read}${part}.`)
+      ? `${read}${part}.`
+      : `${read}.`;
+  const head = fitHead(settlement, headRoom(tail), render);
   const room = MAX_WAKE_BYTES - byteLength(head) - byteLength(tail) - 4;
-  return truncateUtf8Head(`${head}\n\n${truncateUtf8Head(body, room)}\n\n${tail}`, MAX_WAKE_BYTES);
+  const said = body === undefined ? [] : [truncateUtf8Head(body, room)];
+  return truncateUtf8Head([head, ...said, tail].join("\n\n"), MAX_WAKE_BYTES);
 }
 
 /** One line per result, each with an equal share of the wake's bytes. */
 function resultLines(input: {
-  readonly heading: string;
+  readonly heading: (maxBytes: number) => string;
   readonly overflow: (count: number) => string;
   readonly lines: ReadonlyArray<
     Pick<Settlement, "status" | "pullRequests" | "body"> & { readonly label: string }
   >;
 }): string {
-  const { heading, overflow } = input;
-  let remaining =
-    MAX_WAKE_BYTES - byteLength(heading) - byteLength(overflow(input.lines.length)) - 2;
+  const { overflow } = input;
+  let remaining = MAX_WAKE_BYTES - byteLength(overflow(input.lines.length)) - 2;
+  const heading = truncateUtf8Head(input.heading(remaining), remaining, "…");
+  remaining -= byteLength(heading);
   const share = Math.floor(remaining / input.lines.length) - 1;
   const lines: Array<string> = [];
   for (const { label, status, pullRequests, body } of input.lines) {
     let line = `- ${label}: ${status}.`;
     line += pullRequestText(pullRequests, Math.floor((share - byteLength(line)) / 2));
     const room = share - byteLength(line) - 1;
-    if (body !== undefined && room >= MIN_GROUP_BODY_BYTES) {
+    if (body !== undefined && room >= MIN_BODY_BYTES) {
       line += ` ${truncateUtf8Head(body.replace(/\s+/g, " "), room, "…")}`;
     }
     if (byteLength(line) + 1 > remaining) break;
@@ -460,24 +512,33 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * The runs that carry on the watched one: its continuations, and the wakes from work it started
-   * or, for `predecessors`, took over unfinished. The thread may run other missions before, between
-   * and after them.
+   * The runs that carry on the watched one: its continuations, its watcher's unwatched addenda, and
+   * the wakes from work it started or, for `predecessors`, took over unfinished. The thread may run
+   * other missions before, between and after them, up to the next conversation at `boundary`.
    */
-  const missionRuns = Effect.fnUntraced(function* (
-    chain: ReadonlyArray<OrchestrationV2Run>,
-    records: {
+  const missionRuns = Effect.fnUntraced(function* (input: {
+    readonly watch: ThreadWatchStore.ThreadWatchRow;
+    readonly chain: ReadonlyArray<OrchestrationV2Run>;
+    readonly records: {
       readonly runs: ReadonlyArray<OrchestrationV2Run>;
       readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
-    },
-    predecessors: ReadonlySet<RunId>,
-  ) {
+    };
+    readonly predecessors: ReadonlySet<RunId>;
+    readonly boundary: number;
+    readonly inConversation: (run: OrchestrationV2Run) => boolean;
+    readonly madeBy: (at: number, made: (run: OrchestrationV2Run) => boolean) => boolean;
+  }) {
+    const { chain, records, predecessors, boundary, inConversation, madeBy } = input;
+    const { watcherThreadId } = input.watch;
     const mission = new Set(chain.map((run) => run.id));
     const first = chain[0]!;
     const later = records.runs
-      .filter((run) => run.ordinal > first.ordinal)
+      .filter((run) => run.ordinal > first.ordinal && run.ordinal < boundary)
       .toSorted((left, right) => left.ordinal - right.ordinal);
     const beganAt = DateTime.toEpochMillis(first.requestedAt);
+    // A pull request watch names no run either.
+    const startedInMission = (at: number) =>
+      madeBy(at, (run) => mission.has(run.id) || predecessors.has(run.id));
     // Watches and sent messages name no run, so when they were made tells which one made them.
     const madeAt = (at: number) => {
       const makers = records.runs.filter((run) => wasRunning(run, at));
@@ -510,8 +571,9 @@ const make = Effect.gen(function* () {
     const madeWatch = Effect.fnUntraced(function* (watch: ThreadWatchStore.ThreadWatchRow) {
       const createdAt = epochOf(watch.createdAt);
       if (madeAt(createdAt)) return true;
-      if (watch.state !== "active" && epochOf(watch.updatedAt) < beganAt) return false;
-      const gaveWork = (at: number) => at >= createdAt && madeAt(at);
+      const endedAt = endedAtOf(watch);
+      if (endedAt < beganAt || !madeBy(createdAt, inConversation)) return false;
+      const gaveWork = (at: number) => at >= createdAt && at <= endedAt && madeAt(at);
       return (
         (yield* ownWatches).some(
           (other) =>
@@ -527,11 +589,13 @@ const make = Effect.gen(function* () {
       const named = watches.find((watch) => watch.watchId === source.watchId);
       if (named === undefined) return false;
       if (yield* madeWatch(named)) return true;
-      if (source.eventKind !== "settled" || named.wakeGroup === null) return false;
-      // A group's wake names one member, and all it delivered left `active` in the same write.
+      if (source.eventKind !== "settled") return false;
+      // A wake for a group, or for a thread's ungrouped watches, names one of the watches it
+      // reports, and they all left `active` in the same write.
       for (const member of watches) {
         if (
           member.wakeGroup === named.wakeGroup &&
+          (named.wakeGroup !== null || member.targetThreadId === named.targetThreadId) &&
           member.state === named.state &&
           member.updatedAt === named.updatedAt &&
           (yield* madeWatch(member))
@@ -540,6 +604,38 @@ const make = Effect.gen(function* () {
       }
       return false;
     });
+    const watcherWatches = yield* Effect.cached(
+      Effect.map(store.listByWatcher(watcherThreadId), (watches) =>
+        watches.flatMap((other) => {
+          if (other.targetThreadId !== first.threadId) return [];
+          const target = records.runs.find((run) => run.id === other.targetRunId);
+          // A queued message steered into another run took its watch along.
+          const heldBy = records.messages.find((message) => message.id === target?.userMessageId);
+          const run = records.runs.find((candidate) => candidate.id === heldBy?.runId) ?? target;
+          return run === undefined ? [] : [{ run, endedAt: endedAtOf(other) }];
+        }),
+      ),
+    );
+    /**
+     * Whether the watcher sent the run without a watch of its own, so that this one reports it. A
+     * watch the watcher made on a later run reports whatever was sent while that one was open.
+     */
+    const isAddendum = Effect.fnUntraced(function* (
+      run: OrchestrationV2Run,
+      prompt: OrchestrationV2ConversationMessage | undefined,
+    ) {
+      if (prompt?.senderThreadId !== watcherThreadId || !inConversation(run)) return false;
+      const requestedAt = DateTime.toEpochMillis(run.requestedAt);
+      return !(yield* watcherWatches).some(
+        (other) =>
+          other.run.id === run.id ||
+          (!mission.has(other.run.id) &&
+            other.run.ordinal > first.ordinal &&
+            other.run.ordinal < run.ordinal &&
+            other.endedAt >= requestedAt),
+      );
+    });
+    const addenda: Array<OrchestrationV2Run> = [];
     // A background task's wake names no run either; it belongs to the last turn that was no wake.
     let lastTurnOnMission = true;
     for (const run of later) {
@@ -552,21 +648,28 @@ const make = Effect.gen(function* () {
       } else {
         const prompt = messages.find((message) => message.id === run.userMessageId);
         for (const { notification, delegatedCompletion } of messages) {
+          const pullRequests = monitorPullRequestStamps(notification?.source);
           owned ||=
             delegatedCompletion !== undefined
               ? mission.has(delegatedCompletion.parentRunId) ||
                 predecessors.has(delegatedCompletion.parentRunId)
               : notification?.source.kind === "thread_watch"
                 ? yield* ownsWatchWake(notification.source)
-                : notification !== undefined && lastTurnOnMission;
+                : pullRequests.length > 0
+                  ? pullRequests.some((stamp) => startedInMission(epochOf(stamp.watchStartedAt)))
+                  : notification !== undefined && lastTurnOnMission;
         }
         if (prompt?.notification === undefined && prompt?.delegatedCompletion === undefined) {
+          if (yield* isAddendum(run, prompt)) {
+            owned = true;
+            addenda.push(run);
+          }
           lastTurnOnMission = owned;
         }
       }
       if (owned) mission.add(run.id);
     }
-    return { runIds: mission, madeWatch };
+    return { runIds: mission, addenda, madeWatch, startedInMission };
   });
 
   /**
@@ -599,10 +702,11 @@ const make = Effect.gen(function* () {
    * same conversation left open when the mission began is its work too, though never its result.
    */
   const readMission = Effect.fnUntraced(function* (
-    targetThreadId: ThreadId,
+    watch: ThreadWatchStore.ThreadWatchRow,
     chain: ReadonlyArray<OrchestrationV2Run>,
     barriers: ReadonlySet<string>,
   ) {
+    const { targetThreadId } = watch;
     const thread = yield* projections.getThreadRecords(
       targetThreadId,
       ["runs", "messages", "subagents", "providerThreads", "runtimeRequests"],
@@ -611,6 +715,24 @@ const make = Effect.gen(function* () {
     const first = chain[0]!;
     const start = yield* previousContextBoundary(first, thread.runs);
     const boundary = (yield* nextContextBoundary(chain.at(-1)!, thread.runs)) ?? Infinity;
+    const boundaryAt = (ordinal: number, otherwise: number) => {
+      const run = thread.runs.find((candidate) => candidate.ordinal === ordinal);
+      return run === undefined
+        ? otherwise
+        : DateTime.toEpochMillis(run.startedAt ?? run.requestedAt);
+    };
+    const inConversation = (run: OrchestrationV2Run) =>
+      run.ordinal >= start &&
+      run.ordinal < boundary &&
+      // Any other fresh run in between held a side conversation.
+      (run.freshContext !== true || run.ordinal === start);
+    /** Whether `made` accepts a run active at that time or, between runs, the conversation was on. */
+    const madeBy = (at: number, made: (run: OrchestrationV2Run) => boolean) => {
+      const makers = thread.runs.filter((run) => wasRunning(run, at));
+      return makers.length === 0
+        ? at >= boundaryAt(start, -Infinity) && at < boundaryAt(boundary, Infinity)
+        : makers.some(made);
+    };
     const awaitedPullRequests = (thread.thread.pullRequests ?? []).flatMap((link) =>
       pullRequestWatchTasks([link]).flatMap((task) =>
         task.awaited === true && link.watch !== undefined
@@ -623,13 +745,23 @@ const make = Effect.gen(function* () {
         ordinal > first.ordinal && ordinal < boundary ? [id] : [],
       ),
     );
+    const laterMessages = thread.messages.filter(
+      ({ runId }) => runId !== null && laterRunIds.has(runId),
+    );
     const wokenLater = new Set(
-      thread.messages.flatMap(({ runId, delegatedCompletion }) =>
-        runId !== null && laterRunIds.has(runId) && delegatedCompletion !== undefined
-          ? [delegatedCompletion.parentRunId]
-          : [],
+      laterMessages.flatMap(({ delegatedCompletion }) =>
+        delegatedCompletion === undefined ? [] : [delegatedCompletion.parentRunId],
       ),
     );
+    // Once its checks finish, only the wake still tells that a pull request was awaited.
+    const pullRequestsStartedAt = [
+      ...awaitedPullRequests.map(({ startedAt }) => startedAt),
+      ...laterMessages.flatMap(({ notification }) =>
+        monitorPullRequestStamps(notification?.source).map((stamp) =>
+          epochOf(stamp.watchStartedAt),
+        ),
+      ),
+    ];
     const beganAt = DateTime.toEpochMillis(first.requestedAt);
     const leftWork = (run: OrchestrationV2Run) =>
       owesWaveNotice(run, barriers) ||
@@ -645,25 +777,26 @@ const make = Effect.gen(function* () {
           pendingBackgroundTasks?.filter((task) => task.runId === run.id) ?? [],
         ),
       ) ||
-      awaitedPullRequests.some(({ startedAt }) => wasRunning(run, startedAt));
+      pullRequestsStartedAt.some((startedAt) => wasRunning(run, startedAt));
     const predecessors = new Set(
       thread.runs.flatMap((run) =>
-        run.ordinal >= start &&
+        inConversation(run) &&
         run.ordinal < first.ordinal &&
         run.status !== "rolled_back" &&
-        // Any other fresh run in between held a side conversation.
-        (run.freshContext !== true || run.ordinal === start) &&
         leftWork(run)
           ? [run.id]
           : [],
       ),
     );
-    const { runIds: carriedOn, madeWatch } = yield* missionRuns(chain, thread, predecessors);
-    const runIds = new Set(
-      thread.runs.flatMap(({ id, ordinal }) =>
-        carriedOn.has(id) && ordinal < boundary ? [id] : [],
-      ),
-    );
+    const { runIds, addenda, madeWatch, startedInMission } = yield* missionRuns({
+      watch,
+      chain,
+      records: thread,
+      predecessors,
+      boundary,
+      inConversation,
+      madeBy,
+    });
     const workRunIds = new Set([...runIds, ...predecessors]);
     // Records that name no run could be this mission's, so they stay.
     const inMission = (runId: RunId | null | undefined) => runId == null || workRunIds.has(runId);
@@ -682,19 +815,6 @@ const make = Effect.gen(function* () {
         users.length === 0 ||
         users.some((user) => inMission("ordinal" in user ? user.id : user.runId))
       );
-    };
-    const boundaryAt = (ordinal: number, otherwise: number) => {
-      const run = thread.runs.find((candidate) => candidate.ordinal === ordinal);
-      return run === undefined
-        ? otherwise
-        : DateTime.toEpochMillis(run.startedAt ?? run.requestedAt);
-    };
-    // A pull request watch names no run either; one started between runs is its conversation's.
-    const startedInMission = (at: number) => {
-      const makers = thread.runs.filter((run) => wasRunning(run, at));
-      return makers.length === 0
-        ? at >= boundaryAt(start, -Infinity) && at < boundaryAt(boundary, Infinity)
-        : makers.some((run) => workRunIds.has(run.id));
     };
     const recordsOf = (
       ours: boolean,
@@ -733,6 +853,8 @@ const make = Effect.gen(function* () {
       },
       /** Every run of the thread, whichever mission it belongs to. */
       threadRuns: thread.runs,
+      /** The runs of the watcher's own later messages, in order. */
+      addenda,
       madeWatch,
       /** Pending ones only. */
       runtimeRequests: thread.runtimeRequests.filter(({ nodeId }) =>
@@ -811,7 +933,7 @@ const make = Effect.gen(function* () {
     const outgoing = yield* outgoingWatches(watch);
     const barriers = yield* barrierRunIds(targetThreadId);
     // Read after the continuation check: a continuation commits its run before its effect settles.
-    const mission = yield* readMission(targetThreadId, chain, barriers);
+    const mission = yield* readMission(watch, chain, barriers);
     // A continuation that started since the first read brings its own events.
     if (mission.threadRuns.some((candidate) => candidate.restartContinuationOfRunId === run.id)) {
       return undefined;
@@ -819,7 +941,9 @@ const make = Effect.gen(function* () {
     for (const own of outgoing) {
       if (yield* mission.madeWatch(own)) return undefined;
     }
-    if (yield* owesOutput(run, mission.threadRuns)) return undefined;
+    for (const asked of [run, ...mission.addenda]) {
+      if (yield* owesOutput(asked, mission.threadRuns)) return undefined;
+    }
     const progress = delegatedTaskProgress(mission);
     const rolledBack =
       progress.resultRun === undefined &&
@@ -857,7 +981,18 @@ const make = Effect.gen(function* () {
       yield* recheckAfterContinuation(watch, resultRun);
       return undefined;
     }
-    const output = run.output ?? resultRun.output;
+    // The wake answers the watcher's last message, so a result submitted before that one is stale.
+    const askedAt = mission.addenda.reduce(
+      (latest, { startedAt, status }) =>
+        startedAt === null || status === "rolled_back"
+          ? latest
+          : Math.max(latest, DateTime.toEpochMillis(startedAt)),
+      -Infinity,
+    );
+    const outputRun = [...mission.addenda.toReversed(), run, resultRun].find(
+      ({ output }) => output !== undefined && epochOf(output.submittedAt) >= askedAt,
+    );
+    const output = outputRun?.output;
     const reportRunIds = [
       resultRun.id,
       ...delegatedTaskReportRuns(mission, resultRun).map((report) => report.id),
@@ -900,6 +1035,7 @@ const make = Effect.gen(function* () {
       status: settledStatus(resultRun.status),
       body,
       bodyItemId,
+      outputRunId: outputRun?.id,
       openQuestionIds: new Set(
         mission.runtimeRequests.flatMap((request) =>
           request.responseCapability.type === "message" ? [request.id] : [],
@@ -1189,7 +1325,7 @@ const make = Effect.gen(function* () {
     // A run still in the queue has asked nothing; whatever is open belongs to the work before it.
     if (chain.length === 0 || chain.at(-1)!.status === "queued") return [];
     const barriers = yield* barrierRunIds(targetThreadId);
-    const mission = yield* readMission(targetThreadId, chain, barriers);
+    const mission = yield* readMission(watch, chain, barriers);
     const pending = mission.runtimeRequests.map((request) => ({
       threadId: targetThreadId,
       requestId: request.id,
