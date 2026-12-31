@@ -63,6 +63,8 @@ export interface LivePaintOptions {
   readonly inspectorPortEdge?: "left" | "top";
   readonly labels: StarPaintLabels;
   readonly projectLogos?: ReadonlyMap<string, StarCoreLogo>;
+  /** Decoded ClaudeVille portraits keyed by threadId for Tier 1 (Global CoS) and Tier 2 (Project CoS) star cores. */
+  readonly threadPortraits?: ReadonlyMap<string, StarCoreLogo>;
   /** Measured screen-space DOM plate bounding rects for tether & collision-pill avoidance. */
   readonly plateRects?: ReadonlyArray<StarScreenRect>;
   /** Precomputed shared collision-pill layout so Canvas drawing & hit-testing share exact rects. */
@@ -170,6 +172,35 @@ function drawDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, radi
   ctx.lineTo(cx, cy + radius);
   ctx.lineTo(cx - radius, cy);
   ctx.closePath();
+}
+
+function paintStarCorePortrait(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  coreRadius: number,
+  portrait: StarCoreLogo,
+): boolean {
+  if (!(portrait.width > 0 && portrait.height > 0)) return false;
+  const clipR = Math.max(4, coreRadius - STAR_LOGO_CLIP_INSET);
+  const diameter = clipR * 2;
+  const scale = diameter / Math.min(portrait.width, portrait.height);
+  const drawW = portrait.width * scale;
+  const drawH = portrait.height * scale;
+
+  ctx.save();
+  try {
+    ctx.beginPath();
+    ctx.arc(cx, cy, clipR, 0, TAU);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(portrait.source, cx - drawW / 2, cy - drawH / 2, drawW, drawH);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    ctx.restore();
+  }
 }
 
 function paintStarCoreLogo(
@@ -654,6 +685,7 @@ export function paintConstellationLive(
     inspectorPortEdge,
     labels,
     projectLogos,
+    threadPortraits,
     plateRects,
     collisionPillLayout,
     timeSec = 0,
@@ -940,11 +972,15 @@ export function paintConstellationLive(
     ctx.fillStyle = rgba(tokens.canvas, 0.94);
     ctx.fill();
 
+    const portrait =
+      sys.chiefOfStaffScope !== null ? threadPortraits?.get(sys.threadId) : undefined;
     const logo = projectLogos?.get(sys.projectId);
-    const drewLogo =
-      logo !== undefined &&
-      paintStarCoreLogo(ctx, sys.center.x, sys.center.y, sys.coreRadius, logo);
-    if (!drewLogo) {
+    const drewCoreArt =
+      (portrait !== undefined &&
+        paintStarCorePortrait(ctx, sys.center.x, sys.center.y, sys.coreRadius, portrait)) ||
+      (logo !== undefined &&
+        paintStarCoreLogo(ctx, sys.center.x, sys.center.y, sys.coreRadius, logo));
+    if (!drewCoreArt) {
       drawFourPointStar(
         ctx,
         sys.center.x,

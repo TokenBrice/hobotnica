@@ -1853,4 +1853,247 @@ describe("constellationPainter", () => {
     );
     expect(radarWedgeArcs).toHaveLength(0);
   });
+
+  it("renders circularly clipped pixel-art CoS portraits on Tier 1 and Tier 2 star cores while keeping Tier 3 on favicons across Canvas and SVG", () => {
+    const palette = createStarPalette();
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-hq": makeProject({
+            id: "proj-hq",
+            title: "hq",
+            workspaceRoot: "/home/user/git/hq",
+          }),
+          "proj-cv": makeProject({
+            id: "proj-cv",
+            title: "claude-ville",
+            workspaceRoot: "/home/user/git/claude-ville",
+          }),
+          "proj-reg": makeProject({
+            id: "proj-reg",
+            title: "hobotnica",
+            workspaceRoot: "/home/user/git/hobotnica",
+          }),
+        },
+        threadsById: {
+          "t-global": makeThreadShell("t-global", {
+            projectId: "proj-hq",
+            title: "ROGER",
+            chiefOfStaffScope: "global",
+            status: "running",
+          }),
+          "t-project": makeThreadShell("t-project", {
+            projectId: "proj-cv",
+            title: "CoS-CLAUDEVILLE",
+            chiefOfStaffScope: "project",
+            status: "running",
+          }),
+          "t-regular": makeThreadShell("t-regular", {
+            projectId: "proj-reg",
+            title: "Regular Orchestrator",
+            status: "running",
+          }),
+        },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1280,
+      height: 720,
+    });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const globalSys = scene.systems.find((sys) => sys.threadId === "t-global")!;
+    const projectSys = scene.systems.find((sys) => sys.threadId === "t-project")!;
+    const regularSys = scene.systems.find((sys) => sys.threadId === "t-regular")!;
+
+    const rogerPortrait = { tag: "roger" } as unknown as CanvasImageSource;
+    const cosCvPortrait = { tag: "cos-cv" } as unknown as CanvasImageSource;
+    const ignoredRegularPortrait = { tag: "ignored-regular" } as unknown as CanvasImageSource;
+    const cvFavicon = { tag: "cv-favicon" } as unknown as CanvasImageSource;
+    const regFavicon = { tag: "reg-favicon" } as unknown as CanvasImageSource;
+
+    const live = makeMockCanvasContext();
+    const smoothingAtDraw: Array<{
+      readonly source: CanvasImageSource;
+      readonly smoothing: boolean;
+      readonly w: number;
+      readonly h: number;
+      readonly cx: number;
+      readonly cy: number;
+    }> = [];
+    let smoothingStack: Array<boolean> = [];
+    (live.ctx as unknown as { imageSmoothingEnabled: boolean }).imageSmoothingEnabled = true;
+    const origSave = live.ctx.save;
+    const origRestore = live.ctx.restore;
+    live.ctx.save = vi.fn(() => {
+      smoothingStack.push(live.ctx.imageSmoothingEnabled);
+      origSave();
+    });
+    live.ctx.restore = vi.fn(() => {
+      const prev = smoothingStack.pop();
+      if (prev !== undefined) live.ctx.imageSmoothingEnabled = prev;
+      origRestore();
+    });
+    live.ctx.drawImage = vi.fn((...args: ReadonlyArray<unknown>) => {
+      const [img, dx, dy, dw, dh] = args as [CanvasImageSource, number, number, number, number];
+      smoothingAtDraw.push({
+        source: img,
+        smoothing: live.ctx.imageSmoothingEnabled,
+        w: dw,
+        h: dh,
+        cx: dx + dw / 2,
+        cy: dy + dh / 2,
+      });
+    }) as unknown as CanvasRenderingContext2D["drawImage"];
+
+    const common = {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+        moreUrgent,
+      },
+      projectLogos: new Map([
+        ["proj-cv", { source: cvFavicon, width: 64, height: 64 }],
+        ["proj-reg", { source: regFavicon, width: 64, height: 64 }],
+      ]),
+      threadPortraits: new Map([
+        ["t-global", { source: rogerPortrait, width: 64, height: 64 }],
+        ["t-project", { source: cosCvPortrait, width: 64, height: 64 }],
+        // Tier 3 entry must be ignored even if supplied.
+        ["t-regular", { source: ignoredRegularPortrait, width: 64, height: 64 }],
+      ]),
+    };
+
+    paintConstellationLive(live.ctx, 1280, 720, scene, frame, common);
+
+    expect(smoothingAtDraw).toHaveLength(3);
+    const bySource = new Map(smoothingAtDraw.map((item) => [item.source, item]));
+    const rogerDraw = bySource.get(rogerPortrait)!;
+    const cosCvDraw = bySource.get(cosCvPortrait)!;
+    const regFavDraw = bySource.get(regFavicon)!;
+    expect(rogerDraw).toBeDefined();
+    expect(cosCvDraw).toBeDefined();
+    expect(regFavDraw).toBeDefined();
+    expect(bySource.has(ignoredRegularPortrait)).toBe(false);
+    expect(bySource.has(cvFavicon)).toBe(false);
+
+    // Pixel-art portraits disable smoothing and fill the full circular clip; Tier 3 favicon keeps smoothing enabled.
+    expect(rogerDraw.smoothing).toBe(false);
+    expect(cosCvDraw.smoothing).toBe(false);
+    expect(regFavDraw.smoothing).toBe(true);
+    expect(live.ctx.imageSmoothingEnabled).toBe(true);
+    expect(rogerDraw.w).toBeCloseTo((globalSys.coreRadius - 1.5) * 2, 4);
+    expect(cosCvDraw.w).toBeCloseTo((projectSys.coreRadius - 1.5) * 2, 4);
+    expect(rogerDraw.cx).toBeCloseTo(globalSys.center.x, 4);
+    expect(rogerDraw.cy).toBeCloseTo(globalSys.center.y, 4);
+    expect(regFavDraw.cx).toBeCloseTo(regularSys.center.x, 4);
+
+    // Throwing portrait draw falls back cleanly to project favicon (Tier 2) or 4-point star (Tier 1) and restores context.
+    smoothingStack = [];
+    const fallbackLive = makeMockCanvasContext();
+    (fallbackLive.ctx as unknown as { imageSmoothingEnabled: boolean }).imageSmoothingEnabled =
+      true;
+    const fbSave = fallbackLive.ctx.save;
+    const fbRestore = fallbackLive.ctx.restore;
+    fallbackLive.ctx.save = vi.fn(() => {
+      smoothingStack.push(fallbackLive.ctx.imageSmoothingEnabled);
+      fbSave();
+    });
+    fallbackLive.ctx.restore = vi.fn(() => {
+      const prev = smoothingStack.pop();
+      if (prev !== undefined) fallbackLive.ctx.imageSmoothingEnabled = prev;
+      fbRestore();
+    });
+    const fallbackDrawn: Array<CanvasImageSource> = [];
+    fallbackLive.ctx.drawImage = vi.fn((...args: ReadonlyArray<unknown>) => {
+      const img = args[0] as CanvasImageSource;
+      if (img === rogerPortrait || img === cosCvPortrait) {
+        throw new Error("corrupt portrait");
+      }
+      fallbackDrawn.push(img);
+    }) as unknown as CanvasRenderingContext2D["drawImage"];
+
+    paintConstellationLive(fallbackLive.ctx, 1280, 720, scene, frame, common);
+    expect(fallbackDrawn).toEqual([cvFavicon, regFavicon]);
+    expect(fallbackLive.ctx.imageSmoothingEnabled).toBe(true);
+    expect(smoothingStack).toHaveLength(0);
+
+    // SVG tier renders exact parity: circularly clipped pixelated portraits on Tier 1 & 2, favicon on Tier 3.
+    const svg = renderToStaticMarkup(
+      createElement(ConstellationSvgLayer, {
+        scene,
+        frame,
+        camera: IDENTITY_CAMERA,
+        stageWidth: 1280,
+        stageHeight: 720,
+        selectedId: null,
+        selectedThread: null,
+        focusedMarkId: null,
+        hoveredId: null,
+        hoveredThreadId: null,
+        labels: common.labels,
+        logoUrlsByProjectId: new Map([
+          ["proj-cv", "/api/assets/cv.png"],
+          ["proj-reg", "/api/assets/reg.png"],
+        ]),
+        portraitUrlsByThreadId: new Map([
+          ["t-global", "/api/claudeville/portrait?chiefOfStaffScope=global&project=hq&size=64"],
+          [
+            "t-project",
+            "/api/claudeville/portrait?chiefOfStaffScope=project&project=claude-ville&size=64",
+          ],
+          ["t-regular", "/api/claudeville/portrait?threadId=t-regular&size=64"],
+        ]),
+        collisionPillLayout: computeCollisionPillLayout(
+          frame,
+          IDENTITY_CAMERA,
+          1280,
+          720,
+          "shared edit",
+          [],
+        ),
+        plateRects: [],
+        inspectorPort: null,
+        inspectorPortEdge: "left",
+      }),
+    );
+    const doc = new DOMParser().parseFromString(svg, "text/html");
+    const svgPortraits = Array.from(
+      doc.querySelectorAll<SVGImageElement>('[data-slot="constellation-svg-portrait"]'),
+    );
+    const svgLogos = Array.from(
+      doc.querySelectorAll<SVGImageElement>('[data-slot="constellation-svg-logo"]'),
+    );
+    expect(svgPortraits).toHaveLength(2);
+    expect(svgPortraits.every((el) => el.getAttribute("class") === "syn-star-svg-portrait")).toBe(
+      true,
+    );
+    expect(
+      svgPortraits.every((el) => el.getAttribute("preserveAspectRatio") === "xMidYMid slice"),
+    ).toBe(true);
+    expect(svgPortraits.map((el) => el.getAttribute("href")).sort()).toEqual([
+      "/api/claudeville/portrait?chiefOfStaffScope=global&project=hq&size=64",
+      "/api/claudeville/portrait?chiefOfStaffScope=project&project=claude-ville&size=64",
+    ]);
+    // Tier 3 retains its repo favicon and never gets a portrait.
+    expect(svgLogos).toHaveLength(1);
+    expect(svgLogos[0]?.getAttribute("href")).toBe("/api/assets/reg.png");
+    expect(doc.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(0);
+  });
 });

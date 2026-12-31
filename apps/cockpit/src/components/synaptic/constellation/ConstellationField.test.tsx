@@ -4,6 +4,7 @@ import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../../i18n/index.ts";
+import { resetClaudeVillePortraitCacheForTest } from "../../../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import { resetProjectFaviconCacheForTest } from "../../../state/projectFaviconCache.ts";
 import {
@@ -100,6 +101,7 @@ describe("ConstellationField", () => {
 
   afterEach(() => {
     resetProjectFaviconCacheForTest();
+    resetClaudeVillePortraitCacheForTest();
     vi.unstubAllGlobals();
   });
 
@@ -2196,6 +2198,422 @@ describe("ConstellationField", () => {
       expect(logos()).toHaveLength(0);
       act(() => images.at(-1)!.onload?.());
       expect(logos().length).toBeGreaterThan(0);
+    });
+
+    it("loads ClaudeVille portraits strictly for Tier 1 & Tier 2 CoS stars when enabled, keeps Tier 3 favicons, and falls back when OFF or on error", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ available: true, assetVersion: "v21" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const images: Array<{
+        src: string;
+        complete: boolean;
+        naturalWidth: number;
+        naturalHeight: number;
+        listeners: Map<string, Set<() => void>>;
+        addEventListener: (
+          type: string,
+          cb: () => void,
+          options?: { signal?: AbortSignal },
+        ) => void;
+        trigger: (type: "load" | "error") => void;
+      }> = [];
+      vi.stubGlobal(
+        "Image",
+        class {
+          src = "";
+          decoding = "";
+          complete = false;
+          naturalWidth = 64;
+          naturalHeight = 64;
+          listeners = new Map<string, Set<() => void>>();
+          constructor() {
+            images.push(this);
+          }
+          addEventListener(type: string, cb: () => void, options?: { signal?: AbortSignal }) {
+            let set = this.listeners.get(type);
+            if (!set) {
+              set = new Set();
+              this.listeners.set(type, set);
+            }
+            set.add(cb);
+            options?.signal?.addEventListener("abort", () => set.delete(cb));
+          }
+          trigger(type: "load" | "error") {
+            const set = this.listeners.get(type);
+            if (set === undefined) return;
+            for (const cb of Array.from(set)) cb();
+          }
+        },
+      );
+
+      const makeTierSystems = (
+        globalScope: "global" | null = "global",
+        options?: {
+          readonly includeProjectCos?: boolean;
+          readonly rogerProviderThreadId?: string | null;
+        },
+      ) => {
+        const includeProjectCos = options?.includeProjectCos ?? true;
+        const rogerPtId =
+          options && "rogerProviderThreadId" in options
+            ? options.rogerProviderThreadId
+            : "provider-thread:provider:antigravity:roger";
+        const source: ConstellationSourceState = {
+          shell: {
+            ...createInitialShellState(),
+            synchronized: true,
+            projectsById: {
+              "proj-hq": makeProject({
+                id: "proj-hq",
+                title: "hq",
+                workspaceRoot: "/home/user/git/hq",
+                faviconPath: null,
+              }),
+              "proj-cv": makeProject({
+                id: "proj-cv",
+                title: "claude-ville",
+                workspaceRoot: "/home/user/git/claude-ville",
+                faviconPath: "/home/user/git/claude-ville/icon.png",
+              }),
+              "proj-hbt": makeProject({
+                id: "proj-hbt",
+                title: "hobotnica",
+                workspaceRoot: "/home/user/git/hobotnica",
+                faviconPath: "/home/user/git/hobotnica/icon.png",
+              }),
+            },
+            threadsById: {
+              "t-roger": makeThreadShell("t-roger", {
+                projectId: "proj-hq",
+                title: "ROGER",
+                ...(globalScope === null ? {} : { chiefOfStaffScope: globalScope }),
+                providerInstanceId: "antigravity",
+                modelSelection: {
+                  instanceId: "antigravity",
+                  model: "gemini-4-neon",
+                  options: [{ id: "thought_level", value: "xhigh" }],
+                },
+                activeProviderThreadId: rogerPtId ?? null,
+                status: "running",
+                createdAt: T0,
+              }),
+              "t-cos-cv": makeThreadShell("t-cos-cv", {
+                projectId: "proj-cv",
+                title: "CoS-CLAUDEVILLE",
+                ...(includeProjectCos ? { chiefOfStaffScope: "project" as const } : {}),
+                providerInstanceId: "antigravity",
+                modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+                activeProviderThreadId: "provider-thread:provider:antigravity:cos-cv",
+                status: "running",
+                createdAt: "2026-11-27T10:01:00.000Z",
+              }),
+              "t-worker": makeThreadShell("t-worker", {
+                projectId: "proj-hbt",
+                title: "Regular Orchestrator",
+                providerInstanceId: "antigravity",
+                modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+                activeProviderThreadId: "provider-thread:provider:antigravity:worker",
+                status: "running",
+                createdAt: "2026-11-27T10:02:00.000Z",
+              }),
+            },
+          },
+          activeThread: createInitialActiveThreadState(),
+          subagentTelemetryByKey: {},
+          threadSubagentsByThreadId: {},
+          providers: [makeProvider({ instanceId: "antigravity", driver: "antigravity" })],
+        };
+        return selectConstellationSystems(source);
+      };
+
+      useCockpitStore.setState({
+        connectionState: "connected",
+        mintAssetUrl: vi.fn(async (input) => {
+          const cwd = input.resource._tag === "project-favicon" ? input.resource.cwd : "";
+          if (cwd === "/home/user/git/hq") {
+            throw new Error("no favicon");
+          }
+          const slug = cwd.split("/").at(-1) ?? "repo";
+          return {
+            relativeUrl: `/api/assets/tok-${slug}/icon.png`,
+            expiresAt: Date.now() + 60 * 60_000,
+          };
+        }),
+      });
+
+      // 1. With ClaudeVille portraits OFF, ZERO status or portrait fetches occur; Tier 1 keeps compass star and Tier 2/3 keep favicons.
+      useCockpitStore.getState().setShowClaudeVillePortraits(false);
+      const systems = makeTierSystems("global");
+      renderField({ systems });
+      await act(async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(images.filter((img) => img.src.includes("/api/claudeville/portrait"))).toHaveLength(0);
+      // Finish loading project favicons.
+      act(() => {
+        for (const img of images) img.trigger("load");
+      });
+      expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+        0,
+      );
+      expect(container.querySelectorAll('[data-slot="constellation-svg-logo"]')).toHaveLength(2);
+      expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(1);
+
+      // 2. Enabling ClaudeVille portraits probes status and decodes portraits ONLY for Tier 1 + Tier 2 (NOT Tier 3).
+      act(() => {
+        useCockpitStore.getState().setShowClaudeVillePortraits(true);
+      });
+      await act(async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", {
+        credentials: "same-origin",
+      });
+      const portraitImgs = images.filter((img) => img.src.includes("/api/claudeville/portrait"));
+      expect(portraitImgs).toHaveLength(2);
+
+      // While still loading, fallback compass star & favicons remain visible (zero blank cores).
+      expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+        0,
+      );
+      expect(container.querySelectorAll('[data-slot="constellation-svg-logo"]')).toHaveLength(2);
+      expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(1);
+
+      const parsedUrls = portraitImgs.map((img) => new URL(img.src, "http://127.0.0.1"));
+      const rogerUrl = parsedUrls.find((u) => u.searchParams.get("threadId") === "t-roger")!;
+      const cosCvUrl = parsedUrls.find((u) => u.searchParams.get("threadId") === "t-cos-cv")!;
+      expect(rogerUrl.searchParams.get("chiefOfStaffScope")).toBe("global");
+      expect(rogerUrl.searchParams.get("project")).toBe("hq");
+      expect(rogerUrl.searchParams.get("size")).toBe("64");
+      expect(rogerUrl.searchParams.get("v")).toBe("v21");
+      expect(rogerUrl.searchParams.get("nativeSessionId")).toBeNull();
+      expect(cosCvUrl.searchParams.get("chiefOfStaffScope")).toBe("project");
+      expect(cosCvUrl.searchParams.get("project")).toBe("claude-ville");
+      expect(cosCvUrl.searchParams.get("nativeSessionId")).toBeNull();
+
+      // Once decoded, Tier 1 & Tier 2 display circular pixel-art portraits while Tier 3 stays on its repo favicon.
+      act(() => {
+        for (const img of portraitImgs) img.trigger("load");
+      });
+      expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+        2,
+      );
+      expect(container.querySelectorAll('[data-slot="constellation-svg-logo"]')).toHaveLength(1);
+      expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(0);
+
+      // 3. Rendered SVG <image> error AFTER successful preload immediately restores its project favicon.
+      const cosCvSvgImage = Array.from(
+        container.querySelectorAll<SVGImageElement>('[data-slot="constellation-svg-portrait"]'),
+      ).find((el) => (el.getAttribute("href") ?? "").includes("threadId=t-cos-cv"))!;
+      expect(cosCvSvgImage).toBeDefined();
+      act(() => {
+        cosCvSvgImage.dispatchEvent(new Event("error"));
+      });
+      expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+        1,
+      );
+      expect(container.querySelectorAll('[data-slot="constellation-svg-logo"]')).toHaveLength(2);
+
+      // 4. Replacing Tier 1's activeProviderThreadId with unchanged model/mood/scope/project
+      // triggers an immediate fresh portrait decode with a distinct opaque r= revision param.
+      const firstRogerRev = rogerUrl.searchParams.get("r");
+      expect(firstRogerRev).toMatch(/^[0-9a-f]{8}$/u);
+      renderField({
+        systems: makeTierSystems("global", {
+          rogerProviderThreadId: "provider-thread:provider:antigravity:roger-rebound",
+        }),
+      });
+      const reboundImg = images.filter((img) => img.src.includes("threadId=t-roger")).at(-1)!;
+      const reboundUrl = new URL(reboundImg.src, "http://127.0.0.1");
+      expect(reboundUrl.searchParams.get("r")).toMatch(/^[0-9a-f]{8}$/u);
+      expect(reboundUrl.searchParams.get("r")).not.toBe(firstRogerRev);
+      expect(reboundImg.src).not.toContain("roger-rebound");
+      act(() => {
+        reboundImg.trigger("load");
+      });
+
+      // 5. Demoting Tier 1 immediately drops its portrait and restores the compass star emblem.
+      renderField({ systems: makeTierSystems(null) });
+      expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+        0,
+      );
+      expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(1);
+    });
+
+    it("skips status probing on Tier 3-only maps, handles 0x0 images and bounded retries on transient errors, and caps persistent failures", async () => {
+      vi.useFakeTimers();
+      try {
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+          async () =>
+            new Response(JSON.stringify({ available: true, assetVersion: "v30" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+        );
+        const images: Array<{
+          src: string;
+          complete: boolean;
+          naturalWidth: number;
+          naturalHeight: number;
+          listeners: Map<string, Set<() => void>>;
+          addEventListener: (
+            type: string,
+            cb: () => void,
+            options?: { signal?: AbortSignal },
+          ) => void;
+          trigger: (type: "load" | "error") => void;
+        }> = [];
+        vi.stubGlobal(
+          "Image",
+          class {
+            src = "";
+            decoding = "";
+            complete = false;
+            naturalWidth = 64;
+            naturalHeight = 64;
+            listeners = new Map<string, Set<() => void>>();
+            constructor() {
+              images.push(this);
+            }
+            addEventListener(type: string, cb: () => void, options?: { signal?: AbortSignal }) {
+              let set = this.listeners.get(type);
+              if (!set) {
+                set = new Set();
+                this.listeners.set(type, set);
+              }
+              set.add(cb);
+              options?.signal?.addEventListener("abort", () => set.delete(cb));
+            }
+            trigger(type: "load" | "error") {
+              const set = this.listeners.get(type);
+              if (set === undefined) return;
+              for (const cb of Array.from(set)) cb();
+            }
+          },
+        );
+
+        const makeSoloSystems = (scope: "global" | "project" | null) => {
+          const source: ConstellationSourceState = {
+            shell: {
+              ...createInitialShellState(),
+              synchronized: true,
+              projectsById: {
+                "proj-hq": makeProject({
+                  id: "proj-hq",
+                  title: "hq",
+                  workspaceRoot: "/home/user/git/hq",
+                  faviconPath: null,
+                }),
+              },
+              threadsById: {
+                "t-solo": makeThreadShell("t-solo", {
+                  projectId: "proj-hq",
+                  title: "SOLO",
+                  ...(scope === null ? {} : { chiefOfStaffScope: scope }),
+                  providerInstanceId: "antigravity",
+                  modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+                  activeProviderThreadId: null,
+                  status: "running",
+                  createdAt: T0,
+                }),
+              },
+            },
+            activeThread: createInitialActiveThreadState(),
+            subagentTelemetryByKey: {},
+            threadSubagentsByThreadId: {},
+            providers: [makeProvider({ instanceId: "antigravity", driver: "antigravity" })],
+          };
+          return selectConstellationSystems(source);
+        };
+
+        useCockpitStore.getState().setShowClaudeVillePortraits(true);
+
+        // 1. Cold Tier 3-only mount must NOT probe /api/claudeville/status or decode any portrait.
+        renderField({ systems: makeSoloSystems(null) });
+        await act(async () => {
+          for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(images.filter((img) => img.src.includes("/api/claudeville/portrait"))).toHaveLength(
+          0,
+        );
+
+        // 2. Promoting the sole star to Global CoS triggers status probe and decodes a portrait.
+        renderField({ systems: makeSoloSystems("global") });
+        await act(async () => {
+          for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        });
+        expect(fetchSpy).toHaveBeenCalledWith("/api/claudeville/status", {
+          credentials: "same-origin",
+        });
+        const portraitImages = () =>
+          images.filter((img) => img.src.includes("/api/claudeville/portrait"));
+        expect(portraitImages()).toHaveLength(1);
+
+        // 3. A 0x0 image load routes through error fallback -> healthy re-probe triggers 1 bounded retry -> succeeds!
+        const firstAttempt = portraitImages()[0]!;
+        firstAttempt.naturalWidth = 0;
+        firstAttempt.naturalHeight = 0;
+        act(() => {
+          firstAttempt.trigger("load");
+        });
+        expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+          0,
+        );
+        expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(1);
+
+        await act(async () => {
+          vi.advanceTimersByTime(10_000);
+          for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        });
+        expect(portraitImages()).toHaveLength(2);
+        act(() => {
+          portraitImages()[1]!.trigger("load");
+        });
+        expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+          1,
+        );
+
+        // 4. Switch role (new identityKey -> resets retry cap), then fail twice persistently -> stops after 1 bounded retry!
+        renderField({ systems: makeSoloSystems("project") });
+        await act(async () => {
+          for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        });
+        expect(portraitImages()).toHaveLength(3);
+        act(() => {
+          portraitImages()[2]!.trigger("error");
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(10_000);
+          for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        });
+        // Bounded retry attempt #2 ran.
+        expect(portraitImages()).toHaveLength(4);
+        act(() => {
+          portraitImages()[3]!.trigger("error");
+        });
+        // Even after another error cooldown + healthy re-probe, persistent failure must NOT retry again.
+        await act(async () => {
+          vi.advanceTimersByTime(15_000);
+          for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        });
+        expect(portraitImages()).toHaveLength(4);
+        expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+          0,
+        );
+
+        // 5. Demoting back to Tier 3-only tears down chief portrait subscription cleanly.
+        renderField({ systems: makeSoloSystems(null) });
+        expect(container.querySelectorAll('[data-slot="constellation-svg-portrait"]')).toHaveLength(
+          0,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

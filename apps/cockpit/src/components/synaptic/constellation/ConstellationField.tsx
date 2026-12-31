@@ -82,7 +82,12 @@ import {
   type StarSystemMark,
   type StarScreenRect,
 } from "./constellationScene.ts";
-import { resolveSceneStarLogos, useStarFaviconLogos } from "./useStarFaviconLogos.ts";
+import {
+  resolveSceneStarLogos,
+  resolveSceneStarPortraits,
+  useStarChiefPortraits,
+  useStarFaviconLogos,
+} from "./useStarFaviconLogos.ts";
 
 const EMPTY_OFFSETS: ReadonlyMap<string, number> = new Map();
 
@@ -374,6 +379,8 @@ export function ConstellationField({
   const [focusedMarkId, setFocusedMarkId] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<HoverTooltipAnchor | null>(null);
   const { faviconUrlsByKey, readyLogosByKey } = useStarFaviconLogos(systems);
+  const { portraitTargetsByThreadId, readyPortraitsByThreadId, reportPortraitRenderError } =
+    useStarChiefPortraits(systems, providerDriverByInstanceId);
 
   const measured = stage.width > 0 && stage.height > 0;
   const stageWidth = measured ? stage.width : 1200;
@@ -481,6 +488,11 @@ export function ConstellationField({
     () => resolveSceneStarLogos(scene.systems, faviconUrlsByKey, readyLogosByKey),
     [faviconUrlsByKey, readyLogosByKey, scene.systems],
   );
+  const { threadPortraitsById, threadPortraitUrlsById } = useMemo(
+    () =>
+      resolveSceneStarPortraits(scene.systems, portraitTargetsByThreadId, readyPortraitsByThreadId),
+    [portraitTargetsByThreadId, readyPortraitsByThreadId, scene.systems],
+  );
 
   const measurePlateRects = useCallback((): ReadonlyArray<StarScreenRect> => {
     const stageEl = stageRef.current;
@@ -546,6 +558,7 @@ export function ConstellationField({
     inspectorPortEdge: effectivePortEdge,
     paintLabels,
     projectLogosById,
+    threadPortraitsById,
     plateRects: resolvedPlateRects,
     stageWidth,
     stageHeight,
@@ -644,6 +657,7 @@ export function ConstellationField({
           inspectorPortEdge: props.inspectorPortEdge,
           labels: props.paintLabels,
           projectLogos: props.projectLogosById,
+          threadPortraits: props.threadPortraitsById,
           plateRects: props.plateRects,
           collisionPillLayout: pillLayout,
           timeSec: props.allowMotion ? overdriveTimeSecRef.current : undefined,
@@ -783,6 +797,7 @@ export function ConstellationField({
       inspectorPortEdge: effectivePortEdge,
       paintLabels,
       projectLogosById,
+      threadPortraitsById,
       plateRects: resolvedPlateRects,
       stageWidth,
       stageHeight,
@@ -853,6 +868,7 @@ export function ConstellationField({
     paintLabels,
     paintLiveNow,
     projectLogosById,
+    threadPortraitsById,
     resolvedPlateRects,
     rich,
     scene,
@@ -1327,6 +1343,8 @@ export function ConstellationField({
           hoveredThreadId={hoveredThreadId}
           labels={paintLabels}
           logoUrlsByProjectId={projectLogoUrlsById}
+          portraitUrlsByThreadId={threadPortraitUrlsById}
+          onPortraitError={reportPortraitRenderError}
           collisionPillLayout={svgCollisionPillLayout}
           plateRects={resolvedPlateRects}
           inspectorPort={inspectorPort}

@@ -86,6 +86,8 @@ export function ConstellationSvgLayer({
   hoveredThreadId,
   labels,
   logoUrlsByProjectId,
+  portraitUrlsByThreadId,
+  onPortraitError,
   collisionPillLayout,
   plateRects,
   inspectorPort,
@@ -103,6 +105,8 @@ export function ConstellationSvgLayer({
   readonly hoveredThreadId: string | null;
   readonly labels: StarPaintLabels;
   readonly logoUrlsByProjectId: ReadonlyMap<string, string>;
+  readonly portraitUrlsByThreadId?: ReadonlyMap<string, string>;
+  readonly onPortraitError?: (threadId: string, url: string) => void;
   /** Shared with the pointer hit test and the keyboard layer, which place the same pills. */
   readonly collisionPillLayout: CollisionPillLayout;
   readonly plateRects: ReadonlyArray<StarScreenRect>;
@@ -276,6 +280,8 @@ export function ConstellationSvgLayer({
           const bezel = sys.chiefOfStaffScope === null ? null : commandBezel(sys);
           const isSelected = selectedThread === sys.threadId;
           const dimmed = selectedThread !== null && !isSelected;
+          const portraitUrl =
+            sys.chiefOfStaffScope !== null ? portraitUrlsByThreadId?.get(sys.threadId) : undefined;
           const logoUrl = logoUrlsByProjectId.get(sys.projectId);
           const clipR = Math.max(4, sys.coreRadius - STAR_LOGO_CLIP_INSET);
           const logoBox = clipR * STAR_LOGO_BOX_RATIO;
@@ -343,7 +349,25 @@ export function ConstellationSvgLayer({
                 className="syn-star-svg-core"
                 data-selected={isSelected ? "true" : undefined}
               />
-              {logoUrl !== undefined ? (
+              {portraitUrl !== undefined ? (
+                <>
+                  <clipPath id={logoClipId}>
+                    <circle cx={sys.center.x} cy={sys.center.y} r={clipR} />
+                  </clipPath>
+                  <image
+                    href={portraitUrl}
+                    x={sys.center.x - clipR}
+                    y={sys.center.y - clipR}
+                    width={clipR * 2}
+                    height={clipR * 2}
+                    preserveAspectRatio="xMidYMid slice"
+                    clipPath={`url(#${logoClipId})`}
+                    className="syn-star-svg-portrait"
+                    data-slot="constellation-svg-portrait"
+                    onError={() => onPortraitError?.(sys.threadId, portraitUrl)}
+                  />
+                </>
+              ) : logoUrl !== undefined ? (
                 <>
                   <clipPath id={logoClipId}>
                     <circle cx={sys.center.x} cy={sys.center.y} r={clipR} />

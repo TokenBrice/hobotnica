@@ -176,6 +176,10 @@
   stroke-width: 2.6;
 }
 
+.syn-star-svg-portrait {
+  image-rendering: pixelated;
+}
+
 .syn-star-svg-system[data-severity="attention"] .syn-star-svg-core {
   stroke: var(--status-needs-you);
 }
