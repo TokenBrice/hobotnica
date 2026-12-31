@@ -34,7 +34,7 @@ const worktreeWritesVisible = McpInvocationContext.allEnabled(
 
 const WorktreeCleanupTool = Tool.make("hobotnica_worktree_cleanup", {
   description:
-    "Remove clean, merged child worktrees by threadId, waveId, taskIds or waveIds (max 20 IDs per list). A kept row means cleanup was blocked; its result lists what was removed.",
+    "Remove clean, merged worktrees of children or threads you launched as CoS (threadId). 20 IDs/list. A kept row means cleanup was blocked; its result lists what was removed.",
   parameters: WorktreeMcpCleanupInput,
   success: WorktreeMcpCleanupOutput,
   failure: WorktreeToolFailure,

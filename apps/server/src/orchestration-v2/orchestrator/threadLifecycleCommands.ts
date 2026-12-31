@@ -4,6 +4,8 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
   CommandId,
   type ThreadId,
   isDelegatedAppThread,
@@ -107,6 +109,25 @@ function chiefOfStaffProblem(thread: OrchestrationV2AppThread): string | null {
     return "is a workflow step and cannot be Chief of Staff.";
   }
   return null;
+}
+
+export function isActiveChiefOfStaff(caller: OrchestrationV2ThreadShell | null): boolean {
+  return (
+    caller !== null &&
+    caller.deletedAt === null &&
+    caller.archivedAt === null &&
+    (caller.chiefOfStaffScope === "project" || caller.chiefOfStaffScope === "global")
+  );
+}
+
+export function hasWorkBlockingCleanup(
+  records: Pick<OrchestrationV2ThreadProjection, "runs" | "runtimeRequests" | "subagents">,
+): boolean {
+  return (
+    records.runs.some((run) => run.status === "queued" || isActiveRun(run)) ||
+    records.runtimeRequests.some(({ status }) => status === "pending") ||
+    records.subagents.some((task) => lifecycleHasActiveWork(decodeDelegatedTaskRow(task)))
+  );
 }
 
 export interface ThreadLifecycleCommandsDeps
@@ -808,11 +829,22 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     const owner = yield* appOwnedSubagentParentThreadId(command.threadId).pipe(
       mapDispatchError(command),
     );
-    if (owner !== command.parentThreadId)
-      return yield* reject(command, "invalid", "The target is not this caller's app-owned child.");
     const shell = yield* projectionStore
       .getThreadShell(command.threadId)
       .pipe(mapDispatchError(command));
+    if (owner !== command.parentThreadId) {
+      const caller = yield* projectionStore
+        .getThreadShell(command.parentThreadId)
+        .pipe(mapDispatchError(command));
+      if (
+        !isActiveChiefOfStaff(caller) ||
+        shell === null ||
+        shell.deletedAt !== null ||
+        shell.launchedByThreadId !== command.parentThreadId ||
+        shell.lineage.relationshipToParent !== null
+      )
+        return yield* reject(command, "invalid", "The caller does not own this worktree.");
+    }
     if (
       shell === null ||
       shell.worktreePath !== command.expectedWorktreePath ||
@@ -831,9 +863,12 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     ) {
       return yield* reject(command, "conflict", "The cleanup state changed.");
     }
-    const { subagents: parentTasks } = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["subagents"])
-      .pipe(mapDispatchError(command));
+    const parentTasks =
+      owner === command.parentThreadId
+        ? (yield* projectionStore
+            .getThreadRecords(command.parentThreadId, ["subagents"])
+            .pipe(mapDispatchError(command))).subagents
+        : [];
     if (
       parentTasks.some((task) => {
         if (task.childThreadId !== command.threadId) return false;
@@ -870,16 +905,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
       (shell.pendingOperatorActionCount ?? 0) > 0 ||
       (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
       shell.pendingRuntimeRequest !== null ||
-      records.runs.some(
-        ({ status }) =>
-          status === "queued" ||
-          status === "preparing" ||
-          status === "starting" ||
-          status === "running" ||
-          status === "waiting",
-      ) ||
-      records.runtimeRequests.some(({ status }) => status === "pending") ||
-      records.subagents.some((task) => lifecycleHasActiveWork(decodeDelegatedTaskRow(task))) ||
+      hasWorkBlockingCleanup(records) ||
       (yield* effectOutbox.hasUnsettledWork(command.threadId).pipe(mapDispatchError(command))) ||
       (yield* worktreeSetupTracker.workspaceIsHeld(command.threadId)) ||
       (yield* Effect.filter(records.providerSessions, ({ id }) => providerSessions.isLive(id)))

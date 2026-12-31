@@ -93,6 +93,7 @@ dispatches. The commit does not check again, so removing the role during a dispa
 own, so a Chief of Staff in plan mode launches only plan-mode threads. Below Full access, the resolved
 model selection, including a project default, cannot set an agent mode the caller does not already hold.
 
+An active Chief of Staff can also [clean up managed worktrees](#managed-worktree-mutations) of threads it launched.
 The role grants no approval authority: approvals stay human-only, and a Chief of Staff can answer
 only pending questions. The role's instructions guide the agent and enforce none of these limits.
 
@@ -106,11 +107,13 @@ and never grants the right to answer.
 
 ### Managed worktree mutations
 
-`hobotnica_worktree_cleanup` requires a live local Full access / Default caller with the worktree capability and an app-owned child. Cleanup requires an exclusive managed checkout, an idle child, and clean, unlocked Git worktrees with verified administrative back-pointers. A paused or active task on the parent prevents cleanup of that child.
+`hobotnica_worktree_cleanup` requires a live local Full access / Default caller with the worktree capability. It can clean up its app-owned children. An active project or global [Chief of Staff](#chief-of-staff-threads) can also name a top-level thread it launched (`launchedByThreadId === callerId`) by `threadId`. Cleanup rechecks the role before removal and verifies ownership and inactivity under both threads' dispatch locks when recording progress.
+
+Both paths require an idle target, an exclusive managed checkout, and clean, unlocked Git worktrees with verified administrative back-pointers. A paused or active task on the parent prevents cleanup of that child.
 
 Cleanup checks same-UID process working directories through Linux `/proc` and keeps the checkout when that check is unavailable or fails. An entry the server cannot inspect (hidden, or same-UID with an unreadable `cwd`) counts as not ours, because every process Hobotnica spawns is a dumpable child it can read.
 
-Before any removal it proves the branch's work is on an independent ref: the recorded or current integration ref, the parent thread's branch, or the source checkout's branch, fetching the remote default branch once if no local ref proves it. [Worktree tools fail closed](docs/internals/10_workspaces-verification.md#worktree-tools-fail-closed) owns the proof. Untracked files, nested repositories or worktrees, and unknown git-ignored files keep the checkout; only known generated dependency or setup artifacts are removed unless the project's worktree rules keep any local files. Cleanup skips project teardown commands. Optional branch deletion requires a recorded creation proof and compares the inspected commit when deleting the ref.
+Before any removal, cleanup proves the branch's work is on an independent ref. It checks the recorded or current integration ref, the branch of a parent or launcher in the same project, and the source checkout's branch, fetching the remote default branch once if no local ref proves it. [Worktree tools fail closed](docs/internals/10_workspaces-verification.md#worktree-tools-fail-closed) owns the proof. Untracked files, nested repositories or worktrees, and unknown git-ignored files keep the checkout. Only known generated dependency or setup artifacts are removed unless the project's worktree rules keep any local files. Cleanup skips project teardown commands. Optional branch deletion requires a recorded creation proof and compares the inspected commit when deleting the ref.
 
 Cleanup records a [durable fence](docs/internals/10_workspaces-verification.md#workspace-fences) before touching disk and keeps the task-folder record until removals are reconciled. A completed request ID replays the stored result, including a refusal. A wave or task id batch cleans only the caller's own children, one at a time, with one receipt per child, and rechecks the caller's authority before each receipt.
 

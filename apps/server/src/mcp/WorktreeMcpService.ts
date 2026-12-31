@@ -24,6 +24,7 @@ import {
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
+import { ACTIVE_RUN_STATUSES } from "@hobotnica/shared/wireConstants";
 import * as KeyedLock from "../lib/KeyedLock.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -38,6 +39,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitManager from "../git/GitManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  hasWorkBlockingCleanup,
+  isActiveChiefOfStaff,
+} from "../orchestration-v2/orchestrator/threadLifecycleCommands.ts";
 import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
@@ -75,6 +80,8 @@ type WorktreeMcpCleanupSingleInput = Omit<
   WorktreeMcpCleanupInput,
   "threadId" | "taskIds" | "waveId" | "waveIds"
 > & { readonly threadId: ThreadId };
+
+type CleanupTarget = WorktreeMcpCleanupSingleInput & { readonly selector: "thread" | "batch" };
 
 type WorktreeMcpCleanupCheckServices =
   | McpInvocationContext
@@ -763,6 +770,7 @@ const make = Effect.gen(function* () {
 
   const requireWrite = Effect.fn("WorktreeMcpService.requireWrite")(function* (
     scope: McpInvocationScope,
+    requireLauncher = false,
   ) {
     yield* requireCapability(scope);
     const callerScope = yield* requireThreadScope(scope);
@@ -771,6 +779,7 @@ const make = Effect.gen(function* () {
       .pipe(asOperationFailed("Unable to read caller"));
     if (
       callerScope.thread.subagent === true ||
+      caller?.lineage.relationshipToParent === "subagent" ||
       !(yield* hasVerificationAuthority(scope, caller, threadManagement.getThreadShell).pipe(
         asOperationFailed("Unable to verify caller"),
       ))
@@ -778,6 +787,12 @@ const make = Effect.gen(function* () {
       return yield* failure(
         "capability_denied",
         "This action requires a local Full access / Default thread.",
+      );
+    }
+    if (requireLauncher && !isActiveChiefOfStaff(caller)) {
+      return yield* failure(
+        "capability_denied",
+        "Only an active Chief of Staff can clean up a thread it launched.",
       );
     }
     return callerScope.thread.threadId;
@@ -791,7 +806,7 @@ const make = Effect.gen(function* () {
   const runCleanup = Effect.fnUntraced(function* (
     scope: McpInvocationScope,
     callerId: ThreadId,
-    input: WorktreeMcpCleanupSingleInput,
+    input: CleanupTarget,
     check: WorktreeMcpCleanupCheck,
   ): Effect.fn.Return<
     WorktreeMcpCleanupResult,
@@ -801,17 +816,29 @@ const make = Effect.gen(function* () {
     const callerServices = yield* Effect.context<WorktreeMcpCleanupCheckServices>();
     const { thread } = yield* threadManagement
       .getThreadRecords(input.threadId, [])
-      .pipe(asOperationFailed("Unable to read child"));
+      .pipe(asOperationFailed("Unable to read cleanup target"));
+    const child =
+      thread.lineage.parentThreadId === callerId &&
+      thread.lineage.relationshipToParent === "subagent" &&
+      thread.forkedFrom?.type === "node";
+    const launched =
+      input.selector === "thread" &&
+      thread.launchedByThreadId === callerId &&
+      thread.lineage.relationshipToParent === null;
     if (
-      thread.lineage.parentThreadId !== callerId ||
-      thread.lineage.relationshipToParent !== "subagent" ||
-      thread.forkedFrom?.type !== "node" ||
+      (!child && !launched) ||
       thread.worktreePath === null ||
       thread.branch === null ||
       thread.deletedAt !== null
     ) {
-      return yield* failure("invalid_request", "Choose an app-owned child with a worktree.");
+      return yield* failure(
+        "invalid_request",
+        input.selector === "batch"
+          ? "Choose an app-owned child with a worktree."
+          : "Choose a worktree of your app-owned child or a top-level thread you launched.",
+      );
     }
+    if (launched) yield* requireWrite(scope, true);
     const { id, worktreePath, branch } = thread;
     const completionCommandId =
       input.clientRequestId === undefined
@@ -832,6 +859,16 @@ const make = Effect.gen(function* () {
       (yield* threadManagement.hasAcceptedReceipt(completionCommandId))
     )
       return { checkouts: previous.checkouts, branches: previous.branches };
+    if (launched && previous?.status !== "completed") {
+      const records = yield* threadManagement
+        .getThreadRecords(id, ["runs", "runtimeRequests", "subagents"], {
+          runStatuses: ["queued", ...ACTIVE_RUN_STATUSES],
+          runtimeRequestStatuses: ["pending"],
+        })
+        .pipe(asOperationFailed("Unable to check thread activity"));
+      if (hasWorkBlockingCleanup(records))
+        return yield* failure("operation_failed", "The thread still has active or pending work.");
+    }
     const requestId = yield* random.uuidV4().pipe(Effect.orDie);
     let revision = 0;
     return yield* taskFolders
@@ -847,7 +884,7 @@ const make = Effect.gen(function* () {
         // Runs before each removal, after every wait: with or without a receipt key.
         authorize: Effect.gen(function* () {
           yield* check.pipe(Effect.mapError(asCheckFailure), Effect.provideContext(callerServices));
-          yield* requireWrite(scope);
+          yield* requireWrite(scope, launched);
           if (yield* setupScriptRunner.isActive(id))
             return yield* failure("operation_failed", "A project script is still active.");
         }).pipe(Effect.mapError(taskError("remove"))),
@@ -872,11 +909,10 @@ const make = Effect.gen(function* () {
 
   const cleanupResultJson = Schema.fromJsonString(WorktreeMcpCleanupResult);
 
-  const cleanupChild = Effect.fn("WorktreeMcpService.cleanupChild")(function* (
+  const cleanupTarget = Effect.fn("WorktreeMcpService.cleanupTarget")(function* (
     scope: McpInvocationScope,
     callerId: ThreadId,
-    input: { readonly threadId: ThreadId; readonly deleteBranch: boolean },
-    clientRequestId: string | undefined,
+    input: CleanupTarget,
     check: WorktreeMcpCleanupCheck,
   ): Effect.fn.Return<
     WorktreeMcpCleanupResult,
@@ -885,12 +921,8 @@ const make = Effect.gen(function* () {
   > {
     // Refuses a caller that already lost Full access before it queues on the lock below.
     yield* requireWrite(scope);
-    const runInput: WorktreeMcpCleanupSingleInput = {
-      threadId: input.threadId,
-      deleteBranch: input.deleteBranch,
-      ...(clientRequestId === undefined ? {} : { clientRequestId }),
-    };
-    if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, runInput, check);
+    const { clientRequestId } = input;
+    if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, input, check);
     const deleteBranch = input.deleteBranch === true ? 1 : 0;
     const receiptKey = sql`caller_thread_id = ${callerId} AND client_request_id = ${clientRequestId}`;
     const receiptError = asOperationFailed("Unable to save or read cleanup request");
@@ -924,7 +956,7 @@ const make = Effect.gen(function* () {
           return yield* Schema.decodeEffect(cleanupResultJson)(receipt.result_json).pipe(
             receiptError,
           );
-        const result = yield* runCleanup(scope, callerId, runInput, check);
+        const result = yield* runCleanup(scope, callerId, input, check);
         if (result.reconciliationPending === true) return result;
         const encoded = yield* Schema.encodeEffect(cleanupResultJson)(result).pipe(receiptError);
         const hasMutation =
@@ -952,13 +984,7 @@ const make = Effect.gen(function* () {
   const cleanup: WorktreeMcpService["Service"]["cleanup"] = Effect.fn("WorktreeMcpService.cleanup")(
     function* (scope, check, input) {
       const callerId = yield* requireWrite(scope);
-      return yield* cleanupChild(
-        scope,
-        callerId,
-        { threadId: input.threadId, deleteBranch: input.deleteBranch === true },
-        input.clientRequestId,
-        check,
-      );
+      return yield* cleanupTarget(scope, callerId, { ...input, selector: "thread" }, check);
     },
   );
 
@@ -1054,11 +1080,17 @@ const make = Effect.gen(function* () {
       if (shell !== null && shell.worktreePath === null) {
         return skipped(`${referenceFor(target)} has no worktree (shared checkout).`);
       }
-      return yield* cleanupChild(
+      return yield* cleanupTarget(
         scope,
         callerId,
-        { threadId: childThreadId, deleteBranch },
-        clientRequestId === undefined ? undefined : batchReceiptKey(clientRequestId, childThreadId),
+        {
+          selector: "batch",
+          threadId: childThreadId,
+          deleteBranch,
+          ...(clientRequestId === undefined
+            ? {}
+            : { clientRequestId: batchReceiptKey(clientRequestId, childThreadId) }),
+        },
         check,
       ).pipe(
         Effect.map((result) => ({

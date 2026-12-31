@@ -6,17 +6,22 @@ import {
   NodeId,
   type OrchestrationV2ServerCommand,
   EnvironmentId,
+  MessageId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ThreadProjection,
   OrchestratorMcpFailure,
   type Project,
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   WorktreeMcpHandoffInput,
   WorktreeMcpStatusResult,
 } from "@hobotnica/contracts";
+import { copyTemplateGitRepo } from "@hobotnica/provider-testing/templateGitRepo";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -42,6 +47,18 @@ import { mockGit, type MockedGit } from "../testUtils/mockGit.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/orchestrator/errors.ts";
+import {
+  driver,
+  layerProjectServiceTest,
+  makeLayerTest,
+  modelSelection,
+} from "../orchestration-v2/runtimeLayer.testHelpers.testkit.ts";
+import {
+  events,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1313,6 +1330,285 @@ it.effect("rejects cleanup across caller and child ownership boundaries", () => 
     const self = yield* service.cleanup(scope, harness.check, input).pipe(Effect.flip);
     expect(self.code).toBe("invalid_request");
   }).pipe(Effect.provide(harness.layer));
+});
+
+describe("cleanup of Chief of Staff launches", () => {
+  const scope = makeScope(new Set(["worktree"]));
+  const targetId = ThreadId.make("thread:orchestrator");
+  const branch = "feature";
+  const root = "/managed/feature";
+  const lineage = {
+    parentThreadId: threadId,
+    rootThreadId: threadId,
+    relationshipToParent: "subagent",
+  } as const;
+  const layer = (state: TaskFoldersTestState = { workspaceRoot, thread: null }) =>
+    WorktreeMcpService.layer.pipe(
+      Layer.provide(layerProjectServiceTest),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(Layer.mock(GitManager.GitManager)({})),
+      Layer.provide(Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({})),
+      Layer.provideMerge(Layer.succeed(McpInvocationContext.McpInvocationContext, scope)),
+      Layer.provideMerge(layerTaskFoldersWithGit(state, { liveProjections: true })),
+      Layer.provideMerge(GitVcsDriver.layer),
+      Layer.provideMerge(makeLayerTest(undefined, undefined, SqliteTestkit.layerMemory)),
+    );
+
+  const seed = Effect.fnUntraced(function* (
+    caller: Partial<OrchestrationV2AppThread>,
+    target: Partial<OrchestrationV2AppThread>,
+  ) {
+    const store = yield* ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    for (const [id, fields] of [
+      [threadId, { branch: "integration", ...caller }],
+      [targetId, { branch, worktreePath: root, ...target }],
+    ] as const) {
+      yield* store.apply(
+        events.threadCreated({
+          id: `create:${id}`,
+          occurredAt: now,
+          payload: threadFixture({
+            id,
+            title: id,
+            projectId: taskFoldersTestProjectId,
+            modelSelection,
+            createdAt: now,
+            ...fields,
+          }),
+        }),
+      );
+    }
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const service = yield* WorktreeMcpService.WorktreeMcpService;
+    const cleanup = (check = makeCheck(scope)) =>
+      service.cleanup(scope, check, { threadId: targetId, deleteBranch: true });
+    const record = threads.dispatch({
+      type: "thread.worktree-cleanup.record",
+      commandId: CommandId.make("cleanup:pending"),
+      threadId: targetId,
+      parentThreadId: threadId,
+      expectedWorktreePath: target.worktreePath ?? root,
+      expectedBranch: branch,
+      state: {
+        status: "pending",
+        root: target.worktreePath ?? root,
+        deleteBranch: true,
+        checkouts: [],
+        branches: [],
+      },
+    });
+    const demote = threads.dispatch({
+      type: "thread.chief-of-staff.set",
+      commandId: CommandId.make("demote"),
+      threadId,
+      scope: null,
+    });
+    return { cleanup, record, store, demote, now };
+  });
+
+  const checkout = Effect.fnUntraced(function* (state: TaskFoldersTestState) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const folders = yield* TaskFolders.TaskFolders;
+    const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-launch-" });
+    const cwd = path.join(tmp, "repo");
+    yield* copyTemplateGitRepo(cwd, { files: { "README.md": "initial" } });
+    state.workspaceRoot = cwd;
+    const plan = yield* folders.plan({
+      projectId: taskFoldersTestProjectId,
+      forceTaskFolder: true,
+    });
+    const {
+      taskFolder: { projectPath: worktreePath },
+    } = yield* folders.create({
+      plan: plan!,
+      branch,
+      projectStart: { refName: "main", baseRefName: "main" },
+    });
+    return { cwd, worktreePath, fs, path, git };
+  });
+
+  it.effect.each(["project", "global", "subagent"] as const)(
+    "requires an independent merge ref before removing the checkout and branch (%s)",
+    (scenario) => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, path, git } = yield* checkout(state);
+        const { cleanup, store } =
+          scenario === "subagent"
+            ? yield* seed(
+                {},
+                {
+                  worktreePath,
+                  lineage,
+                  forkedFrom: { type: "node", nodeId: NodeId.make("node:child") },
+                },
+              )
+            : yield* seed(
+                {
+                  chiefOfStaffScope: scenario,
+                  projectId: scenario === "global" ? projectId : taskFoldersTestProjectId,
+                },
+                { worktreePath, launchedByThreadId: threadId },
+              );
+        yield* fs.writeFileString(path.join(worktreePath, "README.md"), "landed");
+        yield* git.execute({
+          cwd: worktreePath,
+          operation: "test",
+          args: ["commit", "-am", "work"],
+        });
+        const unmerged = { status: "kept", reason: expect.stringContaining("not integrated") };
+        expect((yield* cleanup()).checkouts[0]).toMatchObject(unmerged);
+        yield* git.execute({ cwd, operation: "test", args: ["branch", "integration", branch] });
+        if (scenario === "global") {
+          // A launcher in a different project cannot prove a merge by branch name.
+          expect((yield* cleanup()).checkouts[0]).toMatchObject(unmerged);
+          yield* git.execute({ cwd, operation: "test", args: ["merge", "--ff-only", branch] });
+        }
+        const removed = { path: worktreePath, status: "removed" };
+        expect(yield* cleanup()).toEqual({ checkouts: [removed], branches: [removed] });
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+        expect(yield* git.listLocalBranchNames(cwd)).not.toContain(branch);
+        expect((yield* store.getThread(targetId)).worktreeCleanupState?.status).toBe("completed");
+        expect((yield* cleanup()).checkouts[0]?.status).toBe("already_removed");
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  it.effect.each(["checkout", "branch"] as const)(
+    "stops before removing the %s when the launcher loses its role after the fence",
+    (removal) => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, git } = yield* checkout(state);
+        const { cleanup, store, demote } = yield* seed(
+          { chiefOfStaffScope: "project" },
+          { worktreePath, launchedByThreadId: threadId },
+        );
+        const check = makeCheck(scope).pipe(
+          Effect.tap(() =>
+            Effect.gen(function* () {
+              const fence = (yield* store.getThread(targetId)).worktreeCleanupState;
+              if (
+                fence?.status === "pending" &&
+                (removal === "checkout" || fence.checkouts[0]?.status === "removed")
+              )
+                yield* demote;
+            }).pipe(Effect.orDie),
+          ),
+        );
+        const result = yield* cleanup(check);
+        expect(result.reconciliationPending).toBe(true);
+        expect((yield* store.getThread(threadId)).chiefOfStaffScope).toBeUndefined();
+        expect(yield* fs.exists(worktreePath)).toBe(removal === "checkout");
+        expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+        if (removal === "branch") expect(result.branches[0]?.status).toBe("kept");
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  it.effect.each(["ordinary", "demoted", "foreign", "archived", "nested"] as const)(
+    "enforces ownership in both MCP and the cleanup command (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const { cleanup, record, demote, store } = yield* seed(
+          {
+            ...(scenario === "ordinary" ? {} : { chiefOfStaffScope: "project" }),
+            archivedAt: scenario === "archived" ? yield* DateTime.now : null,
+          },
+          {
+            launchedByThreadId:
+              scenario === "foreign" ? ThreadId.make("another-launcher") : threadId,
+            ...(scenario === "nested" ? { lineage } : {}),
+          },
+        );
+        if (scenario === "demoted") yield* demote;
+        expect((yield* cleanup().pipe(Effect.flip)).code).toBe(
+          scenario === "foreign" || scenario === "nested" ? "invalid_request" : "capability_denied",
+        );
+        expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "invalid" });
+        expect((yield* store.getThread(targetId)).worktreeCleanupState).toBeUndefined();
+      }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect.each([
+    "queued",
+    "preparing",
+    "starting",
+    "running",
+    "waiting",
+    "subagent",
+    "request",
+  ] as const)(
+    "refuses busy launched threads before Git and under the dispatch locks (%s)",
+    (work) =>
+      Effect.gen(function* () {
+        const { cleanup, record, store, now } = yield* seed(
+          { chiefOfStaffScope: "global" },
+          { launchedByThreadId: threadId },
+        );
+        const event = { id: "busy", threadId: targetId, occurredAt: now };
+        const nodeId = NodeId.make("node:busy");
+        if (work === "subagent") {
+          yield* store.apply(
+            events.subagentUpdated({
+              ...event,
+              payload: subagentFixture({
+                id: nodeId,
+                threadId: targetId,
+                parentNodeId: NodeId.make("parent"),
+                runId: null,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                origin: "app_owned",
+                createdBy: "agent",
+                prompt: "work",
+                status: "running",
+                updatedAt: now,
+              }),
+            }),
+          );
+        } else if (work === "request") {
+          yield* store.apply(
+            events.runtimeRequestUpdated({
+              ...event,
+              payload: {
+                id: RuntimeRequestId.make("request"),
+                nodeId,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            }),
+          );
+        } else {
+          yield* store.apply(
+            events.runCreated({
+              ...event,
+              payload: runFixture({
+                id: RunId.make("run:busy"),
+                threadId: targetId,
+                modelSelection,
+                userMessageId: MessageId.make("message"),
+                status: work,
+                requestedAt: now,
+              }),
+            }),
+          );
+        }
+        expect(yield* cleanup().pipe(Effect.flip)).toMatchObject({
+          message: expect.stringContaining("active or pending work"),
+        });
+        expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "busy" });
+        expect((yield* store.getThread(targetId)).worktreeCleanupState).toBeUndefined();
+      }).pipe(Effect.provide(layer())),
+  );
 });
 
 it.effect("carries a process-quiescence kept reason verbatim", () => {

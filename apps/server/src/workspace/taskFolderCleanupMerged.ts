@@ -302,7 +302,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
         const paths = checkoutList.map((entry) => entry.worktreePath);
         const branchRef = `refs/heads/${branch}`;
         const { worktreeKeepWhen } = resolveWorktreeCleanup(yield* settings.getSettings, projectId);
-        const parentId = thread.lineage.parentThreadId;
+        const parentId = thread.lineage.parentThreadId ?? thread.launchedByThreadId ?? null;
         const parent = parentId === null ? null : yield* projections.getThreadShell(parentId);
         const parentRef =
           parent === null || parent.branch === null || parent.projectId !== projectId
@@ -752,6 +752,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
                   const rechecked = yield* inspect(entry);
                   if (!rechecked.present || rechecked.oid !== oid)
                     return yield* refuse("The checkout changed during cleanup.");
+                  yield* authorize;
                   yield* command(source, ["worktree", "remove", "--", target]);
                 }
               }),
@@ -826,6 +827,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
               )
             )
               return retain("Another thread uses this branch name.");
+            yield* authorize;
             const intent = { ...proof, deletionIntentOid: oid };
             recordedFolder =
               target === recordedFolder.projectPath
