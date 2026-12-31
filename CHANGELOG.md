@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-31
+
+Hobotnica 0.6.7 introduces **Tri-Hue Executive Split** styling for incoming **Chief of Staff (CoS)** and inter-thread messages in the Cockpit Timeline and `QueueTray`, making Human, Global CoS, Project CoS, and generic agent messages immediately distinguishable while scrolling without adding any wire changes or entry CSS overhead.
+
+> Upgrading from `v0.6.6` requires no SQLite schema migrations or settings changes.
+
+### Added
+
+- **Tri-Hue Executive Split for Timeline & `QueueTray` messages (EN + SR):** distinguishes incoming thread messages purely client-side via `threadsById` (with `archivedThreadsById` title fallback and self-continuation guards) across four clear visual tiers — **Human** (unchanged `2px` `--syn-cyan` left rail and `›` caret, pinned to cyan even in split pane 2), **Global Chief of Staff** (`3px` brushed champagne-gold `--cos-global` left rail `#e6c269` in Nightrunner / `#d8c78e` in Obsidian, cleanly distinct from `--status-needs-you` approval amber, warm obsidian surface tint, inline clickable `◆ GLOBAL · <title>` top pill, and `»` dispatch glyph), **Project Chief of Staff** (`2px` orchid-violet `--accent-brand` left rail, plum-slate tint, inline clickable `◈ CoS · <title>` top pill, and `▸` glyph), and **generic non-CoS agent / remote `linkedSender`** (muted steel-slate rail, `↳ FROM <title>` pill or non-clickable muted tag, and `▹` glyph).
+- **Alpha-masked collapse fades, Shift+click jump pills & full mode parity:** folds `Copy` and downward-tooltipped timestamps cleanly into the CoS/agent top header row (eliminating the redundant bottom `[ FROM ... ]` footer), supports click to jump and `Shift+click` to open beside on sender pills and `QueueTray` tags, replaces surface-specific collapse overlays with `mask-image` alpha fades that match every tinted card seamlessly, preserves Focus, Split-pane (`<580px`), Overdrive, Obsidian, and `forced-colors` contrast parity, and adds full English + Serbian Cyrillic (`sr-Cyrl`) localization and WCAG 2.5.3 Label-in-Name accessible labels.
+
 ## [0.6.6] - 2026-12-31
 
 Hobotnica 0.6.6 lets Chiefs of Staff cleanly retire merged Orchestrator worktrees whose only remaining references are finished shared-isolation subagent descendants, hardens worktree cleanup fencing and Git mutation gates, and eliminates a parallel-load race in `ThreadStop` tests.
@@ -1028,7 +1039,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.7...HEAD
+[0.6.7]: https://github.com/TokenBrice/hobotnica/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/TokenBrice/hobotnica/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/TokenBrice/hobotnica/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/TokenBrice/hobotnica/compare/v0.6.3...v0.6.4
