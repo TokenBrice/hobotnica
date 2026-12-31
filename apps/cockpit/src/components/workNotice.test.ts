@@ -1,0 +1,85 @@
+import type { WireOrchestrationV2Notification } from "@hobotnica/contracts/cockpitWireTypes";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { getT, resetI18nForTest, setLanguage } from "../i18n/index.ts";
+import { displayWorkNotice, noticeThreadId } from "./workNotice.ts";
+
+type WatchSource = Extract<
+  WireOrchestrationV2Notification["source"],
+  { readonly kind: "thread_watch" }
+>;
+
+const settled: WatchSource = {
+  kind: "thread_watch",
+  watchId: "watch-1",
+  targetThreadId: "target-1",
+  eventKind: "settled",
+};
+const blocked: WatchSource = { ...settled, eventKind: "blocked", requestId: "request-1" };
+const notice = (source: WatchSource, summary: string) =>
+  displayWorkNotice({ source, summary, outcome: "unknown" }, getT("timeline"));
+
+describe("thread_watch notices", () => {
+  afterEach(() => resetI18nForTest());
+
+  it("links the watched thread, and the first one of a wake group", () => {
+    expect(noticeThreadId({ source: settled })).toBe("target-1");
+    expect(noticeThreadId({ source: blocked })).toBe("target-1");
+    expect(
+      noticeThreadId({ source: { ...settled, targetThreadIds: ["target-1", "target-2"] } }),
+    ).toBe("target-1");
+    expect(noticeThreadId({ source: { kind: "system" } })).toBeNull();
+  });
+
+  it("shows the server's summary in English", () => {
+    expect(notice(settled, 'Thread "Audit" completed')).toBe('Thread "Audit" completed');
+    expect(notice({ ...blocked, requestKind: "user_input" }, 'Thread "Audit" has a question')).toBe(
+      'Thread "Audit" has a question',
+    );
+  });
+
+  it("translates each settled outcome and keeps the thread title", async () => {
+    await setLanguage("sr-Cyrl");
+    expect(notice(settled, 'Thread "Fix "A" failed" completed')).toBe(
+      'Нит „Fix "A" failed“ је завршена',
+    );
+    expect(notice(settled, 'Thread "Audit" failed')).toBe("Нит „Audit“ није успела");
+    expect(notice(settled, 'Thread "Audit" interrupted')).toBe("Нит „Audit“ је прекинута");
+    expect(notice(settled, 'Thread "Audit" cancelled')).toBe("Нит „Audit“ је отказана");
+    expect(notice(settled, 'Thread "Audit" settled')).toBe("Нит „Audit“ је окончала рад");
+  });
+
+  it("tells a blocked question from an approval and a sign-in", async () => {
+    await setLanguage("sr-Cyrl");
+    expect(notice({ ...blocked, requestKind: "user_input" }, 'Thread "Audit" has a question')).toBe(
+      "Нит „Audit“ има питање",
+    );
+    expect(notice({ ...blocked, requestKind: "command" }, 'Thread "Audit" needs approval')).toBe(
+      "Нит „Audit“ чека одобрење",
+    );
+    expect(
+      notice({ ...blocked, requestKind: "auth_refresh" }, 'Thread "Audit" needs sign-in'),
+    ).toBe("Нит „Audit“ чека пријаву");
+  });
+
+  it("counts the threads of a wake group with Serbian plural forms", async () => {
+    await setLanguage("sr-Cyrl");
+    const group = (count: number) =>
+      notice(
+        {
+          ...settled,
+          targetThreadIds: Array.from({ length: count }, (_, index) => `target-${index + 1}`),
+        },
+        `${count} watched threads settled`,
+      );
+    expect(group(2)).toBe("2 праћене нити су окончале рад");
+    expect(group(5)).toBe("5 праћених нити је окончало рад");
+    expect(group(21)).toBe("21 праћена нит је окончала рад");
+  });
+
+  it("leaves a summary that does not fit the event as the server wrote it", async () => {
+    await setLanguage("sr-Cyrl");
+    expect(notice(blocked, 'Thread "Audit" completed')).toBe('Thread "Audit" completed');
+    expect(notice(settled, "Something else")).toBe("Something else");
+  });
+});

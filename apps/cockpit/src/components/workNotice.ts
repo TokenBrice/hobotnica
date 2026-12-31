@@ -3,7 +3,8 @@ import type { WireOrchestrationV2Notification } from "@hobotnica/contracts/cockp
 import { sourceText, type Translator } from "../i18n/index.ts";
 
 // Old and current history store these notices as final English summaries. Only interpret
-// complete templates from provider-core/notification for the corresponding source.
+// complete templates from provider-core/notification, or from ThreadWatchReactor for thread
+// watches, for the corresponding source.
 type SourceKind = WireOrchestrationV2Notification["source"]["kind"];
 const GROUP_TITLES: Partial<Record<SourceKind, string>> = {
   delegated_task: "Delegated tasks",
@@ -167,8 +168,46 @@ function backgroundNotice(summary: string, kind: SourceKind, t: Translator) {
   );
 }
 
-/** The child thread a notice is about, when its source names one. */
+type ThreadWatchSource = Extract<
+  WireOrchestrationV2Notification["source"],
+  { readonly kind: "thread_watch" }
+>;
+
+function threadWatchNotice(summary: string, { eventKind }: ThreadWatchSource, t: Translator) {
+  if (eventKind === "settled") {
+    const group = /^(\d+) watched threads settled$/u.exec(summary);
+    if (group) return t("{count} watched threads settled", { count: group[1]! });
+  }
+  const match = (
+    eventKind === "blocked"
+      ? /^Thread "(.*)" (has a question|needs approval|needs sign-in)$/u
+      : /^Thread "(.*)" (completed|failed|interrupted|cancelled|settled)$/u
+  ).exec(summary);
+  if (!match) return null;
+  const title = match[1]!;
+  switch (match[2]) {
+    case "has a question":
+      return t('Thread "{title}" has a question', { title });
+    case "needs approval":
+      return t('Thread "{title}" needs approval', { title });
+    case "needs sign-in":
+      return t('Thread "{title}" needs sign-in', { title });
+    case "completed":
+      return t('Thread "{title}" completed', { title });
+    case "failed":
+      return t('Thread "{title}" failed', { title });
+    case "interrupted":
+      return t('Thread "{title}" interrupted', { title });
+    case "cancelled":
+      return t('Thread "{title}" cancelled', { title });
+    default:
+      return t('Thread "{title}" settled', { title });
+  }
+}
+
+/** The thread a notice is about, when its source names one. A wake group links its first thread. */
 export function noticeThreadId({ source }: Pick<WireOrchestrationV2Notification, "source">) {
+  if (source.kind === "thread_watch") return source.targetThreadId;
   return "childThreadId" in source ? (source.childThreadId ?? null) : null;
 }
 
@@ -176,6 +215,7 @@ export function displayWorkNotice(item: WireOrchestrationV2Notification, t: Tran
   const { source, summary } = item;
   if (t === sourceText) return summary;
   if (source.kind === "delegated_task") return delegatedNotice(summary, t) ?? summary;
+  if (source.kind === "thread_watch") return threadWatchNotice(summary, source, t) ?? summary;
   if (source.kind === "system") {
     switch (summary) {
       case "Resumed thread":

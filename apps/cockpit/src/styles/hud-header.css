@@ -84,6 +84,19 @@
   min-width: 0;
 }
 
+/* A long launcher title truncates inside the chip instead of squeezing the thread title. */
+.hud-hdr-origin {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 160px;
+}
+
+@container header (width < 560px) {
+  .hud-hdr-origin {
+    display: none;
+  }
+}
+
 @container header (width < 480px) {
   .hud-hdr-fold,
   .hud-hdr-stop-label {

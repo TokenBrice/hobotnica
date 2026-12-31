@@ -534,6 +534,25 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     act(() => links().forEach((link) => link.click()));
     expect(selectThread.mock.calls).toEqual([["child"], ["launched"]]);
 
+    selectThread.mockClear();
+    show([
+      row("watch", 1, {
+        type: "notification",
+        source: {
+          kind: "thread_watch",
+          watchId: "watch-1",
+          targetThreadId: "watched",
+          eventKind: "settled",
+          targetThreadIds: ["watched", "other"],
+        },
+        outcome: "completed",
+        summary: "2 watched threads settled",
+      }),
+    ]);
+    expect(container.textContent).toContain("2 watched threads settled");
+    act(() => links().forEach((link) => link.click()));
+    expect(selectThread.mock.calls).toEqual([["watched"]]);
+
     // Opening the row swaps the compact output for the provider's own envelope.
     const envelope = { content: [{ type: "text", text: '{"threadId":"launched"}' }] };
     show([row("launch", 2, launch(envelope))]);

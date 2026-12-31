@@ -250,4 +250,15 @@ export default {
   open: "отворен",
   merged: "спојен",
   Inspect: "Прегледај",
+  "Open thread {title}": "Отвори нит {title}",
+  "Chief of Staff": "Шеф штаба",
+  "Global Chief of Staff": "Глобални шеф штаба",
+  "Project Chief of Staff": "Шеф штаба пројекта",
+  CoS: "ШШ",
+  "Global CoS": "Глобални ШШ",
+  "From {title}": "Од: {title}",
+  "Click to open {title}, Shift+click to open it beside this thread":
+    "Кликните да отворите {title}, Shift+клик да отворите поред ове нити",
+  "The thread that launched this one is no longer available":
+    "Нит која је покренула ову више није доступна",
 } satisfies Messages;

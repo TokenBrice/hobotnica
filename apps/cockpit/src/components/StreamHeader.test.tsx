@@ -13,6 +13,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
@@ -1347,6 +1348,183 @@ describe("StreamHeader destination and PR checkout drift", () => {
       await Promise.resolve();
     });
     expect(listVcsRefs).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("StreamHeader Chief of Staff badge and origin chip", () => {
+  const threadId = "thread-launched";
+  const launcherId = "thread-cos";
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  afterEach(async () => {
+    closeContextMenu();
+    await act(async () => setLanguage("en"));
+  });
+
+  function seed(
+    overrides: Partial<WireOrchestrationV2ThreadShell>,
+    launcher?: Partial<WireOrchestrationV2ThreadShell>,
+  ) {
+    const selectThread = vi.fn();
+    const openThreadBeside = vi.fn();
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: {
+          [threadId]: makeHeaderThread(threadId, overrides),
+          ...(launcher
+            ? { [launcherId]: makeHeaderThread(launcherId, { title: "Pharos CoS", ...launcher }) }
+            : {}),
+        },
+      },
+      selectThread,
+      openThreadBeside,
+    });
+    return { selectThread, openThreadBeside };
+  }
+  const badge = () => container.querySelector<HTMLElement>("[data-cos-badge]");
+  const chip = () => container.querySelector<HTMLElement>("[data-origin-chip]");
+
+  it("tags project and global Chief of Staff threads and leaves other threads untagged", () => {
+    seed({ chiefOfStaffScope: "project" });
+    act(() => root.render(<StreamHeader />));
+    expect(badge()?.textContent).toBe("CoS");
+    expect(badge()?.title).toBe("Project Chief of Staff");
+    expect(badge()?.dataset.tone).toBe("brand");
+    expect(badge()?.classList.contains("hud-tag")).toBe(true);
+    expect(chip()).toBeNull();
+
+    act(() => void seed({ chiefOfStaffScope: "global" }));
+    expect(badge()?.textContent).toBe("Global CoS");
+    expect(badge()?.title).toBe("Global Chief of Staff");
+
+    act(() => void seed({}));
+    expect(badge()).toBeNull();
+    expect(chip()).toBeNull();
+  });
+
+  it("opens the launcher on click, beside on Shift+click, and follows its title", () => {
+    const { selectThread, openThreadBeside } = seed({ launchedByThreadId: launcherId }, {});
+    act(() => root.render(<StreamHeader />));
+    const button = chip()!.querySelector("button")!;
+    expect(button.textContent).toBe("From Pharos CoS");
+    expect(button.title).toBe(
+      "Click to open Pharos CoS, Shift+click to open it beside this thread",
+    );
+
+    act(() => button.click());
+    expect(selectThread.mock.calls).toEqual([[launcherId]]);
+    expect(openThreadBeside).not.toHaveBeenCalled();
+
+    act(
+      () => void button.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
+    );
+    expect(openThreadBeside.mock.calls).toEqual([[launcherId]]);
+    expect(selectThread).toHaveBeenCalledTimes(1);
+
+    act(() => void seed({ launchedByThreadId: launcherId }, { title: "Renamed CoS" }));
+    expect(chip()?.textContent).toBe("From Renamed CoS");
+  });
+
+  it("keeps an inert chip when the launcher is missing or deleted", () => {
+    seed({ launchedByThreadId: launcherId });
+    act(() => root.render(<StreamHeader />));
+    expect(chip()?.textContent).toBe("From Chief of Staff");
+    expect(chip()?.querySelector("button")).toBeNull();
+
+    act(() => void seed({ launchedByThreadId: launcherId }, { deletedAt: T0 }));
+    expect(chip()?.textContent).toBe("From Chief of Staff");
+    expect(chip()?.querySelector("button")).toBeNull();
+  });
+
+  it("reads both fields from the live projection and shows them in split and fused headers", async () => {
+    seed({}, {});
+    const projection = makeHeaderProjection(threadId);
+    useCockpitStore.setState({
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: {
+          ...projection,
+          thread: {
+            ...projection.thread,
+            chiefOfStaffScope: "project",
+            launchedByThreadId: launcherId,
+          },
+        },
+      },
+    });
+    const slot = document.createElement("div");
+    container.after(slot);
+    try {
+      await act(async () => root.render(<StreamHeader threadId={threadId} paneSlot={2} />));
+      const title = container.querySelector("header.night-identity .night-title");
+      expect(title?.querySelector("[data-cos-badge]")?.textContent).toBe("CoS");
+      expect(title?.querySelector("[data-origin-chip]")?.textContent).toBe("From Pharos CoS");
+
+      await act(async () => root.render(<StreamHeader topbarSlot={slot} />));
+      expect(slot.querySelector("[data-cos-badge]")).not.toBeNull();
+      expect(slot.querySelector("[data-origin-chip] button")).not.toBeNull();
+    } finally {
+      slot.remove();
+    }
+  });
+
+  it("folds the chip into the overflow menu in narrow slots", () => {
+    const { selectThread } = seed(
+      { launchedByThreadId: launcherId, chiefOfStaffScope: "project" },
+      {},
+    );
+    act(() =>
+      root.render(
+        <>
+          <StreamHeader />
+          <ContextMenuHost />
+        </>,
+      ),
+    );
+    expect(badge()?.className).toContain("hud-hdr-tight");
+    const css = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../styles/hud-header.css"),
+      "utf8",
+    );
+    // jsdom has no container queries, so apply the narrow slot's rules directly.
+    const narrowSlot = document.createElement("style");
+    narrowSlot.textContent = containerBlock(css, "(width < 560px)");
+    const openOverflow = () =>
+      act(() =>
+        container.querySelector<HTMLButtonElement>('button[aria-label="Thread actions"]')!.click(),
+      );
+    const launcherItem = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')).find(
+        (item) => item.textContent === "Open thread Pharos CoS",
+      );
+    openOverflow();
+    expect(launcherItem()).toBeUndefined();
+    act(() => closeContextMenu());
+
+    document.head.append(narrowSlot);
+    try {
+      expect(getComputedStyle(chip()!).display).toBe("none");
+      openOverflow();
+      act(() => launcherItem()!.click());
+      expect(selectThread).toHaveBeenCalledWith(launcherId);
+    } finally {
+      narrowSlot.remove();
+    }
+  });
+
+  it("translates the badge and chip but not the launcher title", async () => {
+    seed({ launchedByThreadId: launcherId, chiefOfStaffScope: "global" }, {});
+    act(() => root.render(<StreamHeader />));
+    await act(async () => setLanguage("sr-Cyrl"));
+    expect(badge()?.textContent).toBe("Глобални ШШ");
+    expect(chip()?.textContent).toBe("Од: Pharos CoS");
   });
 });
 

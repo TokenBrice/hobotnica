@@ -54,6 +54,7 @@ import {
 import { readViewportWidth, resolveEffectiveFleetOpen } from "../state/workspaceLayout.ts";
 import { PaneHeading } from "./synaptic/PaneHeading.tsx";
 import "../styles/hud-header.css";
+import "../styles/hud-workspace.css";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
@@ -145,6 +146,7 @@ export const StreamHeader = memo(function StreamHeader({
   topbarSlot,
 }: StreamHeaderProps = {}) {
   const t = useT("navigation");
+  const tCommon = useT("common");
   const overflowMenuLabel = t("Thread actions");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const activeThreadId = useCockpitStore((state) => threadId ?? state.activeThreadId);
@@ -160,6 +162,8 @@ export const StreamHeader = memo(function StreamHeader({
         projectId: current.projectId,
         worktreePath: current.worktreePath,
         settled: isThreadSettled(current),
+        chiefOfStaffScope: current.chiefOfStaffScope ?? null,
+        launchedByThreadId: current.launchedByThreadId ?? null,
         stopRequested:
           shellThread?.latestRunStopRequested === true ||
           ("latestRunStopRequested" in current && current.latestRunStopRequested === true),
@@ -173,6 +177,12 @@ export const StreamHeader = memo(function StreamHeader({
   const project = useCockpitStore((state) =>
     thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
   );
+  const launchedByThreadId = thread?.launchedByThreadId ?? null;
+  // `null` when the launcher was deleted or never reached this client.
+  const launcherTitle = useCockpitStore((state) => {
+    const launcher = launchedByThreadId ? state.shell.threadsById[launchedByThreadId] : undefined;
+    return launcher && launcher.deletedAt === null ? launcher.title : null;
+  });
   const activeRunId = useCockpitStore(
     (state) => selectActiveRun(rootSession(state, activeThreadId).projection)?.id ?? null,
   );
@@ -221,6 +231,7 @@ export const StreamHeader = memo(function StreamHeader({
   } | null>(null);
 
   const menuWasOpenOnPressRef = useRef(false);
+  const originChipRef = useRef<HTMLSpanElement | null>(null);
   const fleetToggleRef = useRef<HTMLButtonElement | null>(null);
   const compareToggleRef = useRef<HTMLButtonElement | null>(null);
   const contextContainerRef = useRef<HTMLDivElement | null>(null);
@@ -295,7 +306,9 @@ export const StreamHeader = memo(function StreamHeader({
   );
   if (!activeThreadId || !thread || topbarSlot === null) return null;
 
-  const { settled, stopRequested } = thread;
+  const { settled, stopRequested, chiefOfStaffScope } = thread;
+  const originTitle = launcherTitle || tCommon("Chief of Staff");
+  const originLabel = tCommon("From {title}", { title: originTitle });
   const totalAgentCount = fleetSummary.total;
   const activeAgentCount = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
 
@@ -371,12 +384,27 @@ export const StreamHeader = memo(function StreamHeader({
     );
   };
 
+  const openLauncher = (beside: boolean) => {
+    if (launchedByThreadId === null) return;
+    const state = useCockpitStore.getState();
+    if (beside) state.openThreadBeside(launchedByThreadId);
+    else state.selectThread(launchedByThreadId);
+  };
+
   // Narrow slots hide secondary actions with container queries; the overflow menu lists the ones
   // the layout hid at the moment it opens.
   const collapsedHeaderActions = (): ReadonlyArray<ContextMenuItem> => {
     const hidden = (element: HTMLElement | null) =>
       element !== null && globalThis.getComputedStyle?.(element).display === "none";
     const items: ContextMenuItem[] = [];
+    if (launcherTitle !== null && hidden(originChipRef.current)) {
+      items.push({
+        kind: "action",
+        id: "header-origin",
+        label: tCommon("Open thread {title}", { title: originTitle }),
+        onSelect: () => openLauncher(false),
+      });
+    }
     if (hidden(fleetToggleRef.current)) {
       items.push({
         kind: "action",
@@ -523,6 +551,47 @@ export const StreamHeader = memo(function StreamHeader({
           </button>
         </div>
       )}
+
+      {chiefOfStaffScope !== null ? (
+        <span
+          data-cos-badge={chiefOfStaffScope}
+          data-tone="brand"
+          title={
+            chiefOfStaffScope === "global"
+              ? tCommon("Global Chief of Staff")
+              : tCommon("Project Chief of Staff")
+          }
+          className="hud-stamp hud-tag hud-hdr-tight"
+        >
+          {chiefOfStaffScope === "global" ? tCommon("Global CoS") : tCommon("CoS")}
+        </span>
+      ) : null}
+
+      {launchedByThreadId !== null ? (
+        <span ref={originChipRef} data-origin-chip={launchedByThreadId} className="hud-hdr-origin">
+          {launcherTitle !== null ? (
+            <button
+              type="button"
+              data-tone="brand"
+              title={tCommon("Click to open {title}, Shift+click to open it beside this thread", {
+                title: originTitle,
+              })}
+              onClick={(event) => openLauncher(event.shiftKey)}
+              className="hud-stamp hud-tag"
+            >
+              <span className="truncate">{originLabel}</span>
+            </button>
+          ) : (
+            <span
+              data-tone="muted"
+              title={tCommon("The thread that launched this one is no longer available")}
+              className="hud-stamp hud-tag"
+            >
+              <span className="truncate">{originLabel}</span>
+            </span>
+          )}
+        </span>
+      ) : null}
 
       {settled ? (
         <span
