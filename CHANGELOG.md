@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-31
+
+Hobotnica 0.6.5 refines the expanded Cockpit sidebar for **Chief of Staff (CoS)** workspaces by segregating pinned CoS threads into a dedicated **`CHIEF OF STAFF`** section above **`SESSIONS`** and reclaiming full row width so repository names stay readable without truncation.
+
+> Upgrading from `v0.6.4` requires no SQLite schema migrations or settings changes.
+
+### Changed
+
+- **Segregated `CHIEF OF STAFF` & `SESSIONS` sidebar sections (EN + SR):** renders a Nightrunner **`CHIEF OF STAFF`** (`ШЕФ КАБИНЕТА`) section header with a dual-hue cyan-to-violet left tick and count above pinned Chief of Staff threads, separated by an etched divider from **`SESSIONS`** (`СЕСИЈЕ`) below whenever CoS threads are visible; hides both section headers and the divider cleanly when no CoS threads exist (zero extra chrome for non-CoS users) and avoids empty orphaned `SESSIONS` headers when only CoS threads are shown.
+- **Reclaimed repo-name horizontal space & Global CoS `◆ GLOBAL` micro-eyebrow:** removes redundant inline `[CoS]` and `[GLOBAL CoS]` pills from row 1 of cards inside the expanded `CHIEF OF STAFF` section (`+37 px` on Project CoS rows and `+82 px` on Global CoS rows so repository names such as `pharos-watch`, `claude-ville`, `hobotnica`, and long Global CoS project names stay untruncated alongside live status badges), while distinguishing Global CoS via a crisp cyan `◆ GLOBAL` (`◆ ГЛОБАЛНИ`) micro-eyebrow, dual-hue border, `--chief-lead` split-pane rail bar, and `.sr-only` accessible role labels.
+- **Preserved grouped, collapsed, search & header clarity:** lifts Global CoS into the top `CHIEF OF STAFF` tier above project sectors in **Group by project** mode while retaining compact `[CoS]` markers on Project CoS rows pinned inside project sectors, routes remote active CoS search matches into the `CHIEF OF STAFF` tier above `SESSIONS`, preserves collapsed `44px` spine reticles, `SettledThreadRow`, `StreamHeader`, `Constellation`, and `CommandPalette` CoS badges intact, and updates `docs/user/thread-sidebar.md`.
+
 ## [0.6.4] - 2026-12-31
 
 Hobotnica 0.6.4 hardens multi-tier **Chief of Staff (CoS)** orchestration based on live-session audits, fixing premature watch settlement across mid-mission addenda, nested watches, and awaited PR-watch monitors, enabling CoS-scoped worktree cleanup for launched Orchestrators, improving MCP ergonomics and post-compaction wake recovery without raising agent context budgets, and shortening Linux Antigravity runtime temp paths to prevent `AF_UNIX` socket-length failures.
@@ -1005,7 +1017,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/TokenBrice/hobotnica/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/TokenBrice/hobotnica/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/TokenBrice/hobotnica/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/TokenBrice/hobotnica/compare/v0.6.1...v0.6.2
