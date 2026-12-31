@@ -107,7 +107,7 @@ it.effect("creates a watch once and returns the stored row for a repeated id", (
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("lists active watches by target and watcher, and every member of a group", () =>
+it.effect("lists watches by target, watcher and group, and counts each watcher's active ones", () =>
   Effect.gen(function* () {
     const store = yield* ThreadWatchStore.ThreadWatchStore;
     yield* store.create(watch("late", { wakeGroup: "group", createdAt: t1 }));
@@ -133,6 +133,20 @@ it.effect("lists active watches by target and watcher, and every member of a gro
       "late",
       "cancelled",
     ]);
+    assert.deepEqual(ids(yield* store.listByWatcher(watcher)), [
+      "early",
+      "late",
+      "cancelled",
+      "ungrouped",
+    ]);
+    assert.deepEqual(
+      yield* store.countActiveByWatchers([watcher, otherWatcher, target]),
+      new Map([
+        [watcher, 3],
+        [otherWatcher, 1],
+      ]),
+    );
+    assert.deepEqual(yield* store.countActiveByWatchers([]), new Map());
   }).pipe(Effect.provide(layerTest)),
 );
 

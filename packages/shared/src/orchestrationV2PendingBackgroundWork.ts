@@ -120,7 +120,7 @@ const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
 
-/** A pull request can stay open for days, so watching one never holds a thread's result. */
+/** For a delegated result: a pull request can stay open for days, so watching one never holds it. */
 export const withoutPullRequestWatchTasks = <
   Thread extends Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks">,
 >(
@@ -338,7 +338,8 @@ export function derivePendingBackgroundWork(input: {
   });
 }
 
-function pullRequestWatchTasks(
+/** Each visible pull request watch as a monitor, awaited while it holds its thread's result. */
+export function pullRequestWatchTasks(
   pullRequests: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined,
 ): Array<PendingBackgroundWorkTask> {
   return (pullRequests ?? []).flatMap((link) =>

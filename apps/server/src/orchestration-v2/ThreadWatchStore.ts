@@ -69,6 +69,14 @@ export class ThreadWatchStore extends Context.Service<
     readonly listActiveByWatcher: (
       watcherThreadId: ThreadId,
     ) => Effect.Effect<ReadonlyArray<ThreadWatchRow>, ThreadWatchStoreError>;
+    /** In any state. */
+    readonly listByWatcher: (
+      watcherThreadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<ThreadWatchRow>, ThreadWatchStoreError>;
+    /** Leaves out watchers with no active watch. */
+    readonly countActiveByWatchers: (
+      watcherThreadIds: ReadonlyArray<ThreadId>,
+    ) => Effect.Effect<ReadonlyMap<ThreadId, number>, ThreadWatchStoreError>;
     /** Includes settled and cancelled members. */
     readonly listByWatcherGroup: (
       watcherThreadId: ThreadId,
@@ -236,6 +244,21 @@ export const layer = Layer.effect(
           NodeSqliteClient.readOnly,
         );
       }, mapError("listActiveByWatcher")),
+      listByWatcher: Effect.fn("ThreadWatchStore.listByWatcher")(function* (watcherThreadId) {
+        return yield* select(sql`watcher_thread_id = ${watcherThreadId}`).pipe(
+          NodeSqliteClient.readOnly,
+        );
+      }, mapError("listByWatcher")),
+      countActiveByWatchers: Effect.fn("ThreadWatchStore.countActiveByWatchers")(function* (
+        watcherThreadIds,
+      ) {
+        const rows = yield* sql<{ readonly watcher_thread_id: string; readonly active: number }>`
+          SELECT watcher_thread_id, COUNT(*) AS active FROM orchestration_v2_thread_watches
+          WHERE state = 'active' AND ${sql.in("watcher_thread_id", watcherThreadIds)}
+          GROUP BY watcher_thread_id
+        `.pipe(NodeSqliteClient.readOnly);
+        return new Map(rows.map((row) => [ThreadId.make(row.watcher_thread_id), row.active]));
+      }, mapError("countActiveByWatchers")),
       listByWatcherGroup: Effect.fn("ThreadWatchStore.listByWatcherGroup")(function* (
         watcherThreadId,
         wakeGroup,

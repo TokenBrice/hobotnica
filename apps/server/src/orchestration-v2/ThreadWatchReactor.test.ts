@@ -5,11 +5,13 @@ import {
   EventId,
   MessageId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2RuntimeRequest,
   ProviderSessionId,
   RuntimeRequestId,
   type RuntimeRequestKind,
   type ThreadId,
+  type ThreadPullRequestWatch,
   TurnItemId,
 } from "@hobotnica/contracts";
 import { formatThreadLink } from "@hobotnica/shared/threadLinks";
@@ -166,7 +168,7 @@ const endTurns = Effect.fnUntraced(function* (threadId: ThreadId) {
       threadId,
       runId: run.id,
       occurredAt: now,
-      payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+      payload: { ...run, status: "completed", startedAt: run.startedAt ?? now, completedAt: now },
     });
     yield* sink.write({ events: [event] });
     yield* handle(event);
@@ -346,15 +348,25 @@ const awaitWake = Effect.fnUntraced(function* (threadId: ThreadId) {
   );
 });
 
-const linkPullRequest = Effect.fnUntraced(function* (threadId: ThreadId, number: number) {
+const pullRequestKey = (number: number) => ({
+  host: "github.com",
+  repository: "owner/repo",
+  number,
+});
+
+/** Links a pull request the thread's agent watches; until it is first read, its checks may be pending. */
+const linkPullRequest = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  number: number,
+  until?: "merged",
+) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const key = { host: "github.com", repository: "owner/repo", number };
   const url = `https://github.com/owner/repo/pull/${number}`;
   yield* orchestrator.dispatch({
     type: "thread.pull-request.link",
     commandId: CommandId.make(`link:${threadId}:${number}`),
     threadId,
-    ...key,
+    ...pullRequestKey(number),
     url,
     source: "agent",
   });
@@ -362,10 +374,89 @@ const linkPullRequest = Effect.fnUntraced(function* (threadId: ThreadId, number:
     type: "thread.pull-request.watch",
     commandId: CommandId.make(`watch-pr:${threadId}:${number}`),
     threadId,
-    ...key,
+    ...pullRequestKey(number),
     watching: true,
+    checksPending: true,
+    ...(until === undefined ? {} : { until }),
   });
   return url;
+});
+
+/** Records what the host said of a watched pull request, and hands the reactor its event. */
+const readPullRequest = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  number: number,
+  read: Pick<ThreadPullRequestWatch, "checksPending"> | null,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+  const watched = thread.pullRequests!.find((link) => link.number === number)!.watch!;
+  const { storedEvents } = yield* orchestrator.dispatch({
+    type: "thread.pull-request-watch.sync",
+    commandId: CommandId.make(`read-pr:${threadId}:${number}:${read?.checksPending ?? "ended"}`),
+    threadId,
+    ...pullRequestKey(number),
+    startedAt: watched.startedAt,
+    watch: read === null ? null : { ...watched, ...read },
+  });
+  assert.deepEqual(
+    storedEvents.map(({ event }) => event.type),
+    ["thread.pull-request-link-updated"],
+  );
+  for (const { event } of storedEvents) yield* handle(event);
+});
+
+/** Replaces the work the thread's provider runs in the background, and hands the reactor its event. */
+const setBackgroundTasks = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { providerThreads } = yield* orchestrator.getThreadRecords(threadId, ["providerThreads"]);
+  const event = events.providerThreadUpdated({
+    id: `event:${threadId}:tasks:${pendingBackgroundTasks.length}`,
+    threadId,
+    occurredAt: yield* DateTime.now,
+    payload: providerThreadFixture({ ...providerThreads[0]!, pendingBackgroundTasks }),
+  });
+  yield* sink.write({ events: [event] });
+  yield* handle(event);
+});
+
+/** Gives the thread's latest run an assistant message with the turn item that holds it. */
+const report = Effect.fnUntraced(function* (threadId: ThreadId, text: string) {
+  yield* say(threadId, text);
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+  const now = yield* DateTime.now;
+  const itemId = TurnItemId.make(`item:${run.id}:report`);
+  yield* sink.write({
+    events: [
+      events.turnItemUpdated({
+        id: `event:${itemId}`,
+        runId: run.id,
+        occurredAt: now,
+        payload: turnItemFixture({
+          id: itemId,
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId!,
+          ordinal: 60,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "assistant_message",
+          messageId: MessageId.make(`message:${run.id}:report`),
+          text,
+          streaming: false,
+        }),
+      }),
+    ],
+  });
+  return itemId;
 });
 
 /** Pauses the reactor's group reads, for races between a delivery and its watcher. */
@@ -514,6 +605,106 @@ it.layer(layerTest)("thread watches", (it) => {
     }),
   );
 
+  it.effect("wait for work the same conversation left open before the watched message", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("addendum-chief");
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const freshContext of [false, true]) {
+        for (const left of ["subagent", "wave", "command", "pull request", "nothing"] as const) {
+          const name = `addendum ${left} ${freshContext}`;
+          const target = yield* seed(name);
+          const { threadId } = target;
+          yield* say(threadId, "Started it.");
+          yield* TestClock.adjust("1 second");
+          if (left === "subagent") yield* delegate(target, "own subtask");
+          else if (left === "wave")
+            yield* orchestrator.dispatch(request(target, "own-wave", "all_settled", 1));
+          else if (left === "command")
+            yield* setBackgroundTasks(threadId, [
+              { taskId: "tests", kind: "command", awaited: true, runId: target.runId },
+            ]);
+          else if (left === "pull request") yield* linkPullRequest(threadId, 7);
+          else {
+            const child = yield* delegate(target, "finished subtask");
+            yield* finishRun(child);
+            yield* deliverTo(target);
+          }
+          yield* TestClock.adjust("1 second");
+          yield* endTurns(threadId);
+          yield* TestClock.adjust("1 minute");
+          const addendum = yield* send(
+            threadId,
+            "addendum",
+            freshContext ? { freshContext: true } : {},
+          );
+          const row = yield* watch(chief, target, { targetRunId: addendum.id });
+          yield* say(threadId, "Noted.");
+          yield* TestClock.adjust("1 second");
+          yield* finish(threadId);
+          assert.equal(
+            yield* stateOf(row),
+            freshContext || left === "nothing" ? "settled_delivered" : "active",
+            name,
+          );
+        }
+      }
+      const sent = yield* wakes(chief.threadId);
+      assert.lengthOf(sent, 6);
+      for (const wake of sent) assert.include(wake.text, "Final message: Noted.");
+    }),
+  );
+
+  it.effect(
+    "report the last wake of the work a watched message joined, never what came before",
+    () =>
+      Effect.gen(function* () {
+        const chief = yield* seed("joined-chief");
+        const merged = "Both are merged.";
+        const cases = [
+          { status: "completed", answer: merged, childEnds: "after" },
+          { status: "completed", answer: merged, childEnds: "before" },
+          { status: "completed", answer: " ", childEnds: "after" },
+          { status: "failed", answer: " ", childEnds: "after" },
+        ] as const;
+        for (const [index, { status, answer, childEnds }] of cases.entries()) {
+          const target = yield* seed(`joined-${index}`);
+          const { threadId } = target;
+          yield* say(threadId, "Delegated it.");
+          yield* TestClock.adjust("1 second");
+          const child = yield* delegate(target, "subtask");
+          yield* finishRun(threadId);
+          if (childEnds === "before") yield* finishRun(child);
+          yield* TestClock.adjust("1 minute");
+          const addendum = yield* send(threadId, "addendum");
+          const row = yield* watch(chief, target, { targetRunId: addendum.id });
+          yield* say(threadId, " ");
+          yield* finish(threadId, status);
+          assert.equal(yield* stateOf(row), "active");
+
+          if (childEnds === "after") {
+            // The joined work's blockers reach the watcher too.
+            const { requestId } = yield* block(child, "command");
+            assert.equal((yield* wakes(chief.threadId)).at(-1)!.source.requestId, requestId);
+            yield* block(child, "command", { status: "resolved" });
+            yield* TestClock.adjust("1 minute");
+            yield* finish(child);
+          }
+          assert.equal(yield* stateOf(row), "active");
+          yield* deliverTo(target);
+          yield* evaluate(row);
+          assert.equal(yield* stateOf(row), "active");
+          yield* say(threadId, answer);
+          yield* finish(threadId, status);
+          const wake = (yield* wakes(chief.threadId)).at(-1)!;
+          assert.equal(yield* stateOf(row), "settled_delivered");
+          assert.include(wake.text, `status ${status}`);
+          assert.notInclude(wake.text, "Delegated it.");
+          if (answer === merged) assert.include(wake.text, `Final message: ${merged}`);
+          else assert.notInclude(wake.text, "Final message");
+        }
+      }),
+  );
+
   it.effect("send one wake when a crash comes between it and settling its watches", () =>
     Effect.gen(function* () {
       const chief = yield* seed("crash-chief");
@@ -589,6 +780,29 @@ it.layer(layerTest)("thread watches", (it) => {
       assert.include(wake!.text, `Run ${target.runId}: failed.`);
       assert.include(wake!.text, `Run ${second.id}: completed. Final message: Done.`);
       assert.deepEqual(wake!.source.targetThreadIds, [target.threadId]);
+    }),
+  );
+
+  it.effect("keep one result's Markdown and name the item that holds all of it", () =>
+    Effect.gen(function* () {
+      const markdown = "Shipped:\n\n- first\n- second\n\n```sh\nvp test\n```";
+      for (const wakeGroup of [null, "solo"]) {
+        for (const text of [markdown, `${markdown}\n${"é".repeat(4000)}`]) {
+          const chief = yield* seedIdle(`markdown-chief-${wakeGroup}-${text.length}`);
+          const target = yield* seed(`markdown-target-${wakeGroup}-${text.length}`);
+          yield* watch(chief, target, { wakeGroup });
+          const itemId = yield* report(target.threadId, text);
+          yield* finish(target.threadId);
+          const [wake, ...others] = yield* wakes(chief.threadId);
+          assert.lengthOf(others, 0);
+          assert.include(wake!.text, linkTo(target.threadId));
+          assert.include(wake!.text, "settled with status completed.");
+          if (wakeGroup !== null) assert.include(wake!.text, `in wake group "${wakeGroup}"`);
+          assert.include(wake!.text, `Final message: ${markdown}`);
+          assert.include(wake!.text, `threadId ${target.threadId}, itemId ${itemId}.`);
+          assert.isAtMost(Buffer.byteLength(wake!.text), 4096);
+        }
+      }
     }),
   );
 
@@ -736,40 +950,81 @@ it.layer(layerTest)("thread watches", (it) => {
 
   it.effect("do not wait for the target's pull request watch, and name the pull request", () =>
     Effect.gen(function* () {
-      const sink = yield* EventSink.EventSinkV2;
       const chief = yield* seed("pr-chief");
       const target = yield* seed("pr-target");
       yield* watch(chief, target);
       const url = yield* linkPullRequest(target.threadId, 7);
+      // Once its checks finished, the watch stays on for whatever a person does next.
+      yield* readPullRequest(target.threadId, 7, { checksPending: false });
+      yield* setBackgroundTasks(target.threadId, [
+        { taskId: "pull-request-watch:github.com/owner/repo#7", kind: "monitor" },
+      ]);
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const shell = yield* orchestrator.getThreadShell(target.threadId);
       assert.isDefined(shell?.pullRequests?.[0]?.watch);
-      const now = yield* DateTime.now;
-      const { providerThreads } = yield* orchestrator.getThreadRecords(target.threadId, [
-        "providerThreads",
-      ]);
-      yield* sink.write({
-        events: [
-          events.providerThreadUpdated({
-            id: "event:pr-target:tasks",
-            threadId: target.threadId,
-            occurredAt: now,
-            payload: providerThreadFixture({
-              ...providerThreads[0]!,
-              pendingBackgroundTasks: [
-                {
-                  taskId: "pull-request-watch:github.com/owner/repo#7",
-                  kind: "monitor",
-                  awaited: true,
-                },
-              ],
-            }),
-          }),
-        ],
-      });
       yield* finish(target.threadId);
       const [wake] = yield* wakes(chief.threadId);
       assert.include(wake!.text, url);
+    }),
+  );
+
+  it.effect("wait for a pull request watch the target awaits, however it ends", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const chief = yield* seed("awaited-pr-chief");
+      const task = {
+        taskId: "pull-request-watch:github.com/owner/repo#7",
+        kind: "monitor" as const,
+        awaited: true as const,
+      };
+      /** Runs a command that ends the watch, and hands the reactor the event it must react to. */
+      const end = (
+        command: Parameters<typeof orchestrator.dispatch>[0],
+        type: OrchestrationV2DomainEvent["type"],
+      ) =>
+        Effect.gen(function* () {
+          const { storedEvents } = yield* orchestrator.dispatch(command);
+          yield* handle(storedEvents.find(({ event }) => event.type === type)!.event);
+        });
+      for (const how of ["checked", "unread", "unwatched", "settled", "provider-task"] as const) {
+        const target = yield* seed(`awaited-pr-${how}`);
+        const { threadId } = target;
+        const row = yield* watch(chief, target);
+        yield* say(threadId, "Opened it.");
+        if (how === "provider-task") yield* setBackgroundTasks(threadId, [task]);
+        else yield* linkPullRequest(threadId, 7, how === "unwatched" ? "merged" : undefined);
+        // Its checks are done, but the agent said it merges the pull request itself.
+        if (how === "unwatched") yield* readPullRequest(threadId, 7, { checksPending: false });
+        yield* finish(threadId);
+        yield* evaluate(row);
+        assert.equal(yield* stateOf(row), "active", how);
+
+        if (how === "checked") yield* readPullRequest(threadId, 7, { checksPending: false });
+        else if (how === "unread") yield* readPullRequest(threadId, 7, null);
+        else if (how === "provider-task") yield* setBackgroundTasks(threadId, []);
+        else if (how === "settled")
+          yield* end(
+            {
+              type: "thread.settle",
+              commandId: CommandId.make(`command:${threadId}:settle`),
+              threadId,
+            },
+            "thread.settled",
+          );
+        else
+          yield* end(
+            {
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`command:${threadId}:unwatch`),
+              threadId,
+              ...pullRequestKey(7),
+              watching: false,
+            },
+            "thread.pull-request-synced",
+          );
+        assert.equal(yield* stateOf(row), "settled_delivered", how);
+      }
+      assert.lengthOf(yield* wakes(chief.threadId), 5);
     }),
   );
 
@@ -1273,6 +1528,80 @@ it.layer(layerTest)("thread watches", (it) => {
       assert.lengthOf(others, 0);
       assert.include(wake!.text, "The worker is done.");
       assert.equal(yield* stateOf(outer), "settled_delivered");
+    }),
+  );
+
+  it.effect("wait for an older watch on a thread the watched run gave more work", () =>
+    Effect.gen(function* () {
+      const globalChief = yield* seed("forward-global");
+      for (const forward of ["watched", "unwatched", "grouped", "none"] as const) {
+        const repoChief = yield* seed(`forward-repo-${forward}`);
+        const { threadId } = repoChief;
+        // A group's wake names its first member, which is not the one the addendum went to.
+        const targets = [
+          yield* seed(`forward-first-${forward}`),
+          yield* seed(`forward-${forward}`),
+        ];
+        const [first, orchestratorThread] = [targets[0]!, targets[1]!];
+        yield* say(threadId, "Launched them.");
+        yield* TestClock.adjust("1 second");
+        const wakeGroup = forward === "grouped" ? "launches" : null;
+        const launches = yield* Effect.forEach(targets, (target) =>
+          Effect.flatMap(now, (createdAt) =>
+            watch(repoChief, target, {
+              watchId: `watch:launch:${target.threadId}`,
+              createdAt,
+              wakeGroup,
+            }),
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* finish(threadId);
+        yield* TestClock.adjust("1 minute");
+
+        const addendum = yield* send(threadId, "addendum");
+        const outer = yield* watch(globalChief, repoChief, {
+          targetRunId: addendum.id,
+          createdAt: yield* now,
+        });
+        yield* say(threadId, "Forwarded it.");
+        yield* TestClock.adjust("1 second");
+        if (forward !== "none") {
+          const queued = yield* sendQueued(repoChief, orchestratorThread.threadId, "addendum");
+          if (forward === "watched")
+            yield* watch(repoChief, orchestratorThread, {
+              watchId: `watch:send:${orchestratorThread.threadId}`,
+              targetRunId: queued.id,
+              createdAt: yield* now,
+            });
+        }
+        yield* TestClock.adjust("1 second");
+        yield* finish(threadId);
+        if (forward === "none") {
+          // Neither launch is this mission's concern.
+          assert.equal(yield* stateOf(outer), "settled_delivered");
+          assert.deepEqual(yield* Effect.forEach(launches, stateOf), ["active", "active"]);
+          continue;
+        }
+        assert.equal(yield* stateOf(outer), "active", forward);
+
+        yield* TestClock.adjust("1 minute");
+        yield* endTurns(orchestratorThread.threadId);
+        if (forward === "grouped") {
+          yield* finish(first.threadId);
+          assert.equal((yield* wakes(threadId))[0]!.source.targetThreadId, first.threadId);
+        } else assert.equal(yield* stateOf(launches[0]!), "active");
+        assert.equal(yield* stateOf(launches[1]!), "settled_delivered", forward);
+        // The older watch's wake carries the mission on, so its answer is the one to report.
+        assert.equal(yield* stateOf(outer), "active", forward);
+        yield* TestClock.adjust("1 second");
+        yield* say(threadId, "The addendum is merged.");
+        yield* endTurns(threadId);
+        assert.equal(yield* stateOf(outer), "settled_delivered", forward);
+        const wake = (yield* wakes(globalChief.threadId)).at(-1)!;
+        assert.include(wake.text, "Final message: The addendum is merged.");
+      }
+      assert.lengthOf(yield* wakes(globalChief.threadId), 4);
     }),
   );
 
