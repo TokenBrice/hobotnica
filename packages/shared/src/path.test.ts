@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   canonicalRepositoryPath,
+  deriveProjectSlug,
   isAbsolutePath,
   isPathLikeInput,
   isWindowsAbsolutePath,
@@ -8,6 +9,7 @@ import {
   workspaceRelativeFilePath,
   newProjectFolderName,
   normalizeProjectPathForComparison,
+  sanitizeProjectSlug,
 } from "./path.ts";
 
 describe("path helpers", () => {
@@ -69,6 +71,57 @@ describe("path helpers", () => {
     expect(canonicalRepositoryPath("Org/a%20(b)")).toBe(canonicalRepositoryPath("org/a (b)"));
     expect(canonicalRepositoryPath("Org/a%20%28b%29")).toBe(canonicalRepositoryPath("org/a (b)"));
     expect(canonicalRepositoryPath("Org/bad%ZZ")).toBe("org/bad%zz");
+  });
+
+  it("sanitizes single-segment project slugs and rejects paths or traversal strings", () => {
+    expect(sanitizeProjectSlug("pharos-watch")).toBe("pharos-watch");
+    expect(sanitizeProjectSlug("  Claude-Ville ")).toBe("claude-ville");
+    expect(sanitizeProjectSlug("hobotnica")).toBe("hobotnica");
+    expect(sanitizeProjectSlug("hq")).toBe("hq");
+    expect(sanitizeProjectSlug("t3.code_2")).toBe("t3.code_2");
+    for (const rejected of [
+      "",
+      "   ",
+      ".",
+      "..",
+      "foo..bar",
+      "/home/user/git/hq",
+      "../etc/passwd",
+      "owner/repo",
+      "C:\\Users\\dev\\repo",
+      "has space",
+      "-leading-dash",
+      "bad\0null",
+      "a".repeat(65),
+    ]) {
+      expect(sanitizeProjectSlug(rejected), rejected).toBeUndefined();
+    }
+  });
+
+  it("derives project slugs from workspace basename with title fallback", () => {
+    expect(
+      deriveProjectSlug({
+        workspaceRoot: "/home/user/git/pharos-watch",
+        title: "Pharos Watch",
+      }),
+    ).toBe("pharos-watch");
+    expect(
+      deriveProjectSlug({
+        workspaceRoot: "/home/user/git/claude-ville/",
+        title: "Custom Name",
+      }),
+    ).toBe("claude-ville");
+    expect(
+      deriveProjectSlug({
+        workspaceRoot: "C:\\Users\\dev\\Hobotnica\\",
+        title: "Ignored",
+      }),
+    ).toBe("hobotnica");
+    expect(deriveProjectSlug({ workspaceRoot: "/", title: "Pharos Watch" })).toBe("pharos-watch");
+    expect(deriveProjectSlug({ workspaceRoot: "C:\\", title: "Café Repo" })).toBe("cafe-repo");
+    expect(deriveProjectSlug({ workspaceRoot: null, title: "hq" })).toBe("hq");
+    expect(deriveProjectSlug({ workspaceRoot: "/", title: "   " })).toBeUndefined();
+    expect(deriveProjectSlug(null)).toBeUndefined();
   });
 });
 

@@ -7,6 +7,7 @@ import {
 } from "@hobotnica/contracts";
 import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { isLoopbackHostname } from "@hobotnica/shared/hostClassification";
+import { sanitizeProjectSlug } from "@hobotnica/shared/path";
 
 import { hasControlChars } from "../lib/text.ts";
 import { sanitizeExternalText } from "./externalText.ts";
@@ -32,6 +33,7 @@ export const PORTRAIT_MAX_BODY_BYTES = 65_536;
 const PORTRAIT_MODEL_MAX_CHARS = 128;
 const PORTRAIT_PROVIDER_MAX_CHARS = 64;
 const PORTRAIT_EFFORT_MAX_CHARS = 32;
+const PORTRAIT_PROJECT_MAX_CHARS = 64;
 const PORTRAIT_ID_MAX_CHARS = 256;
 export const PORTRAIT_HEADER_MAX_CHARS = 256;
 const PNG_MAGIC_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -44,6 +46,22 @@ type ClaudeVilleMood = (typeof claudeVilleMoods)[number];
 
 export function isClaudeVilleMood(value: unknown): value is ClaudeVilleMood {
   return claudeVilleMoods.some((mood) => mood === value);
+}
+
+const claudeVilleChiefOfStaffScopes = ["project", "global"] as const;
+
+export function isClaudeVilleChiefOfStaffScope(
+  value: unknown,
+): value is OrchestrationV2ChiefOfStaffScope {
+  return claudeVilleChiefOfStaffScopes.some((scope) => scope === value);
+}
+
+export function normalizeClaudeVilleChiefOfStaffScope(
+  raw: string | null | undefined,
+): OrchestrationV2ChiefOfStaffScope | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return isClaudeVilleChiefOfStaffScope(normalized) ? normalized : undefined;
 }
 
 function moodForEntry(entry: SubagentTelemetryEntry): ClaudeVilleMood {
@@ -131,6 +149,8 @@ export interface ClaudeVillePortraitQuery {
   readonly model?: string;
   readonly provider?: string;
   readonly effort?: string;
+  readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope;
+  readonly project?: string;
   readonly agentId?: string;
   readonly sessionId?: string;
   readonly nativeSessionId?: string;
@@ -190,6 +210,8 @@ export function normalizePortraitQuery(query: ClaudeVillePortraitQuery): string 
   const model = normalizePortraitQueryField(query.model, PORTRAIT_MODEL_MAX_CHARS);
   const rawProvider = normalizePortraitQueryField(query.provider, PORTRAIT_PROVIDER_MAX_CHARS);
   const effort = normalizePortraitQueryField(query.effort, PORTRAIT_EFFORT_MAX_CHARS);
+  const rawChiefOfStaffScope = normalizePortraitQueryField(query.chiefOfStaffScope, 32);
+  const rawProject = normalizePortraitQueryField(query.project, PORTRAIT_PROJECT_MAX_CHARS);
   const agentId = normalizePortraitQueryField(query.agentId, PORTRAIT_ID_MAX_CHARS);
   const sessionId = normalizePortraitQueryField(query.sessionId, PORTRAIT_ID_MAX_CHARS);
   const nativeSessionId = normalizePortraitQueryField(query.nativeSessionId, PORTRAIT_ID_MAX_CHARS);
@@ -199,6 +221,8 @@ export function normalizePortraitQuery(query: ClaudeVillePortraitQuery): string 
     !model.ok ||
     !rawProvider.ok ||
     !effort.ok ||
+    !rawChiefOfStaffScope.ok ||
+    !rawProject.ok ||
     !agentId.ok ||
     !sessionId.ok ||
     !nativeSessionId.ok ||
@@ -215,6 +239,11 @@ export function normalizePortraitQuery(query: ClaudeVillePortraitQuery): string 
           0,
           PORTRAIT_PROVIDER_MAX_CHARS,
         ) ?? undefined);
+  const normalizedChiefOfStaffScope = normalizeClaudeVilleChiefOfStaffScope(
+    rawChiefOfStaffScope.value,
+  );
+  // Boundary-only slug check: reject paths or traversal strings instead of forwarding raw input.
+  const normalizedProject = sanitizeProjectSlug(rawProject.value);
   const size: 32 | 64 = query.size === 32 ? 32 : 64;
 
   const params = new URLSearchParams();
@@ -222,6 +251,10 @@ export function normalizePortraitQuery(query: ClaudeVillePortraitQuery): string 
   if (model.value !== undefined) params.set("model", model.value);
   if (normalizedProvider !== undefined) params.set("provider", normalizedProvider);
   if (effort.value !== undefined) params.set("effort", effort.value);
+  if (normalizedChiefOfStaffScope !== undefined) {
+    params.set("chiefOfStaffScope", normalizedChiefOfStaffScope);
+  }
+  if (normalizedProject !== undefined) params.set("project", normalizedProject);
   if (agentId.value !== undefined) params.set("agentId", agentId.value);
   if (sessionId.value !== undefined) params.set("sessionId", sessionId.value);
   if (nativeSessionId.value !== undefined) params.set("nativeSessionId", nativeSessionId.value);

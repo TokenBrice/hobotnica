@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -34,7 +35,17 @@ import {
   MCP_APP_MAX_HTML_BYTES,
 } from "@hobotnica/shared/mcpApp";
 import { injectMcpAppCsp } from "@hobotnica/shared/testing/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@hobotnica/contracts";
+import {
+  NodeId,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+} from "@hobotnica/contracts";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@hobotnica/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
@@ -42,7 +53,14 @@ import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
+import { ProjectStoreV2 } from "./orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./orchestration-v2/projection/errors.ts";
+import {
+  providerThreadFixture,
+  subagentFixture,
+  threadFixture,
+} from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
@@ -1487,6 +1505,515 @@ describe("layerClaudeVillePortraitRoutes", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             configTest("hobotnica-http-portrait-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.live(
+    "resolves authoritative nativeSessionId, chiefOfStaffScope, and project slug from ProjectionStore/ProjectStore, blocks spoofing and path leaks, and isolates cache keys",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const portConfig = { ...config, port: 3873 };
+        const pngHeader = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        const upstreamUrls: Array<URL> = [];
+
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = new URL(request.url);
+            upstreamUrls.push(url);
+            if (url.pathname === "/api/portrait") {
+              const scope = url.searchParams.get("chiefOfStaffScope") ?? "none";
+              const proj = url.searchParams.get("project") ?? "none";
+              const nativeId = url.searchParams.get("nativeSessionId") ?? "none";
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(new Uint8Array([...pngHeader, upstreamUrls.length]), {
+                  status: 200,
+                  headers: {
+                    "content-type": "image/png",
+                    etag: `"etag-${scope}-${proj}-${nativeId}"`,
+                    "x-claudeville-sprite-id": `${scope}:${proj}:${nativeId}`,
+                    "x-claudeville-asset-version": "v99",
+                    "x-claudeville-identity": "matched",
+                  },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({ pushEnabled: false }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+        );
+        const layerConfig = Layer.succeed(ServerConfig.ServerConfig, portConfig);
+        const layerSecrets = ServerSecretStore.layer.pipe(Layer.provideMerge(layerConfig));
+        const layerAuth = LocalAuth.layer.pipe(Layer.provideMerge(layerSecrets));
+        const authServices = yield* Layer.build(layerAuth);
+        const localAuth = Context.get(authServices, LocalAuth.LocalAuth);
+        const ownerToken = yield* LocalAuth.readOwnerToken().pipe(Effect.provide(layerSecrets));
+
+        const now = DateTime.makeUnsafe("2026-12-31T10:00:00.000Z");
+        const agyDriver = ProviderDriverKind.make("antigravity");
+        const agyInstance = ProviderInstanceId.make("antigravity");
+        const hqProjectId = ProjectId.make("proj-hq");
+        const cvProjectId = ProjectId.make("proj-cv");
+        const rogerId = ThreadId.make("thread-roger");
+        const cosCvId = ThreadId.make("thread-cos-cv");
+        const regularId = ThreadId.make("thread-regular");
+        const deletedCosId = ThreadId.make("thread-deleted-cos");
+        const appChildId = ThreadId.make("thread-app-child");
+        const nullNativeId = ThreadId.make("thread-null-native");
+        const findErrorThreadId = ThreadId.make("thread-find-error");
+        const ctxErrorThreadId = ThreadId.make("thread-ctx-error");
+
+        const rogerPtId = ProviderThreadId.make("provider-thread:provider:antigravity:roger");
+        const cosCvPtId = ProviderThreadId.make("provider-thread:provider:antigravity:cos-cv");
+        const regularPtId = ProviderThreadId.make("provider-thread:provider:antigravity:regular");
+        const childPtId = ProviderThreadId.make("provider-thread:provider:antigravity:child");
+        const nullNativePtId = ProviderThreadId.make(
+          "provider-thread:provider:antigravity:null-native",
+        );
+        const appChildSubagentId = NodeId.make("sub-app-2");
+
+        let regularScope: "global" | "project" | undefined = undefined;
+        let regularProjectId: ProjectId = hqProjectId;
+
+        const agyModelSelection = { instanceId: agyInstance, model: "gemini-4-neon" };
+
+        const storedThreads = () =>
+          new Map([
+            [
+              rogerId,
+              threadFixture({
+                id: rogerId,
+                projectId: hqProjectId,
+                title: "ROGER",
+                chiefOfStaffScope: "global",
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: rogerPtId,
+                createdAt: now,
+              }),
+            ],
+            [
+              cosCvId,
+              threadFixture({
+                id: cosCvId,
+                projectId: cvProjectId,
+                title: "CoS-CLAUDEVILLE",
+                chiefOfStaffScope: "project",
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: cosCvPtId,
+                createdAt: now,
+              }),
+            ],
+            [
+              regularId,
+              threadFixture({
+                id: regularId,
+                projectId: regularProjectId,
+                title: "Regular Thread",
+                ...(regularScope === undefined ? {} : { chiefOfStaffScope: regularScope }),
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: regularPtId,
+                createdAt: now,
+              }),
+            ],
+            [
+              deletedCosId,
+              threadFixture({
+                id: deletedCosId,
+                projectId: hqProjectId,
+                title: "Deleted CoS",
+                chiefOfStaffScope: "global",
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: null,
+                deletedAt: now,
+                createdAt: now,
+              }),
+            ],
+            [
+              appChildId,
+              threadFixture({
+                id: appChildId,
+                projectId: cvProjectId,
+                title: "Delegated Worker",
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: childPtId,
+                lineage: {
+                  parentThreadId: rogerId,
+                  relationshipToParent: "subagent",
+                  rootThreadId: rogerId,
+                },
+                createdAt: now,
+              }),
+            ],
+            [
+              nullNativeId,
+              threadFixture({
+                id: nullNativeId,
+                projectId: hqProjectId,
+                title: "Null Native Ref",
+                chiefOfStaffScope: "project",
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: null,
+                createdAt: now,
+              }),
+            ],
+            [
+              ctxErrorThreadId,
+              threadFixture({
+                id: ctxErrorThreadId,
+                projectId: cvProjectId,
+                title: "Context Error CoS",
+                chiefOfStaffScope: "project",
+                modelSelection: agyModelSelection,
+                providerInstanceId: agyInstance,
+                activeProviderThreadId: cosCvPtId,
+                createdAt: now,
+              }),
+            ],
+          ]);
+
+        const providerThreadsByThreadId = new Map([
+          [
+            rogerId,
+            [
+              providerThreadFixture({
+                id: rogerPtId,
+                driver: agyDriver,
+                providerInstanceId: agyInstance,
+                providerSessionId: ProviderSessionId.make("ps-roger"),
+                appThreadId: rogerId,
+                nativeThreadRef: {
+                  driver: agyDriver,
+                  nativeId: "uuid-roger-antigravity",
+                  strength: "strong",
+                },
+                status: "idle",
+                createdAt: now,
+              }),
+            ],
+          ],
+          [
+            cosCvId,
+            [
+              providerThreadFixture({
+                id: cosCvPtId,
+                driver: agyDriver,
+                providerInstanceId: agyInstance,
+                providerSessionId: ProviderSessionId.make("ps-cos-cv"),
+                appThreadId: cosCvId,
+                nativeThreadRef: {
+                  driver: agyDriver,
+                  nativeId: "uuid-cos-cv-antigravity",
+                  strength: "strong",
+                },
+                status: "idle",
+                createdAt: now,
+              }),
+            ],
+          ],
+          [
+            regularId,
+            [
+              providerThreadFixture({
+                id: regularPtId,
+                driver: agyDriver,
+                providerInstanceId: agyInstance,
+                providerSessionId: ProviderSessionId.make("ps-regular"),
+                appThreadId: regularId,
+                nativeThreadRef: null,
+                status: "idle",
+                createdAt: now,
+              }),
+            ],
+          ],
+          [
+            appChildId,
+            [
+              providerThreadFixture({
+                id: childPtId,
+                driver: agyDriver,
+                providerInstanceId: agyInstance,
+                providerSessionId: ProviderSessionId.make("ps-child"),
+                appThreadId: appChildId,
+                nativeThreadRef: {
+                  driver: agyDriver,
+                  nativeId: "uuid-app-child-antigravity",
+                  strength: "strong",
+                },
+                status: "idle",
+                createdAt: now,
+              }),
+            ],
+          ],
+          [
+            nullNativeId,
+            [
+              providerThreadFixture({
+                id: nullNativePtId,
+                driver: agyDriver,
+                providerInstanceId: agyInstance,
+                providerSessionId: ProviderSessionId.make("ps-null-native"),
+                appThreadId: nullNativeId,
+                nativeThreadRef: {
+                  driver: agyDriver,
+                  nativeId: null,
+                  strength: "weak",
+                },
+                status: "idle",
+                createdAt: now,
+              }),
+            ],
+          ],
+        ]);
+
+        const projectShells = new Map([
+          [
+            hqProjectId,
+            {
+              id: hqProjectId,
+              title: "hq",
+              workspaceRoot: "/home/user/git/hq",
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: DateTime.formatIso(now),
+              updatedAt: DateTime.formatIso(now),
+            },
+          ],
+          [
+            cvProjectId,
+            {
+              id: cvProjectId,
+              title: "ClaudeVille",
+              workspaceRoot: "/home/user/git/claude-ville",
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: DateTime.formatIso(now),
+              updatedAt: DateTime.formatIso(now),
+            },
+          ],
+        ]);
+
+        const routeLayer = ServerHttp.layerClaudeVillePortraitRoutes.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerConfig,
+              Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, bridge),
+              Layer.succeed(LocalAuth.LocalAuth, localAuth),
+              Layer.mock(ProjectionStoreV2)({
+                findThread: (id) =>
+                  id === findErrorThreadId
+                    ? Effect.fail(new ProjectionStoreReadError({ threadId: id }))
+                    : Effect.sync(() => storedThreads().get(id) ?? null),
+                findDelegatedTaskByChildThread: (childId) =>
+                  Effect.sync(() => {
+                    if (childId !== appChildId) return null;
+                    const childThread = storedThreads().get(appChildId)!;
+                    return {
+                      subagent: subagentFixture({
+                        id: appChildSubagentId,
+                        threadId: rogerId,
+                        runId: RunId.make("run-parent"),
+                        parentNodeId: NodeId.make("node-parent"),
+                        origin: "app_owned",
+                        createdBy: "agent",
+                        driver: agyDriver,
+                        providerInstanceId: agyInstance,
+                        childThreadId: appChildId,
+                        prompt: "Delegate task",
+                        status: "running",
+                        updatedAt: now,
+                      }),
+                      childThread,
+                      toolCallCount: 0,
+                      tokenUsage: null,
+                      lastActivityAtMs: DateTime.toEpochMillis(now),
+                    };
+                  }),
+                getThreadProviderContext: (id) =>
+                  id === ctxErrorThreadId
+                    ? Effect.fail(new ProjectionStoreReadError({ threadId: id }))
+                    : Effect.sync(() => ({
+                        thread: storedThreads().get(id)!,
+                        providerSessions: [],
+                        providerThreads: providerThreadsByThreadId.get(id) ?? [],
+                      })),
+              }),
+              Layer.mock(ProjectStoreV2)({
+                getShell: (id) => Effect.sync(() => Option.fromNullishOr(projectShells.get(id))),
+              }),
+            ),
+          ),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+        const getPortrait = (query: string) =>
+          Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3873${ServerHttp.CLAUDEVILLE_PORTRAIT_PATH}?${query}`, {
+                headers: {
+                  host: "127.0.0.1:3873",
+                  authorization: `Bearer ${ownerToken}`,
+                },
+              }),
+            ),
+          );
+
+        // 1. Idle Global CoS resolves authoritative chiefOfStaffScope, project slug, and native UUID
+        // even when the client omits them (or sends an internal provider-thread id).
+        const rogerRes = yield* getPortrait(
+          `provider=antigravity&model=gemini-4-neon&threadId=${rogerId}&nativeSessionId=${encodeURIComponent(rogerPtId)}&size=32`,
+        );
+        expect(rogerRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBe("global");
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("hq");
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBe(
+          "uuid-roger-antigravity",
+        );
+
+        // 2. Repo-specific Project CoS resolves project=claude-ville and chiefOfStaffScope=project.
+        const cosCvRes = yield* getPortrait(
+          `provider=antigravity&model=gemini-4-neon&threadId=${cosCvId}&size=64`,
+        );
+        expect(cosCvRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBe("project");
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("claude-ville");
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBe(
+          "uuid-cos-cv-antigravity",
+        );
+
+        // 3. Anti-spoofing: client cannot elevate a regular thread to Global CoS, spoof another
+        // project, or inject a fake nativeSessionId when threadId resolves locally.
+        const spoofRes = yield* getPortrait(
+          `provider=antigravity&model=gemini-4-neon&threadId=${regularId}&chiefOfStaffScope=global&project=claude-ville&nativeSessionId=stolen-uuid&size=32`,
+        );
+        expect(spoofRes.status).toBe(200);
+        expect(spoofRes.headers.get("x-claudeville-sprite-id")).toBe("none:hq:none");
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("hq");
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBeNull();
+
+        // 4. Promoting & moving regularId immediately misses the 60s portraitCache via distinct query keys.
+        const hitsBeforePromote = upstreamUrls.length;
+        regularScope = "project";
+        regularProjectId = cvProjectId;
+        const promotedRes = yield* getPortrait(
+          `provider=antigravity&model=gemini-4-neon&threadId=${regularId}&size=32`,
+        );
+        expect(promotedRes.status).toBe(200);
+        expect(upstreamUrls.length).toBe(hitsBeforePromote + 1);
+        expect(promotedRes.headers.get("x-claudeville-sprite-id")).toBe(
+          "project:claude-ville:none",
+        );
+
+        // 5. Deleted CoS thread strips chiefOfStaffScope.
+        const deletedRes = yield* getPortrait(
+          `provider=antigravity&threadId=${deletedCosId}&chiefOfStaffScope=global&size=32`,
+        );
+        expect(deletedRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+
+        // 6. Provider-native subagent under Global CoS ROGER must NOT inherit ROGER's CoS scope
+        // or ROGER's nativeSessionId; keeps subagent's own nativeSessionId and resolves project.
+        const nativeSubRes = yield* getPortrait(
+          `provider=antigravity&threadId=${rogerId}&subagentId=sub-native-1&chiefOfStaffScope=global&nativeSessionId=uuid-subagent-1&size=32`,
+        );
+        expect(nativeSubRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBe("uuid-subagent-1");
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("hq");
+
+        // 7a. App-owned child subagent matching its delegated task resolves child's own
+        // nativeSessionId & project, and strips CoS scope.
+        const appSubRes = yield* getPortrait(
+          `provider=antigravity&threadId=${appChildId}&subagentId=${appChildSubagentId}&chiefOfStaffScope=project&size=32`,
+        );
+        expect(appSubRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBe(
+          "uuid-app-child-antigravity",
+        );
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("claude-ville");
+
+        // 7b. Nested provider-native subagent owned by that delegated child thread must NOT
+        // receive the delegate child's nativeSessionId (keeps its own when provided, omits when absent).
+        const nestedNativeWithIdRes = yield* getPortrait(
+          `provider=antigravity&threadId=${appChildId}&subagentId=sub-nested-native-1&nativeSessionId=uuid-nested-native&size=32`,
+        );
+        expect(nestedNativeWithIdRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBe("uuid-nested-native");
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("claude-ville");
+
+        const nestedNativeNoIdRes = yield* getPortrait(
+          `provider=antigravity&threadId=${appChildId}&subagentId=sub-nested-native-2&size=32`,
+        );
+        expect(nestedNativeNoIdRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("claude-ville");
+
+        // 7c. Thread with activeProviderThreadId=null and stored providerThread nativeId=null
+        // succeeds cleanly without throwing a defect.
+        const nullNativeRes = yield* getPortrait(
+          `provider=antigravity&threadId=${nullNativeId}&size=32`,
+        );
+        expect(nullNativeRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBe("project");
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("hq");
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBeNull();
+
+        // 8. Without threadId, host paths/traversal in project and invalid scopes are dropped;
+        // control chars in chiefOfStaffScope/project/mood return 404 with zero upstream fetch.
+        const pathLeakRes = yield* getPortrait(
+          "provider=antigravity&chiefOfStaffScope=admin&project=%2Fhome%2Fuser%2Fgit%2Fhq&size=32",
+        );
+        expect(pathLeakRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBeNull();
+
+        // 9. Store lookup errors fail closed rather than trusting client-supplied role/project/session hints.
+        const findErrRes = yield* getPortrait(
+          `provider=antigravity&threadId=${findErrorThreadId}&chiefOfStaffScope=global&project=hq&nativeSessionId=spoof-1&size=32`,
+        );
+        expect(findErrRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBeNull();
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBeNull();
+
+        const ctxErrRes = yield* getPortrait(
+          `provider=antigravity&threadId=${ctxErrorThreadId}&nativeSessionId=spoof-2&size=32`,
+        );
+        expect(ctxErrRes.status).toBe(200);
+        expect(upstreamUrls.at(-1)?.searchParams.get("chiefOfStaffScope")).toBe("project");
+        expect(upstreamUrls.at(-1)?.searchParams.get("project")).toBe("claude-ville");
+        expect(upstreamUrls.at(-1)?.searchParams.get("nativeSessionId")).toBeNull();
+
+        const hitsBeforeCtrl = upstreamUrls.length;
+        for (const bad of ["chiefOfStaffScope=global%00", "project=hq%0aevil", "mood=working%0d"]) {
+          const ctrlRes = yield* getPortrait(bad);
+          expect(ctrlRes.status).toBe(404);
+          expect(ctrlRes.headers.get("cache-control")).toBe("private, no-store");
+        }
+        expect(upstreamUrls.length).toBe(hitsBeforeCtrl);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            configTest("hobotnica-http-portrait-auth-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),

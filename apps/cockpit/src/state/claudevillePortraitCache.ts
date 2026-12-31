@@ -1,3 +1,4 @@
+import { sanitizeProjectSlug } from "@hobotnica/shared/path";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { registerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
@@ -14,6 +15,18 @@ export function isClaudeVillePortraitMood(value: unknown): value is ClaudeVilleP
   );
 }
 
+const CLAUDEVILLE_CHIEF_OF_STAFF_SCOPES = ["project", "global"] as const;
+export type ClaudeVilleChiefOfStaffScope = (typeof CLAUDEVILLE_CHIEF_OF_STAFF_SCOPES)[number];
+
+export function isClaudeVilleChiefOfStaffScope(
+  value: unknown,
+): value is ClaudeVilleChiefOfStaffScope {
+  return (
+    typeof value === "string" &&
+    (CLAUDEVILLE_CHIEF_OF_STAFF_SCOPES as ReadonlyArray<string>).includes(value)
+  );
+}
+
 export interface ClaudeVillePortraitStatus {
   readonly available: boolean;
   readonly assetVersion: string | null;
@@ -25,12 +38,15 @@ export interface ClaudeVillePortraitUrlParams {
   readonly provider?: string | null | undefined;
   readonly model?: string | null | undefined;
   readonly effort?: string | null | undefined;
+  readonly chiefOfStaffScope?: ClaudeVilleChiefOfStaffScope | null | undefined;
+  readonly project?: string | null | undefined;
   readonly threadId?: string | null | undefined;
   readonly nativeSessionId?: string | null | undefined;
   readonly subagentId?: string | null | undefined;
   readonly mood?: ClaudeVillePortraitMood | null | undefined;
   readonly size?: 32 | 64 | undefined;
   readonly assetVersion?: string | null | undefined;
+  readonly revision?: string | null | undefined;
 }
 
 export interface RefreshClaudeVillePortraitStatusOptions {
@@ -123,6 +139,14 @@ let visibilityListenerAttached = false;
 let errorRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let lastErrorRefreshAtMs = 0;
 const { subscribe, notify: notifyListeners } = createExternalStoreCache();
+const healthyReprobeListeners = new Set<() => void>();
+
+export function subscribeClaudeVillePortraitHealthyReprobe(listener: () => void): () => void {
+  healthyReprobeListeners.add(listener);
+  return () => {
+    healthyReprobeListeners.delete(listener);
+  };
+}
 
 function getSnapshot(): ClaudeVillePortraitStatus {
   return currentStatus;
@@ -339,12 +363,28 @@ export function notifyClaudeVillePortraitLoadError(): void {
     errorRefreshTimer = null;
     if (enabledSubscriberCount <= 0 || !currentStatus.available) return;
     lastErrorRefreshAtMs = Date.now();
+    const epochBefore = cacheEpoch;
     void fetchPortraitStatus({
       bypassCache: true,
       forceServer: true,
       forceEpochBump: false,
+    }).then((status) => {
+      if (epochBefore !== cacheEpoch || !status.available || enabledSubscriberCount <= 0) return;
+      for (const listener of Array.from(healthyReprobeListeners)) {
+        listener();
+      }
     });
   }, waitMs);
+}
+
+/** Produces a compact opaque token so provider-binding swaps revalidate without leaking internal IDs. */
+function hashOpaqueRevision(value: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 function appendParam(params: URLSearchParams, key: string, value: string | null | undefined): void {
@@ -360,6 +400,13 @@ export function buildClaudeVillePortraitUrl(params: ClaudeVillePortraitUrlParams
   appendParam(search, "provider", params.provider);
   appendParam(search, "model", params.model);
   appendParam(search, "effort", params.effort);
+  if (isClaudeVilleChiefOfStaffScope(params.chiefOfStaffScope)) {
+    search.set("chiefOfStaffScope", params.chiefOfStaffScope);
+  }
+  const projectSlug = sanitizeProjectSlug(params.project);
+  if (projectSlug !== undefined) {
+    search.set("project", projectSlug);
+  }
   appendParam(search, "threadId", params.threadId);
   appendParam(search, "nativeSessionId", params.nativeSessionId);
   appendParam(search, "subagentId", params.subagentId);
@@ -370,6 +417,12 @@ export function buildClaudeVillePortraitUrl(params: ClaudeVillePortraitUrlParams
     search.set("size", String(params.size));
   }
   appendParam(search, "v", params.assetVersion);
+  if (typeof params.revision === "string") {
+    const trimmedRevision = params.revision.trim();
+    if (trimmedRevision.length > 0) {
+      search.set("r", hashOpaqueRevision(trimmedRevision));
+    }
+  }
   const query = search.toString();
   return query.length > 0 ? `/api/claudeville/portrait?${query}` : "/api/claudeville/portrait";
 }
@@ -390,6 +443,7 @@ export function resetClaudeVillePortraitCacheForTest(
   options?: ResetClaudeVillePortraitCacheOptions,
 ): void {
   forgetPortraitProbes();
+  healthyReprobeListeners.clear();
   enabledSubscriberCount = 0;
   if (visibilityListenerAttached) {
     if (typeof globalThis.document?.removeEventListener === "function") {

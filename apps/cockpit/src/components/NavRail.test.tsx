@@ -2213,8 +2213,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(activeUrl.searchParams.get("provider")).toBe("claudeAgent");
     expect(activeUrl.searchParams.get("model")).toBe("claude-opus-4-6");
     expect(activeUrl.searchParams.get("effort")).toBe("max");
+    expect(activeUrl.searchParams.get("project")).toBe("proj-1");
+    expect(activeUrl.searchParams.get("chiefOfStaffScope")).toBeNull();
     expect(activeUrl.searchParams.get("threadId")).toBe("t-active");
-    expect(activeUrl.searchParams.get("nativeSessionId")).toBe("native-active-1");
+    expect(activeUrl.searchParams.get("nativeSessionId")).toBeNull();
     expect(activeUrl.searchParams.get("size")).toBe("32");
     expect(activeUrl.searchParams.get("v")).toBe("v9");
 
@@ -2247,8 +2249,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(settledUrl.searchParams.get("provider")).toBe("codex");
     expect(settledUrl.searchParams.get("model")).toBe("gpt-5.4");
     expect(settledUrl.searchParams.get("effort")).toBe("xhigh");
+    expect(settledUrl.searchParams.get("project")).toBe("proj-1");
     expect(settledUrl.searchParams.get("threadId")).toBe("t-settled");
-    expect(settledUrl.searchParams.get("nativeSessionId")).toBe("native-settled-2");
+    expect(settledUrl.searchParams.get("nativeSessionId")).toBeNull();
     expect(settledUrl.searchParams.get("v")).toBe("v9");
 
     act(() => {
@@ -2272,7 +2275,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const approvalPreload = approvalPortrait.querySelector<HTMLImageElement>("img.hidden")!;
     const approvalUrl = new URL(approvalPreload.getAttribute("src")!, "http://127.0.0.1");
     expect(approvalUrl.searchParams.get("effort")).toBe("high");
-    expect(approvalUrl.searchParams.get("nativeSessionId")).toBe("native-approval-3");
+    expect(approvalUrl.searchParams.get("project")).toBe("proj-1");
+    expect(approvalUrl.searchParams.get("nativeSessionId")).toBeNull();
 
     // Right-click directly on active portrait opens the identical thread context menu.
     const ctxEvent = new MouseEvent("contextmenu", {
@@ -2300,6 +2304,129 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(container.querySelectorAll("[data-agent-portrait]")).toHaveLength(0);
     expect(activeCard.querySelectorAll('svg[data-provider-icon="claude"]')).toHaveLength(1);
     expect(settledRow.querySelectorAll('svg[data-provider-icon="codex"]')).toHaveLength(1);
+  });
+
+  it("forwards chiefOfStaffScope and project slugs across active cards, collapsed spine, and settled rows without internal activeProviderThreadId", async () => {
+    resetClaudeVillePortraitCacheForTest();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v15" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-hq": makeNamedProject("proj-hq", "hq", {
+          workspaceRoot: "/home/user/git/hq",
+        }),
+        "proj-cv": makeNamedProject("proj-cv", "ClaudeVille", {
+          workspaceRoot: "/home/user/git/claude-ville",
+        }),
+        "proj-pw": makeNamedProject("proj-pw", "Pharos Watch", {
+          workspaceRoot: "/home/user/git/pharos-watch",
+        }),
+      },
+      threadsById: {
+        "t-roger": makeNavThread("t-roger", "proj-hq", {
+          title: "ROGER",
+          chiefOfStaffScope: "global",
+          providerInstanceId: "antigravity",
+          modelSelection: {
+            instanceId: "antigravity",
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "xhigh" }],
+          },
+          activeProviderThreadId: "provider-thread:provider:antigravity:internal-1",
+          updatedAt: T3,
+        }),
+        "t-cos-cv": makeNavThread("t-cos-cv", "proj-cv", {
+          title: "CoS-CLAUDEVILLE",
+          chiefOfStaffScope: "project",
+          providerInstanceId: "antigravity",
+          modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+          activeProviderThreadId: "provider-thread:provider:antigravity:internal-2",
+          updatedAt: T2,
+        }),
+        "t-cos-pw-settled": makeNavThread("t-cos-pw-settled", "proj-pw", {
+          title: "CoS-PHAROS-WATCH",
+          chiefOfStaffScope: "project",
+          providerInstanceId: "antigravity",
+          modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+          activeProviderThreadId: "provider-thread:provider:antigravity:internal-3",
+          settledAt: T1,
+          updatedAt: T1,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "t-roger",
+      uiPrefs: {
+        showRawDelegationTools: false,
+        streamWidth: "comfortable",
+        sidebarCollapsed: false,
+        settledShelfExpanded: true,
+        showClaudeVillePortraits: true,
+      },
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    const renderRail = async (collapsed: boolean) => {
+      await act(async () => {
+        root.render(
+          <NavRailWithContextMenu
+            collapsed={collapsed}
+            searchInputRef={searchRef}
+            onStartDraft={vi.fn()}
+          />,
+        );
+        for (let i = 0; i < 6; i += 1) {
+          await Promise.resolve();
+        }
+      });
+    };
+
+    await renderRail(false);
+
+    const readPortraitUrl = (selector: string) => {
+      const img = container.querySelector<HTMLImageElement>(
+        `${selector} [data-agent-portrait] img`,
+      );
+      expect(img, selector).not.toBeNull();
+      return new URL(img!.getAttribute("src")!, "http://127.0.0.1");
+    };
+
+    const rogerUrl = readPortraitUrl('[data-thread-card="t-roger"]');
+    expect(rogerUrl.searchParams.get("chiefOfStaffScope")).toBe("global");
+    expect(rogerUrl.searchParams.get("project")).toBe("hq");
+    expect(rogerUrl.searchParams.get("threadId")).toBe("t-roger");
+    expect(rogerUrl.searchParams.get("nativeSessionId")).toBeNull();
+
+    const cvUrl = readPortraitUrl('[data-thread-card="t-cos-cv"]');
+    expect(cvUrl.searchParams.get("chiefOfStaffScope")).toBe("project");
+    expect(cvUrl.searchParams.get("project")).toBe("claude-ville");
+    expect(cvUrl.searchParams.get("nativeSessionId")).toBeNull();
+
+    const settledPwUrl = readPortraitUrl('[data-settled-thread-row="t-cos-pw-settled"]');
+    expect(settledPwUrl.searchParams.get("chiefOfStaffScope")).toBe("project");
+    expect(settledPwUrl.searchParams.get("project")).toBe("pharos-watch");
+    expect(settledPwUrl.searchParams.get("nativeSessionId")).toBeNull();
+
+    // Collapsed spine renders NavSpineReticle with the same CoS scope and project slug.
+    await renderRail(true);
+    const spineRogerUrl = readPortraitUrl('[data-nav-spine-item="t-roger"]');
+    expect(spineRogerUrl.searchParams.get("chiefOfStaffScope")).toBe("global");
+    expect(spineRogerUrl.searchParams.get("project")).toBe("hq");
+    expect(spineRogerUrl.searchParams.get("nativeSessionId")).toBeNull();
+
+    const spineCvUrl = readPortraitUrl('[data-nav-spine-item="t-cos-cv"]');
+    expect(spineCvUrl.searchParams.get("chiefOfStaffScope")).toBe("project");
+    expect(spineCvUrl.searchParams.get("project")).toBe("claude-ville");
+    expect(spineCvUrl.searchParams.get("nativeSessionId")).toBeNull();
   });
 
   it("initializes CommandPalette selection to the first enabled item on query change and skips disabled rows with Enter and Arrow keys", () => {

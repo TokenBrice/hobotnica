@@ -57,6 +57,8 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
         provider: "claudeAgent",
         model: "claude-opus-4-6",
         effort: "  high ",
+        chiefOfStaffScope: "global",
+        project: "HQ",
         threadId: "thread-1",
         nativeSessionId: null,
         subagentId: "   ",
@@ -64,8 +66,111 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
         assetVersion: "v42",
       }),
     ).toBe(
-      "/api/claudeville/portrait?provider=claudeAgent&model=claude-opus-4-6&effort=high&threadId=thread-1&size=64&v=v42",
+      "/api/claudeville/portrait?provider=claudeAgent&model=claude-opus-4-6&effort=high&chiefOfStaffScope=global&project=hq&threadId=thread-1&size=64&v=v42",
     );
+    // Reject invalid scope values and host filesystem / traversal paths.
+    expect(
+      buildClaudeVillePortraitUrl({
+        provider: "antigravity",
+        chiefOfStaffScope: "admin" as unknown as "global",
+        project: "/home/user/git/hq",
+        size: 32,
+      }),
+    ).toBe("/api/claudeville/portrait?provider=antigravity&size=32");
+    expect(
+      buildClaudeVillePortraitUrl({
+        provider: "antigravity",
+        chiefOfStaffScope: "project",
+        project: "../etc/passwd",
+        size: 32,
+      }),
+    ).toBe("/api/claudeville/portrait?provider=antigravity&chiefOfStaffScope=project&size=32");
+  });
+
+  it("re-fetches immediately without mood dwell when chiefOfStaffScope or project changes", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ available: true, assetVersion: "v11" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      act(() => {
+        root.render(
+          <AgentPortrait
+            provider="antigravity"
+            model="gemini-4-neon"
+            effort="xhigh"
+            project="hq"
+            threadId="thread-roger"
+            mood="working"
+            size={28}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      const firstPreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(firstPreload.getAttribute("src")).toBe(
+        "/api/claudeville/portrait?provider=antigravity&model=gemini-4-neon&effort=xhigh&project=hq&threadId=thread-roger&mood=working&size=32&v=v11",
+      );
+      act(() => {
+        firstPreload.dispatchEvent(new Event("load"));
+      });
+      expect(
+        container.querySelector("[data-agent-portrait]")?.getAttribute("data-agent-portrait"),
+      ).toBe("ready");
+
+      // Promoting to Global CoS immediately starts a new preload with zero 1500ms dwell delay.
+      act(() => {
+        root.render(
+          <AgentPortrait
+            provider="antigravity"
+            model="gemini-4-neon"
+            effort="xhigh"
+            chiefOfStaffScope="global"
+            project="hq"
+            threadId="thread-roger"
+            mood="working"
+            size={28}
+          />,
+        );
+      });
+      const promotedPreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(promotedPreload).not.toBeNull();
+      expect(promotedPreload.getAttribute("src")).toContain("chiefOfStaffScope=global");
+      expect(promotedPreload.getAttribute("src")).toContain("project=hq");
+      act(() => {
+        promotedPreload.dispatchEvent(new Event("load"));
+      });
+      expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toContain(
+        "chiefOfStaffScope=global",
+      );
+
+      // Switching to a repo-specific Project CoS immediately triggers a fresh preload for the new slug.
+      act(() => {
+        root.render(
+          <AgentPortrait
+            provider="antigravity"
+            model="gemini-4-neon"
+            effort="xhigh"
+            chiefOfStaffScope="project"
+            project="claude-ville"
+            threadId="thread-roger"
+            mood="working"
+            size={28}
+          />,
+        );
+      });
+      const projectPreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+      expect(projectPreload).not.toBeNull();
+      expect(projectPreload.getAttribute("src")).toContain("chiefOfStaffScope=project");
+      expect(projectPreload.getAttribute("src")).toContain("project=claude-ville");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders ProviderIcon fallback when ClaudeVille status is offline or disabled without console noise", async () => {
@@ -642,6 +747,77 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("re-fetches immediately with an opaque revision param when identityRevision attaches or changes without leaking provider-thread IDs", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v12" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const renderPortrait = (identityRevision: string | null) =>
+      act(() => {
+        root.render(
+          <AgentPortrait
+            provider="antigravity"
+            model="gemini-4-neon"
+            chiefOfStaffScope="global"
+            project="hq"
+            threadId="t-roger"
+            identityRevision={identityRevision}
+            mood="working"
+            size={28}
+          />,
+        );
+      });
+
+    // 1. Initial unbound thread (null activeProviderThreadId) loads without r= or nativeSessionId=.
+    renderPortrait(null);
+    await flushMicrotasks();
+    const initialPreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+    const initialUrl = new URL(initialPreload.getAttribute("src")!, "http://127.0.0.1");
+    expect(initialUrl.searchParams.get("r")).toBeNull();
+    expect(initialUrl.searchParams.get("nativeSessionId")).toBeNull();
+    act(() => {
+      initialPreload.dispatchEvent(new Event("load"));
+    });
+    expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toBe(
+      initialPreload.getAttribute("src"),
+    );
+
+    // 2. Attaching a provider thread with unchanged model, mood, scope, and project immediately triggers
+    // a fresh preload with an opaque r= hash (keeping the previous bust visible until decoded).
+    renderPortrait("provider-thread:provider:antigravity:first-binding");
+    const visibleDuringAttach = container.querySelector<HTMLImageElement>("img:not(.hidden)")!;
+    expect(visibleDuringAttach.getAttribute("src")).toBe(initialPreload.getAttribute("src"));
+    const attachPreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+    const attachSrc = attachPreload.getAttribute("src")!;
+    const attachUrl = new URL(attachSrc, "http://127.0.0.1");
+    const firstRev = attachUrl.searchParams.get("r");
+    expect(firstRev).toMatch(/^[0-9a-f]{8}$/u);
+    expect(attachSrc).not.toContain("provider-thread");
+    expect(attachSrc).not.toContain("first-binding");
+    expect(attachUrl.searchParams.get("nativeSessionId")).toBeNull();
+    act(() => {
+      attachPreload.dispatchEvent(new Event("load"));
+    });
+    expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toBe(attachSrc);
+
+    // 3. Replacing the provider thread (same model/mood/scope/project) produces a distinct opaque r=.
+    renderPortrait("provider-thread:provider:antigravity:second-binding");
+    const replacePreload = container.querySelector<HTMLImageElement>("img.hidden")!;
+    const replaceUrl = new URL(replacePreload.getAttribute("src")!, "http://127.0.0.1");
+    const secondRev = replaceUrl.searchParams.get("r");
+    expect(secondRev).toMatch(/^[0-9a-f]{8}$/u);
+    expect(secondRev).not.toBe(firstRev);
+    act(() => {
+      replacePreload.dispatchEvent(new Event("load"));
+    });
+    expect(container.querySelector("img:not(.hidden)")?.getAttribute("src")).toBe(
+      replacePreload.getAttribute("src"),
+    );
   });
 });
 

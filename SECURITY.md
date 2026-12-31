@@ -36,7 +36,7 @@ It is **not a sandbox**: it intentionally launches coding agents (every driver i
 - **Chief of Staff thread** (`/mcp`): an agent thread the local owner gave the `project` or `global` role. It keeps that thread's credential and limits, and may also start top-level threads [within its launch scope](#chief-of-staff-threads).
 - **Outside MCP client** (`/mcp`): uses the owner bearer token, so it holds the local owner's full authority.
 - **Signed asset URL** (minted by the authenticated `/api/assets/` flow): reads one file pinned by device/inode identity until expiry. A workspace HTML page's URL also serves [its folder subtree](#signed-assets).
-- **ClaudeVille bridge peer** (optional; loopback HTTP plus the `0600` `secrets/claudeville-bridge-token`): exchanges telemetry and triggers cockpit focus on loopback only. Upstream portrait reads (`/api/portrait*`) are loopback-only unauthenticated GETs and never carry the bridge token.
+- **ClaudeVille bridge peer** (optional; loopback HTTP plus the `0600` `secrets/claudeville-bridge-token`): exchanges telemetry and triggers cockpit focus on loopback only. Upstream portrait reads (`/api/portrait*`) are loopback-only unauthenticated GETs verified by peer UID on Linux (never carrying the bridge token).
 - **Untrusted rendered content** (Markdown, HTML renders, SVGs, preview pages): must never execute script in the cockpit origin, break out of its iframe sandbox (`allow-same-origin` is forbidden), or load remote `http(s)://` images from Markdown.
 
 ## Auth and loopback

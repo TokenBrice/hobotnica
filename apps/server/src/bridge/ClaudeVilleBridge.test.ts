@@ -2900,4 +2900,232 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
       ),
     ),
   );
+
+  it.effect(
+    "normalizes chiefOfStaffScope and project slugs safely and isolates portraitCache keys across scope and project changes",
+    () =>
+      Effect.gen(function* () {
+        assert.equal(
+          ClaudeVilleProtocol.normalizePortraitQuery({
+            provider: "antigravity",
+            model: "gemini-4-neon",
+            chiefOfStaffScope: "global",
+            project: "HQ",
+            threadId: "thread-roger",
+            size: 32,
+          }),
+          "model=gemini-4-neon&provider=antigravity&chiefOfStaffScope=global&project=hq&threadId=thread-roger&size=32",
+        );
+        // Raw host paths and traversal strings in project must be dropped rather than forwarded.
+        assert.equal(
+          ClaudeVilleProtocol.normalizePortraitQuery({
+            provider: "antigravity",
+            project: "/home/user/git/hq",
+            size: 32,
+          }),
+          "provider=antigravity&size=32",
+        );
+        assert.equal(
+          ClaudeVilleProtocol.normalizePortraitQuery({
+            provider: "antigravity",
+            project: "../etc/passwd",
+            size: 32,
+          }),
+          "provider=antigravity&size=32",
+        );
+        assert.isNull(
+          ClaudeVilleProtocol.normalizePortraitQuery({
+            provider: "antigravity",
+            project: "hq\u0000evil",
+            size: 32,
+          }),
+        );
+        assert.isNull(
+          ClaudeVilleProtocol.normalizePortraitQuery({
+            provider: "antigravity",
+            chiefOfStaffScope: "global\n" as OrchestrationV2ChiefOfStaffScope,
+            size: 32,
+          }),
+        );
+
+        const pngHeader = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        const requestedUrls: Array<URL> = [];
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = new URL(request.url);
+            requestedUrls.push(url);
+            const scope = url.searchParams.get("chiefOfStaffScope") ?? "none";
+            const proj = url.searchParams.get("project") ?? "none";
+            const spriteId = `sprite-${scope}-${proj}`;
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(new Uint8Array([...pngHeader, requestedUrls.length]), {
+                status: 200,
+                headers: {
+                  "content-type": "image/png",
+                  etag: `"etag-${spriteId}"`,
+                  "x-claudeville-asset-version": "v7",
+                  "x-claudeville-sprite-id": spriteId,
+                  "x-claudeville-identity": "matched",
+                },
+              }),
+            );
+          }),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({ pushEnabled: false }).pipe(
+          Effect.provideService(HttpClient.HttpClient, mockHttpClient),
+        );
+
+        const base = {
+          provider: "antigravity",
+          model: "gemini-4-neon",
+          threadId: "thread-cos",
+          size: 32 as const,
+        };
+        const first = yield* bridge.fetchPortrait({ ...base, project: "hq" });
+        const secondCached = yield* bridge.fetchPortrait({ ...base, project: "hq" });
+        const promotedGlobal = yield* bridge.fetchPortrait({
+          ...base,
+          chiefOfStaffScope: "global",
+          project: "hq",
+        });
+        const movedProject = yield* bridge.fetchPortrait({
+          ...base,
+          chiefOfStaffScope: "project",
+          project: "claude-ville",
+        });
+        const pharosProject = yield* bridge.fetchPortrait({
+          ...base,
+          chiefOfStaffScope: "project",
+          project: "pharos-watch",
+        });
+
+        assert.equal(requestedUrls.length, 4);
+        assert.equal(first.status, "ok");
+        assert.equal(secondCached.status, "ok");
+        assert.equal(promotedGlobal.status, "ok");
+        assert.equal(movedProject.status, "ok");
+        assert.equal(pharosProject.status, "ok");
+        if (
+          first.status === "ok" &&
+          promotedGlobal.status === "ok" &&
+          movedProject.status === "ok" &&
+          pharosProject.status === "ok"
+        ) {
+          assert.equal(first.spriteId, "sprite-none-hq");
+          assert.equal(promotedGlobal.spriteId, "sprite-global-hq");
+          assert.equal(movedProject.spriteId, "sprite-project-claude-ville");
+          assert.equal(pharosProject.spriteId, "sprite-project-pharos-watch");
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            configTest("hobotnica-bridge-portrait-scope-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "verifies loopback peer UID before sending unauthenticated portrait status or portrait GETs",
+    () =>
+      Effect.gen(function* () {
+        const uid = yield* HostProcess.UserId;
+        assert.isDefined(uid);
+        if (uid === undefined) return;
+        const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
+        const rejectedBytes: Array<Promise<number>> = [];
+        let observeRejected = false;
+        const received: Array<{ url: string; authorization: string | undefined }> = [];
+        const server = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            listenLoopback(
+              (request, response) => {
+                received.push({
+                  url: request.url ?? "",
+                  authorization: request.headers.authorization,
+                });
+                if (request.url?.startsWith("/api/portrait/status")) {
+                  response.writeHead(200, { "content-type": "application/json" });
+                  response.end(JSON.stringify({ available: true, assetVersion: "v-uid-1" }));
+                  return;
+                }
+                if (request.url?.startsWith("/api/portrait?")) {
+                  response.writeHead(200, {
+                    "content-type": "image/png",
+                    "x-claudeville-asset-version": "v-uid-1",
+                    "x-claudeville-sprite-id": "agent.sovereign",
+                    "x-claudeville-identity": "matched",
+                  });
+                  response.end(pngBytes);
+                  return;
+                }
+                response.writeHead(404);
+                response.end();
+              },
+              (socket) => {
+                if (observeRejected) {
+                  const resolver = Promise.withResolvers<number>();
+                  rejectedBytes.push(resolver.promise);
+                  socket.once("close", () => resolver.resolve(socket.bytesRead));
+                }
+              },
+            ),
+          ),
+          (server) => Effect.promise(() => server.close()),
+        );
+
+        const bridge = yield* ClaudeVilleBridge.make({ baseUrl: server.url, pushEnabled: false });
+        const statusOk = yield* bridge.getPortraitStatus({ force: true });
+        assert.equal(statusOk.available, true);
+        const portraitOk = yield* bridge.fetchPortrait({
+          provider: "antigravity",
+          chiefOfStaffScope: "global",
+          project: "hq",
+          nativeSessionId: "uuid-secret-native",
+          size: 32,
+        });
+        assert.equal(portraitOk.status, "ok");
+        assert.equal(received.length, 2);
+        // Portrait GETs never attach the bridge bearer token.
+        assert.isUndefined(received[0]?.authorization);
+        assert.isUndefined(received[1]?.authorization);
+
+        // Wrong peer UID must fail closed with zero HTTP bytes transmitted on the wire.
+        observeRejected = true;
+        const rejectedStatus = yield* bridge
+          .getPortraitStatus({ force: true })
+          .pipe(Effect.provideService(HostProcess.UserId, uid + 1));
+        assert.equal(rejectedStatus.available, false);
+        const rejectedPortrait = yield* bridge
+          .fetchPortrait({
+            provider: "antigravity",
+            chiefOfStaffScope: "project",
+            project: "claude-ville",
+            nativeSessionId: "uuid-other-native",
+            size: 64,
+          })
+          .pipe(Effect.provideService(HostProcess.UserId, uid + 1));
+        assert.equal(rejectedPortrait.status, "unreachable");
+        assert.equal(received.length, 2);
+        assert.isAbove(rejectedBytes.length, 0);
+        for (const bytesPromise of rejectedBytes) {
+          assert.equal(yield* Effect.promise(() => bytesPromise), 0);
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            FetchHttpClient.layer,
+            configTest("hobotnica-bridge-portrait-peer-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
 });

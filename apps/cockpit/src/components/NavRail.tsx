@@ -1,3 +1,4 @@
+import { deriveProjectSlug } from "@hobotnica/shared/path";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
@@ -363,8 +364,10 @@ const NavSpineReticle = memo(function NavSpineReticle({
           provider={portraitProvider}
           model={thread.modelSelection.model}
           effort={resolvedEffort}
+          chiefOfStaffScope={thread.chiefOfStaffScope}
+          project={deriveProjectSlug(project)}
           threadId={thread.id}
-          nativeSessionId={thread.activeProviderThreadId}
+          identityRevision={thread.activeProviderThreadId}
           size={20}
           fallbackIconSize={12}
           framed={false}
@@ -1027,8 +1030,10 @@ const SettledThreadRow = memo(function SettledThreadRow({
       provider={portraitProvider}
       model={thread.modelSelection.model}
       effort={resolvedEffort}
+      chiefOfStaffScope={thread.chiefOfStaffScope}
+      project={deriveProjectSlug(project)}
       threadId={thread.id}
-      nativeSessionId={thread.activeProviderThreadId}
+      identityRevision={thread.activeProviderThreadId}
       mood="done"
       size={20}
       fallbackIconSize={12}

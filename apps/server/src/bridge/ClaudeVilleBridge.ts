@@ -446,6 +446,18 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     return verified.client;
   });
 
+  const loopbackRequestInit = Effect.fnUntraced(function* (): Effect.fn.Return<RequestInit> {
+    const platform = yield* HostProcess.Platform;
+    if (platform !== "linux") yield* warnUnverifiedPeerUid;
+    const dispatcher = platform === "linux" ? yield* verifiedClient() : undefined;
+    const init: RequestInit = { redirect: "error" };
+    if (dispatcher !== undefined) {
+      // Node fetch and the installed Undici share the dispatcher protocol.
+      init.dispatcher = dispatcher as unknown as NonNullable<RequestInit["dispatcher"]>;
+    }
+    return init;
+  });
+
   const postJson = Effect.fnUntraced(function* (
     pathname: string,
     payload: unknown,
@@ -465,14 +477,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         request = HttpClientRequest.setHeader(request, "x-claudeville-ingest-token", currentToken);
       }
       const prepared = yield* HttpClientRequest.bodyJson(request, payload);
-      const platform = yield* HostProcess.Platform;
-      if (platform !== "linux") yield* warnUnverifiedPeerUid;
-      const dispatcher = platform === "linux" ? yield* verifiedClient() : undefined;
-      const init: RequestInit = { redirect: "error" };
-      if (dispatcher !== undefined) {
-        // Node fetch and the installed Undici share the dispatcher protocol.
-        init.dispatcher = dispatcher as unknown as NonNullable<RequestInit["dispatcher"]>;
-      }
+      const init = yield* loopbackRequestInit();
       const response = yield* scopedHttpClient
         .execute(prepared)
         .pipe(Effect.provideService(FetchHttpClient.RequestInit, init));
@@ -510,9 +515,13 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     readonly json: Record<string, unknown> | null;
   } | null> {
     return yield* Effect.gen(function* () {
-      // Portrait status is an unauthenticated loopback GET; never send the bridge token.
+      // Portrait status is an unauthenticated loopback GET; never send the bridge token,
+      // but still verify peer UID on Linux so another local user cannot impersonate the bridge.
       const request = HttpClientRequest.get(`${baseUrl}${pathname}`);
-      const response = yield* scopedHttpClient.execute(request);
+      const init = yield* loopbackRequestInit();
+      const response = yield* scopedHttpClient
+        .execute(request)
+        .pipe(Effect.provideService(FetchHttpClient.RequestInit, init));
       // Reject every redirect status explicitly in addition to FetchHttpClient redirect:"error".
       if (response.status >= 300 && response.status < 400) {
         return null;
@@ -534,8 +543,6 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       return { status: response.status, json: body };
     }).pipe(
       Effect.scoped,
-      // Block HTTP redirects so outbound requests never leave loopback.
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       // Timeout covers both the HTTP roundtrip and full response body read.
       Effect.timeoutOption(Duration.millis(timeoutMs)),
       Effect.map((result) => (Option.isSome(result) ? result.value : null)),
@@ -686,9 +693,13 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
 
     return yield* Effect.gen(function* () {
       const outcome: PortraitFetchOutcome = yield* Effect.gen(function* () {
-        // Portrait GET is unauthenticated on loopback; never attach the bridge token.
+        // Portrait GET is unauthenticated on loopback; never attach the bridge token,
+        // but verify peer UID on Linux before sending server-resolved session or project hints.
         const request = HttpClientRequest.get(`${baseUrl}/api/portrait?${queryString}`);
-        const response = yield* scopedHttpClient.execute(request);
+        const init = yield* loopbackRequestInit();
+        const response = yield* scopedHttpClient
+          .execute(request)
+          .pipe(Effect.provideService(FetchHttpClient.RequestInit, init));
         if (response.status >= 300 && response.status < 400) {
           return { _tag: "invalid_response" as const };
         }
@@ -734,7 +745,6 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         };
       }).pipe(
         Effect.scoped,
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.timeoutOption(Duration.millis(portraitTimeoutMs)),
         Effect.map((result) =>
           Option.isSome(result) ? result.value : ({ _tag: "transport_error" as const } as const),

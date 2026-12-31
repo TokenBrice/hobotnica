@@ -4,6 +4,7 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { deriveProjectSlug } from "@hobotnica/shared/path";
 import { EFFORT_OPTION_ID_ORDER } from "@hobotnica/shared/wireConstants";
 import { CornerDownRight, Eye, GitBranch, GitPullRequest } from "lucide-react";
 import {
@@ -108,7 +109,7 @@ function collectPriorProviders(
   return priors;
 }
 
-function resolvePortraitMood(status: ThreadCardStatus): ClaudeVillePortraitMood | undefined {
+export function resolvePortraitMood(status: ThreadCardStatus): ClaudeVillePortraitMood | undefined {
   switch (status.kind) {
     case "approval":
     case "input":
@@ -711,14 +712,20 @@ export function ThreadCardBody({
 
   if (!showPortrait) return cardLines;
 
+  const portraitProject = deriveProjectSlug(
+    project ?? (projectTitleFallback !== undefined ? { title: projectTitleFallback } : null),
+  );
+
   return (
     <div className="flex min-w-0 items-start gap-2">
       <AgentPortrait
         provider={portraitProvider}
         model={thread.modelSelection.model}
         effort={resolvedEffort}
+        chiefOfStaffScope={thread.chiefOfStaffScope}
+        project={portraitProject}
         threadId={thread.id}
-        nativeSessionId={thread.activeProviderThreadId}
+        identityRevision={thread.activeProviderThreadId}
         mood={resolvePortraitMood(status)}
         size={28}
         fallbackIconSize={14}

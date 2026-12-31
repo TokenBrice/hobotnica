@@ -132,6 +132,61 @@ export function fileBasename(path: string): string {
   return separatorIndex >= 0 ? trimmed.slice(separatorIndex + 1) : trimmed;
 }
 
+const SAFE_PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+const BARE_WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:$/u;
+
+/** Validates a single-segment project slug; rejects paths, separators, and traversal segments. */
+export function sanitizeProjectSlug(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized.length === 0 || normalized.length > 64 || normalized.includes("..")) {
+    return undefined;
+  }
+  return SAFE_PROJECT_SLUG_PATTERN.test(normalized) ? normalized : undefined;
+}
+
+function slugifyProjectCandidate(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const folded = foldLatinDiacritics(raw)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/gu, "-")
+    .replace(/\.{2,}/gu, "-")
+    .replace(/^[^a-z0-9]+/u, "")
+    .slice(0, 64)
+    .replace(/[^a-z0-9]+$/u, "");
+  return sanitizeProjectSlug(folded);
+}
+
+/** Derives a safe project slug from the project's workspace basename, falling back to its title. */
+export function deriveProjectSlug(
+  project:
+    | {
+        readonly workspaceRoot?: string | null | undefined;
+        readonly title?: string | null | undefined;
+      }
+    | null
+    | undefined,
+): string | undefined {
+  if (project == null) return undefined;
+  if (typeof project.workspaceRoot === "string") {
+    const stripped = project.workspaceRoot.trim().replace(/[/\\]+$/u, "");
+    if (
+      stripped.length > 0 &&
+      stripped !== "." &&
+      stripped !== ".." &&
+      !BARE_WINDOWS_DRIVE_PATTERN.test(stripped)
+    ) {
+      const base = fileBasename(stripped);
+      if (base !== "." && base !== ".." && !BARE_WINDOWS_DRIVE_PATTERN.test(base)) {
+        const slug = slugifyProjectCandidate(base);
+        if (slug !== undefined) return slug;
+      }
+    }
+  }
+  return slugifyProjectCandidate(project.title);
+}
+
 export function workspaceRelativeFilePath(
   path: string,
   workspaceRoot: string | null | undefined,

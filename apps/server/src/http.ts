@@ -4,6 +4,7 @@ import {
   CockpitFocusRequest,
   DictationControlInput,
   EnvironmentHttpApi,
+  ThreadId,
 } from "@hobotnica/contracts";
 import {
   injectMcpAppCookieBootstrap,
@@ -12,6 +13,7 @@ import {
 } from "@hobotnica/shared/mcpApp";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@hobotnica/shared/htmlRender";
 import { isLoopbackHostname, isLoopbackIpAddress } from "@hobotnica/shared/hostClassification";
+import { deriveProjectSlug, sanitizeProjectSlug } from "@hobotnica/shared/path";
 import { hostPreviewMimeTypeFromExtension } from "@hobotnica/shared/filePreview";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
@@ -31,8 +33,13 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as ServerConfig from "./config.ts";
 import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
+import { ProjectStoreV2 } from "./orchestration-v2/ProjectStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
-import { isClaudeVilleMood, type ClaudeVillePortraitQuery } from "./bridge/claudeVilleProtocol.ts";
+import {
+  isClaudeVilleMood,
+  normalizeClaudeVilleChiefOfStaffScope,
+  type ClaudeVillePortraitQuery,
+} from "./bridge/claudeVilleProtocol.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as DictationDraft from "./bridge/DictationDraft.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
@@ -945,6 +952,8 @@ export const layerClaudeVillePortraitRoutes = Layer.unwrap(
     const bridge = yield* ClaudeVilleBridge.ClaudeVilleBridge;
     const localAuth = yield* LocalAuth.LocalAuth;
     const maybeConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const maybeProjectionStore = yield* Effect.serviceOption(ProjectionStoreV2);
+    const maybeProjectStore = yield* Effect.serviceOption(ProjectStoreV2);
     const policy = Option.isSome(maybeConfig)
       ? yield* LoopbackGuard.resolveActivePolicy.pipe(
           Effect.provideService(ServerConfig.ServerConfig, maybeConfig.value),
@@ -1011,7 +1020,15 @@ export const layerClaudeVillePortraitRoutes = Layer.unwrap(
 
         const searchParams = url.value.searchParams;
         const rawSize = searchParams.get("size");
-        if (rawSize !== null && hasControlChars(rawSize)) {
+        const rawMood = searchParams.get("mood");
+        const rawChiefOfStaffScope = searchParams.get("chiefOfStaffScope");
+        const rawProject = searchParams.get("project");
+        if (
+          (rawSize !== null && hasControlChars(rawSize)) ||
+          (rawMood !== null && hasControlChars(rawMood)) ||
+          (rawChiefOfStaffScope !== null && hasControlChars(rawChiefOfStaffScope)) ||
+          (rawProject !== null && hasControlChars(rawProject))
+        ) {
           return HttpServerResponse.empty({ status: 404, headers: PORTRAIT_NO_STORE_HEADERS });
         }
         const size: 32 | 64 = rawSize === "32" ? 32 : 64;
@@ -1021,19 +1038,108 @@ export const layerClaudeVillePortraitRoutes = Layer.unwrap(
         const effort = searchParams.get("effort");
         const agentId = searchParams.get("agentId");
         const sessionId = searchParams.get("sessionId");
-        const nativeSessionId = searchParams.get("nativeSessionId");
+        const rawNativeSessionId = searchParams.get("nativeSessionId");
         const threadId = searchParams.get("threadId");
         const subagentId = searchParams.get("subagentId");
 
-        const mood = searchParams.get("mood");
+        const trimmedSubagentId = subagentId !== null ? subagentId.trim() : "";
+        const hasSubagentId = trimmedSubagentId.length > 0;
+        let resolvedNativeSessionId = rawNativeSessionId ?? undefined;
+        // Subagents never hold a Chief of Staff role.
+        let resolvedChiefOfStaffScope = hasSubagentId
+          ? undefined
+          : normalizeClaudeVilleChiefOfStaffScope(rawChiefOfStaffScope);
+        let resolvedProject = sanitizeProjectSlug(rawProject);
+
+        const trimmedThreadId =
+          threadId !== null && !hasControlChars(threadId) ? threadId.trim() : "";
+        if (trimmedThreadId.length > 0 && Option.isSome(maybeProjectionStore)) {
+          const projectionStore = maybeProjectionStore.value;
+          const lookupResult = Object.hasOwn(projectionStore, "findThread")
+            ? yield* projectionStore.findThread(ThreadId.make(trimmedThreadId)).pipe(
+                Effect.map((thread) => ({ _tag: "ok" as const, thread })),
+                Effect.orElseSucceed(() => ({ _tag: "error" as const })),
+              )
+            : ({ _tag: "ok" as const, thread: null } as const);
+          if (lookupResult._tag === "error") {
+            // Fail closed on store errors instead of trusting client-supplied role/project/session hints.
+            resolvedChiefOfStaffScope = undefined;
+            resolvedProject = undefined;
+            resolvedNativeSessionId = undefined;
+          } else if (lookupResult.thread !== null) {
+            const storedThread = lookupResult.thread;
+            // Provider-native subagents send the owner's threadId with subagentId set. Even when
+            // that owner is itself a delegated child thread, only the delegated task bound to this
+            // exact child thread targets the thread itself.
+            let targetsThreadItself = !hasSubagentId;
+            if (
+              hasSubagentId &&
+              storedThread.lineage.relationshipToParent === "subagent" &&
+              Object.hasOwn(projectionStore, "findDelegatedTaskByChildThread")
+            ) {
+              const delegatedTask = yield* projectionStore
+                .findDelegatedTaskByChildThread(storedThread.id)
+                .pipe(Effect.orElseSucceed(() => null));
+              targetsThreadItself = delegatedTask?.subagent.id === trimmedSubagentId;
+            }
+            resolvedChiefOfStaffScope =
+              hasSubagentId || storedThread.deletedAt !== null
+                ? undefined
+                : storedThread.chiefOfStaffScope;
+            if (Option.isSome(maybeProjectStore)) {
+              const projectStore = maybeProjectStore.value;
+              const projectShell = Object.hasOwn(projectStore, "getShell")
+                ? yield* projectStore
+                    .getShell(storedThread.projectId)
+                    .pipe(Effect.orElseSucceed(() => Option.none()))
+                : Option.none();
+              resolvedProject = Option.isSome(projectShell)
+                ? deriveProjectSlug(projectShell.value)
+                : undefined;
+            }
+            if (targetsThreadItself) {
+              // Fail closed: never fall back to a client-supplied nativeSessionId for a known thread.
+              resolvedNativeSessionId = undefined;
+              if (Object.hasOwn(projectionStore, "getThreadProviderContext")) {
+                const providerContext = yield* projectionStore
+                  .getThreadProviderContext(storedThread.id, storedThread.providerInstanceId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (providerContext !== null) {
+                  const activeProviderThread =
+                    storedThread.activeProviderThreadId === null
+                      ? undefined
+                      : providerContext.providerThreads.find(
+                          (candidate) => candidate.id === storedThread.activeProviderThreadId,
+                        );
+                  const matchedProviderThread =
+                    activeProviderThread ??
+                    providerContext.providerThreads.findLast(
+                      (candidate) =>
+                        candidate.providerInstanceId === storedThread.providerInstanceId &&
+                        (candidate.nativeThreadRef?.nativeId?.trim().length ?? 0) > 0,
+                    );
+                  const nativeId = matchedProviderThread?.nativeThreadRef?.nativeId?.trim();
+                  resolvedNativeSessionId = nativeId && nativeId.length > 0 ? nativeId : undefined;
+                }
+              }
+            }
+          }
+        }
+
         const query: ClaudeVillePortraitQuery = {
-          ...(isClaudeVilleMood(mood) ? { mood } : {}),
+          ...(isClaudeVilleMood(rawMood) ? { mood: rawMood } : {}),
           ...(model === null ? {} : { model }),
           ...(provider === null ? {} : { provider }),
           ...(effort === null ? {} : { effort }),
+          ...(resolvedChiefOfStaffScope === undefined
+            ? {}
+            : { chiefOfStaffScope: resolvedChiefOfStaffScope }),
+          ...(resolvedProject === undefined ? {} : { project: resolvedProject }),
           ...(agentId === null ? {} : { agentId }),
           ...(sessionId === null ? {} : { sessionId }),
-          ...(nativeSessionId === null ? {} : { nativeSessionId }),
+          ...(resolvedNativeSessionId === undefined
+            ? {}
+            : { nativeSessionId: resolvedNativeSessionId }),
           ...(threadId === null ? {} : { threadId }),
           ...(subagentId === null ? {} : { subagentId }),
           size,

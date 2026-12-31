@@ -1,10 +1,13 @@
+import { sanitizeProjectSlug } from "@hobotnica/shared/path";
 import { useEffect, useState, type CSSProperties } from "react";
 
 import {
   buildClaudeVillePortraitUrl,
+  isClaudeVilleChiefOfStaffScope,
   isClaudeVillePortraitMood,
   notifyClaudeVillePortraitLoadError,
   useClaudeVillePortraitStatus,
+  type ClaudeVilleChiefOfStaffScope,
   type ClaudeVillePortraitMood,
 } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -40,8 +43,11 @@ export interface AgentPortraitProps {
   readonly provider: string | null | undefined;
   readonly model?: string | null | undefined;
   readonly effort?: string | null | undefined;
+  readonly chiefOfStaffScope?: ClaudeVilleChiefOfStaffScope | null | undefined;
+  readonly project?: string | null | undefined;
   readonly threadId?: string | null | undefined;
   readonly nativeSessionId?: string | null | undefined;
+  readonly identityRevision?: string | null | undefined;
   readonly subagentId?: string | null | undefined;
   readonly mood?: ClaudeVillePortraitMood | null | undefined;
   readonly size?: number | undefined;
@@ -58,8 +64,11 @@ export function AgentPortrait({
   provider,
   model,
   effort,
+  chiefOfStaffScope,
+  project,
   threadId,
   nativeSessionId,
+  identityRevision,
   subagentId,
   mood,
   size = 24,
@@ -82,7 +91,11 @@ export function AgentPortrait({
     innerSize >= requestSize ? innerSize % requestSize === 0 : requestSize % innerSize === 0;
 
   const normalizedMood = isClaudeVillePortraitMood(mood) ? mood : undefined;
-  const identityKey = `${provider ?? ""}\u0000${model ?? ""}\u0000${effort ?? ""}\u0000${threadId ?? ""}\u0000${nativeSessionId ?? ""}\u0000${subagentId ?? ""}\u0000${requestSize}`;
+  const normalizedChiefOfStaffScope = isClaudeVilleChiefOfStaffScope(chiefOfStaffScope)
+    ? chiefOfStaffScope
+    : undefined;
+  const normalizedProject = sanitizeProjectSlug(project);
+  const identityKey = `${provider ?? ""}\u0000${model ?? ""}\u0000${effort ?? ""}\u0000${normalizedChiefOfStaffScope ?? ""}\u0000${normalizedProject ?? ""}\u0000${threadId ?? ""}\u0000${nativeSessionId ?? ""}\u0000${subagentId ?? ""}\u0000${requestSize}`;
 
   const [settledMoodState, setSettledMoodState] = useState<{
     readonly identityKey: string;
@@ -126,12 +139,15 @@ export function AgentPortrait({
         provider,
         model,
         effort,
+        chiefOfStaffScope: normalizedChiefOfStaffScope,
+        project: normalizedProject,
         threadId,
         nativeSessionId,
         subagentId,
         mood: effectiveSettledMood,
         size: requestSize,
         assetVersion: portraitStatus.assetVersion,
+        revision: identityRevision,
       })
     : null;
   const candidateKey =
