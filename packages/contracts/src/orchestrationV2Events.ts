@@ -316,6 +316,7 @@ const makeOrchestrationV2DomainEvent = <
         "thread.unsnoozed",
         "thread.pinned",
         "thread.auto-settle-set",
+        "thread.chief-of-staff-updated",
         "thread.unpinned",
         "thread.pin-reordered",
         "thread.active-reordered",

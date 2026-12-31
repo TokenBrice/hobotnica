@@ -27,6 +27,7 @@ import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import { ThreadLinkedPullRequest, ThreadPullRequestLink } from "./threadPullRequest.ts";
 import {
   OrchestrationV2AppThreadLineage,
+  OrchestrationV2ChiefOfStaffScope,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2LimitRecovery,
@@ -156,6 +157,8 @@ export type OrchestrationV2LatestVisibleMessageSummary =
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
   worktreeCleanupState: OrchestrationV2AppThread.fields.worktreeCleanupState,
+  chiefOfStaffScope: Schema.optionalKey(OrchestrationV2ChiefOfStaffScope),
+  launchedByThreadId: Schema.optionalKey(ThreadId),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,

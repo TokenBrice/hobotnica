@@ -59,6 +59,7 @@ import {
 import {
   OrchestrationV2Actor,
   OrchestrationV2AppThreadLineage,
+  OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2LimitRecovery,
@@ -90,6 +91,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
   workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
   delegatedAdmissionLimit: Schema.optionalKey(PositiveInt),
   worktreeCleanupState: Schema.optionalKey(WorktreeCleanupState),
+  /** Present only while the thread holds the Chief of Staff role. */
+  chiefOfStaffScope: Schema.optionalKey(OrchestrationV2ChiefOfStaffScope),
+  /** The thread whose agent launched this top-level thread; provenance only, not lineage. */
+  launchedByThreadId: Schema.optionalKey(ThreadId),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -1192,6 +1197,15 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       pullRequest: Schema.optional(MonitorPullRequestStamp),
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("thread_watch"),
+      watchId: TrimmedNonEmptyString,
+      targetThreadId: ThreadId,
+      eventKind: Schema.Literals(["settled", "blocked"]),
+      requestId: Schema.optional(RuntimeRequestId),
+      requestKind: Schema.optional(ProviderRequestKind),
+      targetThreadIds: Schema.optional(Schema.Array(ThreadId)),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),

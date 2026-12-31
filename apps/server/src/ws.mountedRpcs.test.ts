@@ -169,6 +169,7 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "subagent.stop",
   "thread.active.reorder",
   "thread.auto-settle.set",
+  "thread.chief-of-staff.set",
   "thread.create",
   "thread.delegatedTask.resume",
   "thread.delete",
@@ -272,6 +273,23 @@ describe("mounted WS RPC surface", () => {
         }),
       ),
     ).toBe(true);
+    for (const [scope, accepted] of [
+      ["project", true],
+      ["global", true],
+      [null, true],
+      ["everything", false],
+    ] as const) {
+      expect(
+        Exit.isSuccess(
+          decode({
+            type: "thread.chief-of-staff.set",
+            commandId: "cmd-chief-of-staff-set",
+            threadId: "thread-1",
+            scope,
+          }),
+        ),
+      ).toBe(accepted);
+    }
     expect(
       Exit.isSuccess(
         decode({

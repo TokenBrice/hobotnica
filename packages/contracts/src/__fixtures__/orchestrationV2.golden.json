@@ -14,6 +14,30 @@
         },
         "headers": []
       },
+      "requestChiefOfStaffSet": {
+        "_tag": "Request",
+        "id": "req-unary-2",
+        "tag": "orchestration.dispatchCommand",
+        "payload": {
+          "type": "thread.chief-of-staff.set",
+          "commandId": "cmd-chief-of-staff-1",
+          "threadId": "thread-main-1",
+          "scope": "global"
+        },
+        "headers": []
+      },
+      "requestChiefOfStaffClear": {
+        "_tag": "Request",
+        "id": "req-unary-3",
+        "tag": "orchestration.dispatchCommand",
+        "payload": {
+          "type": "thread.chief-of-staff.set",
+          "commandId": "cmd-chief-of-staff-2",
+          "threadId": "thread-main-1",
+          "scope": null
+        },
+        "headers": []
+      },
       "requestStream": {
         "_tag": "Request",
         "id": "req-stream-1",
@@ -57,6 +81,7 @@
               "occurredAt": "2026-06-20T12:02:00.000Z",
               "type": "thread.metadata-updated",
               "payload": {
+                "launchedByThreadId": "thread-settled-2",
                 "createdBy": "user",
                 "creationSource": "web",
                 "id": "thread-main-1",
@@ -374,6 +399,8 @@
         "snapshotSequence": 50,
         "threads": [
           {
+            "chiefOfStaffScope": "project",
+            "launchedByThreadId": "thread-settled-2",
             "createdBy": "user",
             "creationSource": "web",
             "id": "thread-main-1",
@@ -819,6 +846,8 @@
       "sequence": 53,
       "location": "active",
       "thread": {
+        "chiefOfStaffScope": "project",
+        "launchedByThreadId": "thread-settled-2",
         "createdBy": "user",
         "creationSource": "web",
         "id": "thread-main-1",
@@ -1012,6 +1041,8 @@
       "snapshotSequence": 50,
       "threads": [
         {
+          "chiefOfStaffScope": "project",
+          "launchedByThreadId": "thread-settled-2",
           "createdBy": "user",
           "creationSource": "web",
           "id": "thread-main-1",
@@ -1409,6 +1440,7 @@
           }
         },
         "thread": {
+          "launchedByThreadId": "thread-settled-2",
           "createdBy": "user",
           "creationSource": "web",
           "id": "thread-main-1",
@@ -1974,6 +2006,7 @@
           }
         },
         "thread": {
+          "launchedByThreadId": "thread-settled-2",
           "createdBy": "user",
           "creationSource": "web",
           "id": "thread-main-1",
@@ -2475,12 +2508,13 @@
           }
         },
         "thread": {
+          "launchedByThreadId": 0,
           "createdBy": "user",
           "creationSource": "web",
-          "id": 0,
-          "projectId": 1,
+          "id": 1,
+          "projectId": 2,
           "title": "Cockpit wire fixture verification",
-          "providerInstanceId": 2,
+          "providerInstanceId": 3,
           "modelSelection": {
             "instanceId": "codex",
             "model": "gpt-5.4",
@@ -2567,7 +2601,7 @@
             }
           ],
           "issues": [],
-          "activeProviderThreadId": 3,
+          "activeProviderThreadId": 4,
           "historyOrigin": "native",
           "lineage": {
             "parentThreadId": null,
@@ -2596,18 +2630,18 @@
         },
         "runs": [
           {
-            "id": 4,
-            "threadId": 0,
+            "id": 5,
+            "threadId": 1,
             "ordinal": 1,
-            "providerInstanceId": 2,
+            "providerInstanceId": 3,
             "modelSelection": {
               "instanceId": "codex",
               "model": "gpt-5.4"
             },
-            "providerThreadId": 3,
-            "userMessageId": 5,
-            "rootNodeId": 6,
-            "activeAttemptId": 7,
+            "providerThreadId": 4,
+            "userMessageId": 6,
+            "rootNodeId": 7,
+            "activeAttemptId": 8,
             "status": "completed",
             "requestedAt": "2026-06-20T12:00:00.000Z",
             "startedAt": "2026-06-20T12:00:00.000Z",
@@ -2617,14 +2651,14 @@
         ],
         "attempts": [
           {
-            "id": 7,
-            "nativeThreadId": 8,
-            "runId": 4,
+            "id": 8,
+            "nativeThreadId": 9,
+            "runId": 5,
             "attemptOrdinal": 1,
-            "rootNodeId": 6,
-            "providerInstanceId": 2,
-            "providerThreadId": 3,
-            "providerTurnId": 9,
+            "rootNodeId": 7,
+            "providerInstanceId": 3,
+            "providerThreadId": 4,
+            "providerTurnId": 10,
             "reason": "initial",
             "status": "completed",
             "startedAt": "2026-06-20T12:00:00.000Z",
@@ -2638,9 +2672,9 @@
         "subagents": [],
         "providerSessions": [
           {
-            "id": 10,
+            "id": 11,
             "driver": "codex",
-            "providerInstanceId": 2,
+            "providerInstanceId": 3,
             "status": "ready",
             "cwd": "/workspace/hobotnica-wt-wire",
             "model": "gpt-5.4",
@@ -2697,12 +2731,12 @@
         ],
         "providerThreads": [
           {
-            "id": 3,
+            "id": 4,
             "driver": "codex",
-            "providerInstanceId": 2,
-            "providerSessionId": 10,
-            "appThreadId": 0,
-            "ownerNodeId": 6,
+            "providerInstanceId": 3,
+            "providerSessionId": 11,
+            "appThreadId": 1,
+            "ownerNodeId": 7,
             "nativeThreadRef": {
               "driver": "codex",
               "nativeId": "native-codex-thread-1",
@@ -2781,10 +2815,10 @@
         ],
         "providerTurns": [
           {
-            "id": 9,
-            "providerThreadId": 3,
-            "nodeId": 6,
-            "runAttemptId": 7,
+            "id": 10,
+            "providerThreadId": 4,
+            "nodeId": 7,
+            "runAttemptId": 8,
             "nativeTurnRef": {
               "driver": "codex",
               "nativeId": "native-turn-1",
@@ -2820,13 +2854,13 @@
         "runtimeRequests": [],
         "messages": [
           {
-            "suppressedRosterIds": [11],
+            "suppressedRosterIds": [12],
             "createdBy": "user",
             "creationSource": "web",
-            "id": 5,
-            "threadId": 0,
-            "runId": 4,
-            "nodeId": 6,
+            "id": 6,
+            "threadId": 1,
+            "runId": 5,
+            "nodeId": 7,
             "role": "user",
             "text": "Capture golden wire-codec JSON fixtures for cockpit.",
             "attachments": [
@@ -2845,10 +2879,10 @@
           {
             "createdBy": "agent",
             "creationSource": "provider",
-            "id": 12,
-            "threadId": 0,
-            "runId": 4,
-            "nodeId": 6,
+            "id": 13,
+            "threadId": 1,
+            "runId": 5,
+            "nodeId": 7,
             "role": "assistant",
             "text": "Captured initial snapshot turn items.",
             "attachments": [],
@@ -2863,15 +2897,15 @@
           {
             "position": 0,
             "visibility": "local",
-            "sourceThreadId": 0,
-            "sourceItemId": 13,
+            "sourceThreadId": 1,
+            "sourceItemId": 14,
             "item": {
-              "id": 13,
-              "threadId": 0,
-              "runId": 4,
-              "nodeId": 6,
-              "providerThreadId": 3,
-              "providerTurnId": 9,
+              "id": 14,
+              "threadId": 1,
+              "runId": 5,
+              "nodeId": 7,
+              "providerThreadId": 4,
+              "providerTurnId": 10,
               "nativeItemRef": null,
               "parentItemId": null,
               "ordinal": 1000001,
@@ -2883,7 +2917,7 @@
               "createdBy": "user",
               "creationSource": "web",
               "type": "user_message",
-              "messageId": 5,
+              "messageId": 6,
               "inputIntent": "turn_start",
               "text": "Capture golden wire-codec JSON fixtures for cockpit.",
               "attachments": [
@@ -2910,20 +2944,20 @@
           {
             "position": 1,
             "visibility": "local",
-            "sourceThreadId": 0,
-            "sourceItemId": 14,
+            "sourceThreadId": 1,
+            "sourceItemId": 15,
             "item": {
               "deferredWork": {
                 "cursor": "eyJ2IjoxLCJzZXEiOjEwMCwic3QiOiJ0aHJlYWQtbWFpbi0xIiwic2kiOiJpdGVtLXdvcmstYW5jaG9yLWxhc3QiLCJwIjoxMDAwMDA2LCJpbmNsdXNpdmUiOnRydWV9",
                 "itemCount": 4,
                 "lastOrdinal": 1000006
               },
-              "id": 14,
-              "threadId": 0,
-              "runId": 4,
-              "nodeId": 6,
-              "providerThreadId": 3,
-              "providerTurnId": 9,
+              "id": 15,
+              "threadId": 1,
+              "runId": 5,
+              "nodeId": 7,
+              "providerThreadId": 4,
+              "providerTurnId": 10,
               "nativeItemRef": null,
               "parentItemId": null,
               "ordinal": 1000002,
@@ -2934,7 +2968,7 @@
               "updatedAt": "2026-06-20T12:01:00.000Z",
               "type": "assistant_message",
               "phase": "final_answer",
-              "messageId": 12,
+              "messageId": 13,
               "text": "Captured initial snapshot turn items.",
               "streaming": false
             }
@@ -2947,6 +2981,7 @@
       "latestLocalTurnOrdinal": 1000002,
       "turnItemsOmitLocalVisible": true,
       "ids": [
+        "thread-settled-2",
         "thread-main-1",
         "project-hobotnica",
         "codex",
@@ -3004,6 +3039,7 @@
           "occurredAt": "2026-06-20T12:02:00.000Z",
           "type": "thread.metadata-updated",
           "payload": {
+            "launchedByThreadId": "thread-settled-2",
             "createdBy": "user",
             "creationSource": "web",
             "id": "thread-main-1",
@@ -3288,6 +3324,138 @@
               "runtimeMode": "full-access",
               "interactionMode": "default"
             }
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 106,
+        "event": {
+          "id": "evt-106",
+          "threadId": "thread-main-1",
+          "occurredAt": "2026-06-20T12:02:00.000Z",
+          "type": "thread.chief-of-staff-updated",
+          "payload": {
+            "chiefOfStaffScope": "global",
+            "launchedByThreadId": "thread-settled-2",
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "thread-main-1",
+            "projectId": "project-hobotnica",
+            "title": "Cockpit wire fixture verification (run 2)",
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.4",
+              "options": [
+                {
+                  "id": "reasoningEffort",
+                  "value": "high"
+                }
+              ]
+            },
+            "runtimeMode": "full-access",
+            "interactionMode": "default",
+            "branch": "feat/cockpit-wire-fixtures",
+            "worktreePath": "/workspace/hobotnica-wt-wire",
+            "pullRequests": [
+              {
+                "host": "github.com",
+                "repository": "TokenBrice/hobotnica",
+                "number": 108,
+                "url": "https://github.com/TokenBrice/hobotnica/pull/108",
+                "repositoryWebUrl": "https://github.com/TokenBrice/hobotnica",
+                "source": "agent",
+                "linkedAt": "2026-06-20T12:00:00.000Z",
+                "snapshot": {
+                  "state": "open",
+                  "title": "Capture Stage 0.4 wire-codec golden fixtures",
+                  "headBranch": "feat/cockpit-wire-fixtures",
+                  "baseBranch": "main",
+                  "isDraft": false,
+                  "updatedAt": "2026-06-20T12:01:00.000Z",
+                  "syncedAt": "2026-06-20T12:01:00.000Z",
+                  "author": {
+                    "login": "TokenBrice",
+                    "name": "TokenBrice",
+                    "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+                  },
+                  "additions": 420,
+                  "deletions": 12,
+                  "changedFiles": 3,
+                  "reviewDecision": "approved",
+                  "checksState": "passing",
+                  "mergeability": "mergeable",
+                  "rebaseRequired": false
+                },
+                "stack": {
+                  "kind": "native",
+                  "id": "stack-108",
+                  "number": 108,
+                  "url": "https://github.com/TokenBrice/hobotnica/pull/108",
+                  "base": "main",
+                  "layers": [
+                    {
+                      "number": 107,
+                      "headBranch": "feat/cockpit-reducer",
+                      "state": "merged"
+                    },
+                    {
+                      "number": 108,
+                      "headBranch": "feat/cockpit-wire-fixtures",
+                      "state": "open"
+                    }
+                  ]
+                },
+                "watch": {
+                  "startedAt": "2026-06-20T12:01:00.000Z",
+                  "headSha": "abc123def4567890",
+                  "failedChecks": [],
+                  "passed": true,
+                  "passedChecks": ["typecheck", "unit-tests"],
+                  "passedCheckIds": {
+                    "typecheck": "CR_kwDOExampleA1",
+                    "unit-tests": "CR_kwDOExampleA2"
+                  },
+                  "failedCheckIds": {
+                    "lint": "CR_lint_1"
+                  },
+                  "completionOwed": true,
+                  "remarksThrough": "2026-06-20T12:01:00.000Z",
+                  "remarkIds": ["remark-1"],
+                  "conflicting": false,
+                  "wakes": 0,
+                  "checksPending": false
+                }
+              }
+            ],
+            "issues": [],
+            "activeProviderThreadId": "pthread-codex-1",
+            "historyOrigin": "native",
+            "lineage": {
+              "parentThreadId": null,
+              "relationshipToParent": null,
+              "rootThreadId": "thread-main-1"
+            },
+            "forkedFrom": null,
+            "createdAt": "2026-06-20T12:00:00.000Z",
+            "updatedAt": "2026-06-20T12:02:00.000Z",
+            "archivedAt": null,
+            "settledOverride": null,
+            "settledAt": null,
+            "activeOrderKey": "b0",
+            "lastVisitedAt": "2026-06-20T12:02:00.000Z",
+            "opens": {
+              "openedAt": 1781956860000,
+              "score": 4.5,
+              "picks": [
+                {
+                  "query": "wire",
+                  "at": 1781956860000
+                }
+              ]
+            },
+            "deletedAt": null
           }
         }
       },
@@ -5202,6 +5370,81 @@
             "message": "The provider stopped."
           }
         }
+      },
+      {
+        "kind": "event",
+        "sequence": 162,
+        "event": {
+          "id": "evt-162",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-notif-thread-watch-settled",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000033,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "notification",
+            "source": {
+              "kind": "thread_watch",
+              "watchId": "watch-1",
+              "targetThreadId": "thread-settled-2",
+              "eventKind": "settled",
+              "targetThreadIds": ["thread-settled-2", "thread-subagent-4"]
+            },
+            "outcome": "completed",
+            "summary": "Watched threads settled"
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 163,
+        "event": {
+          "id": "evt-163",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-notif-thread-watch-blocked",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000034,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "notification",
+            "source": {
+              "kind": "thread_watch",
+              "watchId": "watch-2",
+              "targetThreadId": "thread-settled-2",
+              "eventKind": "blocked",
+              "requestId": "rreq-approval-2",
+              "requestKind": "command"
+            },
+            "outcome": "updated",
+            "summary": "Watched thread needs approval"
+          }
+        }
       }
     ],
     "forwardCompatibility": {
@@ -5276,6 +5519,7 @@
             }
           },
           "thread": {
+            "launchedByThreadId": "thread-settled-2",
             "createdBy": "user",
             "creationSource": "web",
             "id": "thread-main-1",
@@ -7206,6 +7450,8 @@
       "snapshotSequence": 50,
       "threads": [
         {
+          "chiefOfStaffScope": "project",
+          "launchedByThreadId": "thread-settled-2",
           "createdBy": "user",
           "creationSource": "web",
           "id": "thread-main-1",

@@ -30,6 +30,10 @@ export const OrchestrationV2CreationSource = Schema.Literals([
 ]);
 export type OrchestrationV2CreationSource = typeof OrchestrationV2CreationSource.Type;
 
+/** Which threads a Chief of Staff coordinates: its own project's, or every project's. */
+export const OrchestrationV2ChiefOfStaffScope = Schema.Literals(["project", "global"]);
+export type OrchestrationV2ChiefOfStaffScope = typeof OrchestrationV2ChiefOfStaffScope.Type;
+
 export const OrchestrationV2ThreadHistoryOrigin = Schema.Literals(["native", "v1_import"]);
 export type OrchestrationV2ThreadHistoryOrigin = typeof OrchestrationV2ThreadHistoryOrigin.Type;
 

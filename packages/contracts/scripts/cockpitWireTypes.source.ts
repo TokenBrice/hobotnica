@@ -136,6 +136,7 @@ import type {
   OrchestrationV2ContextTransfer,
   OrchestrationV2ContextTransferType,
   OrchestrationV2ConversationMessage,
+  OrchestrationV2ChiefOfStaffScope,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedCompletionCohort,
   OrchestrationV2DelegatedCompletionDelivery,
@@ -801,6 +802,9 @@ export type WireEditorId = JsonEmitted<typeof EditorId>;
 export type WireLaunchEditorInput = JsonEncoded<typeof LaunchEditorInput>;
 export type WireOpenExternalUrlInput = JsonEncoded<typeof OpenExternalUrlInput>;
 export type WireOrchestrationV2Actor = JsonEmitted<typeof OrchestrationV2Actor>;
+export type WireOrchestrationV2ChiefOfStaffScope = JsonEmitted<
+  typeof OrchestrationV2ChiefOfStaffScope
+>;
 export type WireOrchestrationV2CreationSource = JsonEmitted<typeof OrchestrationV2CreationSource>;
 export type WireOrchestrationV2ThreadHistoryOrigin = JsonEmitted<
   typeof OrchestrationV2ThreadHistoryOrigin
@@ -1146,6 +1150,8 @@ export type WireThreadActiveReorderCommand = CommandOf<"thread.active.reorder">;
 export type WireThreadSettleCommand = CommandOf<"thread.settle">;
 export type WireThreadUnsettleCommand = CommandOf<"thread.unsettle">;
 export type WireThreadAutoSettleSetCommand = CommandOf<"thread.auto-settle.set">;
+export type WireOrchestrationV2ThreadChiefOfStaffSetCommand =
+  CommandOf<"thread.chief-of-staff.set">;
 export type WireThreadDeleteCommand = CommandOf<"thread.delete">;
 export type WireThreadForkCommand = CommandOf<"thread.fork">;
 export type WireThreadModelSelectionSetCommand = CommandOf<"thread.model-selection.set">;

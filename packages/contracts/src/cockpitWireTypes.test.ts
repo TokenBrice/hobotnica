@@ -629,6 +629,14 @@ interface GoldenFixtureWireView {
   readonly rpcFraming: {
     readonly clientToServer: {
       readonly requestUnary: RpcRequestFrame<WirePublicOrchestrationV2Command, WireWsRpcTag>;
+      readonly requestChiefOfStaffSet: RpcRequestFrame<
+        WirePublicOrchestrationV2Command,
+        WireWsRpcTag
+      >;
+      readonly requestChiefOfStaffClear: RpcRequestFrame<
+        WirePublicOrchestrationV2Command,
+        WireWsRpcTag
+      >;
       readonly requestStream: RpcRequestFrame<
         WireOrchestrationV2SubscribeThreadInput,
         WireWsRpcTag
@@ -847,7 +855,7 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     );
   });
 
-  it("matches the mounted WS RPC tags and all 27 public orchestration commands", () => {
+  it("matches the mounted WS RPC tags and all 28 public orchestration commands", () => {
     const mountedTags = [...WsRpcGroup.requests.keys()].toSorted();
     const constantTags = [
       ...Object.values(WS_METHODS),
@@ -856,9 +864,10 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
 
     expect(mountedTags).toEqual(constantTags);
 
-    expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toHaveLength(27);
+    expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toHaveLength(28);
     expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toContain("thread.delegatedTask.resume");
     expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toContain("thread.active.reorder");
+    expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toContain("thread.chief-of-staff.set");
     expect(PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES).toContain("wave.stop");
     for (const forbidden of [
       "thread.archive",

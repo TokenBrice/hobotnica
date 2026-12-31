@@ -184,6 +184,7 @@ const KNOWN_DOMAIN_EVENT_TYPES = {
   "thread.unsnoozed": true,
   "thread.pinned": true,
   "thread.auto-settle-set": true,
+  "thread.chief-of-staff-updated": true,
   "thread.unpinned": true,
   "thread.pin-reordered": true,
   "thread.active-reordered": true,

@@ -49,6 +49,7 @@ import {
 } from "./threadPullRequest.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import {
+  OrchestrationV2ChiefOfStaffScope,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2LimitRecoveryUpdate,
   OrchestrationV2LinkOrigin,
@@ -102,6 +103,8 @@ const ThreadCreateCommand = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   /** Set with `linkOrigin`, for a linked environment's delegated task. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The thread whose agent launched this one. */
+  launchedByThreadId: Schema.optional(ThreadId),
   /** For a thread that is a workflow run's agent step. */
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   importedNativeThread: Schema.optional(
@@ -164,6 +167,14 @@ const ThreadAutoSettleSetCommand = Schema.Struct({
   commandId: CommandId,
   threadId: ThreadId,
   enabled: Schema.Boolean,
+});
+
+const ThreadChiefOfStaffSetCommand = Schema.Struct({
+  type: Schema.Literal("thread.chief-of-staff.set"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  /** Null removes the role. */
+  scope: Schema.NullOr(OrchestrationV2ChiefOfStaffScope),
 });
 
 const ThreadActiveReorderCommand = Schema.Struct({
@@ -437,6 +448,7 @@ export const PublicOrchestrationV2Command = Schema.Union([
   ThreadSettleCommand,
   ThreadUnsettleCommand,
   ThreadAutoSettleSetCommand,
+  ThreadChiefOfStaffSetCommand,
   ThreadDeleteCommand,
   ThreadForkCommand,
   ThreadModelSelectionSetCommand,
@@ -496,6 +508,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   ThreadUnsettleCommand,
   ThreadAutoSettleSetCommand,
+  ThreadChiefOfStaffSetCommand,
   ThreadActiveReorderCommand,
   ThreadVisitCommand,
   Schema.Struct({

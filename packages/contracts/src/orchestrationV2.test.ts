@@ -14,6 +14,7 @@ import {
 } from "./index.ts";
 import {
   latestProviderTurnForAttempt,
+  OrchestrationV2AppThreadJson,
   OrchestrationV2DomainEventJson,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
@@ -684,6 +685,34 @@ describe("background work kinds from older or newer servers", () => {
     }
   });
 
+  it("round-trips thread watch sources through storage and the wire", () => {
+    const sendOverWire = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItem));
+    for (const source of [
+      {
+        kind: "thread_watch",
+        watchId: "watch-1",
+        targetThreadId: "thread-2",
+        eventKind: "settled",
+        targetThreadIds: ["thread-2", "thread-3"],
+      },
+      {
+        kind: "thread_watch",
+        watchId: "watch-2",
+        targetThreadId: "thread-2",
+        eventKind: "blocked",
+        requestId: "request-1",
+        requestKind: "command",
+      },
+    ]) {
+      const item = decodeOrchestrationV2TurnItemJson(storedNotification(source));
+      expect(item).toMatchObject({ source });
+      for (const encoded of [encodeOrchestrationV2TurnItemJson(item), sendOverWire(item)]) {
+        expect(encoded).toMatchObject({ source });
+        expect(decodeOrchestrationV2TurnItemJson(encoded)).toEqual(item);
+      }
+    }
+  });
+
   it("decodes a notification source kind from a newer server as generic background work", () => {
     const item = decodeOrchestrationV2TurnItemJson(
       storedNotification({ kind: "workflow", workflowId: "wf-1" }),
@@ -891,6 +920,46 @@ describe("stored subagents", () => {
   });
 });
 
+describe("chief of staff role and launch provenance", () => {
+  const storedThread = {
+    createdBy: "user",
+    creationSource: "web",
+    id: "thread-1",
+    projectId: "project-1",
+    title: "Task",
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
+    forkedFrom: null,
+    createdAt: "2026-04-20T00:00:00.000Z",
+    updatedAt: "2026-04-20T00:00:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
+  const decodeThread = Schema.decodeUnknownSync(OrchestrationV2AppThreadJson);
+  const encodeThread = Schema.encodeSync(OrchestrationV2AppThreadJson);
+
+  it("keeps threads stored before either key existed without them", () => {
+    const thread = decodeThread(storedThread);
+    expect(thread).not.toHaveProperty("chiefOfStaffScope");
+    expect(thread).not.toHaveProperty("launchedByThreadId");
+    expect(encodeThread(thread)).toEqual(storedThread);
+  });
+
+  it.each(["project", "global"])("stores the %s scope and the launching thread", (scope) => {
+    const stored = { ...storedThread, chiefOfStaffScope: scope, launchedByThreadId: "thread-2" };
+    expect(encodeThread(decodeThread(stored))).toEqual(stored);
+  });
+});
+
 describe("commands a browser may send", () => {
   const decodePublic = Schema.decodeUnknownSync(PublicOrchestrationV2Command);
   const decodeInternal = Schema.decodeUnknownSync(OrchestrationV2Command);
@@ -917,6 +986,7 @@ describe("commands a browser may send", () => {
           ref: { driver: "codex", nativeId: "native-1", strength: "strong" },
         },
         delegatedFrom: linked,
+        launchedByThreadId: "thread-2",
         initialMessage: { messageId: "message-1", text: "Go", attachments: [] },
       },
     ],

@@ -515,6 +515,8 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const activeThreadShell: OrchestrationV2ThreadShell = {
+    chiefOfStaffScope: "project",
+    launchedByThreadId: THREAD_SETTLED_ID,
     createdBy: "user",
     creationSource: "web",
     id: THREAD_ID,
@@ -815,6 +817,7 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const baseAppThread: OrchestrationV2AppThread = {
+    launchedByThreadId: THREAD_SETTLED_ID,
     createdBy: "user",
     creationSource: "web",
     id: THREAD_ID,
@@ -1816,6 +1819,35 @@ function buildCockpitWireGoldenFixtures() {
     summary: "Context handoff applied",
   };
 
+  const turnItemNotificationThreadWatchSettled: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-notif-thread-watch-settled", 2_000_033),
+    type: "notification",
+    source: {
+      kind: "thread_watch",
+      watchId: "watch-1",
+      targetThreadId: THREAD_SETTLED_ID,
+      eventKind: "settled",
+      targetThreadIds: [THREAD_SETTLED_ID, THREAD_SUBAGENT_ID],
+    },
+    outcome: "completed",
+    summary: "Watched threads settled",
+  };
+
+  const turnItemNotificationThreadWatchBlocked: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-notif-thread-watch-blocked", 2_000_034),
+    type: "notification",
+    source: {
+      kind: "thread_watch",
+      watchId: "watch-2",
+      targetThreadId: THREAD_SETTLED_ID,
+      eventKind: "blocked",
+      requestId: RUNTIME_REQ_2_ID,
+      requestKind: "command",
+    },
+    outcome: "updated",
+    summary: "Watched thread needs approval",
+  };
+
   const turnItemSystemNotice: OrchestrationV2TurnItem = {
     ...run2ItemBase("item-r2-system-notice", 2_000_023),
     type: "system_notice",
@@ -2021,6 +2053,24 @@ function buildCockpitWireGoldenFixtures() {
         occurredAt: T2,
         type: "run-attempt.updated",
         payload: attempt2,
+      },
+    },
+    {
+      kind: "event",
+      sequence: 106,
+      event: {
+        id: EventId.make("evt-106"),
+        threadId: THREAD_ID,
+        occurredAt: T2,
+        type: "thread.chief-of-staff-updated",
+        payload: {
+          ...baseAppThread,
+          title: "Cockpit wire fixture verification (run 2)",
+          pullRequests: [{ ...primaryPullRequest, source: "agent" }],
+          chiefOfStaffScope: "global",
+          lastVisitedAt: T2,
+          updatedAt: T2,
+        },
       },
     },
     {
@@ -2350,6 +2400,8 @@ function buildCockpitWireGoldenFixtures() {
       turnItemFork,
       turnItemRunInterruptRequest,
       turnItemRunInterruptResult,
+      turnItemNotificationThreadWatchSettled,
+      turnItemNotificationThreadWatchBlocked,
     ].map((turnItem, offset) => turnItemUpdatedEvent(turnItem, 156 + offset)),
   ];
 
@@ -2758,6 +2810,18 @@ function buildCockpitWireGoldenFixtures() {
     threadId: THREAD_ID,
     orderKey: "a0",
   });
+  const chiefOfStaffSetPayload = encodeDispatchInput({
+    type: "thread.chief-of-staff.set",
+    commandId: CommandId.make("cmd-chief-of-staff-1"),
+    threadId: THREAD_ID,
+    scope: "global",
+  });
+  const chiefOfStaffClearPayload = encodeDispatchInput({
+    type: "thread.chief-of-staff.set",
+    commandId: CommandId.make("cmd-chief-of-staff-2"),
+    threadId: THREAD_ID,
+    scope: null,
+  });
   const streamPayload = encodeSubscribeThreadInput({
     threadId: THREAD_ID,
     afterSequence: 100,
@@ -2776,6 +2840,20 @@ function buildCockpitWireGoldenFixtures() {
       id: "req-unary-1",
       tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
       payload: unaryPayload,
+      headers: [],
+    },
+    requestChiefOfStaffSet: {
+      _tag: "Request",
+      id: "req-unary-2",
+      tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: chiefOfStaffSetPayload,
+      headers: [],
+    },
+    requestChiefOfStaffClear: {
+      _tag: "Request",
+      id: "req-unary-3",
+      tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: chiefOfStaffClearPayload,
       headers: [],
     },
     requestStream: {
@@ -2858,6 +2936,8 @@ function buildCockpitWireGoldenFixtures() {
   const rpcFraming = {
     clientToServer: {
       requestUnary: encodeRpcFrameJson(rpcClientToServer.requestUnary),
+      requestChiefOfStaffSet: encodeRpcFrameJson(rpcClientToServer.requestChiefOfStaffSet),
+      requestChiefOfStaffClear: encodeRpcFrameJson(rpcClientToServer.requestChiefOfStaffClear),
       requestStream: encodeRpcFrameJson(rpcClientToServer.requestStream),
       ack: encodeRpcFrameJson(rpcClientToServer.ack),
       interrupt: encodeRpcFrameJson(rpcClientToServer.interrupt),
@@ -3198,6 +3278,18 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
         threadId: THREAD_ID,
       });
 
+      for (const [frame, scope] of [
+        [c2s.requestChiefOfStaffSet, "global"],
+        [c2s.requestChiefOfStaffClear, null],
+      ] as const) {
+        const [request] = parser.decode(JSON.stringify(frame)) as [RpcMessage.RequestEncoded];
+        expect(decodeDispatchInput(request.payload)).toMatchObject({
+          type: "thread.chief-of-staff.set",
+          threadId: THREAD_ID,
+          scope,
+        });
+      }
+
       const streamFrames = parser.decode(JSON.stringify(c2s.requestStream));
       expect(streamFrames).toHaveLength(1);
       const streamReq = streamFrames[0] as RpcMessage.RequestEncoded;
@@ -3347,6 +3439,7 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     expect(eventTypes).toEqual(
       new Set([
         "thread.metadata-updated",
+        "thread.chief-of-staff-updated",
         "thread.pull-request-link-updated",
         "thread.visit-recorded",
         "run.created",
