@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-31
+
+Hobotnica 0.6.3 introduces first-class **Chief of Staff (CoS)** threads (Global and per-project), durable asynchronous thread watches with `wakeGroup` batching, a full multi-tier command hierarchy across the Cockpit sidebar, collapsed spine, Constellation (`Ctrl+1`), Missions Strip, Timeline, and Command Palette (`Ctrl+K`), live watch wire projection, and live `chiefOfStaffScope` telemetry in the ClaudeVille bridge.
+
+> Upgrading from `v0.6.2` automatically applies SQLite migration `020_ChiefOfStaffAndThreadWatches` on first start to add the durable `orchestration_v2_thread_watches` table and partial indexes for Chief of Staff scopes and `launchedByThreadId` provenance. Existing threads and settings require no manual changes.
+
+### Added
+
+- **Chief of Staff roles, provenance & scoped launches:** adds `chiefOfStaffScope` (`"project" | "global"`) and `launchedByThreadId` across contracts, SQLite projections, and `thread.chief-of-staff.set` with atomic single-holder uniqueness per project/global scope, automatic exemption from auto-settlement and older-settled shell trimming, CoS-scoped `hobotnica_thread_launch` and `hobotnica_thread_list` (`launchedByThreadId`, `chiefOfStaffOnly`) discovery, and role-framed Global and Project Chief of Staff instructions injected across every built-in provider driver.
+- **Durable asynchronous thread watches & `ThreadWatchReactor`:** persists `watch: true` and `wakeGroup` watches on `hobotnica_thread_launch` and `hobotnica_thread_send` in `ThreadWatchStore`, evaluates new watches immediately, delivers mission-scoped settlement wakes (individual or batched per `wakeGroup`), forwards live question and human-approval/sign-in blocker wakes while cancelling stale queued blocker wakes once resolved, and streams live `activeThreadWatches` summaries on `OrchestrationV2ThreadShell` plus structured `wakeGroup` metadata on `thread_watch` notification sources without advancing replay cursors.
+- **Elevated Sidebar, Collapsed Spine & Command Palette (`Ctrl+K`) CoS UX:** pins Chief of Staff threads into a distinct Nightrunner command tier with an etched divider, lifts `Global CoS` above project sectors in **Group by project** and retains it across project filters, differentiates Global (`GLOBAL CoS` / `G` dual cyan-violet) vs. Project (`CoS` violet) cards and `44px` collapsed spine reticles, adds interactive live-mission count pills (`LIVE` / `WATCHING` / `BLOCKED` / `FAILED`), provenance cues, bidirectional hover/focus lineage highlighting, one-click mission-lineage rail filtering, `Jump to Global/Project Chief of Staff` (`Shift+Enter` open beside), `This Thread` CoS role commands with two-step armed replacement confirmation, and `"cos"` / `"chief of staff"` / `"global"` palette search indexing.
+- **Multi-tier Constellation (`Ctrl+1`) command graph:** stratifies Constellation into `Global CoS` -> `Project CoS` -> `Launched / Watched Orchestrators` -> orbiting `Subagents / Waves` with distinct Global and Project CoS star crowns, solid directed launch vectors, subtle dashed `Global CoS -> Project CoS` tier links that upgrade when actively watched, standalone cross-thread watch edges, bounded obstacle-aware routing with 100% Canvas and SVG parity across Stealth/Tactical/Overdrive/`forced-colors`, updated Cards view and legend, and Inspector `Launched by` / `Watched by` / active mission rosters.
+- **CoS Missions Strip, `StreamHeader` pill & distinct `thread_watch` wakes:** adds a persistent `StreamHeader` CoS identity badge and live mission-count pill toggling a lazy collapsible `ChiefOfStaffMissionsStrip` above the Timeline (merging `launchedByThreadId` and `activeThreadWatches`, grouped by `wakeGroup` with nested-watch-aware settlement progress, click to open / `Shift+click` open beside), distinguishes Question (`--status-input`), Human Approval / Sign-in (`--status-needs-you` with exact `requestId`-matched **Review** targeting), and outcome-colored Settled `thread_watch` rows in Timeline and `QueueTray`, and renders individual titled jump chips for every thread in a multi-thread `wakeGroup`.
+- **ClaudeVille live `chiefOfStaffScope` telemetry bridge:** carries optional `chiefOfStaffScope` on `SubagentTelemetryEntry`, wires `ProjectionStore` hydration into `SubagentActivityHub` for pre-restart threads, emits `chiefOfStaffScope: "project" | "global" | null` on `hobotnica-telemetry.v1` snapshot `agents[]` and delta `upserts[]` payloads, and triggers immediate `urgentBridge` pushes on `thread.chief-of-staff-updated` for both promoted and demoted holders.
+
+### Fixed
+
+- **Role confirmation, live stream & watch edge cases:** aligned inline CoS replacement Confirm/Cancel button heights, auto-cleared stale confirmations across filter/search/view transitions, surfaced explicit errors if a context-menu holder check races, prevented `LiveStreamBudget` and `cockpitStore` `pageChanges` from dropping or mis-ordering `sequence: 0` watch refreshes queued behind higher-sequence shells, excluded archived peers from Constellation watch edges, and updated `docs/user/thread-sidebar.md`, `docs/user/orchestration-playbook.md`, and `docs/internals/08_mcp-tools.md` with full English and Serbian (`sr-Cyrl`) localization parity.
+
 ## [0.6.2] - 2026-12-30
 
 Hobotnica 0.6.2 is a comprehensive Voice-to-Text release delivering real-time streaming dictation directly inside the Cockpit composer, opt-in dual-pass offline finalization with a local WhisperLiveKit GPU wrapper, non-blocking raw-then-swap transcript cleanup, a path-safe compiled dictionary with automatic provider/model/roster recognition hints, and end-to-end audio capture, protocol, and UX hardening verified across five adversarial review rounds.
@@ -969,7 +988,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/TokenBrice/hobotnica/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/TokenBrice/hobotnica/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/TokenBrice/hobotnica/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/TokenBrice/hobotnica/compare/v0.5.5...v0.6.0
