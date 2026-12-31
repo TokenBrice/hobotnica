@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-31
+
+Hobotnica 0.6.4 hardens multi-tier **Chief of Staff (CoS)** orchestration based on live-session audits, fixing premature watch settlement across mid-mission addenda, nested watches, and awaited PR-watch monitors, enabling CoS-scoped worktree cleanup for launched Orchestrators, improving MCP ergonomics and post-compaction wake recovery without raising agent context budgets, and shortening Linux Antigravity runtime temp paths to prevent `AF_UNIX` socket-length failures.
+
+> Upgrading from `v0.6.3` requires no SQLite schema migrations or settings changes.
+
+### Added
+
+- **CoS-scoped Orchestrator worktree cleanup (`hobotnica_worktree_cleanup`):** allows active Project and Global Chiefs of Staff (at Full access or Default with worktree capability) to clean up idle, non-deleted top-level Orchestrator worktrees they launched (`launchedByThreadId === callerId`, with no active or queued runs, live subagents, pending requests, outgoing `activeThreadWatches`, or `chiefOfStaffScope`), preserving all dirty/unmerged/branch-deletion and containment checks, with ordered lock acquisition (`withOrderedLocks`) preventing ABBA deadlocks against `thread.chief-of-staff.set`, demoted-launcher pending-fence recovery, post-persist branch-delete authority rechecks, and updated `SECURITY.md` boundaries.
+- **Single-call CoS discovery & eager `hobotnica_thread_launch`:** adds optional top-level `globalChiefOfStaffThreadId` to `hobotnica_project_list`, batched omit-when-zero `activeWatchCount` and `activeLaunchedCount` fields to `hobotnica_thread_list`, makes `baseRef` optional on MCP `hobotnica_thread_launch` `{ type: "worktree" }` (falling back to the project's default worktree base ref), and loads `hobotnica_thread_launch` eagerly exclusively for Chief of Staff callers (refreshing `deferred-proxy` sessions on role promotion/demotion and stripping `alwaysLoad` for outside clients, adding `0 B` to ordinary thread context budgets).
+
+### Fixed
+
+- **Thread watch settlement across mid-mission addenda, nested watches & awaited PR monitors:** keeps outer watches open when a mid-mission addendum or unwatched watcher follow-up joins an in-flight conversation (`freshContext`-bounded) without falling back to earlier runs' replies on silent or failed turns; inherits active pre-existing outgoing watches on targets created or messaged within the same mission and open watch lifetime across 3-tier chains (`Global CoS -> Project CoS -> Orchestrator`); credits both grouped and ungrouped joint settlement wakes; and evaluates mission-scoped `pullRequestWatchTasks(target.pullRequests)` in `ThreadWatchReactor` (re-evaluating on `thread.pull-request-synced`, `thread.pull-request-link-updated`, and `thread.settled`) so `awaited: true` PR-watch monitors hold outer watches open while passive watches remain non-blocking.
+- **Wake formatting, `hobotnica_thread_read` defaults & post-compaction notification body recovery:** defaults `hobotnica_thread_read` `maxCharsPerItem` to `20,000` when `itemId` is specified, omits `runLedger` and `waveRunLedgers` on `textOffset > 0` continuations, preserves multi-line Markdown on single-target watch wakes while reserving `threadId` + `itemId` (or `hobotnica_thread_wait` + `runId` for structured output) strictly within the `4,096`-byte UTF-8 wake cap, recovers post-compaction `notification` wake bodies directly in MCP `hobotnica_thread_read` via persisted `OrchestrationV2ConversationMessage` joins (with sibling wave-seat isolation and zero Cockpit wire/budget impact), aligns `mode: "queue"` next-guidance for Chiefs of Staff, and adds lean-context delegation guidance for persistent Project CoS threads.
+- **Shortened Linux Antigravity runtime `TMPDIR`:** moves Linux Antigravity per-run temp directories to `/tmp/hbt-agy-<uid>-<10-hex>/t/r-XXXXXX` (~39 chars vs. ~85 chars) so Chromium and `effect-tsgo` UNIX domain sockets stay well below Linux's 108-byte `AF_UNIX` `SUN_LEN` limit, hashing resolved `stateDir` and case-sensitive `instanceId` and validating sticky parent, `0700` owner-only permissions, non-symlink, `~/.t3` exclusion, `noexec`, and `>= 2 GiB` free space via `statfs` before each launch (falling back safely to `stateRuntimeTemp` and sweeping legacy temp directories on startup).
+
 ## [0.6.3] - 2026-12-31
 
 Hobotnica 0.6.3 introduces first-class **Chief of Staff (CoS)** threads (Global and per-project), durable asynchronous thread watches with `wakeGroup` batching, a full multi-tier command hierarchy across the Cockpit sidebar, collapsed spine, Constellation (`Ctrl+1`), Missions Strip, Timeline, and Command Palette (`Ctrl+K`), live watch wire projection, and live `chiefOfStaffScope` telemetry in the ClaudeVille bridge.
@@ -988,7 +1005,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/TokenBrice/hobotnica/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/TokenBrice/hobotnica/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/TokenBrice/hobotnica/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/TokenBrice/hobotnica/compare/v0.6.0...v0.6.1
