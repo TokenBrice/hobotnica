@@ -885,6 +885,10 @@ const make = Effect.gen(function* () {
       if (hasWorkBlockingCleanup(records))
         return yield* failure("operation_failed", "The thread still has active or pending work.");
     }
+    const requireNoScript = Effect.fnUntraced(function* (owner: ThreadId) {
+      if (yield* setupScriptRunner.isActive(owner))
+        return yield* failure("operation_failed", "A project script is still active.");
+    });
     const requestId = yield* random.uuidV4().pipe(Effect.orDie);
     let revision = 0;
     return yield* taskFolders
@@ -900,11 +904,12 @@ const make = Effect.gen(function* () {
         // Runs before each removal, after every wait: with or without a receipt key.
         authorize: Effect.gen(function* () {
           yield* check.pipe(Effect.mapError(asCheckFailure), Effect.provideContext(callerServices));
-          if (yield* setupScriptRunner.isActive(id))
-            return yield* failure("operation_failed", "A project script is still active.");
+          yield* requireNoScript(id);
           if (launched) yield* checkLaunchedTarget(id);
           yield* requireWrite(scope, launched);
         }).pipe(Effect.mapError(taskError("remove"))),
+        checkSharer: (sharerId) =>
+          requireNoScript(sharerId).pipe(Effect.mapError(taskError("remove"))),
         record: (state) =>
           threadManagement
             .dispatch({

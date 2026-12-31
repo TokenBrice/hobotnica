@@ -50,7 +50,7 @@ A [Chief of Staff thread](./thread-sidebar.md#chief-of-staff-threads) starts and
 - `activeWatchCount`: runs the thread is still watching.
 - `activeLaunchedCount`: threads it launched that still have a queued or active run.
 
-**Cleaning up.** Once a launched Orchestrator is idle and its work is merged, the Chief of Staff can remove its worktree by calling `hobotnica_worktree_cleanup` with the Orchestrator's `threadId`. The Chief of Staff needs Full access in Default mode, and a worktree with unmerged or uncommitted work is kept. Cleanup retires the thread: you can still read it, but it accepts no further messages, so launch a new one for follow-up work.
+**Cleaning up.** Once a launched Orchestrator is idle and its work is merged, the Chief of Staff can remove its worktree by calling `hobotnica_worktree_cleanup` with the Orchestrator's `threadId`. The Chief of Staff needs Full access in Default mode, and a worktree with unmerged or uncommitted work is kept. Subagents that shared the Orchestrator's worktree must be finished too; any other thread using that worktree keeps it. Cleanup retires the Orchestrator and those subagents: you can still read them, but they accept no further messages, so launch a new thread for follow-up work.
 
 ## Reading results and acknowledging them
 

@@ -6,13 +6,17 @@ import {
   NodeId,
   type OrchestrationV2ServerCommand,
   EnvironmentId,
+  EventId,
   MessageId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadShell,
   OrchestratorMcpFailure,
   type Project,
   ProjectId,
   ProviderInstanceId,
+  ProviderSessionId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -38,9 +42,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitManager from "../git/GitManager.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexIdentity.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import { EffectOutboxV2 } from "../orchestration-v2/EffectOutbox.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { SourceControlProviderRegistry } from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -1443,6 +1450,100 @@ describe("cleanup of Chief of Staff launches", () => {
     return { cwd, worktreePath, fs, path, git };
   });
 
+  const directId = ThreadId.make("thread:shared-direct");
+  const nestedId = ThreadId.make("thread:shared-nested");
+  const taskOf = (id: ThreadId) => NodeId.make(`task:${id}`);
+
+  /** Adds an idle thread on `worktreePath`; `task` also makes it that parent's delegated child. */
+  const bind = Effect.fnUntraced(function* (
+    id: ThreadId,
+    fields: Partial<OrchestrationV2AppThread>,
+    task?: Partial<OrchestrationV2Subagent> & { readonly threadId: ThreadId },
+  ) {
+    const store = yield* ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    yield* store.apply(
+      events.threadCreated({
+        id: `create:${id}`,
+        occurredAt: now,
+        payload: threadFixture({
+          id,
+          title: id,
+          projectId: taskFoldersTestProjectId,
+          modelSelection,
+          createdAt: now,
+          ...fields,
+        }),
+      }),
+    );
+    if (task === undefined) return;
+    yield* store.apply(
+      events.subagentUpdated({
+        id: `task:${id}:${task.status ?? "completed"}`,
+        occurredAt: now,
+        payload: subagentFixture({
+          id: taskOf(id),
+          parentNodeId: NodeId.make(`parent:${id}`),
+          childThreadId: id,
+          runId: null,
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          origin: "app_owned",
+          createdBy: "agent",
+          prompt: "Review the change.",
+          status: "completed",
+          result: "Looks good.",
+          completedAt: now,
+          updatedAt: now,
+          ...task,
+        }),
+      }),
+    );
+  });
+
+  const subagentOf = (parentThreadId: ThreadId) =>
+    ({ parentThreadId, rootThreadId: targetId, relationshipToParent: "subagent" }) as const;
+
+  /** A shared-isolation child: it copied its parent's checkout and its task has settled. */
+  const share = (
+    id: ThreadId,
+    parentThreadId: ThreadId,
+    worktreePath: string,
+    fields: Partial<OrchestrationV2AppThread> = {},
+    task: Partial<OrchestrationV2Subagent> = {},
+  ) =>
+    bind(
+      id,
+      {
+        branch,
+        worktreePath,
+        lineage: subagentOf(parentThreadId),
+        forkedFrom: { type: "node", nodeId: taskOf(id) },
+        ...fields,
+      },
+      { ...task, threadId: parentThreadId },
+    );
+
+  const runOf = (
+    id: ThreadId,
+    status: Parameters<typeof runFixture>[0]["status"],
+    at: DateTime.Utc,
+  ) =>
+    events.runCreated({
+      id: `run:${id}`,
+      threadId: id,
+      occurredAt: at,
+      payload: runFixture({
+        id: RunId.make(`run:${id}`),
+        threadId: id,
+        modelSelection,
+        userMessageId: MessageId.make(`message:${id}`),
+        status,
+        requestedAt: at,
+        ...(status === "completed" ? { startedAt: at, completedAt: at } : {}),
+      }),
+    });
+
   it.effect("queues cleanup and promotion in the same lock order behind the launcher", () =>
     Effect.gen(function* () {
       const { record, promote, store } = yield* seed(
@@ -1731,12 +1832,14 @@ describe("cleanup of Chief of Staff launches", () => {
             ...(scenario === "nested" ? { lineage } : {}),
           },
         );
+        yield* share(directId, targetId, root);
         if (scenario === "demoted") yield* demote;
         expect((yield* cleanup().pipe(Effect.flip)).code).toBe(
           scenario === "foreign" || scenario === "nested" ? "invalid_request" : "capability_denied",
         );
         expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "invalid" });
-        expect((yield* store.getThread(targetId)).worktreeCleanupState).toBeUndefined();
+        for (const id of [targetId, directId])
+          expect((yield* store.getThread(id)).worktreeCleanupState).toBeUndefined();
       }).pipe(Effect.provide(layer())),
   );
 
@@ -1816,6 +1919,538 @@ describe("cleanup of Chief of Staff launches", () => {
         expect((yield* store.getThread(targetId)).worktreeCleanupState).toBeUndefined();
       }).pipe(Effect.provide(layer())),
   );
+
+  it.effect.each(["launched", "delegated"] as const)(
+    "removes a merged checkout with the finished subagents that share it (%s)",
+    (scenario) => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, git } = yield* checkout(state);
+        const { cleanup, store, now } =
+          scenario === "launched"
+            ? yield* seed(
+                { chiefOfStaffScope: "project" },
+                { worktreePath, launchedByThreadId: threadId },
+              )
+            : yield* seed(
+                {},
+                {
+                  worktreePath,
+                  lineage,
+                  forkedFrom: { type: "node", nodeId: NodeId.make("node:child") },
+                },
+              );
+        const archivedId = ThreadId.make("thread:shared-archived");
+        const nativeId = ThreadId.make("thread:shared-native");
+        yield* share(directId, targetId, worktreePath);
+        yield* share(nestedId, directId, worktreePath);
+        yield* share(archivedId, targetId, worktreePath, { archivedAt: now });
+        // A provider's own subagent rests as idle instead of settling.
+        yield* share(
+          nativeId,
+          targetId,
+          worktreePath,
+          { creationSource: "provider" },
+          { origin: "provider_native", status: "idle", result: null, completedAt: null },
+        );
+        for (const id of [directId, nestedId]) yield* store.apply(runOf(id, "completed", now));
+
+        const removed = { path: worktreePath, status: "removed" };
+        expect(yield* cleanup()).toEqual({ checkouts: [removed], branches: [removed] });
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+        expect(yield* git.listLocalBranchNames(cwd)).not.toContain(branch);
+        expect((yield* store.getThread(targetId)).worktreeCleanupState).toMatchObject({
+          status: "completed",
+          checkouts: [removed],
+        });
+        for (const id of [directId, nestedId, archivedId, nativeId])
+          expect((yield* store.getThread(id)).worktreeCleanupState).toEqual({
+            status: "completed",
+            root: expect.any(String),
+            deleteBranch: true,
+            checkouts: [],
+            branches: [],
+          });
+
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        for (const [id, parentId] of [
+          [directId, targetId],
+          [nestedId, directId],
+        ] as const) {
+          const from = { createdBy: "user", creationSource: "web" } as const;
+          const message = {
+            ...from,
+            threadId: id,
+            messageId: MessageId.make(`late:${id}`),
+            text: "Continue.",
+            attachments: [],
+          };
+          const fenced = { reason: "busy", cause: expect.stringContaining("fenced for cleanup") };
+          expect(
+            yield* threads
+              .dispatch({
+                ...message,
+                type: "message.dispatch",
+                commandId: CommandId.make(`dispatch:${id}`),
+                dispatchMode: { type: "start_immediately" },
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject(fenced);
+          expect(
+            yield* threads
+              .dispatch({
+                ...from,
+                type: "thread.fork",
+                commandId: CommandId.make(`fork:${id}`),
+                sourceThreadId: id,
+                targetThreadId: ThreadId.make(`fork:${id}`),
+                sourcePoint: { type: "run", runId: RunId.make(`run:${id}`) },
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject(fenced);
+          // A send restores a missing checkout before it dispatches.
+          expect(
+            yield* threads
+              .sendToThread({
+                ...message,
+                projectId: taskFoldersTestProjectId,
+                commandId: CommandId.make(`send:${id}`),
+                mode: "auto",
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject({
+            _tag: "ThreadManagementWorktreeRestoreError",
+            cause: { cause: "Thread workspace changed or is fenced for cleanup." },
+          });
+          expect(
+            yield* threads
+              .dispatch({
+                type: "thread.delegatedTask.resume",
+                commandId: CommandId.make(`resume:${id}`),
+                threadId: parentId,
+                taskId: taskOf(id),
+                expectedSourceRunId: RunId.make(`run:${id}`),
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject({ reason: "invalid" });
+          expect((yield* store.getThreadRecords(id, ["runs"])).runs).toHaveLength(1);
+        }
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+
+        // Nothing is left to reconcile for a retired subagent, so its thread can go.
+        yield* threads.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("delete:nested"),
+          threadId: nestedId,
+        });
+        expect((yield* store.getThread(nestedId)).deletedAt).not.toBeNull();
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  const sharedWork = [
+    "queued",
+    "preparing",
+    "starting",
+    "running",
+    "waiting",
+    "own task",
+    "request",
+    "watch",
+    "operator action",
+    "background task",
+    "unsettled task",
+    "paused task",
+    "resumable cancelled task",
+    "idle task",
+    "outbox",
+    "live session",
+    "setup",
+    "script",
+  ] as const;
+  it.effect.each(
+    sharedWork.flatMap((work) => [
+      { work, depth: "direct" as const },
+      { work, depth: "nested" as const },
+    ]),
+  )("keeps the checkout while a $depth shared subagent has work ($work)", ({ work, depth }) => {
+    const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+    return Effect.gen(function* () {
+      const { cwd, worktreePath, fs, git } = yield* checkout(state);
+      const { cleanup, record, store, now } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { worktreePath, launchedByThreadId: threadId },
+      );
+      const busyId = depth === "direct" ? directId : nestedId;
+      const runId = RunId.make(`run:${busyId}`);
+      const pause = {
+        sourceRunId: runId,
+        reason: "turn_limit",
+        partialSummary: null,
+        requiredNativeSessionId: null,
+        canContinueInSession: true,
+        remainingContinuations: 1,
+      } as const;
+      const heldTask: Partial<OrchestrationV2Subagent> =
+        work === "unsettled task"
+          ? { status: "running", result: null, completedAt: null }
+          : work === "paused task"
+            ? { status: "waiting", workState: "paused", pause, result: null, completedAt: null }
+            : work === "resumable cancelled task"
+              ? { status: "cancelled", workState: "paused", pause }
+              : work === "idle task"
+                ? { status: "idle", result: null, completedAt: null }
+                : {};
+      yield* share(directId, targetId, worktreePath, {}, depth === "direct" ? heldTask : {});
+      yield* share(nestedId, directId, worktreePath, {}, depth === "nested" ? heldTask : {});
+      switch (work) {
+        case "queued":
+        case "preparing":
+        case "starting":
+        case "running":
+        case "waiting":
+          yield* store.apply(runOf(busyId, work, now));
+          break;
+        case "own task":
+          yield* bind(
+            ThreadId.make("thread:elsewhere"),
+            { lineage: subagentOf(busyId) },
+            { threadId: busyId, status: "running", result: null, completedAt: null },
+          );
+          break;
+        case "request":
+          yield* store.apply(
+            events.runtimeRequestUpdated({
+              id: "request",
+              threadId: busyId,
+              occurredAt: now,
+              payload: {
+                id: RuntimeRequestId.make("request"),
+                nodeId: NodeId.make("node:request"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            }),
+          );
+          break;
+        case "watch":
+          yield* store.apply(runOf(threadId, "running", now));
+          yield* (yield* ThreadWatchStore.ThreadWatchStore).create({
+            watchId: "watch:shared",
+            watcherThreadId: busyId,
+            targetThreadId: threadId,
+            targetRunId: RunId.make(`run:${threadId}`),
+            createdAt: DateTime.formatIso(now),
+          });
+          break;
+        case "operator action":
+        case "background task": {
+          const { getShellSnapshot } = store;
+          const pending: Partial<OrchestrationV2ThreadShell> =
+            work === "operator action"
+              ? { pendingOperatorActionCount: 1 }
+              : {
+                  pendingBackgroundTasks: [
+                    { taskId: "monitor", description: "Watching CI", kind: "monitor" },
+                  ],
+                };
+          vi.spyOn(store, "getShellSnapshot").mockImplementation((input) =>
+            getShellSnapshot(input).pipe(
+              Effect.map((snapshot) => ({
+                ...snapshot,
+                threads: snapshot.threads.map((shell) =>
+                  shell.id === busyId ? { ...shell, ...pending } : shell,
+                ),
+              })),
+            ),
+          );
+          break;
+        }
+        case "outbox":
+          yield* (yield* EffectOutboxV2).enqueue([
+            {
+              id: "effect:shared",
+              commandId: CommandId.make("command:shared"),
+              threadId: busyId,
+              request: { type: "provider-runtime.continue", sourceRunId: runId },
+            },
+          ]);
+          break;
+        case "live session": {
+          const id = ProviderSessionId.make("session:shared");
+          yield* store.apply({
+            id: EventId.make("session:shared"),
+            type: "provider-session.attached",
+            threadId: busyId,
+            occurredAt: now,
+            payload: {
+              id,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              status: "ready",
+              cwd: worktreePath,
+              model: null,
+              capabilities: CodexProviderCapabilitiesV2,
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+          });
+          vi.spyOn(yield* ProviderSessionManagerV2, "isLive").mockImplementation((sessionId) =>
+            Effect.succeed(sessionId === id),
+          );
+          break;
+        }
+        case "setup": {
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const release = yield* tracker.holdWorkspace(busyId);
+          yield* Effect.addFinalizer(() => release);
+          break;
+        }
+        case "script":
+          vi.spyOn(yield* WorktreeSetupRunner.WorktreeSetupRunner, "isActive").mockImplementation(
+            (id) => Effect.succeed(id === busyId),
+          );
+          break;
+        case "unsettled task":
+        case "paused task":
+        case "resumable cancelled task":
+        case "idle task":
+          break;
+      }
+      // An active task row is work of the thread that delegated it, so that thread is named.
+      const parentHolds =
+        work === "unsettled task" || work === "paused task" || work === "resumable cancelled task";
+      const reason =
+        work === "script"
+          ? "A project script is still active."
+          : parentHolds && depth === "direct"
+            ? "still has active or pending work."
+            : `Subagent ${parentHolds ? directId : busyId} shares this worktree`;
+      // Work the target records itself is refused before Git, as an error instead of an outcome.
+      const kept = yield* cleanup().pipe(
+        Effect.catch(({ message }) =>
+          Effect.succeed({ checkouts: [{ path: worktreePath, status: "kept", reason: message }] }),
+        ),
+      );
+      expect(kept).toMatchObject({
+        checkouts: [
+          { path: worktreePath, status: "kept", reason: expect.stringContaining(reason) },
+        ],
+      });
+      expect(kept).not.toHaveProperty("reconciliationPending");
+      // The setup runner is read before the command; everything else also holds under the locks.
+      if (work !== "script")
+        expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "busy" });
+      for (const id of [targetId, directId, nestedId])
+        expect((yield* store.getThread(id)).worktreeCleanupState).toBeUndefined();
+      expect(yield* fs.exists(worktreePath)).toBe(true);
+      expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => vi.restoreAllMocks())),
+      Effect.provide(
+        Layer.mergeAll(ThreadWatchStore.layer, WorktreeSetupTracker.layer).pipe(
+          Layer.provideMerge(layer(state)),
+        ),
+      ),
+    );
+  });
+
+  it.effect.each([
+    "unrelated",
+    "archived",
+    "same launcher",
+    "fork",
+    "fork of a shared subagent",
+    "subagent of a fork",
+    "side chat",
+    "missing parent",
+    "lineage cycle",
+    "launcher",
+    "Chief of Staff",
+    "subfolder",
+  ] as const)(
+    "keeps the checkout for an idle thread outside the subagent tree (%s)",
+    (scenario) => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, path, git } = yield* checkout(state);
+        const { cleanup, store, now } = yield* seed(
+          {
+            chiefOfStaffScope: "project",
+            ...(scenario === "launcher" ? { worktreePath } : {}),
+          },
+          { worktreePath, launchedByThreadId: threadId },
+        );
+        yield* share(directId, targetId, worktreePath);
+        const otherId = ThreadId.make("thread:other");
+        const other = { branch, worktreePath };
+        const forkOf = (parentThreadId: ThreadId) => ({
+          ...other,
+          lineage: {
+            parentThreadId,
+            rootThreadId: targetId,
+            relationshipToParent: "fork" as const,
+          },
+        });
+        switch (scenario) {
+          case "unrelated":
+            yield* bind(otherId, other);
+            break;
+          case "archived":
+            yield* bind(otherId, { ...other, archivedAt: now });
+            break;
+          case "same launcher":
+            yield* bind(otherId, { ...other, launchedByThreadId: threadId });
+            break;
+          case "fork":
+            yield* bind(otherId, forkOf(targetId));
+            break;
+          case "fork of a shared subagent":
+            yield* bind(otherId, forkOf(directId));
+            break;
+          case "subagent of a fork":
+            yield* bind(ThreadId.make("thread:fork"), {
+              ...forkOf(targetId),
+              branch: null,
+              worktreePath: null,
+            });
+            yield* share(otherId, ThreadId.make("thread:fork"), worktreePath);
+            break;
+          case "side chat":
+            yield* bind(otherId, {
+              ...other,
+              lineage: { ...forkOf(targetId).lineage, sideChat: true },
+            });
+            break;
+          case "missing parent":
+            yield* bind(otherId, { ...other, lineage: subagentOf(ThreadId.make("thread:gone")) });
+            break;
+          case "lineage cycle":
+            yield* bind(otherId, { ...other, lineage: subagentOf(nestedId) });
+            yield* bind(nestedId, { ...other, lineage: subagentOf(otherId) });
+            break;
+          case "launcher":
+            break;
+          case "Chief of Staff":
+            yield* share(otherId, targetId, worktreePath, { chiefOfStaffScope: "project" });
+            break;
+          case "subfolder":
+            // A binding inside the checkout is not a copy of the parent's workspace.
+            yield* share(otherId, targetId, path.join(worktreePath, "packages"));
+            break;
+        }
+        expect((yield* cleanup()).checkouts).toEqual([
+          { path: worktreePath, status: "kept", reason: "Another thread binds this worktree." },
+        ]);
+        for (const id of [targetId, directId])
+          expect((yield* store.getThread(id)).worktreeCleanupState).toBeUndefined();
+        expect(yield* fs.exists(worktreePath)).toBe(true);
+        expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  it.effect.each(["unrelated", "archived", "own worktree"] as const)(
+    "keeps the branch for a thread that uses only its name (%s)",
+    (scenario) => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, path, git } = yield* checkout(state);
+        const { cleanup, store, now } = yield* seed(
+          { chiefOfStaffScope: "project" },
+          { worktreePath, launchedByThreadId: threadId },
+        );
+        yield* share(directId, targetId, worktreePath);
+        const otherId = ThreadId.make("thread:other");
+        if (scenario === "own worktree")
+          yield* share(otherId, targetId, path.join(path.dirname(worktreePath), "own"));
+        else yield* bind(otherId, { branch, archivedAt: scenario === "archived" ? now : null });
+        const result = yield* cleanup();
+        expect(result.checkouts[0]?.status).toBe("removed");
+        expect(result.branches).toEqual([
+          { path: worktreePath, status: "kept", reason: "Another thread uses this branch name." },
+        ]);
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+        expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+        expect((yield* store.getThread(directId)).worktreeCleanupState?.status).toBe("completed");
+        expect((yield* store.getThread(otherId)).worktreeCleanupState).toBeUndefined();
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  it.effect.each(["starts work", "joins"] as const)(
+    "refuses the fence when a subagent %s while cleanup waits for its locks",
+    (race) =>
+      Effect.gen(function* () {
+        const { record, store, now } = yield* seed(
+          { chiefOfStaffScope: "project" },
+          { launchedByThreadId: threadId },
+        );
+        yield* share(directId, targetId, root);
+        const executor = yield* ThreadCommandExecutor;
+        const { withLock } = executor;
+        const requests = yield* Queue.unbounded<ThreadId>();
+        const observe: typeof withLock = (id, effect) =>
+          Queue.offer(requests, id).pipe(Effect.andThen(withLock(id, effect)));
+        const spy = vi.spyOn(executor, "withLock").mockImplementation(observe);
+        const fiber = yield* withLock(
+          directId,
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(Effect.flip(record));
+            while ((yield* Queue.take(requests)) !== directId);
+            if (race === "joins") yield* share(nestedId, directId, root);
+            else yield* store.apply(runOf(directId, "queued", now));
+            return fiber;
+          }),
+        ).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+        expect(yield* Fiber.join(fiber)).toMatchObject({
+          reason: "busy",
+          cause: expect.stringContaining(race === "joins" ? nestedId : directId),
+        });
+        for (const id of [targetId, directId])
+          expect((yield* store.getThread(id)).worktreeCleanupState).toBeUndefined();
+      }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("stops before a removal when a subagent joins the checkout after the fence", () => {
+    const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+    return Effect.gen(function* () {
+      const { cwd, worktreePath, fs, git } = yield* checkout(state);
+      const { cleanup, store } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { worktreePath, launchedByThreadId: threadId },
+      );
+      yield* share(directId, targetId, worktreePath);
+      let joined = false;
+      const result = yield* cleanup(
+        makeCheck(scope).pipe(
+          Effect.tap(() =>
+            Effect.gen(function* () {
+              if (joined || (yield* store.getThread(directId)).worktreeCleanupState === undefined)
+                return;
+              joined = true;
+              yield* share(nestedId, directId, worktreePath);
+            }).pipe(Effect.provideService(ProjectionStoreV2, store), Effect.orDie),
+          ),
+        ),
+      );
+      expect(joined).toBe(true);
+      expect(result.reconciliationPending).toBe(true);
+      expect(result.reconciliationReason).toContain(`${nestedId} shares this worktree`);
+      expect(yield* fs.exists(worktreePath)).toBe(true);
+      // The next call proves the late subagent idle, retires it too, and finishes the removal.
+      const removed = { path: worktreePath, status: "removed" };
+      expect(yield* cleanup()).toEqual({ checkouts: [removed], branches: [removed] });
+      expect((yield* store.getThread(nestedId)).worktreeCleanupState?.status).toBe("completed");
+      expect(yield* git.listLocalBranchNames(cwd)).not.toContain(branch);
+    }).pipe(Effect.provide(layer(state)));
+  });
 });
 
 it.effect("carries a process-quiescence kept reason verbatim", () => {

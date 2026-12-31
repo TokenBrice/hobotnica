@@ -4,6 +4,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   CommandId,
@@ -28,7 +29,8 @@ import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import { planThreadDeletion } from "../ThreadDeletion.ts";
 import { forkableSourceRunStatusError, isForkableSourceRunStatus } from "../ThreadForkService.ts";
 import { withoutGuestAttribution } from "../guestAttribution.ts";
-import type { OrchestratorServices } from "./context.ts";
+import { listWorktreeSharers, shellBlocksCleanup } from "../worktreeSharers.ts";
+import { threadLockHeld, type OrchestratorServices } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import { decodeDelegatedTaskRow, lifecycleHasActiveWork } from "./delegatedTaskReducer.ts";
 import {
@@ -129,6 +131,22 @@ export function hasWorkBlockingCleanup(
     records.runs.some((run) => run.status === "queued" || isActiveRun(run)) ||
     records.runtimeRequests.some(({ status }) => status === "pending") ||
     records.subagents.some((task) => lifecycleHasActiveWork(decodeDelegatedTaskRow(task)))
+  );
+}
+
+/** Whether a parent's task row is unsettled or can still resume its child. */
+function taskHoldsChild(task: OrchestrationV2Subagent): boolean {
+  const lifecycle = decodeDelegatedTaskRow(task);
+  if (lifecycle._tag !== "Unrecognized") return lifecycle._tag !== "Settled";
+  // Legacy rows can retain a resumable pause even in a terminal status.
+  const { status, workState, cancelledRunId, pause } = lifecycle.raw;
+  return (
+    workState === "paused" ||
+    status === "idle" ||
+    isOrchestrationV2WorkActive(status) ||
+    (cancelledRunId === undefined &&
+      pause?.canContinueInSession === true &&
+      pause.remainingContinuations > 0)
   );
 }
 
@@ -821,11 +839,37 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     };
   });
 
+  type WorktreeCleanupRecordCommand = Extract<
+    OrchestrationV2ServerCommand,
+    { readonly type: "thread.worktree-cleanup.record" }
+  >;
+
+  const tasksOf = (command: WorktreeCleanupRecordCommand, parentId: ThreadId) =>
+    projectionStore.getThreadRecords(parentId, ["subagents"]).pipe(
+      mapDispatchError(command),
+      Effect.map(({ subagents }) => subagents),
+    );
+
+  /** Read under the thread's lock, so work found missing here cannot start before the fence. */
+  const threadBlocksCleanup = Effect.fnUntraced(function* (
+    command: WorktreeCleanupRecordCommand,
+    shell: OrchestrationV2ThreadShell,
+  ) {
+    if (shellBlocksCleanup(shell)) return true;
+    const records = yield* projectionStore
+      .getThreadRecords(shell.id, ["runs", "runtimeRequests", "subagents", "providerSessions"])
+      .pipe(mapDispatchError(command));
+    return (
+      hasWorkBlockingCleanup(records) ||
+      (yield* effectOutbox.hasUnsettledWork(shell.id).pipe(mapDispatchError(command))) ||
+      (yield* worktreeSetupTracker.workspaceIsHeld(shell.id)) ||
+      (yield* Effect.filter(records.providerSessions, ({ id }) => providerSessions.isLive(id)))
+        .length > 0
+    );
+  });
+
   const dispatchWorktreeCleanupRecord = Effect.fnUntraced(function* (
-    command: Extract<
-      OrchestrationV2ServerCommand,
-      { readonly type: "thread.worktree-cleanup.record" }
-    >,
+    command: WorktreeCleanupRecordCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const owner = yield* appOwnedSubagentParentThreadId(command.threadId).pipe(
@@ -872,56 +916,73 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     ) {
       return yield* reject(command, "conflict", "The cleanup state changed.");
     }
-    const parentTasks =
-      owner === command.parentThreadId
-        ? (yield* projectionStore
-            .getThreadRecords(command.parentThreadId, ["subagents"])
-            .pipe(mapDispatchError(command))).subagents
-        : [];
     if (
-      parentTasks.some((task) => {
-        if (task.childThreadId !== command.threadId) return false;
-        const lifecycle = decodeDelegatedTaskRow(task);
-        if (lifecycle._tag !== "Unrecognized") return lifecycle._tag !== "Settled";
-        // Legacy rows can retain a resumable pause even in a terminal status.
-        const { status, workState, cancelledRunId, pause } = lifecycle.raw;
-        return (
-          workState === "paused" ||
-          status === "idle" ||
-          isOrchestrationV2WorkActive(status) ||
-          (cancelledRunId === undefined &&
-            pause?.canContinueInSession === true &&
-            pause.remainingContinuations > 0)
-        );
-      })
+      owner === command.parentThreadId &&
+      (yield* tasksOf(command, command.parentThreadId)).some(
+        (task) => task.childThreadId === command.threadId && taskHoldsChild(task),
+      )
     )
       return yield* reject(
         command,
         "busy",
         "The parent still has a paused or active task for this child.",
       );
-    const records = yield* projectionStore
-      .getThreadRecords(command.threadId, [
-        "runs",
-        "runtimeRequests",
-        "subagents",
-        "providerSessions",
-      ])
-      .pipe(mapDispatchError(command));
-    if (
-      shell.activeRunId !== null ||
-      (shell.activityRunStatus ?? null) !== null ||
-      (shell.pendingOperatorActionCount ?? 0) > 0 ||
-      (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
-      (shell.activeThreadWatches?.length ?? 0) > 0 ||
-      shell.pendingRuntimeRequest !== null ||
-      hasWorkBlockingCleanup(records) ||
-      (yield* effectOutbox.hasUnsettledWork(command.threadId).pipe(mapDispatchError(command))) ||
-      (yield* worktreeSetupTracker.workspaceIsHeld(command.threadId)) ||
-      (yield* Effect.filter(records.providerSessions, ({ id }) => providerSessions.isLive(id)))
-        .length > 0
-    ) {
+    if (yield* threadBlocksCleanup(command, shell))
       return yield* reject(command, "busy", "The child still has active or pending work.");
+    // A fenced sharer passed these checks when its fence opened and can start nothing since.
+    const sharers = (yield* listWorktreeSharers(projectionStore, {
+      id: command.threadId,
+      worktreePath: command.expectedWorktreePath,
+    }).pipe(mapDispatchError(command))).filter(
+      (sharer) => sharer.worktreeCleanupState === undefined,
+    );
+    const siblings = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+    for (const sharer of sharers) {
+      const parentId = sharer.lineage.parentThreadId!;
+      const tasks = siblings.get(parentId) ?? (yield* tasksOf(command, parentId));
+      siblings.set(parentId, tasks);
+      if (
+        // One that joined after the locks were chosen could start work during this check.
+        !(yield* threadLockHeld(sharer.id)) ||
+        (yield* threadBlocksCleanup(command, sharer)) ||
+        tasks.some(
+          (task) =>
+            task.childThreadId === sharer.id &&
+            // A native subagent rests as idle, and only the provider session, not live here,
+            // could wake it.
+            (task.origin === "app_owned"
+              ? taskHoldsChild(task)
+              : lifecycleHasActiveWork(decodeDelegatedTaskRow(task))),
+        )
+      )
+        return yield* reject(
+          command,
+          "busy",
+          `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
+        );
+    }
+    const occurredAt = yield* DateTime.now;
+    // Removal takes the checkout from every sharer, so all retire in the commit that opens the
+    // fence. Only the target reconciles removals: a sharer's fence starts complete and never
+    // holds up deleting its thread.
+    for (const { id } of sharers) {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.worktree-cleanup.updated",
+        threadId: id,
+        occurredAt,
+        payload: {
+          worktreeCleanupState: {
+            status: "completed",
+            root: command.state.root,
+            deleteBranch: command.state.deleteBranch,
+            checkouts: [],
+            branches: [],
+          },
+        },
+      });
     }
     yield* emit(
       events,
@@ -929,7 +990,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     )({
       type: "thread.worktree-cleanup.updated",
       threadId: command.threadId,
-      occurredAt: yield* DateTime.now,
+      occurredAt,
       payload: { worktreeCleanupState: command.state },
     });
   });

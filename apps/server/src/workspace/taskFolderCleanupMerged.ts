@@ -22,6 +22,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { listWorktreeSharers, shellBlocksCleanup } from "../orchestration-v2/worktreeSharers.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type { RemoveEmptyDirectoryError } from "../vcs/removeEmptyDirectory.ts";
@@ -70,6 +71,9 @@ export type CleanupMerged = (input: {
   readonly deleteBranch: boolean;
   readonly previous?: WorktreeCleanupState;
   readonly authorize: Effect.Effect<void, TaskFolderError>;
+  /** Runs for each subagent sharing the checkout, before the fence and before every removal. */
+  readonly checkSharer: (threadId: ThreadId) => Effect.Effect<void, TaskFolderError>;
+  /** Fences the thread and every subagent sharing its checkout, or fails while one is busy. */
   readonly record: (state: WorktreeCleanupState) => Effect.Effect<void, TaskFolderError>;
 }) => Effect.Effect<WorktreeMcpCleanupResult, TaskFolderError>;
 
@@ -121,7 +125,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
 
   const cleanupMerged: CleanupMerged = Effect.fn("TaskFolders.cleanupMerged")(
     function* (input) {
-      const { threadId, worktreePath, branch, projectId, record, authorize } = input;
+      const { threadId, worktreePath, branch, projectId, record, authorize, checkSharer } = input;
       const initial = yield* store.findContaining(worktreePath);
       const root = initial?.root ?? input.previous?.root ?? worktreePath;
       let observed: Pick<WorktreeCleanupState, "checkouts" | "branches"> | undefined =
@@ -215,18 +219,30 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
         });
         if (!(yield* confined(root)) || !(yield* confined(worktreePath)))
           return kept("The task folder has an unsafe path.");
+        const readSharers = listWorktreeSharers(projections, { id: threadId, worktreePath });
+        let fenced = false;
         const checkBindings = Effect.gen(function* () {
+          // Read before the bindings: a thread that joins in between is refused as unknown.
+          const sharers = new Map((yield* readSharers).map((shell) => [shell.id, shell]));
           const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
           for (const binding of bindings) {
             if (
-              binding.threadId !== threadId &&
-              workspaceRootsOverlap(
+              binding.threadId === threadId ||
+              !workspaceRootsOverlap(
                 path,
                 [canonicalRoot],
                 [yield* assertNotStockT3Home(binding.worktreePath)],
               )
             )
-              return yield* refuse("Another thread binds this worktree.");
+              continue;
+            const sharer = sharers.get(binding.threadId);
+            if (sharer === undefined) return yield* refuse("Another thread binds this worktree.");
+            // The fence covered every sharer, so one without it joined later and can still start.
+            if (sharer.worktreeCleanupState === undefined && (fenced || shellBlocksCleanup(sharer)))
+              return yield* refuse(
+                `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
+              );
+            yield* checkSharer(sharer.id);
           }
           for (const row of yield* projects.listShells()) {
             if (
@@ -708,6 +724,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
         };
         yield* record(state);
         pending = true;
+        fenced = true;
         const checkouts: WorktreeCleanupOutcome[] = [...state.checkouts];
         const branches: WorktreeCleanupOutcome[] = [...state.branches];
         for (const target of paths) {
@@ -820,10 +837,13 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
             const listed = yield* command(source, ["worktree", "list", "--porcelain", "-z"]);
             if (listed.stdout.split("\0").includes(`branch ${branchRef}`))
               return retain("Branch is checked out elsewhere.");
+            const retired = new Set([threadId]);
+            for (const sharer of yield* readSharers)
+              if (sharer.worktreeCleanupState !== undefined) retired.add(sharer.id);
             const { threads, archivedThreads } = yield* projections.getShellSnapshot();
             if (
               [...threads, ...archivedThreads].some(
-                (other) => other.id !== threadId && other.branch === branch,
+                (other) => other.branch === branch && !retired.has(other.id),
               )
             )
               return retain("Another thread uses this branch name.");

@@ -1,0 +1,57 @@
+import {
+  isLiveSubagentShell,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ThreadShell,
+  type ThreadId,
+} from "@hobotnica/contracts";
+import * as Effect from "effect/Effect";
+
+import type { ProjectionStoreV2 } from "./ProjectionStore.ts";
+
+/** Whether a thread runs, waits, or watches another thread, so cleanup of its checkout must wait. */
+export function shellBlocksCleanup(shell: OrchestrationV2ThreadShell): boolean {
+  return (
+    shell.activeRunId !== null ||
+    isLiveSubagentShell(shell) ||
+    (shell.activeThreadWatches?.length ?? 0) > 0
+  );
+}
+
+/**
+ * The live threads, archived ones included, that work in `target`'s checkout as its subagents: each
+ * records the same path and reaches `target` through subagent parents only. Forks, side chats and
+ * every other thread at that path use it on their own account, so they are left out.
+ */
+export const listWorktreeSharers = Effect.fn("listWorktreeSharers")(function* (
+  projections: Pick<ProjectionStoreV2["Service"], "findThread" | "getShellSnapshot">,
+  target: { readonly id: ThreadId; readonly worktreePath: string },
+) {
+  const { threads, archivedThreads } = yield* projections.getShellSnapshot({
+    worktreePath: target.worktreePath,
+  });
+  const shells = [...threads, ...archivedThreads].filter(
+    (shell) => shell.id !== target.id && shell.worktreePath === target.worktreePath,
+  );
+  const known = new Map<ThreadId, Pick<OrchestrationV2AppThread, "lineage"> | null>(
+    shells.map((shell) => [shell.id, shell]),
+  );
+  const sharers: Array<OrchestrationV2ThreadShell> = [];
+  for (const shell of shells) {
+    if (shell.chiefOfStaffScope !== undefined) continue;
+    const seen = new Set<ThreadId>();
+    let current: ThreadId | null = shell.id;
+    while (current !== null && current !== target.id && !seen.has(current)) {
+      seen.add(current);
+      let thread = known.get(current);
+      if (thread === undefined) {
+        // A parent can be deleted or work elsewhere; its lineage still links the chain.
+        thread = yield* projections.findThread(current);
+        known.set(current, thread);
+      }
+      current =
+        thread?.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+    }
+    if (current === target.id) sharers.push(shell);
+  }
+  return sharers;
+});

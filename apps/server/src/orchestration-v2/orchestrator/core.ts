@@ -47,6 +47,7 @@ import {
   mayStartSubagentFollowup,
   metadataUpdateContinuation,
 } from "./helpers.ts";
+import { listWorktreeSharers } from "../worktreeSharers.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 
 type CoreDeps = OrchestratorServices & ReceiptDispatch;
@@ -672,8 +673,13 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       command.type === "thread.worktree-cleanup.record" &&
       command.parentThreadId !== command.threadId
     ) {
+      // The fence retires every subagent sharing the checkout, so none may start work meanwhile.
+      const sharers = yield* listWorktreeSharers(projectionStore, {
+        id: command.threadId,
+        worktreePath: command.expectedWorktreePath,
+      }).pipe(mapDispatchError(command));
       return yield* withOrderedLocks(
-        new Set([command.parentThreadId, command.threadId]),
+        new Set([command.parentThreadId, command.threadId, ...sharers.map(({ id }) => id)]),
         dispatchWithReceiptEffect(command),
       );
     }

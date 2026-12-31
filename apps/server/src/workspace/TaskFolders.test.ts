@@ -608,6 +608,7 @@ it.effect.each([false, true])(
             branch: "merged",
             deleteBranch: true,
             authorize: Effect.void,
+            checkSharer: () => Effect.void,
             record,
             ...(state.thread?.worktreeCleanupState === undefined
               ? {}
@@ -706,6 +707,7 @@ it.effect(
             branch,
             deleteBranch: true,
             authorize: Effect.void,
+            checkSharer: () => Effect.void,
             record: Effect.fnUntraced(function* (worktreeCleanupState) {
               state.thread = { ...state.thread!, worktreeCleanupState };
               if (
@@ -780,6 +782,7 @@ it.effect.each([
             branch: "merged",
             deleteBranch: false,
             authorize: Effect.void,
+            checkSharer: () => Effect.void,
             record: (worktreeCleanupState) =>
               Effect.sync(() => {
                 state.thread = { ...state.thread!, worktreeCleanupState };
@@ -974,6 +977,7 @@ it.effect(
         branch,
         deleteBranch: true,
         authorize: Effect.void,
+        checkSharer: () => Effect.void,
       };
       const persist = Effect.fnUntraced(
         function* (worktreeCleanupState: WorktreeCleanupState) {
@@ -1137,6 +1141,7 @@ it.effect(
           projectId,
           deleteBranch: true,
           authorize: Effect.void,
+          checkSharer: () => Effect.void,
           record: (next) =>
             Effect.suspend(() => {
               // Stop right after the first repository's branch is recorded as removed.
@@ -1179,6 +1184,7 @@ it.effect(
           deleteBranch: true,
           previous,
           authorize: Effect.void,
+          checkSharer: () => Effect.void,
           record: () => Effect.void,
         });
         assert.isTrue(resumed.reconciliationPending, JSON.stringify(resumed));
@@ -1216,6 +1222,7 @@ it.effect.each(["same", "descendant"])(
           branch,
           deleteBranch: true,
           authorize: Effect.void,
+          checkSharer: () => Effect.void,
         };
         const first = yield* folders.cleanupMerged({
           ...input,
@@ -1273,6 +1280,7 @@ it.effect(
           branch,
           deleteBranch: false,
           authorize: Effect.void,
+          checkSharer: () => Effect.void,
           record: () => Effect.void,
         });
         assert.equal(result.checkouts[0]?.status, "removed", JSON.stringify(result));
@@ -1293,19 +1301,21 @@ const landing = Effect.fnUntraced(function* (state: TaskFoldersTestState) {
     yield* run(cwd, "add", name);
     yield* run(cwd, "commit", "-m", `${name}: ${text}`);
   });
-  const cleanup = folders.cleanupMerged({
+  const input: Parameters<typeof folders.cleanupMerged>[0] = {
     threadId,
     projectId,
     worktreePath,
     branch,
     deleteBranch: true,
     authorize: Effect.void,
+    checkSharer: () => Effect.void,
     record: (worktreeCleanupState) =>
       Effect.sync(() => {
         state.thread = { ...state.thread!, worktreeCleanupState };
       }),
-  });
-  return { fileSystem, path, run, project, worktreePath, branch, commit, cleanup };
+  };
+  const cleanup = folders.cleanupMerged(input);
+  return { fileSystem, path, run, project, worktreePath, branch, commit, input, cleanup };
 });
 
 it.effect.each([
@@ -1432,6 +1442,96 @@ it.effect.each([
       ? { settings: { storageCleanup: { worktreeKeepWhen: "any-local-files" } } }
       : undefined,
   ),
+);
+
+it.effect.each([
+  ["idle subagent", "removed"],
+  ["busy subagent", "kept"],
+  ["fork", "kept"],
+  ["subagent with a running script", "kept"],
+  ["local files", "kept"],
+  ["subagent the fence missed", "pending"],
+  ["script started after the fence", "pending"],
+] as const)(
+  "removes a shared checkout only once its subagents retired (%s)",
+  ([scenario, outcome]) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, run, project, worktreePath, branch, input } =
+          yield* landing(state);
+        const folders = yield* TaskFolders.TaskFolders;
+        const sharerId = ThreadId.make("thread:sharer");
+        state.others = [
+          {
+            ...liveThreadShell(sharerId, scenario === "busy subagent" ? {} : { activeRunId: null }),
+            status: "completed",
+            worktreePath,
+            branch,
+            lineage: {
+              parentThreadId: threadId,
+              rootThreadId: threadId,
+              relationshipToParent: scenario === "fork" ? "fork" : "subagent",
+            },
+          },
+        ];
+        if (scenario === "local files")
+          yield* fileSystem.writeFileString(path.join(worktreePath, "notes.md"), "mine");
+        let fenced = false;
+        const checked: Array<ThreadId> = [];
+        const result = yield* folders.cleanupMerged({
+          ...input,
+          checkSharer: (id) =>
+            Effect.suspend(() => {
+              checked.push(id);
+              return scenario === "subagent with a running script" ||
+                (scenario === "script started after the fence" && fenced)
+                ? Effect.fail(
+                    new TaskFolderError({ operation: "remove", detail: "A script is active." }),
+                  )
+                : Effect.void;
+            }),
+          record: (worktreeCleanupState) =>
+            input.record(worktreeCleanupState).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  fenced = true;
+                  if (scenario === "subagent the fence missed") return;
+                  state.others = state.others!.map((shell) => ({ ...shell, worktreeCleanupState }));
+                }),
+              ),
+            ),
+        });
+        const detail = JSON.stringify(result);
+        const removed = outcome === "removed";
+        assert.equal(fenced, outcome !== "kept", detail);
+        assert.equal(result.reconciliationPending ?? false, outcome === "pending", detail);
+        assert.equal(yield* fileSystem.exists(worktreePath), !removed);
+        assert.equal(yield* run(project, "branch", "--list", branch), removed ? "" : `+ ${branch}`);
+        assert.include(
+          outcome === "pending"
+            ? (result.reconciliationReason ?? "")
+            : (result.checkouts[0]?.reason ?? ""),
+          {
+            "idle subagent": "",
+            "busy subagent": `Subagent ${sharerId} shares this worktree`,
+            fork: "Another thread binds this worktree.",
+            "subagent with a running script": "A script is active.",
+            "local files": "The checkout has local or untracked files",
+            "subagent the fence missed": `Subagent ${sharerId} shares this worktree`,
+            "script started after the fence": "A script is active.",
+          }[scenario],
+        );
+        if (removed) {
+          assert.deepEqual(
+            [...result.checkouts, ...result.branches].map(({ status }) => status),
+            ["removed", "removed"],
+          );
+          // Once before the fence, then again before the removal.
+          assert.isAtLeast(checked.length, 2);
+        }
+        assert.isTrue(checked.every((id) => id === sharerId));
+      }),
+    ),
 );
 
 it.effect.each([

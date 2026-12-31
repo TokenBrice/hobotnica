@@ -36,7 +36,8 @@ serializes work on a checkout:
   missing checkout, so seats sharing a worktree open their sessions concurrently.
 - **Durable fences outlive the process.** Worktree cleanup records a pending fence before touching
   disk, and send, provider startup, and launch preparation read it under their reservation before
-  recreating anything.
+  recreating anything. Subagents sharing the checkout are fenced in the same commit. Their fence
+  starts `completed` because only the target reconciles removals, so it never blocks deleting them.
 
 ## Worktree tools fail closed
 
@@ -63,6 +64,14 @@ serializes work on a checkout:
   ("rejects cleanup across caller and child ownership boundaries"). A `taskIds`, `waveId`, or `waveIds` batch
   resolves only the caller's own app-owned children, cleans them one at a time with a per-child
   receipt, and the final wave notice names the batch call when settled seats still hold worktrees.
+- A shared-isolation subagent copies its parent's path and branch and keeps them after it settles, so
+  a binding alone does not prove a checkout is in use.
+  [`worktreeSharers.ts`](../../apps/server/src/orchestration-v2/worktreeSharers.ts) is the one rule for
+  which bindings cleanup may retire with its target;
+  [SECURITY.md](../../SECURITY.md#managed-worktree-mutations) owns the policy. The lock set is chosen
+  before the locks are held, so the record command lists the sharers again under them and refuses one
+  whose lock it does not hold. Before each removal, `cleanupMerged` refuses a sharer with no fence.
+  Enforced by `WorktreeMcpService.test.ts` ("cleanup of Chief of Staff launches").
 
 ## Project files
 

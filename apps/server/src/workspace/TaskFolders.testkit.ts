@@ -31,6 +31,8 @@ export interface TaskFoldersTestState {
     | (Pick<OrchestrationV2ThreadShell, "worktreePath" | "branch"> &
         Partial<Pick<OrchestrationV2ThreadShell, "worktreeCleanupState" | "activeRunId">>)
     | null;
+  /** Every other thread with a checkout. */
+  others?: ReadonlyArray<OrchestrationV2ThreadShell>;
   /** Set to give the thread a parent on this branch. */
   parentBranch?: string;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
@@ -96,9 +98,24 @@ export const layerTaskFoldersWithGit = (
       options?.liveProjections === true
         ? ProjectionStore.layer
         : Layer.mock(ProjectionStore.ProjectionStoreV2)({
-            getThreadWorktreePaths: () => Effect.succeed([]),
-            getShellSnapshot: () =>
-              Effect.succeed({ threads: [], archivedThreads: [], projects: [] } as never),
+            getThreadWorktreePaths: () =>
+              Effect.sync(() =>
+                (state.others ?? []).flatMap(({ id, worktreePath }) =>
+                  worktreePath === null ? [] : [{ threadId: id, worktreePath }],
+                ),
+              ),
+            getShellSnapshot: (input) =>
+              Effect.sync(
+                () =>
+                  ({
+                    threads: (state.others ?? []).filter(
+                      ({ worktreePath }) =>
+                        input?.worktreePath === undefined || worktreePath === input.worktreePath,
+                    ),
+                    archivedThreads: [],
+                    projects: [],
+                  }) as never,
+              ),
             getThreadShell: (id) =>
               Effect.sync(() => {
                 const parentThreadId = state.parentBranch === undefined ? null : parentId;
