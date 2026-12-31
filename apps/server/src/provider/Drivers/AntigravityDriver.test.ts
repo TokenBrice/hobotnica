@@ -24,6 +24,7 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
@@ -46,7 +47,7 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import { knownProviderFailureMessage } from "@hobotnica/provider-core/server/failure";
 import { bundledMockAgentPath, toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
-import { AntigravityDriver } from "./AntigravityDriver.ts";
+import { AntigravityDriver, RuntimeTempProbes } from "./AntigravityDriver.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 import * as ServerSecretStore from "../../security/ServerSecretStore.ts";
 import { threadFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
@@ -171,7 +172,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
-  } = { selected: first, failResolution: false, beforeAcquire: Effect.void };
+    availableBytes: bigint;
+  } = {
+    selected: first,
+    failResolution: false,
+    beforeAcquire: Effect.void,
+    availableBytes: 2n * 1024n * 1024n * 1024n,
+  };
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
   const launches: Array<{
@@ -232,7 +239,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.gen(function* () {
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
-      const handle = yield* spawner.spawn(command);
+      // The fixture scripts live under the host's temp directory, which may be mounted noexec.
+      const isAgent = agentExecutables.has(command.command);
+      const handle = yield* spawner.spawn(
+        isAgent ? ChildProcess.prefix(command, "/bin/sh") : command,
+      );
       const environment = command.options.env ?? {};
       const env = (name: string) => {
         const value = environment[name];
@@ -251,7 +262,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
         geminiApiKey: env("GEMINI_API_KEY"),
-        tempDirectory: agentExecutables.has(command.command) ? env("TMPDIR") : undefined,
+        tempDirectory: isAgent ? env("TMPDIR") : undefined,
         handle,
       });
       return handle;
@@ -277,6 +288,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     ].map((variable) => ({ ...variable, sensitive: false })),
   }).pipe(
     Effect.provide(layerInstallation),
+    Effect.provideService(RuntimeTempProbes, {
+      allowsExecution: () => Effect.succeed(true),
+      availableBytes: () => Effect.succeed(controls.availableBytes),
+    }),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
   );
   const refresh = instance.refreshModels;
@@ -362,6 +377,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.slashCommands.map((command) => command.name)).toEqual(["plan", "logout"]);
         expect(snapshot.supportsTextGeneration).toBe(true);
         h.controls.selected = h.second;
+        h.controls.availableBytes = 0n;
         yield* h.refresh();
 
         expect(h.acquisitions).toEqual([
@@ -373,8 +389,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           h.first.executablePath,
           h.second.executablePath,
         ]);
+        expect(agentLaunches.map((launch) => h.path.dirname(launch.tempDirectory ?? ""))).toEqual([
+          h.directories.runtimeTemp,
+          h.directories.stateRuntimeTemp,
+        ]);
         for (const launch of agentLaunches) {
-          expect(h.path.dirname(launch.tempDirectory ?? "")).toBe(h.directories.runtimeTemp);
           expect(launch.args).toEqual([
             "acp",
             "--gemini-dir",

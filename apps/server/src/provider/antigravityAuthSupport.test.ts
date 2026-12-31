@@ -320,6 +320,12 @@ describe("Antigravity process environment", () => {
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "Antigravity short runtime temp root",
   () => {
+    const twoGiB = 2n * 1024n * 1024n * 1024n;
+    const usableMount = {
+      allowsExecution: () => Effect.succeed(true),
+      availableBytes: () => Effect.succeed(twoGiB),
+    };
+
     const makeDirectories = Effect.fn("makeRuntimeTempDirectories")(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -337,14 +343,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       };
     });
 
-    it.effect("creates an owner-only root and reuses it", () =>
+    it.effect("creates and reuses an owner-only executable root with exactly 2 GiB free", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const { shared, root, directories } = yield* makeDirectories();
         yield* fs.chmod(shared, 0o1777);
 
         for (let launch = 0; launch < 2; launch += 1) {
-          expect(yield* claimAntigravityRuntimeTemp(directories)).toBe(directories.runtimeTemp);
+          expect(yield* claimAntigravityRuntimeTemp(directories, usableMount)).toBe(
+            directories.runtimeTemp,
+          );
           const info = yield* fs.lstat(root);
           expect(info.type).toBe("Directory");
           expect(info.mode & 0o777).toBe(0o700);
@@ -357,6 +365,22 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       }).pipe(Effect.provide(layerNodePlatform)),
     );
 
+    it.effect.each([
+      { reason: "a noexec mount", allowsExecution: () => Effect.succeed(false) },
+      {
+        reason: "one byte less than 2 GiB free",
+        availableBytes: () => Effect.succeed(twoGiB - 1n),
+      },
+      { reason: "a failed statfs", availableBytes: () => Effect.fail("StatfsFailed" as const) },
+    ])("falls back to the state directory on $reason", ({ reason: _, ...probes }) =>
+      Effect.gen(function* () {
+        const { directories } = yield* makeDirectories();
+        expect(yield* claimAntigravityRuntimeTemp(directories, { ...usableMount, ...probes })).toBe(
+          directories.stateRuntimeTemp,
+        );
+      }).pipe(Effect.provide(layerNodePlatform)),
+    );
+
     it.effect("falls back to the state directory and never touches a root it cannot trust", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -366,7 +390,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const expectFallback = Effect.fn("expectFallback")(function* (
           directories: AntigravityInstanceDirectories,
         ) {
-          expect(yield* claimAntigravityRuntimeTemp(directories)).toBe(
+          expect(yield* claimAntigravityRuntimeTemp(directories, usableMount)).toBe(
             directories.stateRuntimeTemp,
           );
           expect(yield* sweepableAntigravityRuntimeTemps(directories)).toEqual([

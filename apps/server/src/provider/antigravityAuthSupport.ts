@@ -49,6 +49,8 @@ const AGY_CLI_OAUTH_TOKEN_FILE = "antigravity-oauth-token";
 const ANTIGRAVITY_CREDENTIAL_ORIGIN_FILE = "hobotnica-credential-origin.json";
 const MAX_AGY_CLI_TOKEN_BYTES = 64 * 1024;
 const MAX_BACKUP_FILE_BYTES = 1024 * 1024;
+// Leave headroom for the CLI's roughly 1 GB unpack on memory-backed /tmp mounts.
+const MIN_ANTIGRAVITY_RUNTIME_TEMP_FREE_BYTES = 2n * 1024n * 1024n * 1024n;
 
 const maxAuthorizationUrlLength = 16_384;
 const maxBrowserHelperLineLength =
@@ -268,6 +270,26 @@ const allowsExecution = Effect.fn("antigravityAuthSupport.allowsExecution")(func
   );
 }, Effect.scoped);
 
+const availableBytes = (directory: string) =>
+  Effect.tryPromise({
+    try: async () => {
+      const stats = await NodeFSP.statfs(directory);
+      return BigInt(stats.bavail) * BigInt(stats.bsize);
+    },
+    catch: () => "StatfsFailed" as const,
+  });
+
+export interface AntigravityRuntimeTempProbes {
+  readonly allowsExecution?: (directory: string) => Effect.Effect<boolean>;
+  readonly availableBytes?: typeof availableBytes;
+}
+
+const hasEnoughFreeSpace = (directory: string, probe = availableBytes) =>
+  probe(directory).pipe(
+    Effect.map((bytes) => bytes >= MIN_ANTIGRAVITY_RUNTIME_TEMP_FREE_BYTES),
+    Effect.orElseSucceed(() => false),
+  );
+
 /**
  * Creates the short root in shared /tmp and returns `runtimeTemp`, or `stateRuntimeTemp` when the
  * root cannot be used. Call before each launch: a /tmp cleaner may have removed the root, letting
@@ -275,12 +297,13 @@ const allowsExecution = Effect.fn("antigravityAuthSupport.allowsExecution")(func
  */
 export const claimAntigravityRuntimeTemp = Effect.fn("claimAntigravityRuntimeTemp")(function* (
   directories: AntigravityInstanceDirectories,
+  probes: AntigravityRuntimeTempProbes = {},
 ) {
   const root = directories.runtimeTempRoot;
   if (root === undefined) return directories.runtimeTemp;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const usable = yield* Effect.gen(function* () {
+  const executable = yield* Effect.gen(function* () {
     yield* assertNotStockT3Home(root);
     // Without the sticky bit, other users could replace the root after this check.
     const parent = yield* fs.stat(path.dirname(root));
@@ -288,11 +311,18 @@ export const claimAntigravityRuntimeTemp = Effect.fn("claimAntigravityRuntimeTem
     yield* fs
       .makeDirectory(root, { mode: 0o700 })
       .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
-    return (yield* isOwnerOnlyDirectory(root)) && (yield* allowsExecution(root));
+    return (
+      (yield* isOwnerOnlyDirectory(root)) &&
+      (yield* (probes.allowsExecution ?? allowsExecution)(root))
+    );
   }).pipe(Effect.orElseSucceed(() => false));
-  if (usable) return directories.runtimeTemp;
+  if (executable && (yield* hasEnoughFreeSpace(root, probes.availableBytes))) {
+    return directories.runtimeTemp;
+  }
   yield* Effect.logWarning(
-    "The short Antigravity runtime temp directory is not usable; browser sockets may exceed the path limit.",
+    executable
+      ? "Could not confirm 2 GiB free in the short Antigravity runtime temp directory. Falling back to the state directory."
+      : "The short Antigravity runtime temp directory is not usable. Browser sockets may exceed the path limit.",
     { root },
   );
   return directories.stateRuntimeTemp;

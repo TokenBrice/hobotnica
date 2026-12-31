@@ -13,6 +13,7 @@ import {
   NodeRuntimeUnavailableError,
   nodeRuntimeUnavailableMessage,
 } from "@hobotnica/shared/nodeRuntime";
+import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -50,6 +51,7 @@ import {
   resolveAntigravityInstanceDirectories,
   sweepableAntigravityRuntimeTemps,
   type AntigravityAuthConfig,
+  type AntigravityRuntimeTempProbes,
 } from "../antigravityAuthSupport.ts";
 import {
   antigravityModelOptions,
@@ -124,6 +126,11 @@ export type AntigravityDriverEnv =
   | Path.Path
   | ProviderEventLoggers.ProviderEventLoggers;
 
+export const RuntimeTempProbes = Context.Reference<AntigravityRuntimeTempProbes>(
+  "server/provider/Drivers/AntigravityDriver/RuntimeTempProbes",
+  { defaultValue: () => ({}) },
+);
+
 export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityDriverEnv> = {
   driverKind: DRIVER,
   metadata: { displayName: "Antigravity", supportsMultipleInstances: true },
@@ -140,6 +147,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
     const digest = yield* Digest.Digest;
     const random = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
+    const runtimeTempProbes = yield* RuntimeTempProbes;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const host = yield* ProviderHost.ProviderHost;
@@ -277,7 +285,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
             }),
         ),
       );
-      const profile = yield* claimAntigravityRuntimeTemp(directories).pipe(
+      const profile = yield* claimAntigravityRuntimeTemp(directories, runtimeTempProbes).pipe(
         Effect.flatMap((tempDirectory) =>
           prepareAntigravityProfile({
             profileDirectory,
