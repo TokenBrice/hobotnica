@@ -1151,11 +1151,16 @@ export function selectFlatNavThreads(
 
   for (const thread of allThreads) {
     if (!isListedOrchestratorThread(thread)) continue;
-    if (projectFilterId !== null && thread.projectId !== projectFilterId) continue;
+    const isSettled = isThreadSettled(thread);
+    // The active Global Chief of Staff coordinates every project, so no project filter hides it.
+    const inScope =
+      projectFilterId === null ||
+      thread.projectId === projectFilterId ||
+      (thread.chiefOfStaffScope === "global" && !isSettled);
+    if (!inScope) continue;
     const project = state.projectsById[thread.projectId] ?? null;
     if (project?.archivedAt != null) continue;
 
-    const isSettled = isThreadSettled(thread);
     const override = !isSettled ? orderKeyOverrides?.[thread.id] : undefined;
     const effectiveThread =
       override === undefined ? thread : { ...thread, activeOrderKey: override };

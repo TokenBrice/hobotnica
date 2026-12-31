@@ -41,6 +41,11 @@ export interface ThreadMenuReorder {
   readonly onMove: (move: ThreadMenuMove) => void;
 }
 
+export interface ThreadMenuMissionFilter {
+  readonly active: boolean;
+  readonly onToggle: () => void;
+}
+
 export type ContextMenuPayload =
   | {
       readonly kind: "custom";
@@ -59,6 +64,8 @@ export type ContextMenuPayload =
         | ((threadId: string, scope: WireOrchestrationV2ChiefOfStaffScope) => void)
         | undefined;
       readonly reorder?: ThreadMenuReorder | undefined;
+      /** Present on a Chief of Staff row whose launched missions the rail can isolate. */
+      readonly missionFilter?: ThreadMenuMissionFilter | undefined;
     }
   | {
       readonly kind: "thread";

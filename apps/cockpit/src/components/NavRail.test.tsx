@@ -2720,6 +2720,51 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         );
       });
     const click = (el: HTMLElement) => act(() => el.click());
+    const tier = (kind: "global" | "pinned") =>
+      container.querySelector<HTMLElement>(`[data-command-tier="${kind}"]`)!;
+    const dividers = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-command-divider]")).map(
+        (el) => el.dataset.commandDivider,
+      );
+    const makeChief = (
+      id: string,
+      projectId: string,
+      scope: "project" | "global",
+      overrides: Parameters<typeof makeNavThread>[2] = {},
+    ) => makeNavThread(id, projectId, { chiefOfStaffScope: scope, ...overrides });
+    const pill = (id: string) =>
+      container.querySelector<HTMLButtonElement>(`[data-mission-pill="${id}"]`);
+    const missionChip = () =>
+      container.querySelector<HTMLElement>("[data-active-mission-filter-chip]");
+    const related = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-lineage-related]"))
+        .map(
+          (el) => el.dataset.threadCard ?? el.dataset.settledThreadRow ?? el.dataset.navSpineItem,
+        )
+        .toSorted();
+    /** A Global Chief of Staff in Beta with missions in both projects, plus unrelated threads. */
+    const seedMissions = () => {
+      const launchedByThreadId = "global";
+      seedThreads(
+        makeChief("global", "proj-b", "global", { title: "Fleet command" }),
+        makeChief("a-chief", "proj-a", "project", { title: "Alpha lead" }),
+        makeNavThread("m-live", "proj-a", {
+          title: "Live mission",
+          launchedByThreadId,
+          createdAt: T3,
+          status: "running",
+          activityRunStatus: "running",
+        }),
+        makeNavThread("m-wait", "proj-b", {
+          title: "Blocked mission",
+          launchedByThreadId,
+          createdAt: T2,
+          pendingOperatorActionCount: 1,
+          pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T1 },
+        }),
+        makeNavThread("other", "proj-a", { title: "Unrelated", createdAt: T1 }),
+      );
+    };
 
     beforeEach(() => {
       window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
@@ -2812,7 +2857,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ]);
     });
 
-    it("puts the global role's sector first and role-only sectors last by project title", () => {
+    it("lifts the global role above all sectors and keeps role-only sectors last by project title", () => {
       useCockpitStore.setState((state) => ({
         shell: {
           ...state.shell,
@@ -2832,12 +2877,50 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       );
       render();
       groupByProject();
+      expect(cardIds(tier("global"))).toEqual(["d-global"]);
+      expect(cardIds()[0]).toBe("d-global");
       expect(sectors()).toEqual([
-        ["proj-d", ["d-global", "d-chief"]],
         ["proj-a", ["a1"]],
         ["proj-c", ["c-chief"]],
         ["proj-b", ["b-chief"]],
+        ["proj-d", ["d-chief"]],
       ]);
+    });
+
+    it("separates the command tier from other threads only when both exist", () => {
+      render();
+      expect(cardIds(tier("pinned"))).toEqual(["b-chief"]);
+      expect(dividers()).toEqual(["rail"]);
+
+      groupByProject();
+      expect(tier("global")).toBeNull();
+      expect(dividers()).toEqual(["sector"]);
+
+      act(() => seedThreads(makeChief("b-chief", "proj-b", "project")));
+      expect(dividers()).toEqual([]);
+      groupByProject();
+      expect(cardIds(tier("pinned"))).toEqual(["b-chief"]);
+      expect(dividers()).toEqual([]);
+
+      act(() => seedThreads(makeNavThread("a-1", "proj-a")));
+      expect(tier("pinned")).toBeNull();
+      expect(dividers()).toEqual([]);
+    });
+
+    it("keeps a foreign Global Chief of Staff pinned under a project filter with its own project named", () => {
+      seedThreads(makeChief("global", "proj-b", "global"), makeNavThread("a-1", "proj-a"));
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-a"));
+      render();
+      expect(cardIds()).toEqual(["global", "a-1"]);
+      const projectOf = (id: string) =>
+        card(id).querySelector("[data-thread-project]")?.textContent;
+      expect(projectOf("global")).toBe("Beta");
+      expect(projectOf("a-1")).toBeUndefined();
+      expect(container.textContent).not.toContain("No active threads in Alpha");
+
+      act(() => seedThreads(makeChief("global", "proj-b", "global")));
+      expect(cardIds()).toEqual(["global"]);
+      expect(container.textContent).toContain("No active threads in Alpha");
     });
 
     it("keeps a project role on the spine when other threads overflow it", () => {
@@ -2850,6 +2933,57 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       render(true);
       expect(container.querySelector('[data-nav-spine-item="b-chief"]')).not.toBeNull();
       expect(container.querySelector('[data-nav-spine-item="t-12"]')).toBeNull();
+    });
+
+    it("never drops a role or an open thread from an overflowing spine", () => {
+      useCockpitStore.setState({
+        activeThreadId: "t-12",
+        workspace: {
+          count: 2,
+          focus: false,
+          order: ["t-12", "t-11"],
+          recent: [],
+          replacement: null,
+        },
+      });
+      seedThreads(
+        ...Array.from({ length: 13 }, (_, index) =>
+          makeNavThread(`t-${index}`, "proj-a", { activeOrderKey: `0${"bcdefghijklmn"[index]}` }),
+        ),
+        makeChief("a-chief", "proj-a", "project"),
+        makeChief("b-chief", "proj-b", "project"),
+        makeChief("global", "proj-b", "global"),
+      );
+      render(true);
+      const items = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-nav-spine-item],[data-command-divider]"),
+      ).map((el) => el.dataset.navSpineItem ?? "divider");
+      expect(items).toHaveLength(13);
+      expect(items.slice(0, 4)).toEqual(["global", "a-chief", "b-chief", "divider"]);
+      expect(items.slice(-2)).toEqual(["t-11", "t-12"]);
+      expect(items).not.toContain("t-10");
+    });
+
+    it("frames global and project reticles apart and divides them from the rest only when both exist", () => {
+      seedThreads(
+        makeChief("global", "proj-b", "global"),
+        makeChief("a-chief", "proj-a", "project"),
+        makeNavThread("a-1", "proj-a"),
+      );
+      render(true);
+      const reticle = (id: string) =>
+        container.querySelector<HTMLElement>(`[data-nav-spine-item="${id}"]`)!;
+      const pip = (id: string) =>
+        reticle(id).querySelector<HTMLElement>("[data-spine-chief-pip]")?.textContent ?? null;
+      expect(reticle("global").dataset.spineChiefScope).toBe("global");
+      expect(reticle("a-chief").dataset.spineChiefScope).toBe("project");
+      expect(reticle("a-1").dataset.spineChiefScope).toBeUndefined();
+      expect([pip("global"), pip("a-chief"), pip("a-1")]).toEqual(["G", "CoS", null]);
+      expect(reticle("global").getAttribute("aria-label")).toContain("Global Chief of Staff");
+      expect(dividers()).toEqual(["spine"]);
+
+      act(() => seedThreads(makeChief("global", "proj-b", "global")));
+      expect(dividers()).toEqual([]);
     });
 
     it("expands a collapsed sector to confirm a replacement asked for on the spine", () => {
@@ -2885,7 +3019,13 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         el.querySelector("[data-chief-of-staff-badge]")?.textContent ?? null;
       expect(badge(card("b-chief"))).toBe("CoS");
       expect(badge(card("a-1"))).toBeNull();
-      expect(badge(container.querySelector('[data-settled-thread-row="old"]')!)).toBe("Global CoS");
+      expect(badge(container.querySelector('[data-settled-thread-row="old"]')!)).toBe("GLOBAL CoS");
+      // The role is part of a card's identity row, not of its meta row.
+      expect(card("b-chief").dataset.chiefScope).toBe("project");
+      expect(card("a-1").dataset.chiefScope).toBeUndefined();
+      expect(
+        card("b-chief").querySelector(".nav-thread-meta [data-chief-of-staff-badge]"),
+      ).toBeNull();
 
       render(true);
       const reticle = container.querySelector('[data-nav-spine-item="b-chief"]')!;
@@ -2994,6 +3134,214 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "project",
         "global",
       ]);
+    });
+
+    it("counts live, blocked, failed and settled missions on the launcher's card", () => {
+      seedMissions();
+      render();
+      expect(pill("global")!.textContent).toBe("1 LIVE · 1 BLOCKED");
+      expect(pill("a-chief")).toBeNull();
+      expect(pill("m-live")).toBeNull();
+
+      const launched = (id: string, overrides: Parameters<typeof makeNavThread>[2]) =>
+        makeNavThread(id, "proj-a", { launchedByThreadId: "global", ...overrides });
+      act(() =>
+        seedThreads(
+          makeChief("global", "proj-b", "global"),
+          launched("run-1", { status: "running", activityRunStatus: "running" }),
+          launched("run-2", { status: "running", activityRunStatus: "running" }),
+          launched("broke", { status: "failed" }),
+          launched("gone", { status: "running", activityRunStatus: "running", archivedAt: T1 }),
+        ),
+      );
+      expect(pill("global")!.textContent).toBe("2 LIVE · 1 FAILED");
+
+      act(() =>
+        seedThreads(
+          makeChief("global", "proj-b", "global"),
+          launched("old-1", { settledAt: T1 }),
+          launched("old-2", { settledAt: T1 }),
+        ),
+      );
+      expect(pill("global")!.textContent).toBe("2 MISSIONS");
+    });
+
+    it("isolates a role's missions from its pill and clears from the pill or the chip", () => {
+      seedMissions();
+      render();
+      const all = ["global", "a-chief", "m-live", "m-wait", "other"];
+      const selectThread = vi.fn();
+      useCockpitStore.setState({ selectThread: selectThread as never });
+      expect(cardIds()).toEqual(all);
+
+      click(pill("global")!);
+      expect(cardIds()).toEqual(["global", "m-live", "m-wait"]);
+      expect(pill("global")!.getAttribute("aria-pressed")).toBe("true");
+      expect(missionChip()!.textContent).toBe("Missions from Fleet command");
+      expect(selectThread).not.toHaveBeenCalled();
+      // The view already names the launcher, so its missions do not repeat it.
+      expect(card("m-live").querySelector("[data-mission-origin]")).toBeNull();
+
+      click(pill("global")!);
+      expect(cardIds()).toEqual(all);
+      expect(missionChip()).toBeNull();
+
+      click(pill("global")!);
+      click(missionChip()!.querySelector<HTMLElement>('[aria-label="Clear missions filter"]')!);
+      expect(cardIds()).toEqual(all);
+    });
+
+    it("counts missions of other projects but filters them within the selected project", () => {
+      seedMissions();
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-a"));
+      render();
+      expect(pill("global")!.textContent).toBe("1 LIVE · 1 BLOCKED");
+      click(pill("global")!);
+      expect(cardIds()).toEqual(["global", "m-live"]);
+      expect(missionChip()).not.toBeNull();
+    });
+
+    it("toggles the missions filter from the row menu and drops it when the role ends", () => {
+      seedMissions();
+      render();
+      openMenu("a-chief");
+      expect(button(container, "Remove Chief of Staff")).toBeDefined();
+      expect(button(container, "Filter to missions from Alpha lead")).toBeUndefined();
+      act(() => closeContextMenu());
+      openMenu("global");
+      click(button(container, "Filter to missions from Fleet command"));
+      expect(cardIds()).toEqual(["global", "m-live", "m-wait"]);
+      openMenu("global");
+      expect(button(container, "Clear missions filter")).toBeDefined();
+      act(() => closeContextMenu());
+
+      const { threadsById } = useCockpitStore.getState().shell;
+      const { chiefOfStaffScope: _, ...demoted } = threadsById.global!;
+      act(() => seedThreads(...Object.values({ ...threadsById, global: demoted })));
+      expect(missionChip()).toBeNull();
+      expect(cardIds()).toHaveLength(5);
+    });
+
+    it("expands the spine to show a missions filter chosen there", () => {
+      seedMissions();
+      act(() => useCockpitStore.getState().setSidebarCollapsed(true));
+      render(true);
+      act(() => {
+        container
+          .querySelector<HTMLElement>('[data-nav-spine-item="global"]')!
+          .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      });
+      click(button(container, "Filter to missions from Fleet command"));
+      expect(useCockpitStore.getState().uiPrefs.sidebarCollapsed).toBe(false);
+      // With no chip to clear it, the spine itself keeps every thread.
+      expect(container.querySelector('[data-nav-spine-item="other"]')).not.toBeNull();
+      render();
+      expect(cardIds()).toEqual(["global", "m-live", "m-wait"]);
+    });
+
+    it("never starts a drag from the missions pill", () => {
+      seedMissions();
+      render();
+      mockActiveCardRects(container, 200);
+      act(() => {
+        pill("global")!.dispatchEvent(
+          makePointerEvent("pointerdown", { clientX: 80, clientY: 230 }),
+        );
+        window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 440 }));
+      });
+      expect(container.querySelector("[data-thread-dragging]")).toBeNull();
+      act(() => {
+        window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 440 }));
+      });
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    });
+
+    it("names the launcher on a launched card", () => {
+      seedMissions();
+      render();
+      const origin = (id: string) => card(id).querySelector("[data-mission-origin]");
+      expect(origin("m-live")!.getAttribute("aria-label")).toBe("Launched by Fleet command");
+      expect(origin("m-live")!.textContent).toBe("Fleet command");
+      expect(origin("other")).toBeNull();
+      expect(origin("global")).toBeNull();
+    });
+
+    it("links a launcher and its missions on hover and focus, on cards and the spine", () => {
+      seedMissions();
+      render();
+      const hover = (el: Element) =>
+        act(() => {
+          el.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+        });
+      hover(card("global"));
+      expect(related()).toEqual(["m-live", "m-wait"]);
+      hover(card("m-live"));
+      expect(related()).toEqual(["global"]);
+      hover(card("other"));
+      expect(related()).toEqual([]);
+
+      const focusTarget = card("m-wait").querySelector<HTMLElement>("button")!;
+      act(() => focusTarget.focus());
+      expect(related()).toEqual(["global"]);
+      act(() => focusTarget.blur());
+      expect(related()).toEqual([]);
+
+      render(true);
+      const reticle = container.querySelector<HTMLElement>('[data-nav-spine-item="global"]')!;
+      act(() => reticle.focus());
+      expect(related()).toEqual(["m-live", "m-wait"]);
+    });
+
+    it("drops a stale replacement question once its view changes", () => {
+      render();
+      const question = () => container.querySelector("[data-chief-of-staff-confirm]");
+      const ask = () => {
+        openMenu("b-1");
+        click(button(container, "Set as Project Chief of Staff"));
+        expect(question()).not.toBeNull();
+      };
+      const searchFor = (value: string) =>
+        act(() => {
+          const input = container.querySelector<HTMLInputElement>("input")!;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            input,
+            value,
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+
+      ask();
+      act(() => useCockpitStore.setState({ activeThreadId: "a-1" }));
+      expect(question()).toBeNull();
+
+      ask();
+      searchFor("Beta");
+      expect(question()).toBeNull();
+      searchFor("");
+      expect(question()).toBeNull();
+
+      ask();
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-b"));
+      expect(question()).toBeNull();
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId(null));
+      expect(question()).toBeNull();
+
+      ask();
+      render(true);
+      render();
+      expect(question()).toBeNull();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    });
+
+    it("drops a replacement question when the missions filter changes", () => {
+      seedMissions();
+      render();
+      openMenu("m-live");
+      click(button(container, "Set as Project Chief of Staff"));
+      expect(container.querySelector("[data-chief-of-staff-confirm]")).not.toBeNull();
+      click(pill("global")!);
+      expect(card("m-live")).not.toBeNull();
+      expect(container.querySelector("[data-chief-of-staff-confirm]")).toBeNull();
     });
   });
 

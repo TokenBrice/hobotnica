@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ChiefOfStaffScope,
   WireOrchestrationV2SearchThreadsResult,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
@@ -57,6 +58,7 @@ interface ParsedPaletteQuery {
 
 /** What a destructive wave stop was armed against; any drift re-arms instead of stopping. */
 export interface StopWaveBinding {
+  readonly kind: "stop-wave";
   readonly threadId: string;
   readonly waveId: string;
   readonly durable: boolean;
@@ -74,6 +76,7 @@ export function createStopWaveBinding(input: {
 }): StopWaveBinding {
   const targetSubagentIds = [...new Set(input.subagentIds)].toSorted();
   return {
+    kind: "stop-wave",
     threadId: input.threadId,
     waveId: input.waveId,
     durable: input.durable,
@@ -82,6 +85,17 @@ export function createStopWaveBinding(input: {
     label: input.label,
   };
 }
+
+/** The Chief of Staff a role change was armed against; another holder re-arms instead. */
+export interface ReplaceChiefBinding {
+  readonly kind: "replace-chief";
+  readonly threadId: string;
+  readonly scope: WireOrchestrationV2ChiefOfStaffScope;
+  readonly holderId: string;
+  readonly holderTitle: string;
+}
+
+export type PaletteConfirmBinding = StopWaveBinding | ReplaceChiefBinding;
 
 export type PaletteActionIcon =
   | "activity"
@@ -92,6 +106,7 @@ export type PaletteActionIcon =
   | "arrow-left"
   | "arrow-right"
   | "bell"
+  | "chief"
   | "cols-two"
   | "cols-three"
   | "cpu"
@@ -126,7 +141,11 @@ export interface QuickActionEntry {
   readonly disabled?: boolean;
   readonly disabledReason?: string;
   readonly icon: PaletteActionIcon;
-  readonly confirm?: StopWaveBinding;
+  /** What the action touches, such as the thread a jump opens. */
+  readonly detail?: string;
+  /** Thread the action opens, which can also open beside the current one. */
+  readonly besideThreadId?: string;
+  readonly confirm?: PaletteConfirmBinding;
   readonly run: () => void;
 }
 
@@ -140,6 +159,7 @@ export interface ThreadResultEntry {
   readonly settled: boolean;
   readonly branch: string | null;
   readonly snippet: string | null;
+  readonly chiefOfStaffScope: WireOrchestrationV2ChiefOfStaffScope | null;
 }
 
 export interface SeatStamp {
@@ -380,8 +400,9 @@ export function sameStopBinding(
   left: StopWaveBinding | null | undefined,
   right: StopWaveBinding | null | undefined,
 ): boolean {
-  if (left == null || right == null) return false;
   if (
+    left == null ||
+    right == null ||
     left.threadId !== right.threadId ||
     left.waveId !== right.waveId ||
     left.durable !== right.durable ||
@@ -390,6 +411,20 @@ export function sameStopBinding(
     return false;
   }
   return left.targetSubagentIds.every((id, index) => id === right.targetSubagentIds[index]);
+}
+
+export function sameConfirmBinding(
+  left: PaletteConfirmBinding | null | undefined,
+  right: PaletteConfirmBinding | null | undefined,
+): boolean {
+  if (left?.kind === "replace-chief" && right?.kind === "replace-chief") {
+    return (
+      left.threadId === right.threadId &&
+      left.scope === right.scope &&
+      left.holderId === right.holderId
+    );
+  }
+  return left?.kind === "stop-wave" && right?.kind === "stop-wave" && sameStopBinding(left, right);
 }
 
 function seatHasOperatorGate(
@@ -532,6 +567,28 @@ export function resolveApprovalAnchor(
   return anchor;
 }
 
+/** Matches title, branch, project and, from the start of a word, the Chief of Staff role. */
+export function matchesThreadSearch(
+  thread: WireOrchestrationV2ThreadShell,
+  projectTitle: string | undefined,
+  lowerQuery: string,
+  t: Translator,
+): boolean {
+  if (
+    lowerQuery.length === 0 ||
+    thread.title.toLowerCase().includes(lowerQuery) ||
+    (thread.branch ?? "").toLowerCase().includes(lowerQuery) ||
+    (projectTitle ?? "").toLowerCase().includes(lowerQuery)
+  ) {
+    return true;
+  }
+  const scope = thread.chiefOfStaffScope;
+  if (scope === undefined) return false;
+  const role = scope === "global" ? t("Global Chief of Staff") : t("Project Chief of Staff");
+  const terms = [scope, "cos", scope, "chief of staff", t("CoS"), role].join(" ").toLowerCase();
+  return ` ${terms}`.includes(` ${lowerQuery}`);
+}
+
 export function buildThreadResults({
   mode = "default",
   trimmedQuery,
@@ -568,6 +625,7 @@ export function buildThreadResults({
       settled: isThreadSettled(thread),
       branch: thread.branch,
       snippet,
+      chiefOfStaffScope: thread.chiefOfStaffScope ?? null,
     });
   };
 
@@ -575,14 +633,7 @@ export function buildThreadResults({
   const matchingLocalThreads: Array<WireOrchestrationV2ThreadShell> = [];
   for (const thread of Object.values(threadsById)) {
     if (isArchived(thread.id) || !isListedOrchestratorThread(thread)) continue;
-    if (trimmed.length > 0) {
-      const projectTitle = projectsById[thread.projectId]?.title ?? "";
-      const matches =
-        thread.title.toLowerCase().includes(trimmed) ||
-        (thread.branch ?? "").toLowerCase().includes(trimmed) ||
-        projectTitle.toLowerCase().includes(trimmed);
-      if (!matches) continue;
-    }
+    if (!matchesThreadSearch(thread, projectsById[thread.projectId]?.title, trimmed, t)) continue;
     matchingLocalThreads.push(thread);
   }
   matchingLocalThreads.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
@@ -616,6 +667,7 @@ export function buildThreadResults({
         settled: existing?.settled ?? (knownThread ? isThreadSettled(knownThread) : true),
         branch: existing?.branch ?? knownThread?.branch ?? null,
         snippet: match.snippet || existing?.snippet || null,
+        chiefOfStaffScope: knownThread?.chiefOfStaffScope ?? null,
       });
     }
 

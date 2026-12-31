@@ -7,6 +7,8 @@ import {
   buildThreadActions,
   buildWorkspaceActionEntries,
   filterQuickActions,
+  orderSearchedActions,
+  type PaletteChiefRoles,
   type PaletteWorkspaceActions,
 } from "./paletteQuickActions.ts";
 
@@ -18,6 +20,7 @@ function makeQuickHandlers() {
     onToggleNav: vi.fn(),
     onToggleFleet: vi.fn(),
     onJumpNeedsYou: vi.fn(),
+    onJumpToThread: vi.fn(),
     onOpenLens: vi.fn(),
     onReturnToInterruptedWork: vi.fn(),
     onDismissReturnPoint: vi.fn(),
@@ -28,6 +31,38 @@ function makeQuickHandlers() {
   };
 }
 
+function makeJumpActions(
+  overrides: Partial<Parameters<typeof buildQuickActions>[0]>,
+): Map<string, ReturnType<typeof buildQuickActions>[number]> {
+  const actions = buildQuickActions({
+    hasActiveThread: true,
+    hasVisiblePlan: false,
+    hasReturnPoint: false,
+    compareOpen: false,
+    compareCandidateCount: 0,
+    globalChief: null,
+    projectChief: null,
+    hasProjectInView: true,
+    handlers: makeQuickHandlers(),
+    t: sourceText,
+    ...overrides,
+  });
+  return new Map(actions.map((action) => [action.id, action]));
+}
+
+function makeRoleActions(chiefRoles: PaletteChiefRoles | null) {
+  return buildThreadActions({
+    activeThread: { id: "thread-1", settledAt: null, settledOverride: null },
+    activeThreadCwd: "/repo",
+    chiefRoles,
+    onOpenModelPicker: undefined,
+    onToggleSettle: vi.fn(),
+    onForkThread: vi.fn(),
+    onOpenInEditor: vi.fn(),
+    t: sourceText,
+  }).filter((action) => action.id.startsWith("action:chief-role-"));
+}
+
 describe("paletteQuickActions", () => {
   it("gates thread-dependent and return-point quick actions", () => {
     const idleActions = buildQuickActions({
@@ -36,6 +71,9 @@ describe("paletteQuickActions", () => {
       hasReturnPoint: false,
       compareOpen: false,
       compareCandidateCount: 0,
+      globalChief: null,
+      projectChief: null,
+      hasProjectInView: false,
       handlers: makeQuickHandlers(),
       t: sourceText,
     });
@@ -54,6 +92,9 @@ describe("paletteQuickActions", () => {
       hasReturnPoint: true,
       compareOpen: false,
       compareCandidateCount: 2,
+      globalChief: null,
+      projectChief: null,
+      hasProjectInView: true,
       handlers: makeQuickHandlers(),
       t: sourceText,
     });
@@ -70,6 +111,7 @@ describe("paletteQuickActions", () => {
     const draftOnly = buildThreadActions({
       activeThread: null,
       activeThreadCwd: null,
+      chiefRoles: null,
       onOpenModelPicker,
       onToggleSettle: vi.fn(),
       onForkThread: vi.fn(),
@@ -86,6 +128,7 @@ describe("paletteQuickActions", () => {
         settledOverride: null,
       },
       activeThreadCwd: null,
+      chiefRoles: null,
       onOpenModelPicker: undefined,
       onToggleSettle,
       onForkThread: vi.fn(),
@@ -100,6 +143,94 @@ describe("paletteQuickActions", () => {
 
     const editorAction = settledActions.find((action) => action.id === "action:open-in-editor");
     expect(editorAction?.disabled).toBe(true);
+  });
+
+  it("jumps to each Chief of Staff, naming the target thread and project", () => {
+    const handlers = makeQuickHandlers();
+    const byId = makeJumpActions({
+      globalChief: { threadId: "chief-g", title: "Fleet command", projectTitle: "Atlas" },
+      projectChief: { threadId: "chief-p", title: "Repo lead", projectTitle: null },
+      handlers,
+    });
+    const globalJump = byId.get("action:jump-global-chief")!;
+    expect(globalJump).toMatchObject({
+      label: "Jump to Global Chief of Staff",
+      detail: "Fleet command · Atlas",
+      besideThreadId: "chief-g",
+    });
+    expect(globalJump.disabled).not.toBe(true);
+    globalJump.run();
+    expect(handlers.onJumpToThread).toHaveBeenLastCalledWith("chief-g");
+
+    const projectJump = byId.get("action:jump-project-chief")!;
+    expect(projectJump.detail).toBe("Repo lead");
+    projectJump.run();
+    expect(handlers.onJumpToThread).toHaveBeenLastCalledWith("chief-p");
+  });
+
+  it("disables a Chief of Staff jump with the reason it has no target", () => {
+    const noHolders = makeJumpActions({});
+    expect(noHolders.get("action:jump-global-chief")).toMatchObject({
+      disabled: true,
+      disabledReason: "No Global Chief of Staff",
+    });
+    expect(noHolders.get("action:jump-project-chief")).toMatchObject({
+      disabled: true,
+      disabledReason: "No Project Chief of Staff",
+    });
+    expect(noHolders.get("action:jump-global-chief")!.besideThreadId).toBeUndefined();
+    expect(
+      makeJumpActions({ hasProjectInView: false }).get("action:jump-project-chief")!.disabledReason,
+    ).toBe("No active project");
+  });
+
+  it("offers only the role changes that fit the thread's current role", () => {
+    const holders = { project: null, global: null };
+    const ids = (current: PaletteChiefRoles["current"]) =>
+      makeRoleActions({ current, holders, onSet: vi.fn() }).map((action) => action.label);
+    expect(ids(null)).toEqual(["Set as Project Chief of Staff", "Set as Global Chief of Staff"]);
+    expect(ids("project")).toEqual(["Set as Global Chief of Staff", "Remove Chief of Staff"]);
+    expect(ids("global")).toEqual(["Set as Project Chief of Staff", "Remove Chief of Staff"]);
+    expect(makeRoleActions(null)).toEqual([]);
+  });
+
+  it("asks for confirmation only when a role change replaces a holder", () => {
+    const onSet = vi.fn();
+    const [project, global] = makeRoleActions({
+      current: null,
+      holders: { project: null, global: { id: "chief-g", title: "Fleet command" } },
+      onSet,
+    });
+    expect(project!.confirm).toBeUndefined();
+    project!.run();
+    expect(onSet).toHaveBeenLastCalledWith("thread-1", "project", null);
+
+    expect(global!.detail).toBe("Replaces Fleet command");
+    expect(global!.confirm).toEqual({
+      kind: "replace-chief",
+      threadId: "thread-1",
+      scope: "global",
+      holderId: "chief-g",
+      holderTitle: "Fleet command",
+    });
+    global!.run();
+    expect(onSet).toHaveBeenLastCalledWith("thread-1", "global", "chief-g");
+  });
+
+  it("lists role changes after the matching jumps in a search", () => {
+    const roles = makeRoleActions({
+      current: null,
+      holders: { project: null, global: null },
+      onSet: vi.fn(),
+    });
+    const jumps = [...makeJumpActions({}).values()];
+    const found = filterQuickActions(orderSearchedActions([...roles, ...jumps]), "chief of staff");
+    expect(found.map((action) => action.id)).toEqual([
+      "action:jump-global-chief",
+      "action:jump-project-chief",
+      "action:chief-role-project",
+      "action:chief-role-global",
+    ]);
   });
 
   it("closes the palette before invoking workspace actions and filters by label, sourceLabel, keywords, or shortcut", () => {

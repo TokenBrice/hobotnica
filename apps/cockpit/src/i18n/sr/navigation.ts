@@ -1,5 +1,7 @@
 import type { Messages } from "../index.ts";
 
+const MISSIONS = { one: "{count} МИСИЈА", few: "{count} МИСИЈЕ", other: "{count} МИСИЈА" };
+
 export default {
   Scratch: "Привремени",
   Untitled: "Без наслова",
@@ -139,4 +141,23 @@ export default {
     "Заменити нит {title} на месту шефа кабинета пројекта?",
   "Replace {title} as Global Chief of Staff?":
     "Заменити нит {title} на месту глобалног шефа кабинета?",
+  "GLOBAL CoS": "ГЛОБАЛНИ ШК",
+  G: "Г",
+  "{count} LIVE": { one: "{count} АКТИВНА", few: "{count} АКТИВНЕ", other: "{count} АКТИВНИХ" },
+  "{count} BLOCKED": {
+    one: "{count} БЛОКИРАНА",
+    few: "{count} БЛОКИРАНЕ",
+    other: "{count} БЛОКИРАНИХ",
+  },
+  "{count} FAILED": {
+    one: "{count} НЕУСПЕЛА",
+    few: "{count} НЕУСПЕЛЕ",
+    other: "{count} НЕУСПЕЛИХ",
+  },
+  "{count} MISSION": MISSIONS,
+  "{count} MISSIONS": MISSIONS,
+  "Filter to missions from {title}": "Прикажи само мисије које је покренула нит {title}",
+  "Clear missions filter": "Уклони филтер мисија",
+  "Missions from {title}": "Мисије нити {title}",
+  "Launched by {title}": "Покренула нит {title}",
 } satisfies Messages;

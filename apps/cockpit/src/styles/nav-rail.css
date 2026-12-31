@@ -180,12 +180,49 @@
 }
 
 [data-thread-section="active"] > .nav-thread,
+.nav-command-tier > .nav-thread,
 [data-sector-threads] > .nav-thread {
   margin-block: 4px;
 }
 [data-thread-section="active"] > .nav-thread:not([data-nav-pane], [data-selected]),
 [data-sector-threads] > .nav-thread:not([data-nav-pane], [data-selected]) {
   box-shadow: inset 0 -1px color-mix(in oklab, var(--hairline-subtle) 58%, transparent);
+}
+
+/* Command tier: pinned Chiefs of Staff above the Orchestrators they coordinate. */
+.nav-command-tier {
+  margin: 2px -4px 0;
+  padding: 0 3px;
+  border: 1px solid color-mix(in oklab, var(--accent-brand) 24%, var(--hairline-subtle));
+  border-radius: 3px;
+  background-image: linear-gradient(
+    150deg,
+    color-mix(in oklab, var(--syn-cyan) 9%, transparent),
+    color-mix(in oklab, var(--accent-brand) 11%, transparent) 58%,
+    transparent
+  );
+}
+.nav-command-tier + .nav-project-sector {
+  margin-top: 8px;
+}
+
+.nav-command-divider {
+  flex-shrink: 0;
+  height: 3px;
+  margin: 8px 2px 6px;
+  border-top: 1px solid var(--nav-etch);
+  background: repeating-linear-gradient(115deg, var(--accent-brand) 0 4px, transparent 4px 6px) 0
+    0 / 52px 2px no-repeat;
+}
+.nav-command-divider[data-command-divider="sector"] {
+  height: 1px;
+  margin: 2px 8px;
+  background: none;
+}
+.nav-command-divider[data-command-divider="spine"] {
+  width: 28px;
+  margin: 0;
+  background-size: 100% 2px;
 }
 
 /* Sticky 24px etched project sector headers in grouped active view. */
@@ -459,6 +496,25 @@
   color: var(--accent-brand);
 }
 
+/* Command frames: violet for a project role, cyan and violet for the global one. */
+.nav-spine-item[data-spine-chief-scope]:not([data-selected]) {
+  border-color: var(--syn-brand-border);
+  background-color: color-mix(in oklab, var(--accent-brand) 8%, var(--surface-panel));
+}
+.nav-spine-item[data-spine-chief-scope="global"]:not([data-selected]) {
+  border-color: var(--syn-cyan-border) var(--syn-brand-border) var(--syn-brand-border)
+    var(--syn-cyan-border);
+}
+.nav-spine-item[data-spine-chief-scope="global"] .nav-spine-chief-pip {
+  background-image: linear-gradient(90deg, var(--syn-cyan-surface), var(--syn-brand-surface));
+  color: var(--syn-cyan);
+}
+
+.nav-spine-item[data-lineage-related]:not([data-selected]) {
+  border-color: color-mix(in oklab, var(--accent-brand) 78%, transparent);
+  background-color: color-mix(in oklab, var(--accent-brand) 16%, var(--surface-panel));
+}
+
 .nav-spine-overflow {
   display: inline-flex;
   flex-shrink: 0;
@@ -673,6 +729,137 @@
   pointer-events: none;
 }
 
+/* Chief of Staff cards keep a command rule along the top edge in every state. */
+.nav-thread[data-chief-scope] {
+  --chief-lead: var(--accent-brand);
+  --chief-tint: linear-gradient(
+    106deg,
+    color-mix(in oklab, var(--chief-lead) 9%, transparent),
+    transparent 62%
+  );
+  background-image:
+    linear-gradient(
+      90deg,
+      var(--chief-lead),
+      color-mix(in oklab, var(--accent-brand) 72%, transparent) 44%,
+      transparent 86%
+    ),
+    var(--chief-tint);
+  background-repeat: no-repeat;
+  background-size:
+    100% 1px,
+    100% 100%;
+}
+.nav-thread[data-chief-scope="global"] {
+  --chief-lead: var(--syn-cyan);
+}
+.nav-thread[data-chief-scope]:is([data-selected], [data-nav-pane]) {
+  --chief-lead: var(--pane-signal, var(--syn-cyan));
+}
+.nav-thread[data-chief-scope]:not([data-tone], [data-selected])::before {
+  background-image: linear-gradient(var(--chief-lead), var(--accent-brand));
+}
+
+.nav-chief-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 0 5px;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: 2px;
+  background-color: var(--syn-brand-surface);
+  color: var(--accent-brand);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.nav-chief-badge[data-chief-of-staff-badge="global"] {
+  border-color: var(--syn-cyan-border) var(--syn-brand-border) var(--syn-brand-border)
+    var(--syn-cyan-border);
+  background-color: transparent;
+  background-image: linear-gradient(100deg, var(--syn-cyan-surface), var(--syn-brand-surface));
+  color: var(--syn-cyan);
+}
+
+/* Mission lineage: counts on the launcher, origin on the launched, one tint linking both. */
+.nav-mission-pill {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 2px;
+  background-color: var(--surface-chip);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.nav-mission-pill:hover,
+.nav-mission-pill[aria-pressed="true"] {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+.nav-mission-pill:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+.nav-mission-pill [data-mission-count="live"] {
+  color: var(--status-working);
+}
+.nav-mission-pill [data-mission-count="blocked"] {
+  color: var(--status-needs-you);
+}
+.nav-mission-pill [data-mission-count="failed"] {
+  color: var(--status-failed);
+}
+
+.nav-mission-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 45%;
+  color: color-mix(in oklab, var(--accent-brand) 62%, var(--ink-muted));
+}
+.nav-mission-origin > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-mission-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 4px 2px 6px;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: var(--radius-chip);
+  background-color: var(--syn-brand-surface);
+  color: var(--ink-primary);
+  font-size: var(--text-2xs);
+  line-height: var(--text-2xs--line-height);
+}
+.nav-mission-chip > svg {
+  color: var(--accent-brand);
+}
+
+.nav-thread[data-lineage-related] {
+  outline: 1px solid color-mix(in oklab, var(--accent-brand) 62%, transparent);
+  outline-offset: -1px;
+}
+.nav-thread.nav-thread[data-lineage-related]:not([data-selected]) {
+  --row-bg: color-mix(in oklab, var(--accent-brand) 9%, var(--surface-rail));
+}
+
 .nav-thread-project {
   font-size: var(--text-2xs);
   line-height: var(--text-2xs--line-height);
@@ -802,6 +989,14 @@
 }
 
 [data-hud="stealth"] .nav-thread[data-selected] {
+  background-image: none;
+}
+
+[data-hud="stealth"] .nav-thread[data-chief-scope],
+[data-chat-focus] .nav-thread[data-chief-scope] {
+  --chief-tint: none;
+}
+[data-hud="stealth"] .nav-command-tier {
   background-image: none;
 }
 

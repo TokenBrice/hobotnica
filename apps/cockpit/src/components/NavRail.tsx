@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  CornerDownRight,
   Folder,
   GitBranch,
   Layers,
@@ -30,6 +31,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -70,7 +72,6 @@ import {
   isListedOrchestratorThread,
   isThreadSettled,
   matchesFlatNavQuery,
-  resolveThreadCardStatus,
   selectFlatNavThreads,
   selectOlderSettledCursorForScope,
   type FlatNavThreadsResult,
@@ -87,6 +88,12 @@ import "../styles/hud-workspace.css";
 import "../styles/nav-rail.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
+import {
+  createMissionStatsReader,
+  isInMission,
+  resolveNavSummaryStatus,
+  type MissionStats,
+} from "./navMissions.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -153,7 +160,7 @@ function isNonDraggableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return (
     target.closest(
-      "[data-thread-row-actions],[data-thread-delete-confirm],[data-thread-attention],input,textarea,form",
+      "[data-thread-row-actions],[data-thread-delete-confirm],[data-thread-attention],[data-mission-pill],input,textarea,form",
     ) !== null
   );
 }
@@ -229,41 +236,6 @@ interface RemoteNavSearchRow {
   readonly timestamp: string | null;
 }
 
-function ownPendingCount(summary: FlatNavThreadSummary): number {
-  const { thread } = summary;
-  if (typeof thread.pendingOperatorActionCount === "number") {
-    return Math.max(0, thread.pendingOperatorActionCount);
-  }
-  return thread.pendingRuntimeRequest !== null ? 1 : 0;
-}
-
-function resolveNavSummaryStatus(
-  summary: FlatNavThreadSummary,
-  telemetrySummary: TelemetryChildSummary | undefined,
-  lastVisitedAt: string | null,
-): ThreadCardStatus {
-  const effectiveActiveChildCount = Math.max(
-    summary.activeSubagentCount,
-    telemetrySummary?.activeCount ?? 0,
-  );
-  const effectiveChildNeedsApproval =
-    summary.childNeedsApproval || (telemetrySummary?.needsApproval ?? false);
-  const effectiveChildNeedsInput =
-    summary.childNeedsInput || (telemetrySummary?.needsInput ?? false);
-  const childPendingCount = Math.max(
-    0,
-    summary.pendingOperatorActionCount - ownPendingCount(summary),
-  );
-  return resolveThreadCardStatus(summary.thread, {
-    activeChildCount: effectiveActiveChildCount,
-    childNeedsApproval: effectiveChildNeedsApproval,
-    childNeedsInput: effectiveChildNeedsInput,
-    childHasPausedTask: summary.childHasPausedTask,
-    childPendingCount,
-    lastVisitedAt,
-  });
-}
-
 function formatSpineStatusLabel(status: ThreadCardStatus, t: Translator): string | null {
   switch (status.kind) {
     case "approval":
@@ -297,6 +269,16 @@ function formatSpineStatusLabel(status: ThreadCardStatus, t: Translator): string
   }
 }
 
+function formatChiefLabel(
+  scope: WireOrchestrationV2ChiefOfStaffScope | undefined,
+  t: Translator,
+): string | null {
+  if (scope === undefined) return null;
+  return scope === "global" ? t("Global Chief of Staff") : t("Project Chief of Staff");
+}
+
+const isChiefRow = ({ thread }: FlatNavThreadSummary) => thread.chiefOfStaffScope !== undefined;
+
 const NavSpineReticle = memo(function NavSpineReticle({
   summary,
   telemetrySummary,
@@ -304,6 +286,7 @@ const NavSpineReticle = memo(function NavSpineReticle({
   showPortrait,
   providerDriverByInstanceId,
   isSelected,
+  lineageRelated,
   onSelect,
   onOpenBeside,
 }: {
@@ -313,6 +296,7 @@ const NavSpineReticle = memo(function NavSpineReticle({
   readonly showPortrait: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly isSelected: boolean;
+  readonly lineageRelated: boolean;
   readonly onSelect: (threadId: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
@@ -328,12 +312,7 @@ const NavSpineReticle = memo(function NavSpineReticle({
   const statusLabel = formatSpineStatusLabel(status, t);
   const displayTitle = thread.title || t("Untitled thread");
   const projectLabel = project?.title ?? t("No project");
-  const chiefLabel =
-    thread.chiefOfStaffScope === undefined
-      ? null
-      : thread.chiefOfStaffScope === "global"
-        ? t("Global Chief of Staff")
-        : t("Project Chief of Staff");
+  const chiefLabel = formatChiefLabel(thread.chiefOfStaffScope, t);
   const tooltip = [projectLabel, displayTitle, chiefLabel, statusLabel].filter(Boolean).join(" · ");
   const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
   const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
@@ -348,6 +327,8 @@ const NavSpineReticle = memo(function NavSpineReticle({
       data-nav-pane={paneNumber || undefined}
       data-pane-number={paneNumber || undefined}
       data-selected={isSelected ? "true" : undefined}
+      data-spine-chief-scope={thread.chiefOfStaffScope}
+      data-lineage-related={lineageRelated ? "true" : undefined}
       data-tone={tone}
       aria-label={tooltip}
       title={tooltip}
@@ -393,7 +374,7 @@ const NavSpineReticle = memo(function NavSpineReticle({
           data-spine-chief-pip={thread.chiefOfStaffScope}
           className="nav-spine-pane-pip nav-spine-chief-pip"
         >
-          {t("CoS")}
+          {thread.chiefOfStaffScope === "global" ? t("G") : t("CoS")}
         </span>
       ) : null}
       {paneNumber > 0 ? (
@@ -555,7 +536,7 @@ function RowChiefOfStaffConfirm({
       <button
         type="button"
         onClick={(event) => end(event.currentTarget, scope)}
-        className="cursor-pointer rounded-[var(--radius-chip)] border border-[var(--syn-brand-border)] bg-[var(--syn-brand-surface)] px-1.5 text-2xs font-semibold text-[var(--accent-brand)] hover:text-[var(--ink-primary)]"
+        className="cursor-pointer rounded-[var(--radius-chip)] border border-[var(--syn-brand-border)] bg-[var(--syn-brand-surface)] px-1.5 py-0.5 text-2xs font-semibold text-[var(--accent-brand)] hover:text-[var(--ink-primary)]"
       >
         {t("Confirm")}
       </button>
@@ -672,6 +653,58 @@ function ThreadRowActions({
   );
 }
 
+/** Counts of the missions a Chief of Staff launched; pressing it isolates them in the rail. */
+function MissionPill({
+  threadId,
+  title,
+  stats,
+  filterActive,
+  onToggle,
+}: {
+  readonly threadId: string;
+  readonly title: string;
+  readonly stats: MissionStats;
+  readonly filterActive: boolean;
+  readonly onToggle: (threadId: string) => void;
+}) {
+  const t = useT("navigation");
+  const { total, live, blocked, failed } = stats;
+  const parts = [
+    { tone: "live", count: live, label: t("{count} LIVE", { count: live }) },
+    { tone: "blocked", count: blocked, label: t("{count} BLOCKED", { count: blocked }) },
+    { tone: "failed", count: failed, label: t("{count} FAILED", { count: failed }) },
+  ].filter(({ count }) => count > 0);
+  if (parts.length === 0) {
+    const label =
+      total === 1
+        ? t("{count} MISSION", { count: total })
+        : t("{count} MISSIONS", { count: total });
+    parts.push({ tone: "quiet", count: total, label });
+  }
+  const action = t("Filter to missions from {title}", { title });
+  return (
+    <button
+      type="button"
+      data-mission-pill={threadId}
+      aria-pressed={filterActive}
+      aria-label={[...parts.map(({ label }) => label), action].join(" · ")}
+      title={filterActive ? t("Clear missions filter") : action}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle(threadId);
+      }}
+      className="nav-mission-pill"
+    >
+      {parts.map(({ tone, label }, index) => (
+        <span key={tone} data-mission-count={tone}>
+          {index > 0 ? " · " : ""}
+          {label}
+        </span>
+      ))}
+    </button>
+  );
+}
+
 const ThreadCard = memo(function ThreadCard({
   summary,
   telemetrySummary,
@@ -688,6 +721,11 @@ const ThreadCard = memo(function ThreadCard({
   isDragging,
   isAnyDragging,
   dropIndicator,
+  lineageRelated,
+  launcherTitle,
+  missionStats,
+  missionFilterActive,
+  onToggleMissionFilter,
   onDragPointerDown,
   onSelect,
   onToggleSettle,
@@ -712,6 +750,11 @@ const ThreadCard = memo(function ThreadCard({
   readonly isDragging: boolean;
   readonly isAnyDragging: boolean;
   readonly dropIndicator: ThreadDropPlacement | null;
+  readonly lineageRelated: boolean;
+  readonly launcherTitle: string | null;
+  readonly missionStats: MissionStats | null;
+  readonly missionFilterActive: boolean;
+  readonly onToggleMissionFilter: (threadId: string) => void;
   readonly onDragPointerDown: (event: ReactPointerEvent<HTMLDivElement>, threadId: string) => void;
   readonly onSelect: (threadId: string) => void;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
@@ -766,6 +809,13 @@ const ThreadCard = memo(function ThreadCard({
         : status.kind === "paused"
           ? t("Review Paused for {title}", { title: displayTitle })
           : t("Review {title}", { title: displayTitle });
+  // A card button cannot own another button, so an interactive card layers its content above it.
+  const isLayered = canReview || (missionStats !== null && !isRenaming);
+  const chiefLabel = formatChiefLabel(thread.chiefOfStaffScope, t);
+  const layeredLabel =
+    chiefLabel === null
+      ? displayTitle
+      : [displayTitle, chiefLabel, formatSpineStatusLabel(status, t)].filter(Boolean).join(" · ");
   const agentTone: AgentTone =
     effectiveChildNeedsApproval || effectiveChildHasPausedTask || status.kind === "paused"
       ? "approval"
@@ -792,6 +842,18 @@ const ThreadCard = memo(function ThreadCard({
       isSelected={isSelected}
       showPortrait={showPortrait}
       statusSlotVisibilityClass={statusSlotVisibilityClass}
+      launcherTitle={launcherTitle}
+      missionReadout={
+        missionStats !== null ? (
+          <MissionPill
+            threadId={thread.id}
+            title={displayTitle}
+            stats={missionStats}
+            filterActive={missionFilterActive}
+            onToggle={onToggleMissionFilter}
+          />
+        ) : undefined
+      }
       canReview={canReview}
       reviewAriaLabel={reviewAriaLabel}
       onReviewAttention={
@@ -823,6 +885,8 @@ const ThreadCard = memo(function ThreadCard({
       data-thread-dragging={isDragging ? "true" : undefined}
       data-thread-drop-indicator={dropIndicator ?? undefined}
       data-selected={isSelected ? "true" : undefined}
+      data-chief-scope={thread.chiefOfStaffScope}
+      data-lineage-related={lineageRelated ? "true" : undefined}
       data-tone={tone}
       onPointerDown={
         isRenaming || confirmDelete || confirmChiefScope !== null
@@ -853,15 +917,15 @@ const ThreadCard = memo(function ThreadCard({
         <button
           type="button"
           data-focus-inset="true"
-          aria-label={canReview ? displayTitle : undefined}
+          aria-label={isLayered ? layeredLabel : undefined}
           onClick={() => onSelect(thread.id)}
           aria-current={isSelected ? "page" : undefined}
-          className={`block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left ${canReview ? "absolute inset-0 h-full" : ""} ${isAnyDragging ? "cursor-grabbing" : "cursor-pointer"}`}
+          className={`block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left ${isLayered ? "absolute inset-0 h-full" : ""} ${isAnyDragging ? "cursor-grabbing" : "cursor-pointer"}`}
         >
-          {canReview ? null : cardInner}
+          {isLayered ? null : cardInner}
         </button>
       )}
-      {canReview ? (
+      {isLayered ? (
         <div className="pointer-events-none px-2.5 py-2 text-left">{cardInner}</div>
       ) : null}
       {confirmChiefScope !== null ? (
@@ -898,6 +962,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   isRenaming,
   confirmDelete,
   confirmChiefScope,
+  lineageRelated,
   onSelect,
   onToggleSettle,
   onConfirmDeleteChange,
@@ -916,6 +981,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
   readonly confirmChiefScope: WireOrchestrationV2ChiefOfStaffScope | null;
+  readonly lineageRelated: boolean;
   readonly onSelect: (threadId: string) => void;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
@@ -964,6 +1030,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
     <div
       data-settled-thread-row={thread.id}
       data-selected={isSelected ? "true" : undefined}
+      data-lineage-related={lineageRelated ? "true" : undefined}
       className="nav-thread group relative flex flex-wrap items-start rounded-[var(--radius-control)]"
     >
       {plan !== null ? <ThreadPlanTrace plan={plan} /> : null}
@@ -1015,14 +1082,14 @@ const SettledThreadRow = memo(function SettledThreadRow({
                   className="opacity-65"
                 />
               ) : null}
+              {thread.chiefOfStaffScope !== undefined ? (
+                <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
+              ) : null}
               {hideProjectLabel ? null : (
                 <span data-thread-project="true" className="min-w-0 truncate">
                   {project?.title ?? t("No project")}
                 </span>
               )}
-              {thread.chiefOfStaffScope !== undefined ? (
-                <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
-              ) : null}
               {plan !== null ? <ThreadPlanChip plan={plan} /> : null}
               {thread.branch ? (
                 <span
@@ -1155,7 +1222,13 @@ export const NavRail = memo(function NavRail({
   const [chiefConfirm, setChiefConfirm] = useState<{
     readonly threadId: string;
     readonly scope: WireOrchestrationV2ChiefOfStaffScope;
+    /** The view the question was asked in; it goes stale with that view. */
+    readonly context: string;
+    /** Asked from the spine and waiting for the sidebar to expand. */
+    readonly onSpine: boolean;
   } | null>(null);
+  const [missionFilterId, setMissionFilterId] = useState<string | null>(null);
+  const [lineageAnchorId, setLineageAnchorId] = useState<string | null>(null);
   const [removeProjectTarget, setRemoveProjectTarget] = useState<NavProjectRef | null>(null);
   const [dragState, setDragState] = useState<ActiveThreadDragState | null>(null);
   const [pendingOrderOverrides, setPendingOrderOverrides] = useState<
@@ -1204,6 +1277,31 @@ export const NavRail = memo(function NavRail({
     [projects, selectedProjectFilterId],
   );
   const effectiveSelectedProjectId = scopedProject?.id ?? null;
+
+  const confirmContext = JSON.stringify([activeThreadId, effectiveSelectedProjectId, query]);
+  // Another selection, search, project or a collapse makes an open replacement question stale.
+  if (chiefConfirm !== null) {
+    if (chiefConfirm.context !== confirmContext || (isSpine && !chiefConfirm.onSpine)) {
+      setChiefConfirm(null);
+    } else if (!isSpine && chiefConfirm.onSpine) {
+      setChiefConfirm({ ...chiefConfirm, onSpine: false });
+    }
+  }
+
+  const missionLauncher = useCockpitStore((state) => {
+    const thread = missionFilterId === null ? undefined : state.shell.threadsById[missionFilterId];
+    return thread?.chiefOfStaffScope !== undefined &&
+      isListedOrchestratorThread(thread) &&
+      (thread.chiefOfStaffScope === "global" ||
+        effectiveSelectedProjectId === null ||
+        thread.projectId === effectiveSelectedProjectId)
+      ? thread
+      : null;
+  });
+  // A launcher that lost its role or left the project scope takes its filter with it for good.
+  if (missionFilterId !== null && missionLauncher === null) setMissionFilterId(null);
+  // The spine has no chip to clear the filter with, so it keeps showing every thread.
+  const activeMissionId = isSpine ? null : (missionLauncher?.id ?? null);
 
   const orderOverrideStates = useCockpitStore(
     useShallow((state) => {
@@ -1262,8 +1360,48 @@ export const NavRail = memo(function NavRail({
       }),
     [activeOrderKeyOverrides, effectiveSelectedProjectId, query],
   );
-  const flatThreads = useCockpitStore(selectThreads);
+  const scopedThreads = useCockpitStore(selectThreads);
+  const flatThreads = useMemo<FlatNavThreadsResult>(() => {
+    if (activeMissionId === null) return scopedThreads;
+    const keep = ({ thread }: FlatNavThreadSummary) => isInMission(thread, activeMissionId);
+    const settled = scopedThreads.settled.filter(keep);
+    return {
+      active: scopedThreads.active.filter(keep),
+      settled,
+      settledTotalCount: settled.length,
+      unloadedSettledCount: scopedThreads.unloadedSettledCount,
+    };
+  }, [activeMissionId, scopedThreads]);
+
+  // Lineage spans projects and searches, so it reads the whole loaded fleet, not the filtered rows.
+  const selectFleet = useMemo(() => createNavThreadsSelector(), []);
+  const isNarrowed = effectiveSelectedProjectId !== null || query.trim().length > 0;
+  const fleetThreads = useCockpitStore(isNarrowed ? selectFleet : selectThreads);
+  const fleetById = useMemo(
+    () =>
+      new Map(
+        [...fleetThreads.active, ...fleetThreads.settled].map(({ thread }) => [thread.id, thread]),
+      ),
+    [fleetThreads],
+  );
+  const readMissionStats = useMemo(() => createMissionStatsReader(), []);
+  const missionStatsByLauncher = useMemo(
+    () => readMissionStats(fleetThreads, telemetryByRootThreadId),
+    [fleetThreads, readMissionStats, telemetryByRootThreadId],
+  );
+  const lineageAnchor = lineageAnchorId === null ? undefined : fleetById.get(lineageAnchorId);
+  const isLineageRelated = ({ thread }: FlatNavThreadSummary) =>
+    lineageAnchor !== undefined &&
+    thread.id !== lineageAnchor.id &&
+    (thread.launchedByThreadId === lineageAnchor.id ||
+      lineageAnchor.launchedByThreadId === thread.id);
+
   const showProjectSectors = groupByProject && scopedProject === null;
+  // The command tier above everything else. Grouping leaves each project's own role in its sector.
+  const commandTierRows = flatThreads.active.filter((summary) =>
+    showProjectSectors ? summary.thread.chiefOfStaffScope === "global" : isChiefRow(summary),
+  );
+  const regularRows = flatThreads.active.filter((summary) => !isChiefRow(summary));
 
   const projectSectors = useMemo<ReadonlyArray<ProjectSectorGroup>>(() => {
     if (!showProjectSectors) return [];
@@ -1293,10 +1431,11 @@ export const NavRail = memo(function NavRail({
     >();
     // Sectors follow the first thread that is not a Project Chief of Staff: a reorder never gives
     // that row a key, so counting it would move its sector past the ones just reordered.
+    // The global role coordinates every project and sits above all sectors instead.
     const isProjectChief = ({ thread }: FlatNavThreadSummary) =>
       thread.chiefOfStaffScope === "project";
     const sectorOrder = [
-      ...flatThreads.active.filter((summary) => !isProjectChief(summary)),
+      ...flatThreads.active.filter((summary) => !isChiefRow(summary)),
       ...flatThreads.active
         .filter(isProjectChief)
         .toSorted((left, right) =>
@@ -1338,23 +1477,23 @@ export const NavRail = memo(function NavRail({
 
   const spineEntries = useMemo(() => {
     const all = flatThreads.active;
-    if (all.length <= SPINE_MAX_RETICLES) {
-      return { visible: all, overflowCount: 0 };
-    }
-    const priorityIds = new Set<string>(workspaceOrder.filter((id): id is string => id !== null));
-    if (activeThreadId !== null) priorityIds.add(activeThreadId);
-    const picked = new Set<string>();
-    for (const entry of all) {
-      if (priorityIds.has(entry.thread.id) && picked.size < SPINE_MAX_RETICLES) {
-        picked.add(entry.thread.id);
-      }
-    }
+    const openIds = new Set([...workspaceOrder, activeThreadId]);
+    // Chiefs of Staff and open threads never overflow; the rest fill the remaining reticles.
+    const picked = new Set(
+      all.flatMap((entry) =>
+        isChiefRow(entry) || openIds.has(entry.thread.id) ? [entry.thread.id] : [],
+      ),
+    );
     for (const entry of all) {
       if (picked.size >= SPINE_MAX_RETICLES) break;
       picked.add(entry.thread.id);
     }
     const visible = all.filter((entry) => picked.has(entry.thread.id));
-    return { visible, overflowCount: all.length - visible.length };
+    return {
+      chiefs: visible.filter(isChiefRow),
+      regular: visible.filter((entry) => !isChiefRow(entry)),
+      overflowCount: all.length - visible.length,
+    };
   }, [activeThreadId, flatThreads.active, workspaceOrder]);
 
   const latestNavRef = useRef<{
@@ -1362,11 +1501,13 @@ export const NavRail = memo(function NavRail({
     readonly orderKeyOverrides: typeof activeOrderKeyOverrides;
     readonly showProjectSectors: boolean;
     readonly projectSectors: ReadonlyArray<ProjectSectorGroup>;
+    readonly confirmContext: string;
   }>({
     flatThreads,
     orderKeyOverrides: activeOrderKeyOverrides,
     showProjectSectors,
     projectSectors,
+    confirmContext,
   });
 
   const handleSelectThread = useCallback(
@@ -1767,6 +1908,7 @@ export const NavRail = memo(function NavRail({
       orderKeyOverrides: activeOrderKeyOverrides,
       showProjectSectors,
       projectSectors,
+      confirmContext,
     };
   });
   const onCardDragPointerDown = useCallback<typeof handleCardDragPointerDown>(
@@ -1843,6 +1985,36 @@ export const NavRail = memo(function NavRail({
     [setThreadChiefOfStaff],
   );
 
+  const changeMissionFilter = useCallback((launcherId: string | null) => {
+    setChiefConfirm(null);
+    setMissionFilterId(launcherId);
+  }, []);
+  const handleToggleMissionFilter = useCallback(
+    (threadId: string) => changeMissionFilter(threadId === activeMissionId ? null : threadId),
+    [activeMissionId, changeMissionFilter],
+  );
+
+  const trackLineage = (target: EventTarget | null) => {
+    const row =
+      dragState === null && target instanceof Element
+        ? target.closest<HTMLElement>("[data-thread-card],[data-settled-thread-row]")
+        : null;
+    const id = row?.dataset.threadCard ?? row?.dataset.settledThreadRow;
+    // Rows without lineage highlight nothing, so hovering them must not re-render the rail.
+    const hasLineage =
+      id !== undefined &&
+      (missionStatsByLauncher.has(id) || fleetById.get(id)?.launchedByThreadId !== undefined);
+    setLineageAnchorId(hasLineage ? id : null);
+  };
+  const lineageHandlers = {
+    onPointerOver: (event: ReactPointerEvent<HTMLElement>) => trackLineage(event.target),
+    onPointerLeave: () => setLineageAnchorId(null),
+    onFocus: (event: ReactFocusEvent<HTMLElement>) => trackLineage(event.target),
+    onBlur: (event: ReactFocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setLineageAnchorId(null);
+    },
+  };
+
   const handleMoveThread = (threadId: string, move: ThreadMenuMove) => {
     const visibleIds = readReorderScope(threadId).visibleIds;
     const index = visibleIds.indexOf(threadId);
@@ -1853,7 +2025,11 @@ export const NavRail = memo(function NavRail({
   };
 
   const revealThreadRow = (threadId: string) => {
-    if (isSpine) setSidebarCollapsed(false);
+    if (isSpine) {
+      setSidebarCollapsed(false);
+      // The spine ignores the mission filter, which could hide the row once expanded.
+      setMissionFilterId(null);
+    }
     const sector = latestNavRef.current.projectSectors.find((group) =>
       group.items.some((entry) => entry.thread.id === threadId),
     );
@@ -1881,6 +2057,12 @@ export const NavRail = memo(function NavRail({
         ? rowEl
         : rowEl.querySelector<HTMLElement>(":scope > button");
     const { x, y } = resolveContextMenuCoords(event, rowButton ?? rowEl);
+    const rowThreadId =
+      cardId ??
+      rowEl.dataset.settledThreadRow ??
+      rowEl.dataset.remoteActiveRow ??
+      rowEl.dataset.remoteSettledRow;
+    const isActiveMission = rowThreadId !== undefined && rowThreadId === activeMissionId;
     const rowPayload: ContextMenuPayload = {
       kind: "nav-row",
       rowEl,
@@ -1902,7 +2084,12 @@ export const NavRail = memo(function NavRail({
         revealThreadRow(id);
         setRenamingThreadId(null);
         setConfirmDeleteThreadId(null);
-        setChiefConfirm({ threadId: id, scope });
+        setChiefConfirm({
+          threadId: id,
+          scope,
+          context: latestNavRef.current.confirmContext,
+          onSpine: isSpine,
+        });
       },
       ...(reorderable && cardId !== undefined && rowIndex !== -1
         ? {
@@ -1913,12 +2100,18 @@ export const NavRail = memo(function NavRail({
             },
           }
         : {}),
+      ...(rowThreadId !== undefined && (isActiveMission || missionStatsByLauncher.has(rowThreadId))
+        ? {
+            missionFilter: {
+              active: isActiveMission,
+              onToggle: () => {
+                if (isSpine) setSidebarCollapsed(false);
+                changeMissionFilter(isActiveMission ? null : rowThreadId);
+              },
+            },
+          }
+        : {}),
     };
-    const rowThreadId =
-      cardId ??
-      rowEl.dataset.settledThreadRow ??
-      rowEl.dataset.remoteActiveRow ??
-      rowEl.dataset.remoteSettledRow;
     openContextMenu(
       x,
       y,
@@ -1956,11 +2149,15 @@ export const NavRail = memo(function NavRail({
     ) {
       return null;
     }
+    if (activeMissionId !== null && !isInMission(activeProjectionThread, activeMissionId)) {
+      return null;
+    }
     const project = projectsById[activeProjectionThread.projectId] ?? null;
     if (project?.archivedAt != null) return null;
     const summary = createSettledNavSummaryFromAppThread(activeProjectionThread, project);
     return matchesFlatNavQuery(summary, normalizedQueryLower) ? summary : null;
   }, [
+    activeMissionId,
     activeProjectionThread,
     activeThreadId,
     effectiveSelectedProjectId,
@@ -2033,6 +2230,7 @@ export const NavRail = memo(function NavRail({
         knownThread.projectId !== effectiveSelectedProjectId
       )
         return;
+      if (activeMissionId !== null && !isInMission(knownThread, activeMissionId)) return;
       const project = projectsById[knownThread.projectId] ?? null;
       if (project?.archivedAt != null) return;
       seen.add(threadId);
@@ -2068,6 +2266,7 @@ export const NavRail = memo(function NavRail({
 
     return { active: activeRows, settled: settledRemoteRows };
   }, [
+    activeMissionId,
     activeRemoteSearch,
     effectiveSelectedProjectId,
     flatThreads,
@@ -2102,8 +2301,10 @@ export const NavRail = memo(function NavRail({
   );
 
   const firstVisibleActiveThreadId = showProjectSectors
-    ? (projectSectors.find((sector) => collapsedSectors[sector.key] !== true)?.items[0]?.thread
-        .id ?? null)
+    ? ((
+        commandTierRows[0] ??
+        projectSectors.find((sector) => collapsedSectors[sector.key] !== true)?.items[0]
+      )?.thread.id ?? null)
     : (flatThreads.active[0]?.thread.id ?? null);
 
   const firstVisibleThreadId =
@@ -2195,8 +2396,14 @@ export const NavRail = memo(function NavRail({
 
   const renderThreadCard = (
     summary: FlatNavThreadSummary,
-    hideProject = scopedProject !== null,
+    // The pinned global role may belong to another project than the scoped one.
+    hideProject = scopedProject !== null && summary.thread.projectId === scopedProject.id,
   ) => {
+    const launcherId = summary.thread.launchedByThreadId;
+    const launcher =
+      launcherId === undefined || launcherId === activeMissionId
+        ? undefined
+        : fleetById.get(launcherId);
     const isDragging = dragState?.threadId === summary.thread.id;
     const dropIndicator =
       dragState !== null && dragState.targetId === summary.thread.id ? dragState.placement : null;
@@ -2220,6 +2427,13 @@ export const NavRail = memo(function NavRail({
         isDragging={isDragging}
         isAnyDragging={dragState !== null}
         dropIndicator={dropIndicator}
+        lineageRelated={isLineageRelated(summary)}
+        launcherTitle={launcher === undefined ? null : launcher.title || t("Untitled thread")}
+        missionStats={
+          isChiefRow(summary) ? (missionStatsByLauncher.get(summary.thread.id) ?? null) : null
+        }
+        missionFilterActive={summary.thread.id === activeMissionId}
+        onToggleMissionFilter={handleToggleMissionFilter}
         onDragPointerDown={onCardDragPointerDown}
         onSelect={handleSelectThread}
         onToggleSettle={handleToggleSettle}
@@ -2244,6 +2458,25 @@ export const NavRail = memo(function NavRail({
       railCollapseRef.current?.focus();
     }
   }, [isSpine]);
+
+  const renderSectorCard = (summary: FlatNavThreadSummary) => renderThreadCard(summary, true);
+
+  const renderSpineReticle = (summary: FlatNavThreadSummary) => (
+    <NavSpineReticle
+      key={summary.thread.id}
+      summary={summary}
+      telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
+      lastVisitedAt={
+        lastVisitedAtByThreadId[summary.thread.id] ?? summary.thread.lastVisitedAt ?? null
+      }
+      showPortrait={portraitsEnabledAndAvailable}
+      providerDriverByInstanceId={providerDriverByInstanceId}
+      isSelected={summary.thread.id === activeThreadId}
+      lineageRelated={isLineageRelated(summary)}
+      onSelect={handleSelectThread}
+      onOpenBeside={onOpenBeside}
+    />
+  );
 
   if (isSpine) {
     return (
@@ -2286,23 +2519,14 @@ export const NavRail = memo(function NavRail({
           ref={navRef}
           aria-label={t("Threads")}
           onContextMenu={handleNavContextMenu}
+          {...lineageHandlers}
           className="nav-spine-list"
         >
-          {spineEntries.visible.map((summary) => (
-            <NavSpineReticle
-              key={summary.thread.id}
-              summary={summary}
-              telemetrySummary={telemetryByRootThreadId.get(summary.thread.id)}
-              lastVisitedAt={
-                lastVisitedAtByThreadId[summary.thread.id] ?? summary.thread.lastVisitedAt ?? null
-              }
-              showPortrait={portraitsEnabledAndAvailable}
-              providerDriverByInstanceId={providerDriverByInstanceId}
-              isSelected={summary.thread.id === activeThreadId}
-              onSelect={handleSelectThread}
-              onOpenBeside={onOpenBeside}
-            />
-          ))}
+          {spineEntries.chiefs.map(renderSpineReticle)}
+          {spineEntries.chiefs.length > 0 && spineEntries.regular.length > 0 ? (
+            <div role="separator" data-command-divider="spine" className="nav-command-divider" />
+          ) : null}
+          {spineEntries.regular.map(renderSpineReticle)}
           {spineEntries.overflowCount > 0 ? (
             <button
               type="button"
@@ -2322,6 +2546,28 @@ export const NavRail = memo(function NavRail({
       </aside>
     );
   }
+
+  const emptyProjectHint =
+    scopedProject !== null ? (
+      <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
+        <p className="text-xs text-[var(--ink-muted)]">
+          {t("No active threads in {project}", { project: scopedProject.title })}
+        </p>
+        <button
+          type="button"
+          onClick={() => setSelectedProjectFilterId(null)}
+          className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          {t("Show all projects")}
+        </button>
+      </div>
+    ) : null;
+  // The global role of another project stays pinned here without making this one look busy.
+  const isScopedProjectIdle =
+    scopedProject !== null &&
+    normalizedQuery.length === 0 &&
+    activeMissionId === null &&
+    flatThreads.active.every(({ thread }) => thread.projectId !== scopedProject.id);
 
   const railContent = (
     <aside
@@ -2487,10 +2733,36 @@ export const NavRail = memo(function NavRail({
         </div>
       ) : null}
 
+      {missionLauncher !== null ? (
+        <div
+          className="flex shrink-0 items-center px-2 pb-1.5"
+          data-active-mission-filter-chip={missionLauncher.id}
+        >
+          <span className="nav-mission-chip">
+            <CornerDownRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate font-medium">
+              {t("Missions from {title}", {
+                title: missionLauncher.title || t("Untitled thread"),
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={() => changeMissionFilter(null)}
+              aria-label={t("Clear missions filter")}
+              title={t("Clear missions filter")}
+              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        </div>
+      ) : null}
+
       <nav
         ref={navRef}
         aria-label={t("Threads")}
         onContextMenu={handleNavContextMenu}
+        {...lineageHandlers}
         className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-2 py-1"
       >
         {continueSearch ? (
@@ -2526,19 +2798,8 @@ export const NavRail = memo(function NavRail({
                   : t("No matching threads.")}
               </div>
             ) : null
-          ) : scopedProject !== null ? (
-            <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
-              <p className="text-xs text-[var(--ink-muted)]">
-                {t("No active threads in {project}", { project: scopedProject.title })}
-              </p>
-              <button
-                type="button"
-                onClick={() => setSelectedProjectFilterId(null)}
-                className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                {t("Show all projects")}
-              </button>
-            </div>
+          ) : emptyProjectHint !== null ? (
+            emptyProjectHint
           ) : (
             <div className="flex flex-col items-center gap-2.5 px-3 py-8 text-center">
               <p className="text-xs text-[var(--ink-muted)]">{t("No active threads.")}</p>
@@ -2556,6 +2817,23 @@ export const NavRail = memo(function NavRail({
           <div>
             {flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="active">
+                {commandTierRows.length > 0 ? (
+                  <div
+                    className="nav-command-tier"
+                    data-command-tier={showProjectSectors ? "global" : "pinned"}
+                  >
+                    {commandTierRows.map((summary) => renderThreadCard(summary))}
+                  </div>
+                ) : null}
+                {!showProjectSectors &&
+                commandTierRows.length > 0 &&
+                regularRows.length + remoteActiveSearchRows.length > 0 ? (
+                  <div
+                    role="separator"
+                    data-command-divider="rail"
+                    className="nav-command-divider"
+                  />
+                ) : null}
                 {showProjectSectors
                   ? projectSectors.map((sector) => {
                       const isSectorCollapsed = collapsedSectors[sector.key] === true;
@@ -2597,16 +2875,27 @@ export const NavRail = memo(function NavRail({
                           </button>
                           {!isSectorCollapsed ? (
                             <div className="space-y-0.5" data-sector-threads={sector.key}>
-                              {sector.items.map((summary) => renderThreadCard(summary, true))}
+                              {sector.items.filter(isChiefRow).map(renderSectorCard)}
+                              {isChiefRow(sector.items[0]!) && !isChiefRow(sector.items.at(-1)!) ? (
+                                <div
+                                  role="separator"
+                                  data-command-divider="sector"
+                                  className="nav-command-divider"
+                                />
+                              ) : null}
+                              {sector.items
+                                .filter((summary) => !isChiefRow(summary))
+                                .map(renderSectorCard)}
                             </div>
                           ) : null}
                         </div>
                       );
                     })
-                  : flatThreads.active.map((summary) => renderThreadCard(summary))}
+                  : regularRows.map((summary) => renderThreadCard(summary))}
                 {remoteActiveSearchRows.map((row) => renderRemoteSearchRow(row, "active"))}
               </div>
             ) : null}
+            {isScopedProjectIdle ? emptyProjectHint : null}
           </div>
         )}
 
@@ -2633,6 +2922,7 @@ export const NavRail = memo(function NavRail({
                     confirmChiefScope={
                       chiefConfirm?.threadId === summary.thread.id ? chiefConfirm.scope : null
                     }
+                    lineageRelated={isLineageRelated(summary)}
                     onSelect={handleSelectThread}
                     onToggleSettle={handleToggleSettle}
                     onConfirmDeleteChange={handleConfirmDeleteChange}

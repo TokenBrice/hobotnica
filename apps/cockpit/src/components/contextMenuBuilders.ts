@@ -13,6 +13,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import type {
   ContextMenuItem,
   ContextMenuPayload,
+  ThreadMenuMissionFilter,
   ThreadMenuReorder,
 } from "../state/contextMenu.ts";
 import {
@@ -123,6 +124,7 @@ interface ThreadMenuOptions {
     | ((threadId: string, scope: WireOrchestrationV2ChiefOfStaffScope) => void)
     | undefined;
   readonly reorder?: ThreadMenuReorder | undefined;
+  readonly missionFilter?: ThreadMenuMissionFilter | undefined;
 }
 
 function emptyThreadMenu(t: Translator) {
@@ -275,6 +277,17 @@ function buildThreadMenu(
       onSelect: () => state.setSelectedProjectFilterId(isFilteredToProject ? null : project.id),
     });
   }
+  const { missionFilter } = options;
+  if (chiefScope !== null && missionFilter) {
+    items.push({
+      kind: "action",
+      id: "filter-missions",
+      label: missionFilter.active
+        ? t("Clear missions filter")
+        : t("Filter to missions from {title}", { title: thread.title || t("Untitled thread") }),
+      onSelect: missionFilter.onToggle,
+    });
+  }
   if (isListedOrchestratorThread(thread)) {
     const chiefItem = (
       scope: WireOrchestrationV2ChiefOfStaffScope,
@@ -301,7 +314,16 @@ function buildThreadMenu(
       // The slot can change hands while the menu is open; never replace a holder it did not name.
       const setIfConfirmed = () => {
         const liveHolder = findHolder();
-        if (liveHolder === null || liveHolder.id === holder?.id) set();
+        if (liveHolder === null || liveHolder.id === holder?.id) {
+          set();
+          return;
+        }
+        state.setLastError(
+          t(
+            "The Chief of Staff role changed before you confirmed. {title} holds it now, so nothing was replaced.",
+            { title: liveHolder.title || t("Untitled thread") },
+          ),
+        );
       };
       if (holder === null) return { kind: "action", id, label, onSelect: setIfConfirmed };
       return {
@@ -560,6 +582,7 @@ export function resolveContextMenuContent(
         onRequestDelete: payload.onRequestDelete,
         onRequestChiefOfStaffReplace: payload.onRequestChiefOfStaffReplace,
         reorder: payload.reorder,
+        missionFilter: payload.missionFilter,
       });
     }
 

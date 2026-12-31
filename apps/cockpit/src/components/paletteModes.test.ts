@@ -15,10 +15,12 @@ import {
   findFirstEnabledIndex,
   parsePaletteQuery,
   resolveApprovalAnchor,
+  sameConfirmBinding,
   sameStopBinding,
   type ApprovalResultEntry,
   type InspectableSeat,
   type QuickActionEntry,
+  type ReplaceChiefBinding,
 } from "./paletteModes.ts";
 
 function makeSeat(
@@ -360,6 +362,76 @@ describe("paletteModes", () => {
     ).toBe(false);
     expect(appendDraftText("  ", "hello")).toBe("hello");
     expect(appendDraftText("existing  ", "next")).toBe("existing\n\nnext");
+  });
+
+  it("compares confirmations by kind, target, scope, and holder", () => {
+    const replace: ReplaceChiefBinding = {
+      kind: "replace-chief",
+      threadId: "t1",
+      scope: "global",
+      holderId: "chief-g",
+      holderTitle: "Fleet command",
+    };
+    const stop = createStopWaveBinding({
+      threadId: "t1",
+      waveId: "w1",
+      durable: false,
+      subagentIds: ["a"],
+      label: "W",
+    });
+    expect(sameConfirmBinding(replace, { ...replace, holderTitle: "Renamed" })).toBe(true);
+    expect(sameConfirmBinding(replace, { ...replace, holderId: "other" })).toBe(false);
+    expect(sameConfirmBinding(replace, { ...replace, scope: "project" })).toBe(false);
+    expect(sameConfirmBinding(replace, { ...replace, threadId: "t2" })).toBe(false);
+    expect(sameConfirmBinding(replace, stop)).toBe(false);
+    expect(sameConfirmBinding(stop, { ...stop })).toBe(true);
+    expect(sameConfirmBinding(null, replace)).toBe(false);
+  });
+
+  it("finds Chiefs of Staff by role words and carries the scope on local and remote results", () => {
+    const projectsById = { "proj-a": makeProject({ id: "proj-a", title: "Atlas" }) };
+    const chiefGlobal = makeThreadShell("chief-g", {
+      projectId: "proj-a",
+      title: "Fleet lead",
+      chiefOfStaffScope: "global",
+    });
+    const chiefProject = makeThreadShell("chief-p", {
+      projectId: "proj-a",
+      title: "Repo lead",
+      chiefOfStaffScope: "project",
+    });
+    const plain = makeThreadShell("plain", { projectId: "proj-a", title: "Refactor" });
+    const find = (trimmedQuery: string) =>
+      buildThreadResults({
+        trimmedQuery,
+        threadsById: { "chief-g": chiefGlobal, "chief-p": chiefProject, plain },
+        projectsById,
+        activeRemoteData: null,
+        t: sourceText,
+      })
+        .map((entry) => `${entry.threadId}:${entry.chiefOfStaffScope}`)
+        .toSorted();
+
+    expect(find("CoS")).toEqual(["chief-g:global", "chief-p:project"]);
+    expect(find("chief of staff")).toEqual(["chief-g:global", "chief-p:project"]);
+    expect(find("global")).toEqual(["chief-g:global"]);
+    expect(find("project")).toEqual(["chief-p:project"]);
+    expect(find("refactor")).toEqual(["plain:null"]);
+    // Role words match from their start, so a fragment inside one finds nothing.
+    expect(find("staf")).toEqual(["chief-g:global", "chief-p:project"]);
+    expect(find("taff")).toEqual([]);
+
+    const remote = buildThreadResults({
+      trimmedQuery: "archive notes",
+      threadsById: {},
+      projectsById,
+      activeRemoteData: {
+        matches: [{ threadId: "chief-g", projectId: "proj-a", snippet: "archive notes" }],
+        threads: [chiefGlobal],
+      } as unknown as Parameters<typeof buildThreadResults>[0]["activeRemoteData"],
+      t: sourceText,
+    });
+    expect(remote).toMatchObject([{ threadId: "chief-g", chiefOfStaffScope: "global" }]);
   });
 
   it("labels user-blocked background tasks as ACTION NEEDED and matches action/question queries", () => {

@@ -1,9 +1,39 @@
-import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireOrchestrationV2ChiefOfStaffScope,
+  WireOrchestrationV2ThreadShell,
+} from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { Translator } from "../i18n/index.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type { QuickActionEntry } from "./paletteModes.ts";
+
+/** A Chief of Staff the palette can jump to. */
+export interface PaletteChief {
+  readonly threadId: string;
+  readonly title: string;
+  readonly projectTitle: string | null;
+}
+
+/** The roles the active thread may take, or give up, from the palette. */
+export interface PaletteChiefRoles {
+  readonly current: WireOrchestrationV2ChiefOfStaffScope | null;
+  /** Threads that would lose each role to the active one. */
+  readonly holders: Readonly<
+    Record<
+      WireOrchestrationV2ChiefOfStaffScope,
+      { readonly id: string; readonly title: string } | null
+    >
+  >;
+  /** `confirmedHolderId` is the holder whose replacement the user has just confirmed. */
+  readonly onSet: (
+    threadId: string,
+    scope: WireOrchestrationV2ChiefOfStaffScope | null,
+    confirmedHolderId: string | null,
+  ) => void;
+}
+
+const CHIEF_ROLE_ACTION_PREFIX = "action:chief-role-";
 
 /** Pane-layout commands owned by the workspace; the palette closes before invoking each one. */
 export interface PaletteWorkspaceActions {
@@ -21,6 +51,7 @@ interface QuickActionHandlers {
   readonly onToggleNav: () => void;
   readonly onToggleFleet: () => void;
   readonly onJumpNeedsYou: () => void;
+  readonly onJumpToThread: (threadId: string) => void;
   readonly onOpenLens: (lens: "constellation" | "synapse" | "council" | "triage" | "grid") => void;
   readonly onReturnToInterruptedWork: () => void;
   readonly onDismissReturnPoint: () => void;
@@ -36,6 +67,9 @@ export function buildQuickActions({
   hasReturnPoint,
   compareOpen,
   compareCandidateCount,
+  globalChief,
+  projectChief,
+  hasProjectInView,
   handlers,
   t,
 }: {
@@ -44,10 +78,22 @@ export function buildQuickActions({
   readonly hasReturnPoint: boolean;
   readonly compareOpen: boolean;
   readonly compareCandidateCount: number;
+  readonly globalChief: PaletteChief | null;
+  readonly projectChief: PaletteChief | null;
+  readonly hasProjectInView: boolean;
   readonly handlers: QuickActionHandlers;
   readonly t: Translator;
 }): ReadonlyArray<QuickActionEntry> {
   const canCompare = compareOpen || (hasActiveThread && compareCandidateCount >= 2);
+  const chiefTarget = (chief: PaletteChief | null, missingReason: string) =>
+    chief === null
+      ? { disabled: true, disabledReason: missingReason, run: () => undefined }
+      : {
+          detail:
+            chief.projectTitle === null ? chief.title : `${chief.title} · ${chief.projectTitle}`,
+          besideThreadId: chief.threadId,
+          run: () => handlers.onJumpToThread(chief.threadId),
+        };
   return [
     {
       kind: "action",
@@ -108,6 +154,27 @@ export function buildQuickActions({
       shortcut: SHORTCUT.oldest,
       icon: "alert-needs-you",
       run: handlers.onJumpNeedsYou,
+    },
+    {
+      kind: "action",
+      id: "action:jump-global-chief",
+      label: t("Jump to Global Chief of Staff"),
+      sourceLabel: "Jump to Global Chief of Staff",
+      keywords: "global cos command",
+      icon: "chief",
+      ...chiefTarget(globalChief, t("No Global Chief of Staff")),
+    },
+    {
+      kind: "action",
+      id: "action:jump-project-chief",
+      label: t("Jump to Project Chief of Staff"),
+      sourceLabel: "Jump to Project Chief of Staff",
+      keywords: "project cos command",
+      icon: "chief",
+      ...chiefTarget(
+        projectChief,
+        hasProjectInView ? t("No Project Chief of Staff") : t("No active project"),
+      ),
     },
     {
       kind: "action",
@@ -269,9 +336,71 @@ export function buildQuickActions({
   ];
 }
 
+function buildChiefRoleActions(
+  threadId: string,
+  { current, holders, onSet }: PaletteChiefRoles,
+  t: Translator,
+): ReadonlyArray<QuickActionEntry> {
+  const setAction = (scope: WireOrchestrationV2ChiefOfStaffScope): QuickActionEntry => {
+    const holder = holders[scope];
+    return {
+      kind: "action",
+      id: `${CHIEF_ROLE_ACTION_PREFIX}${scope}`,
+      label:
+        scope === "global" ? t("Set as Global Chief of Staff") : t("Set as Project Chief of Staff"),
+      sourceLabel:
+        scope === "global" ? "Set as Global Chief of Staff" : "Set as Project Chief of Staff",
+      keywords: "cos role assign",
+      icon: "chief",
+      ...(holder === null
+        ? {}
+        : {
+            detail: t("Replaces {title}", { title: holder.title }),
+            confirm: {
+              kind: "replace-chief",
+              threadId,
+              scope,
+              holderId: holder.id,
+              holderTitle: holder.title,
+            },
+          }),
+      run: () => onSet(threadId, scope, holder?.id ?? null),
+    };
+  };
+  return [
+    ...(current === "project" ? [] : [setAction("project")]),
+    ...(current === "global" ? [] : [setAction("global")]),
+    ...(current === null
+      ? []
+      : [
+          {
+            kind: "action" as const,
+            id: `${CHIEF_ROLE_ACTION_PREFIX}remove`,
+            label: t("Remove Chief of Staff"),
+            sourceLabel: "Remove Chief of Staff",
+            keywords: "cos role unset clear",
+            icon: "chief" as const,
+            run: () => onSet(threadId, null, null),
+          },
+        ]),
+  ];
+}
+
+/** Role changes come last in a search, so a jump to the same role is highlighted first. */
+export function orderSearchedActions(
+  actions: ReadonlyArray<QuickActionEntry>,
+): ReadonlyArray<QuickActionEntry> {
+  const isRoleChange = (action: QuickActionEntry) => action.id.startsWith(CHIEF_ROLE_ACTION_PREFIX);
+  return [
+    ...actions.filter((action) => !isRoleChange(action)),
+    ...actions.filter((action) => isRoleChange(action)),
+  ];
+}
+
 export function buildThreadActions({
   activeThread,
   activeThreadCwd,
+  chiefRoles,
   onOpenModelPicker,
   onToggleSettle,
   onForkThread,
@@ -283,6 +412,8 @@ export function buildThreadActions({
     "id" | "settledAt" | "settledOverride"
   > | null;
   readonly activeThreadCwd: string | null;
+  /** Null when the active thread cannot hold a Chief of Staff role. */
+  readonly chiefRoles: PaletteChiefRoles | null;
   readonly onOpenModelPicker: (() => void) | undefined;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onForkThread: (threadId: string) => void;
@@ -340,6 +471,7 @@ export function buildThreadActions({
         onOpenInEditor(activeThreadCwd);
       },
     },
+    ...(chiefRoles === null ? [] : buildChiefRoleActions(threadId, chiefRoles, t)),
   ];
 }
 

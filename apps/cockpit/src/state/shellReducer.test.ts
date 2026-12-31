@@ -1825,10 +1825,67 @@ describe("shellReducer", () => {
           "a-new",
           "b-keyed",
         ]);
-        expect(order(input, "proj-a")).toEqual(["a-chief", "a-lead", "a-new"]);
+        // The global role stays in reach from every project filter.
+        expect(order(input, "proj-a")).toEqual(["b-global", "a-chief", "a-lead", "a-new"]);
         expect(order(input, "proj-b")).toEqual(["b-global", "b-chief", "b-keyed"]);
       }
     }
+  });
+
+  it("keeps an active Global Chief of Staff under a foreign project filter without skewing settled counts", () => {
+    const globalChief = makeThread("b-global", "proj-b", {
+      title: "Fleet command",
+      chiefOfStaffScope: "global",
+    });
+    const select = (
+      chief: typeof globalChief,
+      options: { readonly query?: string; readonly hostArchived?: boolean } = {},
+    ) => {
+      const threads = [
+        chief,
+        makeThread("a-lead", "proj-a", { title: "Atlas lead" }),
+        makeThread("a-old", "proj-a", { settledAt: "2026-11-27T12:00:00.000Z" }),
+        makeThread("b-chief", "proj-b", { chiefOfStaffScope: "project" }),
+        makeThread("b-old", "proj-b", { settledAt: "2026-11-27T12:00:00.000Z" }),
+      ];
+      const { hostArchived = false, query = "" } = options;
+      const result = selectFlatNavThreads(
+        {
+          ...createInitialShellState(),
+          projectsById: {
+            "proj-a": makeProject("proj-a", "A"),
+            "proj-b": {
+              ...makeProject("proj-b", "B"),
+              ...(hostArchived ? { archivedAt: "2026-11-27T12:00:00.000Z" } : {}),
+            },
+          },
+          threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+        },
+        { projectFilterId: "proj-a", query },
+      );
+      return {
+        active: result.active.map((item) => item.thread.id),
+        settled: result.settled.map((item) => item.thread.id),
+        settledTotalCount: result.settledTotalCount,
+        unloadedSettledCount: result.unloadedSettledCount,
+      };
+    };
+    const counts = { settledTotalCount: 1, unloadedSettledCount: 0 };
+
+    expect(select(globalChief)).toEqual({
+      active: ["b-global", "a-lead"],
+      settled: ["a-old"],
+      ...counts,
+    });
+    expect(select(globalChief, { hostArchived: true }).active).toEqual(["a-lead"]);
+    expect(select(globalChief, { query: "atlas" }).active).toEqual(["a-lead"]);
+    expect(select(globalChief, { query: "fleet" }).active).toEqual(["b-global"]);
+    // Settled, it is history of its own project and never leaks into another one's shelf.
+    expect(select({ ...globalChief, settledAt: "2026-11-27T13:00:00.000Z" })).toEqual({
+      active: ["a-lead"],
+      settled: ["a-old"],
+      ...counts,
+    });
   });
 
   it("finds the thread that would lose the Chief of Staff role", () => {

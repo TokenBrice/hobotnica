@@ -1,5 +1,6 @@
 import { workspaceCommand, shortcutLens, SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
+  WireOrchestrationV2ChiefOfStaffScope,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireOrchestrationV2ThreadShell,
@@ -18,6 +19,7 @@ import {
   Columns3,
   Command,
   Cpu,
+  Crown,
   ExternalLink,
   FileCode2,
   FolderPlus,
@@ -80,7 +82,11 @@ import { useSharedClock } from "../state/elapsedTimer.ts";
 import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
 import { groupFleetAgentsByWave, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
 import { useFleetChildShells } from "../state/useFleetChildShells.ts";
-import { isListedOrchestratorThread, type ShellState } from "../state/shellReducer.ts";
+import {
+  findOtherChiefOfStaff,
+  isListedOrchestratorThread,
+  type ShellState,
+} from "../state/shellReducer.ts";
 import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { pickDefaultModelSelection } from "../state/modelSelection.ts";
@@ -117,16 +123,18 @@ import {
   hasAltRun,
   type InspectableSeat,
   isEntryDisabled,
+  matchesThreadSearch,
   MODE_STAMPS,
   type OperatorEntry,
   type PaletteActionIcon,
   type PaletteApprovalSnapshot,
+  type PaletteConfirmBinding,
   type PaletteEntry,
   parsePaletteQuery,
   type QuickActionEntry,
   resolveApprovalAnchor,
   type RosterResultEntry,
-  sameStopBinding,
+  sameConfirmBinding,
   type SeatResultEntry,
   type SeatStamp,
   type StopWaveBinding,
@@ -140,6 +148,8 @@ import {
   buildThreadActions,
   buildWorkspaceActionEntries,
   filterQuickActions,
+  orderSearchedActions,
+  type PaletteChief,
   type PaletteWorkspaceActions,
 } from "./paletteQuickActions.ts";
 import { HudLedMeter, NeuralTapeSpark, resolveQuotaTone } from "./synaptic/SynapticMeters.tsx";
@@ -218,6 +228,7 @@ const ACTION_ICONS: Readonly<Record<PaletteActionIcon, ComponentType<{ className
   "arrow-left": ArrowLeft,
   "arrow-right": ArrowRight,
   bell: Bell,
+  chief: Crown,
   "cols-two": Columns2,
   "cols-three": Columns3,
   cpu: Cpu,
@@ -249,8 +260,17 @@ function renderActionIcon(icon: PaletteActionIcon): ReactNode {
       ? "h-3.5 w-3.5 text-[var(--status-needs-you)]"
       : icon === "stop-wave"
         ? "h-3.5 w-3.5 text-[var(--status-failed)]"
-        : ICON_CLASS;
+        : icon === "chief"
+          ? "h-3.5 w-3.5 text-[var(--accent-brand)]"
+          : ICON_CLASS;
   return <Icon className={className} />;
+}
+
+function isThreadSelectable(threadId: string): boolean {
+  const currentShell = useCockpitStore.getState().shell;
+  if (Object.hasOwn(currentShell.archivedThreadsById, threadId)) return false;
+  const live = currentShell.threadsById[threadId];
+  return live === undefined || isListedOrchestratorThread(live);
 }
 
 function inspectSeatAndClose(seat: InspectableSeat, close: () => void): void {
@@ -477,6 +497,13 @@ function scopeBreadcrumbLabel(
   }
 }
 
+/** The two Chief of Staff roles as one compact stamp. */
+function chiefStamp(scope: WireOrchestrationV2ChiefOfStaffScope, t: Translator): SeatStamp {
+  return scope === "global"
+    ? { label: t("Global CoS"), tone: "cyan" }
+    : { label: t("CoS"), tone: "brand" };
+}
+
 interface HighlightedPreviewMeta {
   readonly stamp: SeatStamp;
   readonly detail: string;
@@ -497,6 +524,11 @@ function buildHighlightedPreview(input: {
     case "thread": {
       const parts = [
         entry.projectTitle ?? t("Scratch"),
+        entry.chiefOfStaffScope === null
+          ? null
+          : entry.chiefOfStaffScope === "global"
+            ? t("Global Chief of Staff")
+            : t("Project Chief of Staff"),
         entry.branch,
         entry.settled ? t("settled") : t("active"),
         entry.snippet ?? entry.project?.workspaceRoot ?? null,
@@ -529,13 +561,21 @@ function buildHighlightedPreview(input: {
             ? [entry.label, activeThreadCwd]
             : entry.id.startsWith("action:thread-") && activeThreadTitle
               ? [entry.label, activeThreadTitle, activeThreadBranch]
-              : [entry.label];
+              : [entry.label, entry.detail];
       return {
-        stamp: { label: t("ACTION"), tone: entry.confirm ? "critical" : "muted" },
+        stamp: {
+          label: t("ACTION"),
+          tone:
+            entry.confirm === undefined
+              ? "muted"
+              : entry.confirm.kind === "stop-wave"
+                ? "critical"
+                : "warn",
+        },
         detail: contextParts
           .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
           .join(" · "),
-        shortcut: entry.disabled ? null : (entry.shortcut ?? "Enter"),
+        shortcut: entry.disabled ? null : canBeside ? "Shift+Enter" : (entry.shortcut ?? "Enter"),
       };
     }
     case "seat": {
@@ -603,6 +643,46 @@ function buildHighlightedPreview(input: {
   }
 }
 
+function confirmQuestion(confirm: PaletteConfirmBinding, t: Translator): string {
+  if (confirm.kind === "replace-chief") {
+    const title = confirm.holderTitle;
+    return confirm.scope === "global"
+      ? t("Replace {title} as Global Chief of Staff? Enter confirms, Esc cancels.", { title })
+      : t("Replace {title} as Project Chief of Staff? Enter confirms, Esc cancels.", { title });
+  }
+  const values = { wave: confirm.label, count: confirm.seatCount };
+  return confirm.seatCount === 1
+    ? t("Stop {wave}? {count} live seat will be interrupted. Enter confirms, Esc cancels.", values)
+    : t(
+        "Stop {wave}? {count} live seats will be interrupted. Enter confirms, Esc cancels.",
+        values,
+      );
+}
+
+/** What stopping the wave would hit right now, or null once nothing in it can be stopped. */
+function readLiveStopBinding(confirm: StopWaveBinding): StopWaveBinding | null {
+  const store = useCockpitStore.getState();
+  const liveAgents = selectFleetAgentsForThread({
+    threadId: confirm.threadId,
+    telemetryByKey: store.subagentTelemetryByKey,
+    summaries: store.threadSubagentsByThreadId[confirm.threadId]?.entries ?? EMPTY_SUBAGENTS,
+    projection:
+      store.activeThread.threadId === confirm.threadId ? store.activeThread.projection : null,
+  });
+  const liveWave = groupFleetAgentsByWave(liveAgents, "all", store.shell.threadsById).find(
+    (wave) => wave.waveId === confirm.waveId,
+  );
+  const liveStoppable = liveWave?.agents.filter((agent) => agent.isActive || agent.isPaused) ?? [];
+  if (liveWave === undefined || liveStoppable.length === 0) return null;
+  return createStopWaveBinding({
+    threadId: confirm.threadId,
+    waveId: liveWave.waveId,
+    durable: liveWave.agents.some((agent) => agent.seatIndex !== undefined),
+    subagentIds: liveStoppable.map((agent) => agent.subagentId),
+    label: confirm.label,
+  });
+}
+
 export function CommandPalette({
   onStartDraft,
   onOpenModelPicker,
@@ -665,6 +745,26 @@ export function CommandPalette({
       : (state.shell.projectsById[rosterProjectId]?.repoTeamRosters ?? EMPTY_ROSTERS),
   );
 
+  const globalChiefThread = useCockpitStore((state) =>
+    findOtherChiefOfStaff(state.shell.threadsById, { id: "", projectId: "" }, "global"),
+  );
+  // The active thread's project leads; the rail's project filter answers when it has no chief.
+  const activeProjectId = activeShellThread?.projectId ?? activeProjection?.thread.projectId;
+  const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
+  const projectChiefThread = useCockpitStore((state) => {
+    for (const projectId of [activeProjectId, selectedProjectFilterId]) {
+      if (projectId == null) continue;
+      const chief = findOtherChiefOfStaff(
+        state.shell.threadsById,
+        { id: "", projectId },
+        "project",
+      );
+      if (chief !== null) return chief;
+    }
+    return null;
+  });
+  const hasProjectInView = activeProjectId !== undefined || selectedProjectFilterId !== null;
+
   const paletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -672,7 +772,7 @@ export function CommandPalette({
   const [approvalAnchor, setApprovalAnchor] = useState<ApprovalAnchor | null>(null);
   const nowMs = useSharedClock(paletteOpen, SEAT_CLOCK_TICK_MS);
   const submissions = approvalSubmissions();
-  const [armedStop, setArmedStop] = useState<StopWaveBinding | null>(null);
+  const [armedConfirm, setArmedConfirm] = useState<PaletteConfirmBinding | null>(null);
   const [rosterLaunch, setRosterLaunch] = useState<RosterLaunchState | null>(null);
   const parsed = useMemo(() => parsePaletteQuery(query), [query]);
   const mode = parsed.mode;
@@ -707,12 +807,23 @@ export function CommandPalette({
   );
   const quickActions = useMemo(() => {
     const close = () => setCommandPaletteOpen(false);
+    const describeChief = (thread: WireOrchestrationV2ThreadShell | null): PaletteChief | null =>
+      thread === null
+        ? null
+        : {
+            threadId: thread.id,
+            title: thread.title || t("Untitled thread"),
+            projectTitle: projectsById[thread.projectId]?.title ?? null,
+          };
     return buildQuickActions({
       hasActiveThread,
       hasVisiblePlan,
       hasReturnPoint,
       compareOpen,
       compareCandidateCount,
+      globalChief: describeChief(globalChiefThread),
+      projectChief: describeChief(projectChiefThread),
+      hasProjectInView,
       t,
       handlers: {
         onNewThread: () => {
@@ -739,6 +850,11 @@ export function CommandPalette({
         onJumpNeedsYou: () => {
           close();
           jumpToOldestAttention(useCockpitStore.getState());
+        },
+        onJumpToThread: (threadId) => {
+          if (!isThreadSelectable(threadId)) return;
+          close();
+          selectThread(threadId);
         },
         onOpenLens: (lens) => {
           close();
@@ -806,14 +922,19 @@ export function CommandPalette({
     activeProjection,
     compareCandidateCount,
     compareOpen,
+    globalChiefThread,
     hasActiveThread,
+    hasProjectInView,
     hasVisiblePlan,
     inspectSubagent,
     onStartDraft,
     openAddProjectModal,
     openSettingsModal,
+    projectChiefThread,
+    projectsById,
     refreshProviders,
     hasReturnPoint,
+    selectThread,
     setCommandPaletteOpen,
     setCompareOpen,
     setHalfTileMode,
@@ -827,12 +948,56 @@ export function CommandPalette({
     ? (activeThread.worktreePath ?? projectsById[activeThread.projectId]?.workspaceRoot ?? null)
     : null;
 
+  const projectRoleHolder = useCockpitStore((state) =>
+    activeShellThread === null
+      ? null
+      : findOtherChiefOfStaff(state.shell.threadsById, activeShellThread, "project"),
+  );
+  const globalRoleHolder =
+    globalChiefThread === null || globalChiefThread.id === activeShellThread?.id
+      ? null
+      : globalChiefThread;
+
   const threadActions = useMemo(() => {
     const close = () => setCommandPaletteOpen(false);
+    const describeHolder = (holder: WireOrchestrationV2ThreadShell | null) =>
+      holder === null ? null : { id: holder.id, title: holder.title || t("Untitled thread") };
     return buildThreadActions({
       activeThread,
       activeThreadCwd,
       t,
+      chiefRoles:
+        activeShellThread === null || !isListedOrchestratorThread(activeShellThread)
+          ? null
+          : {
+              current: activeShellThread.chiefOfStaffScope ?? null,
+              holders: {
+                project: describeHolder(projectRoleHolder),
+                global: describeHolder(globalRoleHolder),
+              },
+              onSet: (threadId, scope, confirmedHolderId) => {
+                const store = useCockpitStore.getState();
+                const thread = store.shell.threadsById[threadId];
+                if (thread === undefined || !isListedOrchestratorThread(thread)) return;
+                const holder =
+                  scope === null
+                    ? null
+                    : findOtherChiefOfStaff(store.shell.threadsById, thread, scope);
+                // Only the holder the banner named may lose the role; anyone else asks again.
+                if (scope !== null && holder !== null && holder.id !== confirmedHolderId) {
+                  setArmedConfirm({
+                    kind: "replace-chief",
+                    threadId,
+                    scope,
+                    holderId: holder.id,
+                    holderTitle: holder.title || t("Untitled thread"),
+                  });
+                  return;
+                }
+                close();
+                void store.setThreadChiefOfStaff(threadId, scope);
+              },
+            },
       onOpenModelPicker: onOpenModelPicker
         ? () => {
             close();
@@ -876,12 +1041,15 @@ export function CommandPalette({
       },
     });
   }, [
+    activeShellThread,
     activeThread,
     activeThreadCwd,
     availableEditors,
     dispatchCommand,
+    globalRoleHolder,
     onOpenModelPicker,
     openInEditor,
+    projectRoleHolder,
     selectThread,
     setCommandPaletteOpen,
     t,
@@ -898,21 +1066,22 @@ export function CommandPalette({
     [hasActiveThread, setCommandPaletteOpen, t, workspaceActions],
   );
 
-  const canOpenBeside = (entry: PaletteEntry | undefined): entry is ThreadResultEntry =>
-    workspaceActions !== undefined && entry?.kind === "thread" && entry.threadId !== activeThreadId;
-
-  const isThreadSelectable = (threadId: string): boolean => {
-    const currentShell = useCockpitStore.getState().shell;
-    if (Object.hasOwn(currentShell.archivedThreadsById, threadId)) return false;
-    const live = currentShell.threadsById[threadId];
-    return live === undefined || isListedOrchestratorThread(live);
+  /** The thread an entry can open beside the current one, if any. */
+  const besideTargetOf = (entry: PaletteEntry | undefined): string | null => {
+    if (workspaceActions === undefined) return null;
+    const threadId =
+      entry?.kind === "thread"
+        ? entry.threadId
+        : entry?.kind === "action"
+          ? entry.besideThreadId
+          : undefined;
+    return threadId === undefined || threadId === activeThreadId ? null : threadId;
   };
 
-  const openEntryBeside = (entry: ThreadResultEntry) => {
-    if (workspaceActions === undefined) return;
-    if (!isThreadSelectable(entry.threadId)) return;
+  const openBeside = (threadId: string) => {
+    if (workspaceActions === undefined || !isThreadSelectable(threadId)) return;
     setCommandPaletteOpen(false);
-    workspaceActions.openBeside(entry.threadId);
+    workspaceActions.openBeside(threadId);
   };
 
   const trimmedQuery = query.trim();
@@ -920,7 +1089,10 @@ export function CommandPalette({
 
   const filteredActions = useMemo(
     () =>
-      filterQuickActions([...threadActions, ...workspaceEntries, ...quickActions], trimmedQuery),
+      filterQuickActions(
+        orderSearchedActions([...threadActions, ...workspaceEntries, ...quickActions]),
+        trimmedQuery,
+      ),
     [quickActions, threadActions, trimmedQuery, workspaceEntries],
   );
 
@@ -934,15 +1106,8 @@ export function CommandPalette({
         if (Object.hasOwn(archivedThreadsById, thread.id) || !isListedOrchestratorThread(thread)) {
           continue;
         }
-        if (trimmed.length > 0) {
-          const projectTitle = shellProjects[thread.projectId]?.title ?? "";
-          if (
-            !thread.title.toLowerCase().includes(trimmed) &&
-            !(thread.branch ?? "").toLowerCase().includes(trimmed) &&
-            !projectTitle.toLowerCase().includes(trimmed)
-          ) {
-            continue;
-          }
+        if (!matchesThreadSearch(thread, shellProjects[thread.projectId]?.title, trimmed, t)) {
+          continue;
         }
         matched.push(thread);
       }
@@ -1433,55 +1598,32 @@ export function CommandPalette({
   }, [activeIndex, listboxId]);
 
   const armedEntry =
-    armedStop === null
+    armedConfirm === null
       ? undefined
       : allEntries.find(
-          (entry): entry is QuickActionEntry & { readonly confirm: StopWaveBinding } =>
-            entry.kind === "action" && sameStopBinding(entry.confirm, armedStop),
+          (entry): entry is QuickActionEntry & { readonly confirm: PaletteConfirmBinding } =>
+            entry.kind === "action" && sameConfirmBinding(entry.confirm, armedConfirm),
         );
-  // Disarm immediately when the target seat set drifts or disappears so a later return must re-arm.
-  if (armedStop !== null && armedEntry === undefined) {
-    setArmedStop(null);
+  // Disarm as soon as the seats or the role holder drift, so a later return must re-arm.
+  if (armedConfirm !== null && armedEntry === undefined) {
+    setArmedConfirm(null);
   }
 
   const executeEntry = (entry: PaletteEntry | undefined) => {
     if (!entry || isEntryDisabled(entry)) return;
     if (entry.kind === "action" && entry.confirm !== undefined) {
-      if (!sameStopBinding(armedStop, entry.confirm)) {
-        setArmedStop(entry.confirm);
+      if (!sameConfirmBinding(armedConfirm, entry.confirm)) {
+        setArmedConfirm(entry.confirm);
         return;
       }
-      const store = useCockpitStore.getState();
-      const liveAgents = selectFleetAgentsForThread({
-        threadId: entry.confirm.threadId,
-        telemetryByKey: store.subagentTelemetryByKey,
-        summaries:
-          store.threadSubagentsByThreadId[entry.confirm.threadId]?.entries ?? EMPTY_SUBAGENTS,
-        projection:
-          store.activeThread.threadId === entry.confirm.threadId
-            ? store.activeThread.projection
-            : null,
-      });
-      const liveWave = groupFleetAgentsByWave(liveAgents, "all", store.shell.threadsById).find(
-        (wave) => wave.waveId === entry.confirm!.waveId,
-      );
-      const liveStoppable =
-        liveWave?.agents.filter((agent) => agent.isActive || agent.isPaused) ?? [];
+      // A role change checks its live holder in `run`, which arms again when it changed.
       const liveBinding =
-        liveWave === undefined || liveStoppable.length === 0
-          ? null
-          : createStopWaveBinding({
-              threadId: entry.confirm.threadId,
-              waveId: liveWave.waveId,
-              durable: liveWave.agents.some((agent) => agent.seatIndex !== undefined),
-              subagentIds: liveStoppable.map((agent) => agent.subagentId),
-              label: entry.confirm.label,
-            });
-      if (!sameStopBinding(liveBinding, entry.confirm)) {
-        setArmedStop(liveBinding);
+        entry.confirm.kind === "stop-wave" ? readLiveStopBinding(entry.confirm) : entry.confirm;
+      if (!sameConfirmBinding(liveBinding, entry.confirm)) {
+        setArmedConfirm(liveBinding);
         return;
       }
-      setArmedStop(null);
+      setArmedConfirm(null);
     }
     if (entry.kind === "thread") {
       if (!isThreadSelectable(entry.threadId)) return;
@@ -1599,7 +1741,7 @@ export function CommandPalette({
     setQuery(nextValue);
     setSelectedIndex(0);
     setFilterIntentId((n) => n + 1);
-    setArmedStop(null);
+    setArmedConfirm(null);
     setRosterLaunch(null);
   };
 
@@ -1608,24 +1750,24 @@ export function CommandPalette({
     inputRef.current?.focus();
   };
 
-  const cancelArmedStop = useCallback(() => {
-    setArmedStop(null);
+  const cancelArmedConfirm = useCallback(() => {
+    setArmedConfirm(null);
     inputRef.current?.focus();
   }, []);
   const confirmationArmed = armedEntry !== undefined;
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- exposes confirmation dismissal to App's capture-phase Escape arbiter
   useLayoutEffect(() => {
     if (disarmRef === undefined || !confirmationArmed) return;
-    disarmRef.current = cancelArmedStop;
+    disarmRef.current = cancelArmedConfirm;
     return () => {
       disarmRef.current = null;
     };
-  }, [cancelArmedStop, confirmationArmed, disarmRef]);
+  }, [cancelArmedConfirm, confirmationArmed, disarmRef]);
 
   const moveSelection = (delta: 1 | -1) => {
     if (allEntries.length === 0) return;
     pressedApprovalRef.current = null;
-    setArmedStop(null);
+    setArmedConfirm(null);
     if (mode === "approvals") {
       setApprovalAnchor((current) => {
         const resolved = resolveApprovalAnchor(current, filterIntentId, approvalEntries);
@@ -1673,7 +1815,7 @@ export function CommandPalette({
       event.preventDefault();
       event.stopPropagation();
       if (armedEntry !== undefined) {
-        cancelArmedStop();
+        cancelArmedConfirm();
         return;
       }
       setCommandPaletteOpen(false);
@@ -1763,8 +1905,9 @@ export function CommandPalette({
         entry.altRun();
         return;
       }
-      if (event.shiftKey && !event.altKey && canOpenBeside(entry)) {
-        openEntryBeside(entry);
+      const besideTarget = event.shiftKey && !event.altKey ? besideTargetOf(entry) : null;
+      if (besideTarget !== null) {
+        openBeside(besideTarget);
         return;
       }
       executeEntry(entry);
@@ -1788,6 +1931,7 @@ export function CommandPalette({
         role="option"
         aria-selected={isActive}
         aria-disabled={action.disabled || undefined}
+        aria-keyshortcuts={besideTargetOf(action) === null ? undefined : "Shift+Enter"}
         disabled={action.disabled}
         onMouseEnter={() => {
           if (!action.disabled) setSelectedIndex(flatIndex);
@@ -1806,9 +1950,20 @@ export function CommandPalette({
           <span className="truncate font-medium">{action.label}</span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
-          {sameStopBinding(armedStop, action.confirm)
-            ? renderStamp({ label: t("CONFIRM"), tone: "critical" })
+          {sameConfirmBinding(armedConfirm, action.confirm)
+            ? renderStamp({
+                label: t("CONFIRM"),
+                tone: action.confirm?.kind === "stop-wave" ? "critical" : "warn",
+              })
             : null}
+          {action.detail ? (
+            <span
+              title={action.detail}
+              className="max-w-[120px] truncate text-2xs text-[var(--ink-muted)]"
+            >
+              {action.detail}
+            </span>
+          ) : null}
           {action.disabled && action.disabledReason ? (
             <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)]">
               {action.disabledReason}
@@ -1826,7 +1981,7 @@ export function CommandPalette({
     const badgeClass = isActive
       ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
       : "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
-    const beside = canOpenBeside(entry);
+    const beside = besideTargetOf(entry) !== null;
     const option = (
       <button
         key={entry.id}
@@ -1852,6 +2007,9 @@ export function CommandPalette({
               size="xs"
             />
             <span className="truncate font-medium text-[var(--ink-primary)]">{entry.title}</span>
+            {entry.chiefOfStaffScope === null
+              ? null
+              : renderStamp(chiefStamp(entry.chiefOfStaffScope, t))}
             {isCurrent ? (
               <span
                 className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium ${badgeClass}`}
@@ -1897,7 +2055,7 @@ export function CommandPalette({
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") event.stopPropagation();
             }}
-            onClick={() => openEntryBeside(entry)}
+            onClick={() => openBeside(entry.threadId)}
           >
             <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
             <kbd className="ghost-cmd-act-key">[ Shift+Enter ]</kbd> {t("Open beside")}
@@ -2191,7 +2349,7 @@ export function CommandPalette({
     activeThreadTitle: activeThread?.title ?? null,
     activeThreadBranch: activeThread?.branch ?? null,
     activeThreadCwd,
-    canBeside: canOpenBeside(highlighted),
+    canBeside: besideTargetOf(highlighted) !== null,
     t,
   });
 
@@ -2314,41 +2472,44 @@ export function CommandPalette({
         ) : null}
 
         {armedEntry ? (
-          <div role="alert" className="ghost-cmd-notice" data-tone="critical">
-            <OctagonX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="ghost-cmd-notice-copy">
-              {armedEntry.confirm.seatCount === 1
-                ? t(
-                    "Stop {wave}? {count} live seat will be interrupted. Enter confirms, Esc cancels.",
-                    { wave: armedEntry.confirm.label, count: armedEntry.confirm.seatCount },
-                  )
-                : t(
-                    "Stop {wave}? {count} live seats will be interrupted. Enter confirms, Esc cancels.",
-                    { wave: armedEntry.confirm.label, count: armedEntry.confirm.seatCount },
-                  )}
-            </span>
+          <div
+            role="alert"
+            className="ghost-cmd-notice"
+            data-tone={armedEntry.confirm.kind === "stop-wave" ? "critical" : undefined}
+          >
+            {armedEntry.confirm.kind === "stop-wave" ? (
+              <OctagonX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Crown
+                className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
+                aria-hidden="true"
+              />
+            )}
+            <span className="ghost-cmd-notice-copy">{confirmQuestion(armedEntry.confirm, t)}</span>
             <button
               type="button"
               className="ghost-cmd-act"
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") event.stopPropagation();
               }}
-              onClick={cancelArmedStop}
+              onClick={cancelArmedConfirm}
             >
               {t("Cancel")}
             </button>
             <button
               type="button"
               className="ghost-cmd-act"
-              data-tone="deny"
+              data-tone={armedEntry.confirm.kind === "stop-wave" ? "deny" : "approve"}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") event.stopPropagation();
               }}
               onClick={() => executeEntry(armedEntry)}
             >
-              {armedEntry.confirm.seatCount === 1
-                ? t("Stop {count} seat", { count: armedEntry.confirm.seatCount })
-                : t("Stop {count} seats", { count: armedEntry.confirm.seatCount })}
+              {armedEntry.confirm.kind === "replace-chief"
+                ? t("Replace holder")
+                : armedEntry.confirm.seatCount === 1
+                  ? t("Stop {count} seat", { count: armedEntry.confirm.seatCount })
+                  : t("Stop {count} seats", { count: armedEntry.confirm.seatCount })}
             </button>
           </div>
         ) : null}
@@ -2475,7 +2636,7 @@ export function CommandPalette({
                 <span>{t("Worktree")}</span>
               </span>
             ) : null}
-            {canOpenBeside(highlighted) ? (
+            {besideTargetOf(highlighted) !== null ? (
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">Shift+Enter</kbd>
                 <span>{t("Open beside")}</span>

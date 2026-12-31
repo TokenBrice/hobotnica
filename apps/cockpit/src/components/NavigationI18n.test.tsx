@@ -37,6 +37,56 @@ describe("Navigation Serbian Cyrillic localization", () => {
     });
   });
 
+  it("localizes Chief of Staff stamps, mission counts, and lineage while keeping thread titles", async () => {
+    const project = makeProject({ id: "proj-acme", title: "Acme Repo" });
+    const mission = (id: string) =>
+      makeThreadShell(id, {
+        projectId: project.id,
+        launchedByThreadId: "chief",
+        status: "running",
+        activityRunStatus: "running",
+      });
+    const threads = [
+      makeThreadShell("chief", {
+        projectId: project.id,
+        title: "Fleet command",
+        chiefOfStaffScope: "global",
+      }),
+      mission("m-1"),
+      mission("m-2"),
+    ];
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { [project.id]: project },
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+    });
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    const renderRail = (collapsed: boolean) =>
+      act(async () => {
+        root.render(
+          <NavRail collapsed={collapsed} searchInputRef={createRef()} onStartDraft={vi.fn()} />,
+        );
+      });
+    await renderRail(false);
+    expect(container.querySelector("[data-chief-of-staff-badge]")?.textContent).toBe("ГЛОБАЛНИ ШК");
+    const pill = container.querySelector<HTMLButtonElement>("[data-mission-pill]")!;
+    expect(pill.textContent).toBe("2 АКТИВНЕ");
+    expect(container.querySelector("[data-mission-origin]")?.getAttribute("aria-label")).toBe(
+      "Покренула нит Fleet command",
+    );
+    act(() => pill.click());
+    expect(container.querySelector("[data-active-mission-filter-chip]")?.textContent).toBe(
+      "Мисије нити Fleet command",
+    );
+    await renderRail(true);
+    expect(container.querySelector("[data-spine-chief-pip]")?.textContent).toBe("Г");
+  });
+
   it("switches NavRail labels, status badges, plurals, and hotkeys while keeping project/thread/branch data intact", async () => {
     const project = makeProject({
       id: "proj-acme",

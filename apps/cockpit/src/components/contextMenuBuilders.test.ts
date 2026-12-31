@@ -246,6 +246,24 @@ describe("unified thread context menu builder", () => {
       );
     });
 
+    it("offers the missions filter on a Chief of Staff row and clears it once active", () => {
+      setThreads(
+        makeMenuThread("chief", { title: "Fleet command", chiefOfStaffScope: "global" }),
+        makeMenuThread("plain"),
+      );
+      const onToggle = vi.fn();
+      const withFilter = (id: string, active: boolean) =>
+        rowMenu(id, { missionFilter: { active, onToggle } });
+      selectItem(withFilter("chief", false), "Filter to missions from Fleet command");
+      selectItem(withFilter("chief", true), "Clear missions filter");
+      expect(onToggle).toHaveBeenCalledTimes(2);
+
+      const offered = (items: ReadonlyArray<ContextMenuItem>) =>
+        items.some((item) => item.id === "filter-missions");
+      expect(offered(rowMenu("chief"))).toBe(false);
+      expect(offered(withFilter("plain", false))).toBe(false);
+    });
+
     it("never replaces a holder that took the role while the header menu was open", () => {
       const openHeaderMenu = () => {
         const { items } = resolveContextMenuContent({ kind: "thread", threadId: "plain" });
@@ -259,14 +277,20 @@ describe("unified thread context menu builder", () => {
       const submenu = openHeaderMenu();
       if (submenu.kind !== "submenu") throw new Error("missing replacement submenu");
       setThreads(holder("next", "New Chief"), plain);
+      const raceError =
+        "The Chief of Staff role changed before you confirmed. New Chief holds it now, so nothing was replaced.";
+      useCockpitStore.setState({ lastError: null });
       selectItem(submenu.items, "Replace Old Chief as Project Chief of Staff?");
       expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(useCockpitStore.getState().lastError).toBe(raceError);
 
       setThreads(plain);
       const free = openHeaderMenu();
       setThreads(holder("next", "New Chief"), plain);
+      useCockpitStore.setState({ lastError: null });
       selectItem([free], "Set as Project Chief of Staff");
       expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(useCockpitStore.getState().lastError).toBe(raceError);
 
       // The named holder stepping down displaces nobody.
       setThreads(plain);

@@ -5,7 +5,7 @@ import type {
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { EFFORT_OPTION_ID_ORDER } from "@hobotnica/shared/wireConstants";
-import { GitBranch, GitPullRequest } from "lucide-react";
+import { CornerDownRight, GitBranch, GitPullRequest } from "lucide-react";
 import {
   memo,
   useMemo,
@@ -270,9 +270,26 @@ export function ChiefOfStaffBadge({
     <span
       data-chief-of-staff-badge={scope}
       title={scope === "global" ? t("Global Chief of Staff") : t("Project Chief of Staff")}
-      className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] border border-[var(--syn-brand-border)] bg-[var(--syn-brand-surface)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
+      className="nav-chief-badge"
     >
-      {scope === "global" ? t("Global CoS") : t("CoS")}
+      {scope === "global" ? t("GLOBAL CoS") : t("CoS")}
+    </span>
+  );
+}
+
+function MissionOrigin({ title }: { readonly title: string }) {
+  const t = useT("navigation");
+  const label = t("Launched by {title}", { title });
+  return (
+    <span
+      role="img"
+      data-mission-origin="true"
+      aria-label={label}
+      title={label}
+      className="nav-mission-origin"
+    >
+      <CornerDownRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+      <span aria-hidden="true">{title}</span>
     </span>
   );
 }
@@ -481,6 +498,10 @@ export interface ThreadCardBodyProps {
   readonly reviewAriaLabel?: string | undefined;
   readonly onReviewAttention?: (() => void) | undefined;
   readonly titleOverride?: ReactNode | undefined;
+  /** Title of the thread that launched this one. */
+  readonly launcherTitle?: string | null | undefined;
+  /** Mission readout that leads the meta row of a Chief of Staff card. */
+  readonly missionReadout?: ReactNode | undefined;
 }
 
 export function ThreadCardBody({
@@ -507,6 +528,8 @@ export function ThreadCardBody({
   reviewAriaLabel,
   onReviewAttention,
   titleOverride,
+  launcherTitle = null,
+  missionReadout,
 }: ThreadCardBodyProps) {
   const t = useT("navigation");
   const isEmphasizedTitle = isSelected || isEmphasizedThreadStatus(status);
@@ -523,7 +546,8 @@ export function ThreadCardBody({
   const showBranch = Boolean(thread.branch && thread.branch.length > 0);
   const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
   const hasMetaRow =
-    thread.chiefOfStaffScope !== undefined ||
+    missionReadout !== undefined ||
+    launcherTitle !== null ||
     hasGitHobotnicaDraft ||
     plan !== null ||
     activeChildCount > 0 ||
@@ -541,6 +565,9 @@ export function ThreadCardBody({
           <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
         )}
         {showPaneLocator ? <PaneLocator slot={paneNumber} showSpacer={showPaneSpacer} /> : null}
+        {thread.chiefOfStaffScope !== undefined ? (
+          <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
+        ) : null}
         {hideProjectLabel ? null : (
           <span data-thread-project="true" className="nav-thread-project min-w-0 flex-1 truncate">
             {projectLabel}
@@ -586,9 +613,8 @@ export function ThreadCardBody({
 
       {hasMetaRow ? (
         <div className="nav-thread-meta mt-1 text-2xs">
-          {thread.chiefOfStaffScope !== undefined ? (
-            <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
-          ) : null}
+          {missionReadout}
+          {launcherTitle !== null ? <MissionOrigin title={launcherTitle} /> : null}
           {hasGitHobotnicaDraft ? (
             <span
               data-githobotnica-draft-badge="true"
@@ -750,6 +776,7 @@ export const OrchestratorThreadCard = memo(function OrchestratorThreadCard({
       data-nav-pane={paneNumber || undefined}
       data-pane-number={paneNumber || undefined}
       data-selected={isSelected ? "true" : undefined}
+      data-chief-scope={thread.chiefOfStaffScope}
       data-traced={isTraced ? "true" : "false"}
       data-tone={tone}
       aria-pressed={isSelected}

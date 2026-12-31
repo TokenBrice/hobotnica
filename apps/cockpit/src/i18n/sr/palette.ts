@@ -49,6 +49,17 @@ export default {
   "Could not dispatch {roster}: {error}": "Није могуће покренути {roster}: {error}",
   "Could not approve request: {error}": "Није могуће одобрити захтев: {error}",
   "Could not deny request: {error}": "Није могуће одбити захтев: {error}",
+  "Jump to Global Chief of Staff": "Иди на глобалног шефа кабинета",
+  "Jump to Project Chief of Staff": "Иди на шефа кабинета пројекта",
+  "No Global Chief of Staff": "Нема глобалног шефа кабинета",
+  "No Project Chief of Staff": "Нема шефа кабинета пројекта",
+  "No active project": "Нема активног пројекта",
+  "Replaces {title}": "Замењује нит {title}",
+  "Replace {title} as Project Chief of Staff? Enter confirms, Esc cancels.":
+    "Заменити нит {title} на месту шефа кабинета пројекта? Enter потврђује, Esc отказује.",
+  "Replace {title} as Global Chief of Staff? Enter confirms, Esc cancels.":
+    "Заменити нит {title} на месту глобалног шефа кабинета? Enter потврђује, Esc отказује.",
+  "Replace holder": "Замени носиоца",
 
   // Command palette: sections, rows and stamps
   "Live Seats": "Активна места",
@@ -175,6 +186,10 @@ export default {
   "Could not update Chief of Staff role: {error}":
     "Није могуће ажурирати улогу шефа кабинета: {error}",
   "Remove Chief of Staff": "Уклони улогу шефа кабинета",
+  "The Chief of Staff role changed before you confirmed. {title} holds it now, so nothing was replaced.":
+    "Улога шефа кабинета се променила пре ваше потврде. Сада је држи нит {title}, па ништа није замењено.",
+  "Filter to missions from {title}": "Прикажи само мисије које је покренула нит {title}",
+  "Clear missions filter": "Уклони филтер мисија",
   "Open workspace in editor": "Отвори радни простор у уређивачу",
   "Actions for {title}": "Радње за {title}",
   thread: "нит",

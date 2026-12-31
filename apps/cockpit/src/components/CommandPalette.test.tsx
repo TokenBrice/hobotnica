@@ -2916,6 +2916,235 @@ describe("CommandPalette workspace actions", () => {
   });
 });
 
+describe("CommandPalette Chief of Staff roles", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  const worker = makeThreadShell("worker", { title: "Parser work", projectId: "proj-1" });
+  const globalChief = makeThreadShell("chief-g", {
+    title: "Fleet command",
+    projectId: "proj-2",
+    chiefOfStaffScope: "global",
+  });
+  const projectChief = makeThreadShell("chief-p", {
+    title: "Repo lead",
+    projectId: "proj-1",
+    chiefOfStaffScope: "project",
+  });
+
+  function setThreads(threads: ReadonlyArray<WireOrchestrationV2ThreadShell>) {
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+    }));
+  }
+
+  function renderPalette(
+    threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
+    options: {
+      readonly activeThreadId?: string | null;
+      readonly selectedProjectFilterId?: string | null;
+      readonly openBeside?: (threadId: string) => void;
+    } = {},
+  ) {
+    const activeThreadId = options.activeThreadId === undefined ? "worker" : options.activeThreadId;
+    const mocks = {
+      selectThread: vi.fn(),
+      setCommandPaletteOpen: vi.fn(),
+      setThreadChiefOfStaff: vi.fn().mockResolvedValue(undefined),
+      searchThreads: vi.fn().mockResolvedValue({ matches: [], threads: [] }),
+    };
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-1": makeProject({ id: "proj-1", title: "Atlas" }),
+          "proj-2": makeProject({ id: "proj-2", title: "Borealis" }),
+        },
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+      activeThreadId,
+      activeThread: { ...createInitialActiveThreadState(), threadId: activeThreadId },
+      selectedProjectFilterId: options.selectedProjectFilterId ?? null,
+      commandPaletteOpen: true,
+      ...mocks,
+    });
+    const { openBeside } = options;
+    act(() => {
+      root.render(
+        <CommandPalette
+          onStartDraft={vi.fn()}
+          workspaceActions={
+            openBeside && {
+              focusMode: false,
+              toggleFocus: vi.fn(),
+              setPaneCount: vi.fn(),
+              cyclePane: vi.fn(),
+              openBeside,
+            }
+          }
+        />,
+      );
+    });
+    return mocks;
+  }
+
+  const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+  const dispatchKey = (key: string, init: KeyboardEventInit = {}) =>
+    input().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+  const press = (key: string, init: KeyboardEventInit = {}) =>
+    act(() => void dispatchKey(key, init));
+  const search = (value: string) => act(() => setNativeValue(input(), value));
+  const banner = () => container.querySelector<HTMLElement>('[role="alert"]');
+  const highlighted = () => container.querySelector('[role="option"][aria-selected="true"]');
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("jumps to the Global Chief of Staff, or opens it beside with Shift+Enter", () => {
+    const openBeside = vi.fn();
+    const mocks = renderPalette([worker, globalChief, projectChief], { openBeside });
+
+    search("jump to global");
+    const jump = findOption(container, "Jump to Global Chief of Staff")!;
+    expect(jump.textContent).toContain("Fleet command · Borealis");
+    expect(jump.getAttribute("aria-keyshortcuts")).toBe("Shift+Enter");
+    expect(highlighted()).toBe(jump);
+
+    press("Enter", { shiftKey: true });
+    expect(openBeside).toHaveBeenCalledWith("chief-g");
+    expect(mocks.selectThread).not.toHaveBeenCalled();
+
+    press("Enter");
+    expect(mocks.selectThread).toHaveBeenCalledWith("chief-g");
+    expect(mocks.setCommandPaletteOpen).toHaveBeenLastCalledWith(false);
+  });
+
+  it("targets the active thread's project first and the selected project filter second", () => {
+    const otherChief = makeThreadShell("chief-2", {
+      title: "Borealis lead",
+      projectId: "proj-2",
+      chiefOfStaffScope: "project",
+    });
+    renderPalette([worker, projectChief, otherChief], { selectedProjectFilterId: "proj-2" });
+    const jump = () => findOption(container, "Jump to Project Chief of Staff")!;
+    expect(jump().textContent).toContain("Repo lead · Atlas");
+
+    act(() => setThreads([worker, otherChief]));
+    expect(jump().textContent).toContain("Borealis lead · Borealis");
+  });
+
+  it("disables each jump with a reason when nothing holds the role", () => {
+    const mocks = renderPalette([worker], { activeThreadId: null });
+    const globalJump = findOption(container, "Jump to Global Chief of Staff")!;
+    const projectJump = findOption(container, "Jump to Project Chief of Staff")!;
+    expect(globalJump.disabled).toBe(true);
+    expect(globalJump.textContent).toContain("No Global Chief of Staff");
+    expect(projectJump.disabled).toBe(true);
+    expect(projectJump.textContent).toContain("No active project");
+    act(() => globalJump.click());
+    expect(mocks.selectThread).not.toHaveBeenCalled();
+  });
+
+  it("stamps Chiefs of Staff in thread results and finds them by role", () => {
+    renderPalette([worker, globalChief, projectChief]);
+    search("cos");
+    const threads = container.querySelector<HTMLElement>('[role="group"][aria-label="Threads"]')!;
+    const stamp = (title: string) =>
+      findOption(threads, title)?.querySelector(".ghost-cmd-stamp")?.textContent;
+    expect(stamp("Fleet command")).toBe("Global CoS");
+    expect(stamp("Repo lead")).toBe("CoS");
+    expect(findOption(threads, "Parser work")).toBeUndefined();
+  });
+
+  it("sets and removes a free role on the active thread without asking", () => {
+    const mocks = renderPalette([worker]);
+    const group = () =>
+      container.querySelector('[role="group"][aria-label="This Thread"]')?.textContent ?? "";
+    expect(group()).toContain("Set as Project Chief of Staff");
+    expect(group()).toContain("Set as Global Chief of Staff");
+    expect(group()).not.toContain("Remove Chief of Staff");
+
+    act(() => findOption(container, "Set as Project Chief of Staff")!.click());
+    expect(banner()).toBeNull();
+    expect(mocks.setThreadChiefOfStaff).toHaveBeenLastCalledWith("worker", "project");
+    expect(mocks.setCommandPaletteOpen).toHaveBeenLastCalledWith(false);
+
+    act(() => setThreads([{ ...worker, chiefOfStaffScope: "project" }]));
+    expect(group()).not.toContain("Set as Project Chief of Staff");
+    act(() => findOption(container, "Remove Chief of Staff")!.click());
+    expect(mocks.setThreadChiefOfStaff).toHaveBeenLastCalledWith("worker", null);
+  });
+
+  it("names the replaced holder, disarms on Escape, and replaces only on the second press", () => {
+    const mocks = renderPalette([worker, globalChief]);
+    search("set as global");
+    expect(highlighted()?.textContent).toContain("Replaces Fleet command");
+
+    press("Enter");
+    expect(banner()?.textContent).toContain(
+      "Replace Fleet command as Global Chief of Staff? Enter confirms, Esc cancels.",
+    );
+    expect(highlighted()?.textContent).toContain("CONFIRM");
+    expect(mocks.setThreadChiefOfStaff).not.toHaveBeenCalled();
+
+    press("Escape");
+    expect(banner()).toBeNull();
+    expect(mocks.setCommandPaletteOpen).not.toHaveBeenCalled();
+
+    press("Enter");
+    act(() =>
+      Array.from(banner()!.querySelectorAll("button"))
+        .find((button) => button.textContent === "Replace holder")!
+        .click(),
+    );
+    expect(mocks.setThreadChiefOfStaff).toHaveBeenCalledExactlyOnceWith("worker", "global");
+    expect(mocks.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("asks again when another thread took the role before the confirming press", () => {
+    const mocks = renderPalette([worker, globalChief]);
+    const successor = makeThreadShell("chief-g2", {
+      title: "New command",
+      projectId: "proj-2",
+      chiefOfStaffScope: "global",
+    });
+    search("set as global");
+    press("Enter");
+    act(() => {
+      // The press lands before React renders the new holder.
+      setThreads([worker, successor]);
+      dispatchKey("Enter");
+    });
+    expect(mocks.setThreadChiefOfStaff).not.toHaveBeenCalled();
+    expect(banner()?.textContent).toContain("Replace New command as Global Chief of Staff?");
+
+    press("Enter");
+    expect(mocks.setThreadChiefOfStaff).toHaveBeenCalledExactlyOnceWith("worker", "global");
+  });
+
+  it("disarms when a rendered change replaces or removes the named holder", () => {
+    const mocks = renderPalette([worker, globalChief]);
+    search("set as global");
+    press("Enter");
+    expect(banner()).not.toBeNull();
+    act(() => setThreads([worker]));
+    expect(banner()).toBeNull();
+
+    act(() => setThreads([worker, globalChief]));
+    expect(banner()).toBeNull();
+    expect(mocks.setThreadChiefOfStaff).not.toHaveBeenCalled();
+  });
+});
+
 describe("CommandPalette Serbian Cyrillic interface", () => {
   let container: HTMLDivElement;
   let root: Root;
