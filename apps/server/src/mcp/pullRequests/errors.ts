@@ -51,7 +51,7 @@ export const PullRequestTargetInput = Schema.Struct({
   ),
   number: Schema.optional(
     PositiveInt.annotate({
-      description: "PR number. Alone: this project's repository.",
+      description: "Alone: this project's repository.",
     }),
   ),
   host: Schema.optional(

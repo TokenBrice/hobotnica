@@ -539,6 +539,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
     nativeThreadId: string,
   ) {
     ctx.state.deferredThreadNames.delete(nativeThreadId);
+    ctx.state.listedToolsRole.delete(nativeThreadId);
     ctx.state.appliedThreadNames.delete(nativeThreadId);
     mcpStartupFailures.delete(nativeThreadId);
     if (startingMcpServers.delete(nativeThreadId)) {

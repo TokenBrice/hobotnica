@@ -382,6 +382,7 @@ it.effect("agent context stays within the committed budget", () =>
 
 // Only Chief of Staff threads pay this, on top of the ordinary ceilings above.
 const CHIEF_OF_STAFF_MAX_EXTRA_BYTES = 1_000;
+const CHIEF_OF_STAFF_MAX_EXTRA_TOOL_BYTES = 2_300;
 
 it("a Chief of Staff thread adds one short section to the ordinary instructions", () => {
   for (const scope of ["project", "global"] as const) {
@@ -495,6 +496,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         deferred = false,
         issueTracker = true,
         outputSchema = false,
+        chiefOfStaff = false,
       } = {},
     ) => {
       const session = [
@@ -505,6 +507,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         deferred,
         issueTracker,
         outputSchema,
+        ...(chiefOfStaff ? ["chief-of-staff"] : []),
       ].join("-");
       return {
         ...outside,
@@ -540,6 +543,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       subagent: threadScope("codex", { subagent: true }),
       deferredFirstList: threadScope("codex", { deferred: true }),
     };
+    const chiefOfStaff = threadScope(CLAUDE_PROVIDER, { chiefOfStaff: true });
     const trackerless = budgetScopes.topLevelNoPreviewNoForge;
     const tracked = budgetScopes.topLevelNoPreviewNoForgeWithTracker;
     const trackedProject = ProjectId.make(tracked.thread.threadId);
@@ -569,6 +573,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       claudeReviewer,
       readOnlyRun,
       ...Object.values(budgetScopes),
+      chiefOfStaff,
       ...BUILT_IN_DRIVERS.map((driver) => threadScope(driver.driverKind)),
       threadScope("codex", { subagent: true, issueTracker: false, outputSchema: true }),
     ].filter(
@@ -587,6 +592,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         credentials.get(threadId)?.thread.providerInstanceId ?? ProviderInstanceId.make("codex"),
       projectId: ProjectId.make(threadId),
       ...(threadId === trackerless.thread.threadId ? { issues: [linkedIssue] } : {}),
+      ...(threadId === chiefOfStaff.thread.threadId
+        ? { chiefOfStaffScope: "project" as const }
+        : {}),
     });
     const scopeForProject = (projectId: ProjectId) =>
       threadScopes.find((scope) => String(scope.thread.threadId) === projectId);
@@ -766,6 +774,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       );
 
     const callerBudgetChecks: Array<readonly [string, number, number]> = [];
+    let ordinaryTools: typeof McpSchema.ListToolsResult.Type.tools = [];
     for (const scope of scopes) {
       const deferred = scope === budgetScopes.deferredFirstList;
       const response = yield* request(scope, deferred, "tools/list");
@@ -781,6 +790,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
             toolListBytes(result.tools),
             budget.callerToolListJsonBytes[name as keyof typeof budgetScopes],
           ]);
+          if (name === "topLevelFull") ordinaryTools = result.tools;
           if (name === "topLevelFull" || name === "deferredFirstList") {
             callerBudgetChecks.push([
               `toolListWireBytes.${name}`,
@@ -790,6 +800,21 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           }
         }
       }
+      if (scope === chiefOfStaff) {
+        // Its list is an ordinary thread's plus one tool, which only it pays for.
+        expect(
+          result.tools.filter(({ name }) => name !== "hobotnica_thread_launch"),
+          "the rest of a Chief of Staff's tools",
+        ).toEqual(ordinaryTools);
+        callerBudgetChecks.push([
+          "Chief of Staff tool list",
+          toolListBytes(result.tools),
+          toolListBytes(ordinaryTools) + CHIEF_OF_STAFF_MAX_EXTRA_TOOL_BYTES,
+        ]);
+      }
+      expect(listed.has("hobotnica_thread_launch")).toBe(
+        scope === chiefOfStaff || scope === outside,
+      );
       expect(listed.has("tool_search")).toBe(deferred);
       if (deferred) {
         expect([...listed].sort()).toEqual([
@@ -901,7 +926,11 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           .pipe(
             Effect.provideService(
               McpInvocationContext,
-              readOnly ? { ...scope, workspaceAccess: "read_only" } : scope,
+              readOnly
+                ? { ...scope, workspaceAccess: "read_only" }
+                : scope === chiefOfStaff
+                  ? { ...scope, discoveryThread: shellFor(chiefOfStaff.thread.threadId) }
+                  : scope,
             ),
           );
         for (const tool of results) {

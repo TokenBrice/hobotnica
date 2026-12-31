@@ -23,8 +23,6 @@ import {
 } from "./acpAdapterHelpers.ts";
 import { emptySnapshotState, type AcpSessionContext } from "./acpSession.ts";
 
-import { acpSubagentHasPendingBackgroundWork } from "./acpSubagents.ts";
-
 const STEER_DELIVERY_BOUND = "2 seconds";
 export function makeAcpSessionOperations(
   ctx: AcpSessionContext,
@@ -32,10 +30,6 @@ export function makeAcpSessionOperations(
   const { input } = ctx;
   const { continuationRequests, flavor, options, driver, idAllocator, host, pooled } = ctx.adapter;
   const {
-    wakeBuffer,
-    midTurnUnreportedCompletedTaskIds,
-    continuationRequested,
-    runningBackgroundTaskIds,
     activeTurn,
     carryoverSubagents,
     events,
@@ -64,25 +58,6 @@ export function makeAcpSessionOperations(
   // A replacement agent can negotiate capabilities the initial agent did not have.
   const canReportBackgroundWork =
     continuationRequests !== undefined && Boolean(flavor.enablePostSettleContinuation);
-  const sessionHasPendingBackgroundWork = Effect.gen(function* () {
-    if (!ctx.cell.postSettleContinuationEnabled) return false;
-    if ((yield* Ref.get(wakeBuffer)).length > 0) return true;
-    if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
-    if (yield* Ref.get(continuationRequested)) return true;
-    if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
-    const active = yield* Ref.get(activeTurn);
-    if (
-      active !== null &&
-      [...active.subagents.values()].some(acpSubagentHasPendingBackgroundWork)
-    ) {
-      return true;
-    }
-    const carryover = yield* Ref.get(carryoverSubagents);
-    if (carryover !== null && carryover.subagents.some(acpSubagentHasPendingBackgroundWork)) {
-      return true;
-    }
-    return false;
-  });
   const sessionRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
     instanceId: options.instanceId,
     driver,
@@ -116,7 +91,7 @@ export function makeAcpSessionOperations(
           },
         }),
     ...(canReportBackgroundWork
-      ? { hasPendingBackgroundWork: sessionHasPendingBackgroundWork }
+      ? { hasPendingBackgroundWork: ctx.ops.sessionHasPendingBackgroundWork }
       : {}),
     ...(flavor.backgroundTasksEndWithProcess === undefined
       ? {}
@@ -126,7 +101,7 @@ export function makeAcpSessionOperations(
     hasPendingBackgroundWorkForThread: (providerThread, options) =>
       options?.includeSubagents === true
         ? canReportBackgroundWork
-          ? sessionHasPendingBackgroundWork
+          ? ctx.ops.sessionHasPendingBackgroundWork
           : Effect.succeed(false)
         : Effect.sync(() =>
             [...trailingTranscriptDrains].some(

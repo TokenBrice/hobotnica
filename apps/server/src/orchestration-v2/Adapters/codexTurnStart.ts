@@ -100,6 +100,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly forge?: boolean | undefined;
     readonly subagent?: boolean;
     readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope | undefined;
+    /** This native conversation already holds Chief of Staff instructions. */
+    readonly heldChiefOfStaffInstructions?: boolean;
     /** ChatGPT token sharing does not accept service tiers. */
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
@@ -163,9 +165,13 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             {
               browser: input.browserToolsAvailable === true,
             },
-            input.runtimePolicy.workspaceAccess === "read_only"
-              ? undefined
-              : input.chiefOfStaffScope,
+            input.chiefOfStaffScope === undefined
+              ? input.heldChiefOfStaffInstructions === true
+                ? "revoked"
+                : undefined
+              : input.runtimePolicy.workspaceAccess === "read_only"
+                ? undefined
+                : input.chiefOfStaffScope,
           )
         : undefined;
     // Its own entry, so the folder list reaches the model without Hobotnica's MCP tools too.

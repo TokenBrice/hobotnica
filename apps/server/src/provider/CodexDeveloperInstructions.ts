@@ -3,6 +3,7 @@ import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 
 import {
+  CHIEF_OF_STAFF_REVOKED_SECTION,
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
   HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS,
   HOBOTNICA_ORCHESTRATION_SECTIONS,
@@ -36,8 +37,11 @@ export interface CodexRuntimeInfo {
 export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
   toolsAvailable: boolean | HobotnicaToolAvailability = true,
-  /** Ignored for a subagent. The caller leaves it out of a read-only turn. */
-  chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope,
+  /**
+   * Ignored for a subagent. The caller leaves it out of a read-only turn. "revoked" is for a thread
+   * without the role whose native conversation still holds the role's instructions.
+   */
+  chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope | "revoked",
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   const tools = toolInstructions(toolsAvailable);
   const sections =
@@ -47,7 +51,11 @@ export function buildCodexAdditionalContext(
           ...HOBOTNICA_ORCHESTRATION_SECTIONS,
           ...(chiefOfStaffScope === undefined
             ? []
-            : [chiefOfStaffOrchestrationSection(chiefOfStaffScope)]),
+            : [
+                chiefOfStaffScope === "revoked"
+                  ? CHIEF_OF_STAFF_REVOKED_SECTION
+                  : chiefOfStaffOrchestrationSection(chiefOfStaffScope),
+              ]),
         ];
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {

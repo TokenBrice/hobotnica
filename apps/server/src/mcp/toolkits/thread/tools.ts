@@ -35,7 +35,7 @@ import { McpModelSelection, withAdvertisedSchema } from "../../advertisedJsonSch
 
 const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
-    "Settle, unsettle, or mark unread. Current thread by default. Self-settle at turn end unless failure or queued message.",
+    "Settle, unsettle, or mark unread. Default: thread. Self-settle at turn end unless failure or queued message.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
     action: Schema.Literals(["settle", "unsettle", "mark_unread"]),
@@ -254,7 +254,7 @@ const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
 const SubmitOutputTool = Tool.make("hobotnica_submit_output", {
   ...commandTool,
   description:
-    "Return requested structured output as `json` text matching the message schema. On rejection, fix the mismatch and retry.",
+    "Return requested structured output as `json` text matching the message schema. On rejection, fix and retry.",
   // Stored on the run, which every client of the thread holds.
   parameters: Schema.Struct({
     json: Schema.String.check(Schema.isMaxLength(200000)).annotate({

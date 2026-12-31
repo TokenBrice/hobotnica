@@ -3,6 +3,7 @@ import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/Pend
 import type {
   ChatAttachment,
   ModelSelection,
+  OrchestrationV2ChiefOfStaffScope,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
   OrchestrationV2PlanArtifact,
@@ -556,6 +557,7 @@ export interface AcpOps {
     mode?: "wake" | "settlement",
   ) => Effect.Effect<void>;
   readonly hasSurvivingBackgroundWork: (context: ActiveAcpTurn) => boolean;
+  readonly sessionHasPendingBackgroundWork: Effect.Effect<boolean>;
   readonly rearmDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly markAwaitingBackgroundHydration: (
     context: ActiveAcpTurn,
@@ -706,6 +708,9 @@ export interface AcpOps {
     threadId: ThreadId | null,
     candidate: AcpStartResult,
   ) => Effect.Effect<void>;
+  readonly retireRuntimeForToolRole: (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+  ) => Effect.Effect<void>;
   readonly restartRuntimeAfterTeardownIfRequired: (
     threadId: ThreadId | null,
   ) => Effect.Effect<boolean, EffectAcpErrors.AcpError>;
@@ -828,6 +833,11 @@ class AcpSessionCell {
   // Negotiated once the session opens; every later committed session setup renegotiates it.
   negotiated!: AcpNegotiatedSession;
   renegotiateSession: (setup: AcpStartResult) => Effect.Effect<void> = () => Effect.void;
+  /**
+   * The Chief of Staff role the running agent listed Hobotnica's tools with, null for none.
+   * Undefined until a turn runs on this runtime.
+   */
+  listedToolsRole: OrchestrationV2ChiefOfStaffScope | null | undefined;
   // A failed session/set_model may still land late; the next configuration resends it.
   sessionModelWriteUnconfirmed = false;
   providerSession!: OrchestrationV2ProviderSession;

@@ -13,9 +13,15 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import { chiefOfStaffOrchestrationSection } from "@hobotnica/provider-core/server/orchestrationInstructions";
-import { buildCodexTurnStartParams } from "./codexTurnStart.ts";
 import {
+  CHIEF_OF_STAFF_REVOKED_SECTION,
+  chiefOfStaffOrchestrationSection,
+} from "@hobotnica/provider-core/server/orchestrationInstructions";
+import { holdsChiefOfStaffInstructions } from "./CodexAdapterV2.threads.ts";
+import { buildCodexTurnStartParams, CODEX_THREAD_CONFIG } from "./codexTurnStart.ts";
+import {
+  CODEX_TEST_THREAD_TITLE,
+  withConfigReadBeforeTurnStart,
   CODEX_TEST_MODEL_SELECTION,
   CODEX_TEST_RUNTIME_POLICY,
   makeCodexTestTurnInput,
@@ -388,6 +394,188 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.firstTerminal;
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
     }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect(
+    "relists tools when the staff role changes, and revokes a lost role's instructions",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "role-change-thread";
+        const paramsFor = (role: {
+          readonly chiefOfStaffScope?: "project";
+          readonly heldChiefOfStaffInstructions?: boolean;
+        }) =>
+          buildCodexTurnStartParams({
+            nativeThreadId,
+            codexInput: [{ type: "text", text: "work" }],
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            hasHobotnicaMcp: true,
+            browserToolsAvailable: true,
+            ...role,
+          });
+        const ordinary = yield* paramsFor({});
+        assert.notProperty(ordinary.additionalContext, "hobotnica_orchestration_04");
+        const chief = yield* paramsFor({ chiefOfStaffScope: "project" });
+        const revoked = yield* paramsFor({ heldChiefOfStaffInstructions: true });
+        assert.deepEqual(revoked.additionalContext, {
+          ...ordinary.additionalContext,
+          hobotnica_orchestration_04: {
+            kind: "application",
+            value: CHIEF_OF_STAFF_REVOKED_SECTION,
+          },
+        });
+
+        const preamble = withConfigReadBeforeTurnStart(
+          codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "work" }),
+        );
+        const firstTurn = preamble.findIndex(
+          (entry) => entry.type === "expect_outbound" && entry.label === "thread/name/set",
+        );
+        const started = preamble.flatMap((entry) =>
+          entry.type === "emit_inbound" && entry.label === "thread/start"
+            ? [(entry.frame as { readonly result: { readonly thread: object } }).result]
+            : [],
+        )[0]!;
+        let id = 3;
+        const exchange = (method: string, params: unknown, result: unknown) => {
+          id += 1;
+          return [
+            { type: "expect_outbound" as const, label: method, frame: { id, method, params } },
+            { type: "emit_inbound" as const, label: method, frame: { id, result } },
+          ];
+        };
+        const notify = (method: string, params: unknown) => ({
+          type: "emit_inbound" as const,
+          label: method,
+          frame: { method, params },
+        });
+        const nameThread = () =>
+          exchange(
+            "thread/name/set",
+            { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+            {},
+          );
+        const readConfig = () =>
+          exchange(
+            "config/read",
+            { cwd: "/workspace", includeLayers: false },
+            { config: {}, origins: {} },
+          );
+        const reload = () => [
+          ...exchange(
+            "thread/unsubscribe",
+            { threadId: nativeThreadId },
+            { status: "unsubscribed" },
+          ),
+          notify("thread/closed", { threadId: nativeThreadId }),
+          ...exchange(
+            "thread/resume",
+            { threadId: nativeThreadId, excludeTurns: true, config: CODEX_THREAD_CONFIG },
+            { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+          ),
+        ];
+        const turn = (nativeTurnId: string, params: unknown) => [
+          ...exchange("turn/start", params, {
+            turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+          }),
+          ...(["inProgress", "completed"] as const).map((status) =>
+            notify(status === "completed" ? "turn/completed" : "turn/started", {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status }),
+            }),
+          ),
+        ];
+        // The replay refuses any other request, so an unchanged role must not reload the thread.
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "role-change",
+            entries: [
+              ...preamble.slice(0, firstTurn),
+              ...nameThread(),
+              ...readConfig(),
+              ...turn("ordinary", ordinary),
+              ...readConfig(),
+              ...reload(),
+              ...turn("promoted", chief),
+              // Closing the native thread also dropped its name, which the next turn restores.
+              ...nameThread(),
+              ...readConfig(),
+              ...turn("still-chief", chief),
+              ...readConfig(),
+              ...reload(),
+              ...turn("demoted", revoked),
+              ...exchange("config/read", { includeLayers: false }, { config: {}, origins: {} }),
+              ...exchange(
+                "thread/fork",
+                { threadId: nativeThreadId, excludeTurns: true, config: CODEX_THREAD_CONFIG },
+                {
+                  ...started,
+                  thread: {
+                    ...started.thread,
+                    id: "role-change-fork",
+                    sessionId: "role-change-fork",
+                    forkedFromId: nativeThreadId,
+                  },
+                },
+              ),
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { backgroundCompaction: Effect.succeed(false), explicitConfigReads: true },
+        );
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-role-change"),
+          threadId: harness.threadId,
+          providerSessionId: "role-change-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: true,
+        });
+        let providerThread = harness.providerThread;
+        for (const [index, chiefOfStaffScope] of (
+          [undefined, "project", "project", undefined] as const
+        ).entries()) {
+          const turnInput = makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`role-change-${index}`),
+            text: "work",
+          });
+          yield* harness.runtime.startTurn({
+            ...turnInput,
+            appThread: {
+              ...turnInput.appThread,
+              ...(chiefOfStaffScope === undefined ? {} : { chiefOfStaffScope }),
+            },
+          });
+          yield* harness.awaitTerminal(index + 1);
+          // The next turn starts from the stored thread, as it does after a server restart.
+          for (const event of harness.events) {
+            if (event.type === "provider_thread.updated") providerThread = event.providerThread;
+          }
+          assert.equal(holdsChiefOfStaffInstructions(providerThread), index > 0);
+        }
+        assert.deepEqual(
+          harness.terminalEvents().map(({ status }) => status),
+          ["completed", "completed", "completed", "completed"],
+        );
+        // A fork copies the conversation, so its first turn revokes the role it never had.
+        const fork = yield* harness.runtime.forkThread({
+          sourceProviderThread: providerThread,
+          targetThreadId: ThreadId.make("thread-role-change-fork"),
+        });
+        assert.isTrue(holdsChiefOfStaffInstructions(fork));
+        assert.isFalse(holdsChiefOfStaffInstructions(harness.providerThread));
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("adds the session MCP server and gives stdio servers the thread id", () =>

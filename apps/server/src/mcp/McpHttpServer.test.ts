@@ -3402,6 +3402,7 @@ it.effect(
         expect(yield* chief.listed).toContain("hobotnica_thread_launch");
         const chiefLaunch = yield* chief.call("hobotnica_thread_launch", {
           title: "Chief thread",
+          message: "Start",
           workspaceStrategy: { type: "root" },
         });
         expect(chiefLaunch.result?.structuredContent).toMatchObject({ projectId });

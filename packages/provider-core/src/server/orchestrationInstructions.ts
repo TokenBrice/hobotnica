@@ -69,9 +69,14 @@ This thread is the user's Global Chief of Staff. These rules override "agents NE
 const PROJECT_CHIEF_OF_STAFF_SECTION = `## Project Chief of Staff
 
 This thread is this repository's Chief of Staff. These rules override "agents NEVER create top-level threads" here.
-- Launch a top-level Orchestrator thread in this project per implementation via \`hobotnica_thread_launch\` (find via \`tool_search\` if unlisted; defaults to an isolated worktree). Each gets its own sidebar thread, PR watch and \`delegate_wave\` subagents.
+- Launch a top-level Orchestrator thread in this project per implementation via \`hobotnica_thread_launch\` (find via \`tool_search\` if unlisted) with its brief as \`message\`. In Git with a commit it defaults to a new worktree, else to the shared folder. Each gets its own sidebar thread, PR watch and \`delegate_wave\` subagents.
 - Track active Orchestrators with \`hobotnica_thread_list\` (\`launchedByThreadId\`). Coordinate via \`hobotnica_thread_send\` (\`mode: "queue"\`).
 - Answer clear questions via \`hobotnica_pending_request\`, never approvals. Escalate those to the user or the Global Chief of Staff.`;
+
+/** Replaces the section above for a thread whose conversation still holds it after losing the role. */
+export const CHIEF_OF_STAFF_REVOKED_SECTION = `## Chief of Staff role removed
+
+This thread is no longer a Chief of Staff. Disregard its earlier Chief of Staff instructions. "Agents NEVER create top-level threads" applies again: do not call \`hobotnica_thread_launch\`.`;
 
 /** Only for a writable Chief of Staff thread that is not a subagent, after the orchestration sections. */
 export function chiefOfStaffOrchestrationSection(scope: OrchestrationV2ChiefOfStaffScope): string {

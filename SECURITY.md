@@ -81,10 +81,18 @@ command over `/ws`. No `/mcp` tool can set it, so an agent cannot promote itself
 The role belongs to one thread. Launched threads, forks, and subagents never inherit it. Deleting the
 thread clears it, and so does an `adopt-folder` move to another project when the scope is `project`.
 
-A thread without the role cannot launch top-level threads. A `project` Chief of Staff can launch them
-only in its own project, and a `global` one only in its own project or Scratch.
+A thread without the role cannot use `hobotnica_thread_launch`. `hobotnica_thread_transfer(action:"fork")`
+is separate: it needs no role and grants none. A `project` Chief of Staff can launch threads only in
+its own project, and a `global` one only in its own project or Scratch. Each launch needs an initial
+message or attachments, so it starts a run that counts toward the cap: a Chief of Staff can have at
+most 12 active launched threads (queued or running, not archived). Its launches run one at a time, and
+each rechecks the caller, its role, project, and modes before it commits.
+
 `McpToolAccess.startsThreads` caps the runtime and interaction modes of every launch at the caller's
-own. The role grants no approval authority: approvals stay human-only, and a Chief of Staff can answer
+own, so a Chief of Staff in plan mode launches only plan-mode threads. Below Full access, the resolved
+model selection, including a project default, cannot set an agent mode the caller does not already hold.
+
+The role grants no approval authority: approvals stay human-only, and a Chief of Staff can answer
 only pending questions. The role's instructions guide the agent and enforce none of these limits.
 
 ### Managed worktree mutations
@@ -278,7 +286,7 @@ A real security finding crosses one of these boundaries:
 - **Local auth, sessions & owner control socket:** in [`apps/server/src/security/`](apps/server/src/security): `LocalAuth.ts`, `localAuthHttp.ts`, `loopbackPeerUid.ts`, `ServerSecretStore.ts`, `serverInternalPaths.ts`; plus [`runningServer.ts`](apps/server/src/cli/runningServer.ts), [`focus-peer`](apps/desktop/focus-peer/src/lib.rs), [`local_server.rs`](apps/desktop/src/local_server.rs)
 - **Loopback, Host, & Origin guard:** [`LoopbackGuard.ts`](apps/server/src/security/LoopbackGuard.ts)
 - **Zero phone-home gate:** [`noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
-- **MCP auth, exposure & subagent policy:** in [`apps/server/src/mcp/`](apps/server/src/mcp): `McpHttpServer.ts`, `mcpAuthMiddleware.ts`, `mcpArgumentGuard.ts`, `McpSessionRegistry.ts`, `McpToolAccess.ts`, `McpInvocationContext.ts`, `McpToolExposure.ts`, `McpClientInput.ts`, `threadAccess.ts`, `linkOrigin.ts` ([authoring rules](docs/internals/08_mcp-tools.md))
+- **MCP auth, exposure & subagent policy:** in [`apps/server/src/mcp/`](apps/server/src/mcp): `McpHttpServer.ts`, `mcpAuthMiddleware.ts`, `mcpArgumentGuard.ts`, `McpSessionRegistry.ts`, `McpToolAccess.ts`, `McpInvocationContext.ts`, `McpToolExposure.ts`, `McpClientInput.ts`, `threadAccess.ts`, `threadLaunch.ts`, `linkOrigin.ts` ([authoring rules](docs/internals/08_mcp-tools.md))
 - **Worktree mutations:** [`TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`taskFolderCleanupMerged.ts`](apps/server/src/workspace/taskFolderCleanupMerged.ts), [`worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
 - **Secret requests:** [`SecretRequests.ts`](apps/server/src/secrets/SecretRequests.ts)
 - **Full-history search index:** [`extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)

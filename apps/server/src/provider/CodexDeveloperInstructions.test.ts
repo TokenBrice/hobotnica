@@ -2,6 +2,7 @@ import * as NodeAssert from "node:assert/strict";
 
 import {
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  CHIEF_OF_STAFF_REVOKED_SECTION,
   chiefOfStaffOrchestrationSection,
 } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { describe, it } from "vite-plus/test";
@@ -101,6 +102,19 @@ describe("Codex Chief of Staff context", () => {
       buildCodexAdditionalContext(child, true, scope),
       buildCodexAdditionalContext(child),
     );
+  });
+
+  it("revokes a lost role in place of its section", () => {
+    const runtime = { model: "gpt-6.1-sol" };
+    const { hobotnica_orchestration_04: notice, ...ordinary } = buildCodexAdditionalContext(
+      runtime,
+      true,
+      "revoked",
+    );
+    NodeAssert.equal(notice?.value, CHIEF_OF_STAFF_REVOKED_SECTION);
+    NodeAssert.ok(notice.value.includes("no longer a Chief of Staff"));
+    NodeAssert.ok(notice.value.includes("do not call `hobotnica_thread_launch`"));
+    NodeAssert.deepEqual(ordinary, buildCodexAdditionalContext(runtime));
   });
 });
 

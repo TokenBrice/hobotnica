@@ -67,6 +67,8 @@ import {
   normalizeCodexThreadLoadModelSelection,
   providerThreadFromCodexThread,
   codexTimestamp,
+  holdsChiefOfStaffInstructions,
+  withChiefOfStaffInstructions,
 } from "./CodexAdapterV2.threads.ts";
 import {
   makeCodexOps,
@@ -914,7 +916,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ),
                 )).thread;
               }
-              return providerThreadFromCodexThread({
+              const forked = providerThreadFromCodexThread({
                 appThreadId: threadInput.targetThreadId,
                 idAllocator,
                 ownerNodeId: threadInput.ownerNodeId ?? null,
@@ -928,6 +930,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     : { providerTurnId: threadInput.providerTurnId }),
                 },
               });
+              // The fork copies the conversation but not the role.
+              return holdsChiefOfStaffInstructions(threadInput.sourceProviderThread)
+                ? withChiefOfStaffInstructions(forked)
+                : forked;
             },
             (effect, threadInput) =>
               effect.pipe(

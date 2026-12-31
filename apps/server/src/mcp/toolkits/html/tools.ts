@@ -17,8 +17,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 const Html = Schema.String.check(Schema.isMaxLength(512_000));
 
 const HtmlPath = Schema.String.annotate({
-  description:
-    "Absolute path to a full HTML document (.html) in your workspace unless full access.",
+  description: "Absolute path to a full .html document in your workspace unless full access.",
 });
 
 const PAGE_RULES = "Inline CSS/JS. Embeds absolute local image paths. Loads remote URLs as-is.";
@@ -85,8 +84,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     ),
     height: Schema.optional(
       Schema.Int.annotate({
-        description:
-          "CSS px 80-2000. Defaults to the same thread's 728 px dark preview height, or 360.",
+        description: "CSS px 80-2000. Defaults to the thread's 728 px dark preview height, or 360.",
       }),
     ),
   }),

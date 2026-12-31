@@ -17,6 +17,7 @@ import {
   acpPostSettleWakeShouldBuffer,
 } from "./acpPostSettle.ts";
 import type { AcpOps, AcpSessionContext, ActiveAcpSubagent, ActiveAcpTurn } from "./acpSession.ts";
+import { acpSubagentHasPendingBackgroundWork } from "./acpSubagents.ts";
 
 export function makeAcpBackgroundTrackingOps(ctx: AcpSessionContext) {
   const { flavor } = ctx.adapter;
@@ -137,7 +138,16 @@ export function makeAcpBackgroundTrackingOps(ctx: AcpSessionContext) {
 
 export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
   const { flavor } = ctx.adapter;
-  const { agentRequests, sessionScope, midTurnUnreportedCompletedTaskIds } = ctx.state;
+  const {
+    activeTurn,
+    agentRequests,
+    carryoverSubagents,
+    continuationRequested,
+    midTurnUnreportedCompletedTaskIds,
+    runningBackgroundTaskIds,
+    sessionScope,
+    wakeBuffer,
+  } = ctx.state;
 
   const hasDeferredBackgroundWork = (
     context: ActiveAcpTurn,
@@ -284,6 +294,27 @@ export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
       }
       return next ?? current;
     });
+
+  const sessionHasPendingBackgroundWork = Effect.gen(function* () {
+    if (!ctx.cell.postSettleContinuationEnabled) return false;
+    if ((yield* Ref.get(wakeBuffer)).length > 0) return true;
+    if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
+    if (yield* Ref.get(continuationRequested)) return true;
+    if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
+    const active = yield* Ref.get(activeTurn);
+    if (
+      active !== null &&
+      [...active.subagents.values()].some(acpSubagentHasPendingBackgroundWork)
+    ) {
+      return true;
+    }
+    const carryover = yield* Ref.get(carryoverSubagents);
+    if (carryover !== null && carryover.subagents.some(acpSubagentHasPendingBackgroundWork)) {
+      return true;
+    }
+    return false;
+  });
+
   return {
     hasDeferredBackgroundWork,
     reconcileSubagents,
@@ -292,6 +323,7 @@ export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
     markAwaitingBackgroundHydration,
     markPendingInjectedReport,
     clearMidTurnUnreportedTaskIds,
+    sessionHasPendingBackgroundWork,
   } satisfies Pick<
     AcpOps,
     | "hasDeferredBackgroundWork"
@@ -301,6 +333,7 @@ export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
     | "markAwaitingBackgroundHydration"
     | "markPendingInjectedReport"
     | "clearMidTurnUnreportedTaskIds"
+    | "sessionHasPendingBackgroundWork"
   >;
 }
 

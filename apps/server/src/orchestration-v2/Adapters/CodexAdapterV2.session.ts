@@ -4,6 +4,7 @@ import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/Pend
 import type { CodexTurnTokenUsageState } from "../../provider/CodexTurnTokenUsage.ts";
 import type { CodexRateLimitSnapshot } from "../../provider/codexUsageLimits.ts";
 import type {
+  OrchestrationV2ChiefOfStaffScope,
   OrchestrationV2GoalCommand,
   OrchestrationV2ProviderGoal,
   ThreadId,
@@ -748,6 +749,11 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
       pendingRuntimeRequests,
       threadClosings,
       loadedBackgroundCompaction: new Map<string, boolean | "unloaded">(),
+      /**
+       * The Chief of Staff role each native thread listed Hobotnica's tools with, null for none.
+       * Absent until a turn runs on a fresh load.
+       */
+      listedToolsRole: new Map<string, OrchestrationV2ChiefOfStaffScope | null>(),
       sessionApprovals,
       appliedThreadNames,
       deferredThreadNames,

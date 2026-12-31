@@ -51,12 +51,14 @@ const open = Effect.fnUntraced(function* (input: {
     extension: AcpAdapterV2ExtensionContext,
   ) => Effect.Effect<StopReason, AcpRequestError>;
   readonly afterPromptWireSettled?: () => Effect.Effect<void>;
+  readonly mcpToolExposure?: "deferred-proxy";
 }) {
   const instanceId = ProviderInstanceId.make("acp-test-instruction-delivery");
   const threadId = THREAD_ID;
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
   const prompts: Array<string> = [];
+  let runtimes = 0;
   let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] = () => Effect.void;
   let extension: AcpAdapterV2ExtensionContext | undefined;
   const adapter = yield* makeAcpAdapterV2({
@@ -65,6 +67,7 @@ const open = Effect.fnUntraced(function* (input: {
     flavor: {
       driver: ACP_TEST_DRIVER,
       capabilities: AcpProviderCapabilitiesV2,
+      ...(input.mcpToolExposure === undefined ? {} : { mcpToolExposure: input.mcpToolExposure }),
       registerExtensions: (context) =>
         Effect.sync(() => {
           extension = context;
@@ -72,29 +75,32 @@ const open = Effect.fnUntraced(function* (input: {
       makeRuntime: makeMockRuntime({
         childProcessSpawner,
         mockAgentPath: yield* bundledMockAgentPath,
-        wrapRuntime: (runtime) => ({
-          ...runtime,
-          handleSessionUpdate: (handler) =>
-            Effect.sync(() => {
-              sessionUpdate = handler;
-            }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
-          prompt: (payload, options) =>
-            Effect.gen(function* () {
-              prompts.push(
-                payload.prompt
-                  .flatMap((block) => (block.type === "text" ? [block.text] : []))
-                  .join("\n"),
-              );
-              if (options?.dispatched !== undefined) {
-                yield* Deferred.succeed(options.dispatched, undefined);
-              }
-              const stopReason =
-                input.onPrompt === undefined
-                  ? ("end_turn" as const)
-                  : yield* input.onPrompt(prompts.length, extension!);
-              return { stopReason };
-            }),
-        }),
+        wrapRuntime: (runtime, ordinal) => {
+          runtimes = ordinal;
+          return {
+            ...runtime,
+            handleSessionUpdate: (handler) =>
+              Effect.sync(() => {
+                sessionUpdate = handler;
+              }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+            prompt: (payload, options) =>
+              Effect.gen(function* () {
+                prompts.push(
+                  payload.prompt
+                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                    .join("\n"),
+                );
+                if (options?.dispatched !== undefined) {
+                  yield* Deferred.succeed(options.dispatched, undefined);
+                }
+                const stopReason =
+                  input.onPrompt === undefined
+                    ? ("end_turn" as const)
+                    : yield* input.onPrompt(prompts.length, extension!);
+                return { stopReason };
+              }),
+          };
+        },
       }),
     },
     ...(input.afterPromptWireSettled === undefined
@@ -126,6 +132,8 @@ const open = Effect.fnUntraced(function* (input: {
   });
   return {
     current: () => current,
+    /** How many agent processes the session has started. */
+    runtimes: () => runtimes,
     delivered: () => current.nativeMetadata?.deliveredInstructions,
     /** Runs a turn to its end and returns the prompt the agent got. */
     turn: Effect.fnUntraced(function* (
@@ -225,6 +233,37 @@ describe("AcpAdapterV2 instruction delivery", () => {
         assert.include(demoted, INSTRUCTIONS);
         assert.notInclude(demoted, "Chief of Staff");
         assert.equal(session.delivered()?.instructions, ordinary);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { exposure: undefined, restarts: [0, 1, 1, 2, 3] },
+    // A tool proxy reads the list live, so its process stays.
+    { exposure: "deferred-proxy" as const, restarts: [0, 0, 0, 0, 0] },
+  ])(
+    "reopens the native session for a changed staff role's tools ($exposure)",
+    ({ exposure, restarts }) =>
+      Effect.gen(function* () {
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-acp-role"),
+          threadId: THREAD_ID,
+          providerSessionId: "acp-role",
+          providerInstanceId: ProviderInstanceId.make("acp-test-instruction-delivery"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer acp-role-fixture",
+          browserToolsAvailable: false,
+        });
+        const session = yield* open(exposure === undefined ? {} : { mcpToolExposure: exposure });
+        const opened = session.runtimes();
+        const roles = [undefined, "project", "project", "global", undefined] as const;
+        const started: Array<number> = [];
+        for (const [index, role] of roles.entries()) {
+          yield* session.turn(index + 1, `Turn ${index + 1}`, "default", role);
+          started.push(session.runtimes() - opened);
+          // The new process continues the same conversation.
+          assert.equal(session.current().nativeThreadRef?.nativeId, SESSION_ID);
+        }
+        assert.deepEqual(started, restarts);
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

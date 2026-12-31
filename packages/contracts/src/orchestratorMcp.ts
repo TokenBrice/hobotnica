@@ -214,19 +214,19 @@ const WorktreeOverrides = {
 // Described copies: rosters, stored events and other tools use the shared schemas undescribed.
 const DelegateWakeGroup = DelegatedWakeGroup.annotate({
   description:
-    "Wake once after every task sharing this value in your run settles, not once per task. Add the whole batch before any settles; a settled group is closed (max 100). A question or a pause not continued automatically still wakes you.",
+    "Wake once, after every task sharing this value in your run settles. Add the whole batch before any settles; a settled group is closed (max 100). A question or a pause not auto-continued still wakes you.",
 });
 const DelegateMaxAutoContinuations = MaxAutoContinuations.annotate({
   description:
-    "0 to 2 automatic continuations after a child stops at its provider turn limit, when resumable. Default 1; 0 disables request-limit continuations.",
+    "0 to 2 automatic continuations after a provider turn limit, when resumable. Default 1; 0 disables request-limit continuations.",
 });
 const DelegateRole = OrchestratorMcpTaskRole.annotate({
   description:
-    'Prefixes the brief with "Act as the <role> sub-agent for this task." (except general). research and review request read-only access where the driver enforces it.',
+    'Opens the brief with "Act as the <role> sub-agent for this task." (except general). research and review are read-only where the driver enforces it.',
 });
 const DelegateTaskBrief = OrchestratorMcpPrompt.annotate({
   description:
-    'Brief for a child with no history. State the output you need and cap the final report, for example "under 300 words".',
+    'Brief for a child with no history. State the output you need and cap the final report, e.g. "under 300 words".',
 });
 
 const Isolation = Schema.Literals(["shared", "worktree"]);
@@ -234,7 +234,7 @@ const Isolation = Schema.Literals(["shared", "worktree"]);
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   wakeGroup: Schema.optionalKey(DelegateWakeGroup),
   executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs).annotate({
-    description: "Optional execution cap in ms; omit unless bounded or requested.",
+    description: "Execution cap in ms; omit unless bounded or requested.",
   }),
   ...WorktreeOverrides,
   contextMode: Schema.optionalKey(DelegateContextMode).annotate({
@@ -320,14 +320,13 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   ),
   maxParallel: Schema.optional(
     PositiveInt.annotate({
-      description:
-        "Omit to run all seats (or roster default); providers queue excess at maxConcurrent.",
+      description: "Omit to run all seats (or roster default); excess queues at maxConcurrent.",
     }),
   ),
   wakePolicy: Schema.optional(
     WaveWakePolicy.annotate({
       description:
-        "all_settled: wake when all settle. first_failure_or_all: also wake on first failure to inspect/replace. each: per seat (max 20). Default: the roster's policy, else all_settled.",
+        "Wake when all settle; first_failure_or_all: also on first failure to inspect/replace; each: per seat (max 20). Default: the roster's policy, else all_settled.",
     }),
   ),
 }).check(
@@ -1016,7 +1015,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Fresh session without prior context, like /clear. Never steers.",
+      description: "Fresh session, like /clear. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(

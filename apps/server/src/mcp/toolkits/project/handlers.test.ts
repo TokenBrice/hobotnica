@@ -1628,6 +1628,9 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     readonly subagent?: true;
     /** How many launched threads are already working; `launched` counts on top. */
     readonly alreadyActive?: number;
+    readonly providers?: readonly ServerProvider[];
+    /** Runs after a launch's own checks and before it waits its turn to commit. */
+    readonly beforeCommit?: Effect.Effect<void>;
   } = {},
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -1638,6 +1641,8 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     launched,
     workspaceRoot,
     defaultThreadEnvMode: "local",
+    ...(options.providers === undefined ? {} : { providers: options.providers }),
+    checkWorktreeBase: () => options.beforeCommit ?? Effect.void,
   });
   const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(harness.dependencies));
   for (const args of [
@@ -1651,6 +1656,8 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     projectId: harness.projectId,
     ...shell,
   };
+  /** The caller's stored thread, which a test can change while a launch waits. */
+  const stored = { caller };
   const scratchProjects = { ensured: 0 };
   const dependencies = Layer.mergeAll(
     harness.dependencies,
@@ -1669,7 +1676,7 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) => {
-        if (threadId === caller.id) return Effect.succeed(caller);
+        if (threadId === caller.id) return Effect.sync(() => stored.caller);
         const launch = launched.find((candidate) => candidate.threadId === threadId);
         return Effect.succeed(
           launch === undefined
@@ -1711,20 +1718,36 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
       McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
     ),
   );
-  const launch = (input: {
+  const launch = ({
+    message = "Fix it",
+    ...input
+  }: {
     readonly projectId?: ProjectId;
     readonly scratch?: boolean;
     readonly runtimeMode?: RuntimeMode;
     readonly workspaceStrategy?: { readonly type: "root" };
+    readonly modelSelection?: ModelSelection;
+    /** Null sends none. */
+    readonly message?: string | null;
     readonly clientRequestId?: string;
   }) =>
-    toolkit.handle("hobotnica_thread_launch", { title: "Fix", message: "Fix it", ...input }).pipe(
-      Stream.unwrap,
-      Stream.runCollect,
-      Effect.map((results) => results.at(-1)?.result),
-      Effect.provide(dependencies),
-    );
-  return { ...harness, caller, launch, launched, scratchProjects };
+    toolkit
+      .handle("hobotnica_thread_launch", {
+        title: "Fix",
+        ...(message === null ? {} : { message }),
+        ...input,
+      })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)?.result),
+        Effect.provide(dependencies),
+      );
+  const runGit = (...args: ReadonlyArray<string>) =>
+    git
+      .execute({ operation: "test.git", cwd: workspaceRoot, args })
+      .pipe(Effect.map(({ stdout }) => stdout.trim()));
+  return { ...harness, caller, stored, launch, launched, runGit, scratchProjects };
 });
 
 it.effect("a project Chief of Staff launches worktree threads in its own project only", () =>
@@ -1742,7 +1765,11 @@ it.effect("a project Chief of Staff launches worktree threads in its own project
       { type: "root" },
     ]);
     for (const input of launched) {
-      expect(input).toMatchObject({ projectId, launchedByThreadId: chiefThreadId });
+      expect(input).toMatchObject({
+        projectId,
+        launchedByThreadId: chiefThreadId,
+        initialMessage: { text: "Fix it", senderThreadId: chiefThreadId },
+      });
       expect(input).not.toHaveProperty("chiefOfStaffScope");
     }
 
@@ -1823,6 +1850,180 @@ it.effect("a Chief of Staff at its active launch cap can only replay a launch", 
 
     expect(yield* launch({ clientRequestId: "fix-1" })).toEqual(first);
     expect(launched.at(-1)?.commandId).toBe(launched[0]?.commandId);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "overlapping retries of one Chief of Staff launch both succeed at the last free slot",
+  () =>
+    Effect.gen(function* () {
+      // Both calls check for an earlier launch before either commits.
+      const bothChecked = yield* Deferred.make<void>();
+      let checked = 0;
+      const { launch, launched } = yield* threadLaunchHarness(
+        { chiefOfStaffScope: "project" },
+        {
+          alreadyActive: 11,
+          beforeCommit: Effect.suspend(() => {
+            checked += 1;
+            return checked < 2
+              ? Deferred.await(bothChecked)
+              : Deferred.succeed(bothChecked, undefined).pipe(Effect.asVoid);
+          }),
+        },
+      );
+
+      const [first, second] = yield* Effect.all(
+        [launch({ clientRequestId: "fix-1" }), launch({ clientRequestId: "fix-1" })],
+        { concurrency: "unbounded" },
+      );
+      expect(first).toMatchObject({ threadId: launched[0]?.threadId });
+      expect(second).toEqual(first);
+      expect(new Set(launched.map((input) => input.commandId)).size).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a Chief of Staff launch needs a first message or attachments", () =>
+  Effect.gen(function* () {
+    const { launch, launched } = yield* threadLaunchHarness({ chiefOfStaffScope: "project" });
+    for (const message of [null, "", " \n "]) {
+      expect(yield* launch({ message }), JSON.stringify(message)).toMatchObject({
+        code: "invalid_request",
+        message: "Chief of Staff launches require an initial message or attachments.",
+      });
+    }
+    expect(launched).toHaveLength(0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses a launch whose Chief of Staff lost its role, project or modes meanwhile", () =>
+  Effect.gen(function* () {
+    const { chiefOfStaffScope: _role, ...ordinary } =
+      McpToolAccessTestkit.liveThreadShell(chiefThreadId);
+    for (const [change, refusal] of [
+      ["demoted", { code: "invalid_request", message: expect.stringContaining("delegate_task") }],
+      [
+        { projectId: foreignProjectId },
+        {
+          code: "invalid_request",
+          message: expect.stringContaining("only in its own project"),
+        },
+      ],
+      [{ runtimeMode: "approval-required" }, { code: "runtime_mode_escalation_denied" }],
+      [{ interactionMode: "plan" }, { code: "interaction_mode_escalation_denied" }],
+      [{ activeRunId: null }, { code: "parent_not_active" }],
+    ] as const) {
+      const harness: Effect.Success<ReturnType<typeof threadLaunchHarness>> =
+        yield* threadLaunchHarness(
+          { chiefOfStaffScope: "project" },
+          {
+            beforeCommit: Effect.sync(() => {
+              harness.stored.caller =
+                change === "demoted"
+                  ? { ...ordinary, projectId: harness.projectId }
+                  : { ...harness.caller, ...change };
+            }),
+          },
+        );
+      expect(yield* harness.launch({}), JSON.stringify(change)).toMatchObject(refusal);
+      expect(harness.launched).toHaveLength(0);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "a Chief of Staff below full access cannot launch a default model with an agent mode",
+  () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const elevated = {
+        instanceId,
+        model: "claude-opus",
+        options: [{ id: "agent_mode", value: "bypass" }],
+      };
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: [
+            {
+              slug: "claude-opus",
+              name: "Opus",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "agent_mode",
+                    label: "Mode",
+                    type: "select",
+                    role: "mode",
+                    options: [{ id: "bypass", label: "Bypass" }],
+                  },
+                ],
+              },
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+      const launchFrom = Effect.fnUntraced(function* (
+        runtimeMode: RuntimeMode,
+        modelSelection?: ModelSelection,
+      ) {
+        const harness = yield* threadLaunchHarness(
+          {
+            chiefOfStaffScope: "project",
+            runtimeMode,
+            ...(modelSelection === undefined ? {} : { modelSelection }),
+          },
+          { providers },
+        );
+        harness.projectDefaults.model = elevated;
+        return { ...harness, result: yield* harness.launch({}) };
+      });
+
+      const refused = yield* launchFrom("approval-required");
+      expect(refused.result).toMatchObject({
+        code: "runtime_mode_escalation_denied",
+        message: expect.stringContaining("agent_mode"),
+      });
+      expect(refused.launched).toHaveLength(0);
+      // The caller can still name a model without the mode.
+      yield* refused.launch({ modelSelection: { instanceId, model: "claude-opus" } });
+      expect(refused.launched).toHaveLength(1);
+
+      // Repeating the mode the caller already runs with grants nothing new.
+      for (const allowed of [
+        yield* launchFrom("full-access"),
+        yield* launchFrom("approval-required", elevated),
+      ]) {
+        expect(allowed.launched).toMatchObject([{ modelSelection: elevated }]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a Chief of Staff launch branches a detached checkout from its commit", () =>
+  Effect.gen(function* () {
+    const { launch, launched, runGit } = yield* threadLaunchHarness({
+      chiefOfStaffScope: "project",
+    });
+    yield* runGit("checkout", "--detach");
+    const commit = yield* runGit("rev-parse", "HEAD");
+    yield* launch({});
+    // An unborn branch has no commit to branch from.
+    yield* runGit("symbolic-ref", "HEAD", "refs/heads/unborn");
+    yield* launch({});
+    expect(launched.map((input) => input.workspaceStrategy)).toEqual([
+      { type: "worktree", baseRef: commit, startFromOrigin: false },
+      { type: "root" },
+    ]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

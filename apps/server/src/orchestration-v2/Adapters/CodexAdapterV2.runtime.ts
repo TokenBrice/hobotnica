@@ -17,6 +17,8 @@ import { getNativeThreadId } from "./CodexAdapterV2.protocol.ts";
 import {
   codexCyberAccess,
   codexThreadLoadParams,
+  holdsChiefOfStaffInstructions,
+  withChiefOfStaffInstructions,
   withCodexCatalogEffort,
 } from "./CodexAdapterV2.threads.ts";
 import { isDescendantCodexTurn } from "./CodexAdapterV2.items.ts";
@@ -65,27 +67,66 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
     return false;
   });
 
+  /**
+   * Notes on the provider thread that its conversation holds the role's instructions, before Codex
+   * can read them. The note outlives this session, so a later turn without the role can revoke them.
+   */
+  const recordChiefOfStaffInstructions = Effect.fn("CodexAdapterV2.recordChiefOfStaffInstructions")(
+    function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+      const { appThread, runtimePolicy } = turnInput;
+      if (
+        appThread.chiefOfStaffScope === undefined ||
+        isDelegatedAppThread(appThread) ||
+        runtimePolicy.workspaceAccess === "read_only"
+      )
+        return turnInput;
+      const providerThread = {
+        ...withChiefOfStaffInstructions(turnInput.providerThread),
+        updatedAt: yield* DateTime.now,
+      };
+      yield* ops.emitProviderEvent({
+        type: "provider_thread.updated",
+        driver: CODEX_PROVIDER,
+        providerThread,
+      });
+      return { ...turnInput, providerThread };
+    },
+  );
+
   const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(function* (
-    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    requestedInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
   ) {
-    const threadId = yield* getNativeThreadId(turnInput.providerThread);
+    const threadId = yield* getNativeThreadId(requestedInput.providerThread);
+    const mcpSession = yield* mcpSessions.read(requestedInput.threadId);
+    const heldChiefOfStaffInstructions = holdsChiefOfStaffInstructions(
+      requestedInput.providerThread,
+    );
+    const turnInput =
+      mcpSession === undefined || heldChiefOfStaffInstructions
+        ? requestedInput
+        : yield* recordChiefOfStaffInstructions(requestedInput);
     // A thread can reach its first turn without ensureThread or resumeThread, like a fork.
     if (!appThreadByNativeThread.has(threadId)) {
       appThreadByNativeThread.set(threadId, turnInput.threadId);
       yield* ops.reportStartupPhase();
     }
-    const mcpSession = yield* mcpSessions.read(turnInput.threadId);
     const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
     const config = yield* ops.readThreadConfig(turnInput.runtimePolicy.cwd);
     const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
     const enabled = yield* adapterOptions.backgroundCompaction ?? Effect.succeed(false);
     const loaded = ctx.state.loadedBackgroundCompaction.get(threadId);
-    // Only a fresh load changes async compaction. Keep the current MCP overrides if config/read failed.
-    // While background work is live, `loaded` keeps the old setting so a later turn reloads.
+    const role = turnInput.appThread.chiefOfStaffScope ?? null;
+    const listedRole = ctx.state.listedToolsRole.get(threadId);
+    // Only a fresh load changes async compaction or lists the MCP tools a changed role offers.
+    // Keep the current MCP overrides if config/read failed. While background work is live, `loaded`
+    // and `listedRole` keep the old values so a later turn reloads.
     if (
       (loaded === "unloaded" ||
-        (config !== undefined && loaded !== undefined && loaded !== enabled)) &&
+        (config !== undefined &&
+          loaded !== undefined &&
+          (loaded !== enabled ||
+            (mcpSession !== undefined && listedRole !== undefined && listedRole !== role)))) &&
       !(yield* nativeThreadHasLiveWork(threadId))
     ) {
       if (loaded !== "unloaded") {
@@ -119,6 +160,9 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
           ),
         );
       ctx.state.loadedBackgroundCompaction.set(threadId, enabled);
+      ctx.state.listedToolsRole.set(threadId, role);
+    } else if (listedRole === undefined) {
+      ctx.state.listedToolsRole.set(threadId, role);
     }
     const turnStartParams = yield* buildCodexTurnStartParams({
       cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
@@ -132,6 +176,7 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
       forge: mcpSession?.forge,
       subagent: isDelegatedAppThread(turnInput.appThread),
       chiefOfStaffScope: turnInput.appThread.chiefOfStaffScope,
+      heldChiefOfStaffInstructions,
       omitServiceTier: adapterOptions.resolveRuntime !== undefined,
       ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
       ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

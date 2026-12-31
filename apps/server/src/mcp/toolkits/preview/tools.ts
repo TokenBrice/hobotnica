@@ -232,7 +232,7 @@ const PreviewWaitForTool = readonlyBrowserTool(
 const PreviewConfigureTool = safeBrowserTool(
   Tool.make("preview_configure", {
     description:
-      "Set viewport mode (fill, freeform with width/height, or preset with preset/orientation) or colorScheme (dark, light, system).",
+      "Set viewport mode (fill, freeform with width/height, or preset with preset/orientation) or colorScheme.",
     parameters: Schema.Struct({
       ...PreviewAutomationResizeInput.fields,
       mode: Schema.optional(PreviewAutomationResizeInput.fields.mode),

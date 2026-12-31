@@ -57,7 +57,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateWaveTool = Tool.make("delegate_wave", {
   description:
-    "Run parallel tasks or a roster with brief, seatBriefs or tasks. Wakes on finish. Reuse a stable clientRequestId for retries.",
+    "Run parallel tasks or a roster with brief, seatBriefs or tasks. Wakes on finish. Retry with the same clientRequestId.",
   parameters: OrchestratorMcpDelegateWaveInput,
   success: OrchestratorMcpDelegateWaveResult,
   failure: OrchestratorMcpFailure,
@@ -109,7 +109,7 @@ const TaskResumeTool = Tool.make("task_resume", {
 
 const TaskCancelTool = Tool.make("task_cancel", {
   description:
-    "Cancel by taskId or waveId (its id or the clientRequestId you gave delegate_wave), including active and queued delegates. Finished results stay.",
+    "Cancel active and queued delegates by taskId or waveId (accepts delegate_wave's clientRequestId). Finished results stay.",
   parameters: OrchestratorMcpTaskCancelInput,
   success: OrchestratorMcpTaskCancelResult,
   failure: OrchestratorMcpFailure,
@@ -122,7 +122,7 @@ const TaskCancelTool = Tool.make("task_cancel", {
 
 const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
   description:
-    "Before ending your turn, mark background command or Monitor IDs to wake on completion. Returns immediately. Skip persistent servers/watchers. If no ID matches, the wait fails. Read output for finished tasks. Set needsUserAction=true only for work the user must finish (e.g. sign-in). waiting=false clears marks without stopping tasks.",
+    "Before ending your turn, mark background command or Monitor IDs to wake on completion. Returns immediately. Skip persistent servers/watchers. Fails if no ID matches. Read output for finished tasks. needsUserAction=true only for work the user must finish (e.g. sign-in). waiting=false clears marks without stopping tasks.",
   parameters: Schema.Struct({
     taskId: Schema.optionalKey(TrimmedNonEmptyString),
     taskIds: Schema.optionalKey(

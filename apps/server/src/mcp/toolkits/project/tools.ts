@@ -171,12 +171,13 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "Defaults to project settings, which may create a worktree. Use root for the shared checkout.",
+          "Chief of Staff default: a new worktree from the project's branch or detached commit; the shared folder without a commit or Git, and in Scratch. Otherwise project settings, which may create a worktree. Use root for the shared checkout.",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(120000)).annotate({
-        description: "First prompt. Idle without input.",
+        description:
+          "First prompt. A Chief of Staff must send this or attachments; other launches stay idle without.",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),

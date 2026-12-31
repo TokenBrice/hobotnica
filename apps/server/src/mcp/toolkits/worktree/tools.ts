@@ -47,7 +47,7 @@ const WorktreeCleanupTool = Tool.make("hobotnica_worktree_cleanup", {
 
 const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
   description:
-    "Move this thread to a new worktree. Call last. The session ends and work resumes there automatically. Fails in a worktree.",
+    "Move this thread to a new worktree. Call last: the session ends and work resumes there. Fails in a worktree.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,
@@ -69,7 +69,7 @@ const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
 
 const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   description:
-    "Report this thread’s worktree, branch, root, startFromOrigin default and setup script result. Check setupScript.status after setupActive clears.",
+    "Report this thread's worktree, branch, root, startFromOrigin default and setup script result. Check setupScript.status after setupActive clears.",
   // Never an empty Schema.Struct({}): it serializes to `anyOf: [object, array]`, which is not a
   // valid MCP tool input schema and makes clients reject the whole server.
   parameters: Schema.Struct({
@@ -90,7 +90,7 @@ const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
-  description: "List branch refs and checkout paths. Defaults to this thread’s workspace.",
+  description: "List branch refs and checkout paths. Defaults to this thread's workspace.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
     query: VcsListRefsInput.fields.query,

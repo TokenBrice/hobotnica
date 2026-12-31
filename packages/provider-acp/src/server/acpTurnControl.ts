@@ -514,16 +514,18 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
       // load/resume can invoke client methods; install the incoming policy before activation.
       ctx.cell.latestRuntimePolicy = turnInput.runtimePolicy;
       const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
-      const restartAfterInterrupt = yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
+      yield* ctx.ops.retireRuntimeForToolRole(turnInput);
+      const runtimeRestarted = yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
         turnInput.threadId,
       );
       const needsSessionActivation =
-        (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
+        (yield* Ref.get(activeSessionId)) !== requestedSessionId || runtimeRestarted;
       if (needsSessionActivation) {
         const activated = yield* ctx.ops.activateSession(requestedSessionId, turnInput.threadId);
         yield* Ref.set(activeSessionId, activated.sessionId);
         yield* Ref.set(loadingSessionId, null);
         yield* ctx.ops.setActiveSessionSetup(activated);
+        ctx.cell.listedToolsRole = turnInput.appThread.chiefOfStaffScope ?? null;
         // A reopened session can lack a usable model list. Reactivate on the next send.
         yield* ctx.ops
           .configureSession(activated, turnInput.modelSelection, turnInput.runtimePolicy)

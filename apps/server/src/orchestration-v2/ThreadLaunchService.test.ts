@@ -500,6 +500,65 @@ it.effect("retains automation and sender attribution while a message waits in th
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("keeps a Chief of Staff launch's launcher and sender, and never its role", () => {
+  const harness = makeHarness({ runSetup: () => Effect.never });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { threadId: launcher } = yield* launches.launch(
+      launchInput({ command: "command:chief", thread: "thread:chief" }),
+    );
+    yield* threads.dispatch({
+      type: "thread.chief-of-staff.set",
+      commandId: CommandId.make("command:chief:role"),
+      threadId: launcher,
+      scope: "project",
+    });
+    assert.equal((yield* threads.getThreadShell(launcher))?.chiefOfStaffScope, "project");
+    assert.equal(yield* threads.countActiveLaunchedByThreadId(launcher), 0);
+
+    const input = launchInput({
+      command: "command:chief:launch",
+      thread: "thread:chief:launched",
+      message: "Build it",
+      workspace: { type: "worktree", baseRef: "main" },
+    });
+    const launch = launches.launch({
+      ...input,
+      initialMessage: { ...input.initialMessage!, senderThreadId: launcher },
+      launchedByThreadId: launcher,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const first = yield* launch;
+    const replay = yield* launch;
+    assert.isFalse(first.resumed);
+    assert.isTrue(replay.resumed);
+    assert.equal(replay.threadId, first.threadId);
+    for (const { projection } of [first, replay]) {
+      assert.equal(projection.thread.launchedByThreadId, launcher);
+      assert.isUndefined(projection.thread.chiefOfStaffScope);
+      assert.deepEqual(
+        projection.messages.map((message) => message.senderThreadId),
+        [launcher],
+      );
+      assert.equal(projection.runs.length, 1);
+    }
+    const created = yield* threads.streamStoredEventsFrom({ threadId: first.threadId }).pipe(
+      Stream.filterMap(({ event }) =>
+        event.type === "thread.created" ? Result.succeed(event) : Result.failVoid,
+      ),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
+    assert.equal(created.payload.launchedByThreadId, launcher);
+    assert.isUndefined(created.payload.chiefOfStaffScope);
+    // The replay adds no second launch, and the launched thread launches nothing itself.
+    assert.equal(yield* threads.countActiveLaunchedByThreadId(launcher), 1);
+    assert.equal(yield* threads.countActiveLaunchedByThreadId(first.threadId), 0);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("a run asked for a result stores what its agent submits once it fits the schema", () => {
   const harness = makeHarness({ runSetup: () => Effect.never });
   const outputSchema = {

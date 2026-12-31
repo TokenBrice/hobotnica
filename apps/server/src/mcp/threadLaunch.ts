@@ -39,12 +39,20 @@ import {
 import {
   providerOptionDescriptors,
   refuseAgentModePick,
+  resolveInteractionMode,
   resolveRuntimeMode,
 } from "./delegatedTaskModes.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { StartedModes } from "./McpToolAccess.ts";
 import { requireAdvertisedModel, validateModelOptions } from "./orchestrator/targets.ts";
-import { newCommandId, readCaller, resolveProjectId, unavailable } from "./threadAccess.ts";
+import {
+  assertLiveCaller,
+  type Caller,
+  newCommandId,
+  readCaller,
+  resolveProjectId,
+  unavailable,
+} from "./threadAccess.ts";
 
 /** What `hobotnica_thread_launch` takes, once decoded. */
 export interface ThreadLaunchInput {
@@ -117,9 +125,13 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
 const NON_REPOSITORY_FATAL =
   /^fatal: (?:not a git repository|gitfile does not point to a valid repository)/im;
 
-/** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
+/**
+ * Branches from the checkout's current branch, as the composer does. A checkout with no commit stays
+ * shared, and so does a detached HEAD unless `allowDetachedHeadCommit` branches from its commit.
+ */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
+  options: { readonly allowDetachedHeadCommit: boolean },
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
@@ -155,7 +167,13 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
       timeoutMs: 5_000,
     })
     .pipe(Effect.orElseSucceed(() => null));
-  if (head?.exitCode === 1) return undefined;
+  if (head?.exitCode === 1) {
+    if (!options.allowDetachedHeadCommit) return undefined;
+    const commitSha = commit.stdout.trim();
+    if (commitSha.length === 0) return yield* unreadable;
+    // The commit is exact, so there is no newer remote version of it to fetch.
+    return { type: "worktree" as const, baseRef: commitSha, startFromOrigin: false };
+  }
   const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
@@ -207,22 +225,35 @@ const assertChiefOfStaffTarget = Effect.fn("mcp.assertChiefOfStaffTarget")(funct
     );
 });
 
+const assertMayLaunch = ({ caller, scope }: Caller) =>
+  scope.thread !== undefined &&
+  (scope.thread.subagent === true ||
+    caller?.chiefOfStaffScope === undefined ||
+    isDelegatedAppThread(caller))
+    ? Effect.fail(
+        invalidLaunch(
+          "Agents inside a thread cannot create top-level threads; use delegate_task to spawn a child agent instead.",
+        ),
+      )
+    : Effect.void;
+
+/** Options the caller already runs with, so a launch on the same instance may repeat them. */
+const heldOptions = ({ caller }: Caller, { instanceId }: ModelSelection) =>
+  caller?.modelSelection.instanceId === instanceId ? caller.modelSelection.options : undefined;
+
 /** Starts a top-level thread for a caller outside any thread, or for a Chief of Staff thread. */
 export const launchThread = Effect.fnUntraced(function* (
   input: ThreadLaunchInput,
   { runtimeMode, interactionMode, linkOrigin }: StartedModes,
 ) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
   const context = yield* readCaller();
-  const { caller } = context;
-  if (
-    scope.thread !== undefined &&
-    (scope.thread.subagent === true ||
-      caller?.chiefOfStaffScope === undefined ||
-      isDelegatedAppThread(caller))
-  )
+  const { caller, scope } = context;
+  yield* assertMayLaunch(context);
+  const attachments = input.attachments ?? [];
+  // An idle thread has no run, so it would not count against the launch cap.
+  if (caller !== undefined && !input.message?.trim() && attachments.length === 0)
     return yield* invalidLaunch(
-      "Agents inside a thread cannot create top-level threads; use delegate_task to spawn a child agent instead.",
+      "Chief of Staff launches require an initial message or attachments.",
     );
   // A retry with the same key replays the first launch: the ids derive
   // from the caller and the key, and the launch service replays a
@@ -233,7 +264,6 @@ export const launchThread = Effect.fnUntraced(function* (
       : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
   const threadId = ThreadId.make(commandId);
   const messageId = MessageId.make(commandId);
-  const attachments = input.attachments ?? [];
   if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
@@ -282,18 +312,18 @@ export const launchThread = Effect.fnUntraced(function* (
   // A retry of an accepted launch replays it: it keeps the model it started
   // with and skips the checks only a new launch needs, which the project
   // may no longer pass, such as a base branch deleted since.
-  const launched =
-    input.clientRequestId === undefined
-      ? null
-      : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
-  const launchedModel =
-    launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
+  const readLaunched = Effect.gen(function* () {
+    if (input.clientRequestId === undefined) return undefined;
+    const launched = yield* context.threads
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(unavailable));
+    if (launched === null || launched.deletedAt !== null) return undefined;
+    if (launched.projectId !== projectId)
+      return yield* invalidLaunch("A launch retry must use the original project.");
+    return launched;
+  });
+  const launchedModel = (yield* readLaunched)?.modelSelection;
   const replaying = launchedModel !== undefined;
-  if (launched !== null && replaying && launched.projectId !== projectId)
-    return yield* new OrchestratorMcpFailure({
-      code: "invalid_request",
-      message: "A launch retry must use the original project.",
-    });
   const project =
     replaying && input.workspaceStrategy?.type !== "existing_worktree"
       ? undefined
@@ -344,7 +374,7 @@ export const launchThread = Effect.fnUntraced(function* (
         callerRuntimeMode: context.limits.runtimeMode,
         picked: requestedSelection.options,
         descriptors: providerOptionDescriptors(provider),
-        held: undefined,
+        held: heldOptions(context, requestedSelection),
       });
       if (provider === undefined) return requestedSelection;
       yield* requireAdvertisedModel(provider, model);
@@ -400,7 +430,9 @@ export const launchThread = Effect.fnUntraced(function* (
       (projectSettings.defaultThreadEnvMode ??
         resolveProjectFileBackedSetting("defaultThreadEnvMode", null, projectFile).value) ===
         "worktree")
-      ? yield* defaultWorktreeStrategy(project.workspaceRoot)
+      ? yield* defaultWorktreeStrategy(project.workspaceRoot, {
+          allowDetachedHeadCommit: caller !== undefined,
+        })
       : workspaceStrategy;
   // An omitted startFromOrigin follows the new-worktree setting, as the composer and
   // hobotnica_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
@@ -441,6 +473,34 @@ export const launchThread = Effect.fnUntraced(function* (
       message:
         "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
     });
+  const providers = replaying ? [] : yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+  // A project default or the caller's own model can carry an agent mode no one picked in this call.
+  const assertModelWithinLimits = (current: Caller) =>
+    replaying
+      ? Effect.void
+      : refuseAgentModePick({
+          callerRuntimeMode: current.limits.runtimeMode,
+          picked: modelSelection.options,
+          descriptors: providerOptionDescriptors(
+            withWorkspaceModels(
+              providers,
+              strategy?.type === "existing_worktree"
+                ? strategy.worktreePath
+                : project?.workspaceRoot,
+            ).find((provider) => provider.instanceId === modelSelection.instanceId),
+          ),
+          held: heldOptions(current, modelSelection),
+        }).pipe(
+          Effect.mapError((error) =>
+            input.modelSelection === undefined
+              ? new OrchestratorMcpFailure({
+                  code: error.code,
+                  message: `The default model selection was refused. ${error.message} Pass modelSelection without it.`,
+                })
+              : error,
+          ),
+        );
+  yield* assertModelWithinLimits(context);
   let startedRuntimeMode =
     projectSettings !== undefined && input.runtimeMode === undefined
       ? yield* resolveRuntimeMode(runtimeMode, projectSettings.defaultRuntimeMode).pipe(
@@ -448,7 +508,6 @@ export const launchThread = Effect.fnUntraced(function* (
         )
       : runtimeMode;
   if (!replaying) {
-    const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
     startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
       modelSelection,
       supportedRuntimeModes: providers.find(
@@ -485,6 +544,7 @@ export const launchThread = Effect.fnUntraced(function* (
             messageId,
             text: input.message ?? "",
             attachments,
+            ...(caller === undefined ? {} : { senderThreadId: caller.id }),
             ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           },
         }),
@@ -509,20 +569,33 @@ export const launchThread = Effect.fnUntraced(function* (
       return unavailable();
     }),
   );
-  const result = yield* caller === undefined || replaying
+  // The wait for the permit can outlast the role, project and modes checked above, and a
+  // concurrent call with the same key may have launched this thread meanwhile.
+  const launchAsChiefOfStaff = Effect.fn("mcp.launchAsChiefOfStaff")(function* (
+    launcherId: ThreadId,
+  ) {
+    const current = yield* readCaller();
+    yield* assertLiveCaller(current);
+    yield* assertMayLaunch(current);
+    if (current.caller !== undefined)
+      yield* assertChiefOfStaffTarget(current.caller, { projectId });
+    yield* resolveRuntimeMode(current.limits.runtimeMode, startedRuntimeMode);
+    yield* resolveInteractionMode(current.limits.interactionMode, startedInteractionMode);
+    yield* assertModelWithinLimits(current);
+    if ((yield* readLaunched) === undefined) {
+      const active = yield* context.threads
+        .countActiveLaunchedByThreadId(launcherId)
+        .pipe(Effect.mapError(unavailable));
+      if (active >= MAX_ACTIVE_COS_LAUNCHED_THREADS)
+        return yield* invalidLaunch(
+          `This Chief of Staff already has ${MAX_ACTIVE_COS_LAUNCHED_THREADS} active launched threads, the most allowed. No thread was created. Wait for one to finish, or message one with hobotnica_thread_send.`,
+        );
+    }
+    return yield* launch;
+  });
+  const result = yield* caller === undefined
     ? launch
-    : context.threads.countActiveLaunchedByThreadId(caller.id).pipe(
-        Effect.mapError(unavailable),
-        Effect.filterOrFail(
-          (active) => active < MAX_ACTIVE_COS_LAUNCHED_THREADS,
-          () =>
-            invalidLaunch(
-              `This Chief of Staff already has ${MAX_ACTIVE_COS_LAUNCHED_THREADS} active launched threads, the most allowed. No thread was created. Wait for one to finish, or message one with hobotnica_thread_send.`,
-            ),
-        ),
-        Effect.andThen(launch),
-        chiefOfStaffLaunches.withPermits(1),
-      );
+    : chiefOfStaffLaunches.withPermits(1)(launchAsChiefOfStaff(caller.id));
   const thread = result.projection.thread;
   const run = result.projection.runs.find((run) => run.userMessageId === messageId);
   return {

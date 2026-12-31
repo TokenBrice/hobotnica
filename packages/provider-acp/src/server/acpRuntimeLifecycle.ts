@@ -1,4 +1,5 @@
 import type { ThreadId } from "@hobotnica/contracts";
+import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { AgentScope, AgentScopeThreadId } from "@hobotnica/shared/AgentScope";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -407,6 +408,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
   ) {
     yield* Ref.set(runtimeRestartRequired, false);
+    ctx.cell.listedToolsRole = undefined;
     yield* Ref.set(activeSessionId, candidate.sessionId);
     yield* ctx.ops.setActiveSessionSetup(candidate);
     yield* Ref.set(activeSelection, null);
@@ -443,6 +445,42 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     );
   });
 
+  /**
+   * An agent without a tool proxy keeps the tools it listed at session setup, so a gained or lost
+   * Chief of Staff role needs a new process. Runs between turns, under the transition permit.
+   */
+  const retireRuntimeForToolRole = Effect.fn("AcpAdapterV2.retireRuntimeForToolRole")(function* (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+  ) {
+    const role = turnInput.appThread.chiefOfStaffScope ?? null;
+    const listed = ctx.cell.listedToolsRole;
+    if (listed === undefined) {
+      ctx.cell.listedToolsRole = role;
+      return;
+    }
+    if (
+      listed === role ||
+      flavor.mcpToolExposure === "deferred-proxy" ||
+      (yield* mcpSessions.read(turnInput.threadId)) === undefined ||
+      // Without a reopen the restart would lose the conversation.
+      !(ctx.cell.negotiated.canLoadSession || ctx.cell.negotiated.canResumeSession) ||
+      // The old role stays recorded, so a turn after the work ends restarts instead.
+      (yield* ctx.ops.sessionHasPendingBackgroundWork)
+    )
+      return;
+    yield* runtimeCallbackPermit.withPermit(
+      Effect.gen(function* () {
+        yield* ctx.ops.awaitAdmittedNativeResponses;
+        yield* ctx.ops.quarantineNativeTransportAtGeneration(
+          yield* Ref.get(runtimeCallbackGeneration),
+        );
+        yield* ctx.ops.advanceRuntimeCallbackGeneration;
+        yield* Ref.set(runtimeRestartRequired, true);
+      }),
+    );
+    yield* ctx.ops.cancelPendingRuntimeRequests();
+  });
+
   const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
     threadId: ThreadId | null,
   ) {
@@ -450,6 +488,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     if (!restartRequired) return false;
     yield* restartAcpRuntime(threadId);
     yield* Ref.set(runtimeRestartRequired, false);
+    ctx.cell.listedToolsRole = undefined;
     yield* Ref.set(activeSessionId, null);
     yield* Ref.set(activeSessionSetup, null);
     yield* ctx.ops.resetPublishedCatalogKey;
@@ -470,6 +509,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     startAcpRuntime,
     startReplacementAcpRuntime,
     commitReplacementSession,
+    retireRuntimeForToolRole,
     restartRuntimeAfterTeardownIfRequired,
   } satisfies Pick<
     AcpOps,
@@ -478,6 +518,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     | "startAcpRuntime"
     | "startReplacementAcpRuntime"
     | "commitReplacementSession"
+    | "retireRuntimeForToolRole"
     | "restartRuntimeAfterTeardownIfRequired"
   >;
 }

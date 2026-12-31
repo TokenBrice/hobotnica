@@ -54,14 +54,14 @@ export const IssueTargetInput = Schema.Struct({
   ),
   projectId: Schema.optional(
     ProjectId.annotate({
-      description: "Default: thread project.",
+      description: "Default: this project.",
     }),
   ),
 });
 export type IssueTargetInput = typeof IssueTargetInput.Type;
 
 const ThreadTargetInput = Schema.Struct({
-  threadId: Schema.optional(ThreadId.annotate({ description: "Current thread by default." })),
+  threadId: Schema.optional(ThreadId.annotate({ description: "Default: thread." })),
 });
 
 export class IssueTargetIncompleteError extends Schema.TaggedError<IssueTargetIncompleteError>()(
@@ -246,7 +246,7 @@ export type ListThreadIssuesResult = typeof ListThreadIssuesResult.Type;
 const ListIssuesTool = Tool.make("list_issues", {
   description: "List project issues by latest update. Page with `cursors=nextCursors`.",
   parameters: Schema.Struct({
-    projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
+    projectId: Schema.optional(ProjectId.annotate({ description: "Default: this project." })),
     state: Schema.optional(IssueListState.annotate({ description: "Default: open." })),
     labels: IssueListInput.fields.labels,
     assignee: IssueListInput.fields.assignee,
@@ -289,7 +289,7 @@ const ReadIssueTool = Tool.make("read_issue", {
 const CreateIssueTool = Tool.make("create_issue", {
   description: "File an issue and link it to the target thread by default.",
   parameters: Schema.Struct({
-    projectId: Schema.optional(ProjectId.annotate({ description: "Default: thread project." })),
+    projectId: Schema.optional(ProjectId.annotate({ description: "Default: this project." })),
     scope: Schema.optional(
       TrimmedNonEmptyString.annotate({
         description: "Team/repo, e.g. OPS.",

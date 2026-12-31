@@ -171,6 +171,35 @@ export function providerThreadFromCodexThread(input: {
   });
 }
 
+const CHIEF_OF_STAFF_INSTRUCTIONS = "chief-of-staff";
+
+/** Codex resends its other instructions every turn, so its record only marks the role's. */
+export const holdsChiefOfStaffInstructions = ({
+  nativeMetadata,
+  nativeThreadRef,
+}: OrchestrationV2ProviderThread) => {
+  const delivered = nativeMetadata?.deliveredInstructions;
+  return (
+    delivered?.instructions === CHIEF_OF_STAFF_INSTRUCTIONS &&
+    delivered.nativeThreadId === nativeThreadRef?.nativeId
+  );
+};
+
+export const withChiefOfStaffInstructions = (
+  providerThread: OrchestrationV2ProviderThread,
+): OrchestrationV2ProviderThread => {
+  const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+  return nativeThreadId == null
+    ? providerThread
+    : {
+        ...providerThread,
+        nativeMetadata: {
+          ...providerThread.nativeMetadata,
+          deliveredInstructions: { nativeThreadId, instructions: CHIEF_OF_STAFF_INSTRUCTIONS },
+        },
+      };
+};
+
 export const CodexChildSelection = Schema.Struct({
   thread: Schema.Struct({ id: Schema.String }),
   model: Schema.NullOr(Schema.String),
