@@ -1920,4 +1920,36 @@ describe("shellReducer", () => {
       }).active.map((item) => item.thread.id),
     ).toEqual(["t-unsettled", "t-new", "t-keyed-second", "t-keyed-first"]);
   });
+
+  it("does not subtract older settled Chief of Staff threads from unloadedSettledCount", () => {
+    const state = applyShellStreamItem(createInitialShellState(), {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 12,
+        projects: [makeProject("proj-1", "Hobotnica")],
+        threads: [
+          makeThread("t-cos-old-settled", "proj-1", {
+            chiefOfStaffScope: "project",
+            settledOverride: "settled",
+            settledAt: "2026-11-20T00:00:00.000Z",
+          }),
+          makeThread("t-plain-old-settled", "proj-1", {
+            settledOverride: "settled",
+            settledAt: "2026-11-21T00:00:00.000Z",
+          }),
+        ],
+        archivedThreads: [],
+        olderSettled: {
+          before: "2026-11-25T00:00:00.000Z",
+          asOfSequence: 12,
+          counts: [{ projectId: "proj-1", count: 3 }],
+        },
+      },
+    });
+    const result = selectFlatNavThreads(state, { projectFilterId: "proj-1" });
+    // Only the plain older settled thread subtracts from the server's count (3 - 1 = 2).
+    expect(result.unloadedSettledCount).toBe(2);
+    expect(result.settledTotalCount).toBe(4);
+  });
 });

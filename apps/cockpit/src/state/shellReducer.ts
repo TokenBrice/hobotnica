@@ -1191,7 +1191,9 @@ export function selectFlatNavThreads(
   if (olderSettled !== null && olderSettled.before.length > 0) {
     const loadedOlderByProject = new Map<string, number>();
     for (const item of loadedSettledInScope) {
+      // Settled Chief of Staff threads are always included and excluded from server olderSettled counts.
       if (
+        item.thread.chiefOfStaffScope === undefined &&
         item.thread.settledOverride === "settled" &&
         item.thread.settledAt !== null &&
         isBeforeIso(item.thread.settledAt, olderSettled.before)
