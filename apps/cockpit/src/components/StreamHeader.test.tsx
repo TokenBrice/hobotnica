@@ -419,6 +419,8 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       "Regenerate title",
       "Fork thread",
       "Filter by Hobotnica",
+      "Set as Project Chief of Staff",
+      "Set as Global Chief of Staff",
       "Auto-settle behavior",
       "Open workspace in editor",
       "Copy",
@@ -546,6 +548,8 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       "Regenerate title",
       "Fork thread",
       "Filter by Hobotnica",
+      "Set as Project Chief of Staff",
+      "Set as Global Chief of Staff",
       "Auto-settle behavior",
       "Open workspace in editor",
       "Copy",
@@ -1523,7 +1527,7 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
     seed({ launchedByThreadId: launcherId, chiefOfStaffScope: "global" }, {});
     act(() => root.render(<StreamHeader />));
     await act(async () => setLanguage("sr-Cyrl"));
-    expect(badge()?.textContent).toBe("Глобални ШШ");
+    expect(badge()?.textContent).toBe("Глобални ШК");
     expect(chip()?.textContent).toBe("Од: Pharos CoS");
   });
 });
