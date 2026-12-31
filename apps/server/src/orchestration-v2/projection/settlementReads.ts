@@ -74,6 +74,10 @@ export const makeSettlementReads = (ctx: Deps) => {
               AND t.archived_at IS NULL
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              AND NOT (
+                json_valid(t.payload_json)
+                AND json_extract(t.payload_json, '$.chiefOfStaffScope') IS NOT NULL
+              )
               AND (
                 json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
                 OR NOT EXISTS (

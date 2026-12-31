@@ -198,6 +198,38 @@ describe("isAutoSettlementCandidate", () => {
   });
 });
 
+describe.each(["project", "global"] as const)("a %s Chief of Staff thread", (scope) => {
+  it("is never an automatic settlement candidate", () => {
+    expect(ThreadSettlementService.isAutoSettlementCandidate(shell(), NOW_MS)).toBe(true);
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        shell({ chiefOfStaffScope: scope }),
+        NOW_MS,
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    { reason: "inactivity", pullRequest: null, autoSettleAfterDays: 2, autoSettleOnMerge: false },
+    {
+      reason: "a pull request merge",
+      pullRequest: { state: "merged" as const, mergedAt: DateTime.formatIso(at(-1)) },
+      autoSettleAfterDays: null,
+      autoSettleOnMerge: true,
+    },
+  ])("does not settle after $reason", ({ reason: _reason, ...settings }) => {
+    const thread = shell({ latestUserMessageAt: at(-4 * DAY_MS) });
+    const input = { ...settings, thread, nowMs: NOW_MS };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toEqual(at(-4 * DAY_MS));
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...thread, chiefOfStaffScope: scope },
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("resolveAutoSettlementAt", () => {
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
@@ -1145,6 +1177,46 @@ describe("ThreadSettlementServiceV2 worker", () => {
         expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
           thread.id,
         ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("sweeps past idle and merged Chief of Staff threads", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const linkedAt = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+      const link = persistedLink("open", linkedAt);
+      const mergedLink = {
+        ...link,
+        snapshot: { ...link.snapshot!, state: "merged" as const, mergedAt: NOW },
+      };
+      const recent = DateTime.makeUnsafe("2026-08-27T00:00:00.000Z");
+      const threads = ([undefined, "project", "global"] as const).flatMap((scope) => {
+        const role = scope === undefined ? {} : { chiefOfStaffScope: scope };
+        return [
+          makeThread(`idle-${scope ?? "plain"}`, role),
+          // Too recent for inactivity, so only its merged pull request can settle it.
+          makeThread(`merged-${scope ?? "plain"}`, {
+            ...role,
+            latestUserMessageAt: recent,
+            pullRequests: [mergedLink],
+          }),
+        ];
+      });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot(threads),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: 3,
+          sidebarAutoSettleOnMerge: true,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(
+          (yield* Ref.get(fixture.commands)).map((command) => command.threadId).toSorted(),
+        ).toEqual(["idle-plain", "merged-plain"]);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

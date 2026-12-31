@@ -276,6 +276,8 @@ export const makeShellListings = (ctx: Deps) => {
       readonly delegated_from_environment_id: string | null;
       readonly delegated_from_thread_id: string | null;
       readonly delegated_from_title: string | null;
+      readonly chief_of_staff_scope: unknown;
+      readonly launched_by_thread_id: unknown;
       readonly settled_override: string | null;
       readonly settled_at: string | null;
     }>`
@@ -292,6 +294,8 @@ export const makeShellListings = (ctx: Deps) => {
           ${displayJsonField("t.payload_json", "$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
           ${displayJsonField("t.payload_json", "$.delegatedFrom.threadId")} AS delegated_from_thread_id,
           ${displayJsonField("t.payload_json", "$.delegatedFrom.title")} AS delegated_from_title,
+          ${displayJsonField("t.payload_json", "$.chiefOfStaffScope")} AS chief_of_staff_scope,
+          ${displayJsonField("t.payload_json", "$.launchedByThreadId")} AS launched_by_thread_id,
           ${displayJsonField("t.payload_json", "$.settledOverride")} AS settled_override,
           ${displayJsonField("t.payload_json", "$.settledAt")} AS settled_at
         FROM orchestration_v2_projection_threads t
@@ -315,6 +319,12 @@ export const makeShellListings = (ctx: Deps) => {
                     title: yield* decodeString(row.delegated_from_title ?? ""),
                   },
                 }),
+            ...(row.chief_of_staff_scope === "project" || row.chief_of_staff_scope === "global"
+              ? { chiefOfStaffScope: row.chief_of_staff_scope }
+              : {}),
+            ...(row.launched_by_thread_id === null
+              ? {}
+              : { launchedByThreadId: yield* decodeThreadId(row.launched_by_thread_id) }),
             settledOverride:
               row.settled_override === "settled" || row.settled_override === "active"
                 ? row.settled_override

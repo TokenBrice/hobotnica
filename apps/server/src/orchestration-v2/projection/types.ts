@@ -42,6 +42,7 @@ import type {
 } from "@hobotnica/contracts";
 import type * as DateTime from "effect/DateTime";
 import type * as Effect from "effect/Effect";
+import type { SqlError } from "effect/sql/SqlError";
 import type { ProjectionStoreV2Error } from "./errors.ts";
 import type { ProjectionCheckpointContext, PayloadRow, PullRequestThread } from "./codecs.ts";
 
@@ -100,6 +101,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "archivedAt"
   | "settledOverride"
   | "autoSettleDisabledAt"
+  | "chiefOfStaffScope"
   | "latestRunId"
   | "latestRunRequestedAt"
   | "latestRunStartedAt"
@@ -298,6 +300,8 @@ export type ActiveThreadListEntry = Pick<
   | "title"
   | "lineage"
   | "delegatedFrom"
+  | "chiefOfStaffScope"
+  | "launchedByThreadId"
   | "settledOverride"
   | "settledAt"
   | "updatedAt"
@@ -473,6 +477,21 @@ export interface ProjectionStoreV2Shape {
   readonly listActiveThreads: (
     projectId?: ProjectId,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
+  /** The active thread holding a Chief of Staff scope. */
+  readonly findChiefOfStaffThreadId: (
+    input:
+      | { readonly scope: "global" }
+      | { readonly scope: "project"; readonly projectId: ProjectId },
+  ) => Effect.Effect<ThreadId | null, SqlError>;
+  /** Each project's active Chief of Staff thread. */
+  readonly listChiefOfStaffByProject: () => Effect.Effect<
+    ReadonlyMap<ProjectId, ThreadId>,
+    SqlError
+  >;
+  /** How many active threads a thread launched still have a queued or active run. */
+  readonly countActiveLaunchedByThreadId: (
+    launcherThreadId: ThreadId,
+  ) => Effect.Effect<number, SqlError>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,

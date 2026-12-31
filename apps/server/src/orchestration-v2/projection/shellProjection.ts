@@ -321,10 +321,14 @@ export function visibleItemCountForShell(input: {
 }
 
 /** For optional shell fields whose readers treat absence like null or false. */
-export function recordedShellFields<Fields extends Partial<OrchestrationV2ThreadShell>>(
-  fields: Fields,
-): Partial<Fields> {
-  const recorded: Partial<Fields> = {};
+export function recordedShellFields<
+  Fields extends {
+    readonly [Key in keyof OrchestrationV2ThreadShell]?:
+      | OrchestrationV2ThreadShell[Key]
+      | undefined;
+  },
+>(fields: Fields): { [Key in keyof Fields]?: NonNullable<Fields[Key]> } {
+  const recorded: { [Key in keyof Fields]?: NonNullable<Fields[Key]> } = {};
   for (const key in fields) {
     const value = fields[key];
     if (value !== null && value !== undefined && value !== false) recorded[key] = value;
@@ -400,6 +404,8 @@ export function shellFromState(input: {
       titleRegeneration: input.state.thread.titleRegeneration,
       lastTitleRegeneration: input.state.thread.lastTitleRegeneration,
       limitRecovery: input.state.thread.limitRecovery,
+      chiefOfStaffScope: input.state.thread.chiefOfStaffScope,
+      launchedByThreadId: input.state.thread.launchedByThreadId,
     }),
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     activeSubagentCount: input.state.activeSubagentCount,

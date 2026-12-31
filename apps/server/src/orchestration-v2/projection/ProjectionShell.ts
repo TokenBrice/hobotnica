@@ -18,6 +18,7 @@ import { makeShellQueries, shellSnapshotReadError } from "./shellQueries.ts";
 import { makeShellDecoder } from "./shellDecoder.ts";
 import { makeShellListings } from "./shellListings.ts";
 import { makeSettlementReads } from "./settlementReads.ts";
+import { makeChiefOfStaffReads } from "./chiefOfStaffReads.ts";
 
 type ProjectionShellDeps = ProjectionServices & ProjectionReads & ProjectionTimeline;
 
@@ -169,6 +170,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     listPendingOperatorActions,
     listActiveThreads,
     listOlderSettledThreads,
+    ...makeChiefOfStaffReads(ctx),
     getThreadShell,
   };
 };

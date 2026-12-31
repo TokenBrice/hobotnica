@@ -284,6 +284,61 @@ it.effect(
     }).pipe(Effect.provide(layerSql)),
 );
 
+it.effect("sql: Chief of Staff threads are never candidates, idle or with a merged PR", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const mergedLink = {
+      ...pullRequestLink(1),
+      snapshot: {
+        state: "merged" as const,
+        title: "Pull request",
+        headBranch: "feature",
+        baseBranch: "main",
+        isDraft: false,
+        updatedAt: DateTime.formatIso(now),
+        syncedAt: DateTime.formatIso(now),
+        mergedAt: DateTime.formatIso(now),
+      },
+    };
+    const settles = (thread: ProjectionStore.ProjectionSettlementCandidate, onMerge: boolean) =>
+      resolveAutoSettlementAt({
+        thread,
+        pullRequest: null,
+        nowMs: DateTime.toEpochMillis(now),
+        autoSettleAfterDays: onMerge ? null : 7,
+        autoSettleOnMerge: onMerge,
+      }) !== null;
+    for (const [name, pullRequests, onMerge] of [
+      ["idle", [], false],
+      ["merged", [mergedLink], true],
+    ] as const) {
+      const plain = yield* createThread(`plain-${name}`, { pullRequests });
+      yield* createRun(plain);
+      const [candidate] = yield* store.getSettlementCandidates(plain);
+      assert.isDefined(candidate);
+      assert.isTrue(settles(candidate, onMerge));
+
+      for (const chiefOfStaffScope of ["project", "global"] as const) {
+        const chief = yield* createThread(`${chiefOfStaffScope}-${name}`, {
+          chiefOfStaffScope,
+          pullRequests,
+        });
+        yield* createRun(chief);
+        assert.deepEqual(yield* store.getSettlementCandidates(chief), []);
+        const shell = yield* store.getThreadShell(chief);
+        assert.isNotNull(shell);
+        assert.isFalse(settles({ ...shell, latestResumingMessageAt: null }, onMerge));
+      }
+    }
+    assert.deepEqual(
+      (yield* store.getSettlementCandidates()).map((thread) => thread.id).toSorted(),
+      ["thread:settlement:plain-idle", "thread:settlement:plain-merged"].map((id) =>
+        ThreadId.make(id),
+      ),
+    );
+  }).pipe(Effect.provide(layerSql)),
+);
+
 it.effect("sql: the resuming message time counts MCP sends and ignores agent notifications", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

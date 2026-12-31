@@ -257,6 +257,8 @@ export function threadShellFromProjection(
       titleRegeneration: projection.thread.titleRegeneration,
       lastTitleRegeneration: projection.thread.lastTitleRegeneration,
       limitRecovery: projection.thread.limitRecovery,
+      chiefOfStaffScope: projection.thread.chiefOfStaffScope,
+      launchedByThreadId: projection.thread.launchedByThreadId,
     }),
     pendingRuntimeRequest,
     activeSubagentCount: projection.subagents.filter(
