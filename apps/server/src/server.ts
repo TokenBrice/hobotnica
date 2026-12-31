@@ -401,7 +401,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(
-    Layer.provide(ThreadWatchReactor.layer),
+    Layer.provideMerge(ThreadWatchReactor.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(ProjectionStoreV2.layer),
   ),

@@ -25,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import type * as ThreadWatchReactor from "../orchestration-v2/ThreadWatchReactor.ts";
 import type * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as Claims from "../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../project/ProjectService.ts";
@@ -250,6 +251,7 @@ export const launchThread = Effect.fnUntraced(function* (
   input: ThreadLaunchInput,
   { runtimeMode, interactionMode, linkOrigin }: StartedModes,
   threadWatches: ThreadWatchStore.ThreadWatchStore["Service"] | undefined,
+  threadWatchReactor?: ThreadWatchReactor.ThreadWatchReactor["Service"],
 ) {
   const context = yield* readCaller();
   const { caller, scope } = context;
@@ -614,13 +616,17 @@ export const launchThread = Effect.fnUntraced(function* (
       ? {}
       : run === undefined
         ? { watching: false }
-        : yield* watchRun(watchStore, {
-            watchId: `watch:launch:${thread.id}:${run.id}`,
-            watcherThreadId: caller.id,
-            targetThreadId: thread.id,
-            targetRunId: run.id,
-            wakeGroup: input.wakeGroup ?? null,
-          });
+        : yield* watchRun(
+            watchStore,
+            {
+              watchId: `watch:launch:${thread.id}:${run.id}`,
+              watcherThreadId: caller.id,
+              targetThreadId: thread.id,
+              targetRunId: run.id,
+              wakeGroup: input.wakeGroup ?? null,
+            },
+            threadWatchReactor,
+          );
   return {
     threadId: thread.id,
     link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),

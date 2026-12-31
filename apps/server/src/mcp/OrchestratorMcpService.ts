@@ -37,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadWatchReactor from "../orchestration-v2/ThreadWatchReactor.ts";
 import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import { SubagentActivityHub } from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -135,6 +136,9 @@ const make = Effect.gen(function* () {
   const threadWatches = Option.getOrUndefined(
     yield* Effect.serviceOption(ThreadWatchStore.ThreadWatchStore),
   );
+  const threadWatchReactor = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadWatchReactor.ThreadWatchReactor),
+  );
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const activity = yield* SubagentActivityHub;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -167,7 +171,11 @@ const make = Effect.gen(function* () {
     taskResults,
     taskStatus,
   );
-  const threads = makeThreads({ threadManagement, threadWatches }, access, taskResults);
+  const threads = makeThreads(
+    { threadManagement, threadWatches, threadWatchReactor },
+    access,
+    taskResults,
+  );
 
   return OrchestratorMcpService.of({
     requestSecret,

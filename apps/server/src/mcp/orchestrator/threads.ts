@@ -24,6 +24,7 @@ import {
 import { checkDelegatedStopModes } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import type * as ThreadWatchReactor from "../../orchestration-v2/ThreadWatchReactor.ts";
 import type * as ThreadWatchStore from "../../orchestration-v2/ThreadWatchStore.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
@@ -116,9 +117,23 @@ export const requestedWatchStore = Effect.fn("mcp.requestedWatchStore")(function
 export const watchRun = Effect.fn("mcp.watchRun")(function* (
   threadWatches: ThreadWatches,
   watch: Omit<ThreadWatchStore.CreateThreadWatchInput, "notifyOnBlocked" | "createdAt">,
+  threadWatchReactor?: ThreadWatchReactor.ThreadWatchReactor["Service"],
 ) {
   const createdAt = DateTime.formatIso(yield* DateTime.now);
   return yield* threadWatches.create({ ...watch, notifyOnBlocked: true, createdAt }).pipe(
+    // A fast run can settle or block before its watch row lands; check it right away.
+    Effect.tap((row) =>
+      row.state === "active" && threadWatchReactor !== undefined
+        ? threadWatchReactor.evaluateWatch(row).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Evaluating a newly created thread watch failed", {
+                watchId: row.watchId,
+                cause,
+              }),
+            ),
+          )
+        : Effect.void,
+    ),
     // A replayed call gets its first watch back, which may have ended since.
     Effect.map(({ state }) =>
       state === "active"
@@ -351,9 +366,11 @@ export const makeThreads = (
   {
     threadManagement,
     threadWatches,
+    threadWatchReactor,
   }: {
     readonly threadManagement: ThreadManagementService.ThreadManagementService["Service"];
     readonly threadWatches: ThreadWatches | undefined;
+    readonly threadWatchReactor?: ThreadWatchReactor.ThreadWatchReactor["Service"] | undefined;
   },
   access: ReturnType<typeof makeAccess>,
   taskResults: ReturnType<typeof makeTaskResults>,
@@ -889,13 +906,17 @@ export const makeThreads = (
     const watch =
       parent === undefined || watchStore === undefined
         ? undefined
-        : yield* watchRun(watchStore, {
-            watchId: `watch:send:${parent.thread.id}:${input.threadId}:${result.run.id}`,
-            watcherThreadId: parent.thread.id,
-            targetThreadId: input.threadId,
-            targetRunId: result.run.id,
-            wakeGroup: input.wakeGroup ?? null,
-          });
+        : yield* watchRun(
+            watchStore,
+            {
+              watchId: `watch:send:${parent.thread.id}:${input.threadId}:${result.run.id}`,
+              watcherThreadId: parent.thread.id,
+              targetThreadId: input.threadId,
+              targetRunId: result.run.id,
+              wakeGroup: input.wakeGroup ?? null,
+            },
+            threadWatchReactor,
+          );
     // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
     const queueNext =
       mode === "queue" &&
