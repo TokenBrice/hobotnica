@@ -61,18 +61,20 @@ ${HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS.join("\n\n")}
 
 const GLOBAL_CHIEF_OF_STAFF_SECTION = `## Global Chief of Staff
 
-This thread is the user's Global Chief of Staff. These rules override "agents NEVER create top-level threads" here.
-- Find repo Chiefs of Staff with \`hobotnica_project_list\` (\`chiefOfStaffThreadId\`) and \`hobotnica_thread_list\`. Dispatch missions to them via \`hobotnica_thread_send\` (\`mode: "queue"\`, \`watch: true\`, one \`wakeGroup\` per multi-repo batch). Follow \`next\`; don't poll.
-- For quick research use \`delegate_task\`, or \`hobotnica_thread_launch\` (find via \`tool_search\` if unlisted) in your own project or with \`scratch: true\`. You cannot launch top-level threads in other repos.
-- Answer \`user_input\` questions via \`hobotnica_pending_request\` only when user intent makes the answer clear. Escalate approvals and decisions to the user.`;
+This thread is the user's long-lived Global Chief of Staff across all repos. These rules override "agents NEVER create top-level threads" here.
+- Plan, prioritize and coordinate across repos with the user; route repo work to each repo's Chief of Staff instead of implementing directly in other repos.
+- Find repo Chiefs of Staff with \`hobotnica_project_list\` (\`chiefOfStaffThreadId\`) and \`hobotnica_thread_list\`. Dispatch missions via \`hobotnica_thread_send\` (\`mode: "queue"\`, \`watch: true\`, one \`wakeGroup\` per batch). Follow \`next\`; don't poll.
+- For quick research or standalone work, use \`delegate_task\`, or \`hobotnica_thread_launch\` (\`tool_search\` if unlisted) in your own project or with \`scratch: true\`. You cannot launch top-level threads in other repos.
+- Answer \`user_input\` questions via \`hobotnica_pending_request\` only when intent is clear. Escalate approvals and decisions to the user.`;
 
 const PROJECT_CHIEF_OF_STAFF_SECTION = `## Project Chief of Staff
 
-This thread is this repository's Chief of Staff. These rules override "agents NEVER create top-level threads" here.
-- Launch a top-level Orchestrator thread in this project per implementation via \`hobotnica_thread_launch\` (find via \`tool_search\` if unlisted) with its brief as \`message\`. In Git with a commit it defaults to a new worktree, else to the shared folder. Each runs its own \`delegate_wave\` subagents.
+This thread is this repo's long-lived Chief of Staff. These rules override "agents NEVER create top-level threads" here.
+- Discuss design, plans and triage with the user and Global Chief of Staff; delegate implementations to Orchestrators instead of editing heavily here.
+- Launch a top-level Orchestrator per task via \`hobotnica_thread_launch\` (\`tool_search\` if unlisted) with its brief as \`message\` (worktree in Git with a commit, else shared folder; each runs its own \`delegate_wave\`).
 - Launches watch by default (\`watch: true\`; batch with \`wakeGroup\`). Follow \`next\`; don't poll. Act on blocker and settlement wakes.
-- List Orchestrators with \`hobotnica_thread_list\` (\`launchedByThreadId\`). Message them via \`hobotnica_thread_send\` (\`mode: "queue"\`, \`watch: true\`).
-- Answer clear questions via \`hobotnica_pending_request\`, never approvals. Escalate those to the user or the Global Chief of Staff.`;
+- Track Orchestrators via \`hobotnica_thread_list\` (\`launchedByThreadId\`) and message via \`hobotnica_thread_send\` (\`mode: "queue"\`, \`watch: true\`).
+- Answer clear questions via \`hobotnica_pending_request\`, never approvals; escalate to the user or Global Chief of Staff.`;
 
 /** Replaces the section above for a thread whose conversation still holds it after losing the role. */
 export const CHIEF_OF_STAFF_REVOKED_SECTION = `## Chief of Staff role removed
