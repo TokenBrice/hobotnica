@@ -13,7 +13,6 @@ import {
   PreviewTabId,
   ProjectId,
   ProviderInstanceId,
-  RunId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -50,7 +49,9 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import * as ThreadWatchReactor from "../orchestration-v2/ThreadWatchReactor.ts";
 import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
+import * as WaveTestkit from "../orchestration-v2/WaveCoordinator.testkit.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
@@ -3442,13 +3443,24 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a thread watch store provided to layerTools reaches both launch and send", () => {
+it.effect("a watched launch and a watched send each settle a run that already ended", () => {
   const chiefThreadId = ThreadId.make("thread:chief");
   const targetThreadId = ThreadId.make("thread:orchestrator");
   const projectId = ProjectId.make("project:watched");
   const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" };
-  const launchRunId = RunId.make("run:launched");
-  const sendRunId = RunId.make("run:sent");
+  const layerRuntime = WaveTestkit.layerTest;
+  // `server.ts` supplies both the same way, and no type reports their absence.
+  const layerWatches = ThreadWatchReactor.layer.pipe(
+    Layer.provideMerge(ThreadWatchStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
+    Layer.provide(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    ),
+    Layer.provide(layerRuntime),
+  );
+  type Seeded = Effect.Success<ReturnType<typeof WaveTestkit.seed>>;
+  const ended = new Map<"launched" | "orchestrator", Seeded>();
   const shell = (id: ThreadId) => ({
     ...McpToolAccessTestkit.liveThreadShell(id),
     projectId,
@@ -3515,7 +3527,7 @@ it.effect("a thread watch store provided to layerTools reaches both launch and s
       countActiveLaunchedByThreadId: () => Effect.succeed(0),
       sendToThread: () =>
         Effect.succeed({
-          run: { id: sendRunId, status: "running" },
+          run: { id: ended.get("orchestrator")!.runId, status: "running" },
           delivery: "started",
           dispatch: { sequence: 1, storedEvents: [] },
         } as never),
@@ -3526,14 +3538,14 @@ it.effect("a thread watch store provided to layerTools reaches both launch and s
           threadId: input.threadId,
           projection: {
             thread: {
-              id: input.threadId,
+              id: ended.get("launched")!.threadId,
               projectId: input.projectId,
               title: input.title,
               modelSelection: input.modelSelection,
             },
             runs: [
               {
-                id: launchRunId,
+                id: ended.get("launched")!.runId,
                 status: "queued",
                 userMessageId: input.initialMessage?.messageId,
               },
@@ -3548,34 +3560,57 @@ it.effect("a thread watch store provided to layerTools reaches both launch and s
     configTest("t3-mcp-thread-watch-"),
   ).pipe(Layer.provideMerge(layerNodePlatform));
   return Effect.gen(function* () {
-    const launched = yield* callTool(
-      "hobotnica_thread_launch",
-      { title: "Fix", message: "Fix it", workspaceStrategy: { type: "root" } },
-      chiefScope,
+    yield* WaveTestkit.seed("chief");
+    yield* WaveTestkit.finish(chiefThreadId);
+    for (const name of ["launched", "orchestrator"] as const) {
+      const seeded = yield* WaveTestkit.seed(name);
+      ended.set(name, seeded);
+      yield* WaveTestkit.finish(seeded.threadId);
+    }
+    const watches = yield* ThreadWatchStore.ThreadWatchStore;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const wokenBy = Effect.map(
+      orchestrator.getThreadRecords(chiefThreadId, ["messages"]),
+      ({ messages }) =>
+        messages.flatMap(({ notification }) =>
+          notification?.source.kind === "thread_watch" ? [notification.source.targetThreadId] : [],
+        ),
     );
-    expect(launched.structuredContent).toMatchObject({ runId: launchRunId, watching: true });
+
+    // The group's wake starts a turn of the idle chief, and the launch's wake queues behind it.
     const sent = yield* callTool(
       "hobotnica_thread_send",
       { threadId: targetThreadId, message: "Status?", watch: true, wakeGroup: "repos" },
       chiefScope,
     );
-    expect(sent.structuredContent).toMatchObject({ runId: sendRunId, watching: true });
-
-    const watches = yield* ThreadWatchStore.ThreadWatchStore;
-    const saved = yield* watches.listActiveByWatcher(chiefThreadId);
-    expect(saved.map(({ targetRunId, wakeGroup }) => [targetRunId, wakeGroup]).toSorted()).toEqual([
-      [launchRunId, null],
-      [sendRunId, "repos"],
-    ]);
+    expect(sent.structuredContent).toMatchObject({
+      runId: ended.get("orchestrator")!.runId,
+      watching: true,
+    });
+    expect(yield* wokenBy).toEqual([targetThreadId]);
+    const launched = yield* callTool(
+      "hobotnica_thread_launch",
+      { title: "Fix", message: "Fix it", workspaceStrategy: { type: "root" } },
+      chiefScope,
+    );
+    expect(launched.structuredContent).toMatchObject({
+      runId: ended.get("launched")!.runId,
+      watching: true,
+    });
+    expect((yield* wokenBy).toSorted()).toEqual(
+      [targetThreadId, ended.get("launched")!.threadId].toSorted(),
+    );
+    expect(yield* watches.listActive()).toEqual([]);
   }).pipe(
     Effect.provide(
-      McpHttpServer.layerTools.pipe(
-        Layer.provideMerge(layerInProcessMcpServer),
-        // `server.ts` supplies the store the same way, and no type reports its absence.
-        Layer.provideMerge(ThreadWatchStore.layer),
-        Layer.provide(layerServices),
-        Layer.provide(SqliteTestkit.layerMemory),
-      ),
+      Layer.merge(
+        McpHttpServer.layerTools.pipe(
+          Layer.provideMerge(layerInProcessMcpServer),
+          Layer.provideMerge(layerWatches),
+          Layer.provide(layerServices),
+        ),
+        layerRuntime,
+      ).pipe(Layer.provide(SqliteTestkit.layerMemory)),
     ),
   );
 });

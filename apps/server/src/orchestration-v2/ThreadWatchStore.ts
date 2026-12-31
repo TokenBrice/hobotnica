@@ -68,6 +68,10 @@ export class ThreadWatchStore extends Context.Service<
       watcherThreadId: ThreadId,
       wakeGroup: string,
     ) => Effect.Effect<ReadonlyArray<ThreadWatchRow>, ThreadWatchStoreError>;
+    /** Watchers told of the blocker by a watch in any state. */
+    readonly listWatchersNotifiedOf: (
+      blockerId: string,
+    ) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadWatchStoreError>;
     /** True only for the call that first records the blocker on an active watch. */
     readonly recordNotifiedBlocker: (
       watchId: string,
@@ -193,6 +197,16 @@ export const layer = Layer.effect(
           sql`watcher_thread_id = ${watcherThreadId} AND wake_group = ${wakeGroup}`,
         ).pipe(NodeSqliteClient.readOnly);
       }, mapError("listByWatcherGroup")),
+      listWatchersNotifiedOf: Effect.fn("ThreadWatchStore.listWatchersNotifiedOf")(function* (
+        blockerId,
+      ) {
+        const rows = yield* select(
+          sql`notified_blocker_ids_json <> '[]' AND EXISTS (
+            SELECT 1 FROM json_each(notified_blocker_ids_json) WHERE value = ${blockerId}
+          )`,
+        ).pipe(NodeSqliteClient.readOnly);
+        return [...new Set(rows.map((row) => row.watcherThreadId))];
+      }, mapError("listWatchersNotifiedOf")),
       recordNotifiedBlocker: Effect.fn("ThreadWatchStore.recordNotifiedBlocker")(function* (
         watchId,
         blockerId,

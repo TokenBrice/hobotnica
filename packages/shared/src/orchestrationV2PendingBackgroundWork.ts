@@ -120,6 +120,23 @@ const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
 
+/** A pull request can stay open for days, so watching one never holds a thread's result. */
+export const withoutPullRequestWatchTasks = <
+  Thread extends Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks">,
+>(
+  providerThreads: ReadonlyArray<Thread>,
+): ReadonlyArray<Thread> =>
+  providerThreads.map((thread) =>
+    thread.pendingBackgroundTasks?.some(isPullRequestWatchTask) === true
+      ? {
+          ...thread,
+          pendingBackgroundTasks: thread.pendingBackgroundTasks.filter(
+            (task) => !isPullRequestWatchTask(task),
+          ),
+        }
+      : thread,
+  );
+
 type PendingBackgroundWorkRun = Pick<OrchestrationV2Run, "id" | "ordinal" | "status">;
 
 type PendingBackgroundWorkPullRequest = Pick<

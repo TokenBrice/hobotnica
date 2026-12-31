@@ -155,8 +155,7 @@ const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
   ...shared,
-  description:
-    "Launch a top-level thread. Use `projectId` or `scratch`. Retry by `clientRequestId`. Cite `link`.",
+  description: "Launch a top-level thread by `projectId` or `scratch`. Cite `link`.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(Schema.Boolean),
@@ -168,12 +167,12 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "CoS default: new worktree from the project's branch or detached commit; shared folder in Scratch or without a commit. Others follow project settings. root: shared checkout.",
+          "CoS default: new worktree from project HEAD; root (shared checkout) in Scratch or without a commit. Others: project settings.",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(120000)).annotate({
-        description: "First prompt. A Chief of Staff (CoS) needs this or attachments.",
+        description: "First prompt. Chief of Staff (CoS) needs it or attachments.",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),

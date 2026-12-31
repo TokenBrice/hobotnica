@@ -1358,20 +1358,44 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       ),
     );
 
-  // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
-  const retryContinuationStart = Effect.fn("Orchestrator.retryContinuationStart")(function* (
-    threadId: ThreadId,
-    runId: RunId,
-  ) {
+  const continuationStartRetry = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["runs", "providerTurns", "turnItems"],
       { turnItemTypes: ["error"], turnItemRunIds: [runId] },
     );
     const run = projection.runs.find((candidate) => candidate.id === runId);
-    if (run === undefined) return;
-    const delayMs = continuationStartRetryDelayMs(run, projection);
-    if (delayMs === undefined) return;
+    const delayMs = run === undefined ? undefined : continuationStartRetryDelayMs(run, projection);
+    return run === undefined || delayMs === undefined ? undefined : { run, delayMs };
+  });
+
+  /**
+   * How long a failed continuation's start retry may still be scheduled. The run's failure commits
+   * before the reaction that schedules its retry, so until then only this tells that one is owed.
+   */
+  const unscheduledContinuationRetryMs = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    if (
+      run.status !== "failed" ||
+      run.restartContinuationOfRunId === undefined ||
+      run.completedAt === null ||
+      Option.isSome(yield* effectOutbox.get(`effect:restart-continuation:${run.id}`))
+    )
+      return 0;
+    const retry = yield* continuationStartRetry(run.threadId, run.id);
+    if (retry === undefined) return 0;
+    const elapsed =
+      DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(run.completedAt);
+    return Math.max(0, retry.delayMs - elapsed);
+  });
+
+  // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
+  const retryContinuationStart = Effect.fn("Orchestrator.retryContinuationStart")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const retry = yield* continuationStartRetry(threadId, runId);
+    if (retry === undefined) return;
+    const { run, delayMs } = retry;
     const commandId = CommandId.make(`command:restart-continuation-retry:${run.id}`);
     // A start retry is not a crash: carry the crash budget forward unchanged.
     const previous =
@@ -1711,6 +1735,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     cancelStaleTaskWakes,
     startNextQueuedRun,
     retryContinuationStart,
+    unscheduledContinuationRetryMs,
     releaseUnattendedHolds,
     requeueUnreadSteers,
     resumeQueuedRun,

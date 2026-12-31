@@ -413,11 +413,22 @@ describe("OrchestratorMcpService thread lookup", () => {
         providerInstanceId: callerThread.providerInstanceId,
       },
     };
+    const flaggedChild: McpInvocationScope = {
+      ...caller,
+      thread: { ...caller.thread!, subagent: true },
+    };
+    const child: McpInvocationScope = {
+      ...caller,
+      thread: { ...caller.thread!, threadId: childThread.id },
+    };
     const runId = RunId.make("run:watched");
     const shells = [target, callerThread, childThread];
     const layerService = (sent: Ref.Ref<number>) =>
       service(shells, sent, {
-        getThreadRecords: () => Effect.succeed(idleThreadProjection(callerThread)),
+        getThreadRecords: (threadId) =>
+          Effect.succeed(
+            idleThreadProjection(shells.find((shell) => shell.id === threadId) ?? callerThread),
+          ),
         getProjectThreadRecords: ({ threadId }) =>
           Effect.succeed(
             idleThreadProjection(shells.find((shell) => shell.id === threadId) ?? target),
@@ -472,6 +483,14 @@ describe("OrchestratorMcpService thread lookup", () => {
 
           yield* watches.markSettledDelivered(watchId, saved[0]!.createdAt);
           assert.isFalse((yield* send({ watch: true })).watching);
+
+          // A steered send joins the same run, and its wake group must still be kept.
+          assert.isTrue((yield* send({ wakeGroup: "batch" })).watching);
+          assert.isTrue((yield* send({ wakeGroup: "other" })).watching);
+          assert.deepEqual(
+            (yield* watches.listActive()).map((watch) => watch.wakeGroup).toSorted(),
+            ["batch", "other"],
+          );
         }).pipe(Effect.provide(layerService(sent).pipe(Layer.provideMerge(layerWatches))));
       }),
     );
@@ -509,6 +528,8 @@ describe("OrchestratorMcpService thread lookup", () => {
             [caller, { watch: false, wakeGroup: "batch" }, "wakeGroup requires watch: true."],
             [caller, { watch: true, threadId: callerThread.id }, "cannot watch itself"],
             [caller, { watch: true, threadId: childThread.id }, "already wake their parent"],
+            [flaggedChild, { watch: true }, "Delegated subagents cannot register thread watches."],
+            [child, { wakeGroup: "batch" }, "Delegated subagents cannot register thread watches."],
           ] as const) {
             const error = yield* mcp
               .sendToThread(scope, { threadId: target.id, message: "hello", ...input })

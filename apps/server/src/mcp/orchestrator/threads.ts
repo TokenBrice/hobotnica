@@ -134,11 +134,15 @@ export const watchRun = Effect.fn("mcp.watchRun")(function* (
           )
         : Effect.void,
     ),
+    // `row` predates the evaluation: a wake that just queued still runs after the caller's turn.
     // A replayed call gets its first watch back, which may have ended since.
     Effect.map(({ state }) =>
       state === "active"
         ? { watching: true, next: ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT }
-        : { watching: false, next: "This run's watch already ended, so it wakes nothing now." },
+        : {
+            watching: false,
+            next: "This run's watch already ended. Its wake was sent and may still be queued; no other will follow.",
+          },
     ),
     Effect.catch((error) =>
       Effect.logWarning("Failed to save a thread watch", { watchId: watch.watchId, error }).pipe(
@@ -841,6 +845,15 @@ export const makeThreads = (
       fromThread: parent !== undefined,
       byDefault: false,
     });
+    if (
+      watchStore !== undefined &&
+      (scope.thread?.subagent === true ||
+        (parent !== undefined && isDelegatedAppThread(parent.thread)))
+    )
+      return yield* failure(
+        "invalid_request",
+        "Delegated subagents cannot register thread watches.",
+      );
     if (watchStore !== undefined && input.threadId === parent?.thread.id)
       return yield* failure("invalid_request", "A thread cannot watch itself.");
     if (watchStore !== undefined && isDelegatedAppThread(target.thread))
@@ -909,7 +922,10 @@ export const makeThreads = (
         : yield* watchRun(
             watchStore,
             {
-              watchId: `watch:send:${parent.thread.id}:${input.threadId}:${result.run.id}`,
+              // A steered send joins a run that may already have a watch in another wake group.
+              watchId: ["watch:send", parent.thread.id, input.threadId, result.run.id]
+                .concat(input.wakeGroup ?? [])
+                .join(":"),
               watcherThreadId: parent.thread.id,
               targetThreadId: input.threadId,
               targetRunId: result.run.id,

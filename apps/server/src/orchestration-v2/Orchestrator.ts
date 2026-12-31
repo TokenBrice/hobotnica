@@ -275,6 +275,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRun,
     resumeQueuedRuns,
     startNextQueuedRun,
+    unscheduledContinuationRetryMs,
   } = queue;
   const {
     cancelIdleOrphans,
@@ -1264,6 +1265,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
         return awaitsRestartContinuation(run).pipe(
+          Effect.flatMap((pending) =>
+            pending
+              ? Effect.succeed(true)
+              : Effect.map(unscheduledContinuationRetryMs(run), (ms) => ms > 0),
+          ),
           Effect.mapError(
             (cause) => new OrchestratorProjectionError({ threadId: run.threadId, cause }),
           ),
@@ -1271,7 +1277,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
-      return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
+      return unscheduledContinuationRetryMs(run).pipe(
+        Effect.flatMap(Effect.sleep),
+        Effect.andThen(effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`)),
+        Effect.ignore,
+      );
     }),
     dispatch,
     hasOutstandingDelegationBarrier,

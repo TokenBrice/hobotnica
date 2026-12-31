@@ -18,7 +18,10 @@ import {
   ThreadId,
 } from "@hobotnica/contracts";
 import * as KeyedLock from "../../lib/KeyedLock.ts";
-import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  withoutPullRequestWatchTasks,
+} from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -736,6 +739,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
       );
       const child = {
         ...records,
+        providerThreads: withoutPullRequestWatchTasks(records.providerThreads),
         unreadResultRunIds: yield* unreadResultRunIds(childThreadId, records),
       };
       if (taskId !== undefined) {

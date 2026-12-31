@@ -14,13 +14,17 @@ import {
 } from "@hobotnica/contracts";
 import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { SqlClient } from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -31,6 +35,7 @@ import {
   providerThreadFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadWatchReactor from "./ThreadWatchReactor.ts";
 import * as ThreadWatchStore from "./ThreadWatchStore.ts";
 import {
@@ -143,6 +148,56 @@ const finish = Effect.fnUntraced(function* (
   yield* finishRun(threadId, status);
   yield* handle(yield* latestRunEvent(threadId));
 });
+
+/** Ends every open run of the thread, oldest first, until none is left. */
+const endTurns = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+  for (const run of runs) {
+    if (["completed", "failed", "interrupted", "cancelled"].includes(run.status)) continue;
+    const now = yield* DateTime.now;
+    const event = events.runUpdated({
+      id: `event:${run.id}:turn-ended`,
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+    });
+    yield* sink.write({ events: [event] });
+    yield* handle(event);
+  }
+});
+
+/** A watcher whose own turn has ended, so its wake groups can be delivered. */
+const seedIdle = Effect.fnUntraced(function* (name: string) {
+  const seeded = yield* seed(name);
+  yield* finishRun(seeded.threadId);
+  return seeded;
+});
+
+const send = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  name: string,
+  options: { readonly freshContext?: true } = {},
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`command:${threadId}:${name}`),
+      messageId: MessageId.make(`message:${threadId}:${name}`),
+      threadId,
+      text: name,
+      ...options,
+    }),
+  );
+  return (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+});
+
+const now = Effect.map(DateTime.now, DateTime.formatIso);
+
+const kinds = (sent: Effect.Success<ReturnType<typeof wakes>>) =>
+  sent.map(({ source, run }) => [source.eventKind, run?.status]);
 
 const wakes = Effect.fnUntraced(function* (threadId: ThreadId) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -309,7 +364,88 @@ const linkPullRequest = Effect.fnUntraced(function* (threadId: ThreadId, number:
   return url;
 });
 
+/** Pauses the reactor's group reads, for races between a delivery and its watcher. */
+const layerGated = (gate: {
+  readonly entered: Deferred.Deferred<void>;
+  readonly release: Deferred.Deferred<void>;
+}) =>
+  Layer.fresh(ThreadWatchReactor.layer).pipe(
+    Layer.provide(
+      Layer.effect(
+        ThreadWatchStore.ThreadWatchStore,
+        Effect.map(ThreadWatchStore.ThreadWatchStore, (store) => ({
+          ...store,
+          listByWatcherGroup: (watcherThreadId: ThreadId, wakeGroup: string) =>
+            Deferred.succeed(gate.entered, undefined).pipe(
+              Effect.andThen(Deferred.await(gate.release)),
+              Effect.andThen(store.listByWatcherGroup(watcherThreadId, wakeGroup)),
+            ),
+        })),
+      ),
+    ),
+    Layer.provide(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    ),
+  );
+
 it.layer(layerTest)("thread watches", (it) => {
+  it.effect("send no group wake to a watcher deleted during its delivery", () =>
+    Effect.gen(function* () {
+      const gate = {
+        entered: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const chief = yield* seedIdle("race-chief");
+        const target = yield* seed("race-target");
+        const row = yield* watch(chief, target, { wakeGroup: "race" });
+        yield* finishRun(target.threadId);
+        const delivery = yield* Effect.forkChild(evaluate(row));
+        yield* Deferred.await(gate.entered);
+        const { storedEvents } = yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("command:race-chief:delete"),
+          threadId: chief.threadId,
+        });
+        const deletion = yield* Effect.forkChild(
+          handle(storedEvents.find(({ event }) => event.type === "thread.deleted")!.event),
+          { startImmediately: true },
+        );
+        assert.equal(yield* stateOf(row), "active");
+        yield* Deferred.succeed(gate.release, undefined);
+        yield* Fiber.join(delivery);
+        yield* Fiber.join(deletion);
+        assert.equal(yield* stateOf(row), "cancelled");
+        assert.lengthOf(yield* wakes(chief.threadId), 0);
+      }).pipe(Effect.provide(layerGated(gate)));
+    }),
+  );
+
+  it.effect("send nothing for a group whose watches ended while it was read", () =>
+    Effect.gen(function* () {
+      const gate = {
+        entered: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      yield* Effect.gen(function* () {
+        const store = yield* ThreadWatchStore.ThreadWatchStore;
+        const chief = yield* seedIdle("empty-chief");
+        const target = yield* seed("empty-target");
+        const row = yield* watch(chief, target, { wakeGroup: "empty" });
+        yield* finishRun(target.threadId);
+        const delivery = yield* Effect.forkChild(evaluate(row));
+        yield* Deferred.await(gate.entered);
+        yield* store.cancel(row.watchId, createdAt);
+        yield* Deferred.succeed(gate.release, undefined);
+        yield* Fiber.join(delivery);
+        assert.lengthOf(yield* wakes(chief.threadId), 0);
+      }).pipe(Effect.provide(layerGated(gate)));
+    }),
+  );
+
   it.effect("wake the watcher once the target and its subagents settle", () =>
     Effect.gen(function* () {
       const chief = yield* seed("settle-chief");
@@ -420,7 +556,11 @@ it.layer(layerTest)("thread watches", (it) => {
             payload: providerThreadFixture({
               ...providerThreads[0]!,
               pendingBackgroundTasks: [
-                { taskId: "pull-request-watch:github.com/owner/repo#7", kind: "monitor" },
+                {
+                  taskId: "pull-request-watch:github.com/owner/repo#7",
+                  kind: "monitor",
+                  awaited: true,
+                },
               ],
             }),
           }),
@@ -642,7 +782,7 @@ it.layer(layerTest)("thread watches", (it) => {
 
   it.effect("send one wake for a group after its last member settles", () =>
     Effect.gen(function* () {
-      const chief = yield* seed("group-chief");
+      const chief = yield* seedIdle("group-chief");
       const targets = [yield* seed("group-one"), yield* seed("group-two")];
       const rows = yield* Effect.forEach(targets, (target) =>
         watch(chief, target, { wakeGroup: "release" }),
@@ -654,6 +794,7 @@ it.layer(layerTest)("thread watches", (it) => {
 
       yield* block(targets[1]!.threadId, "command");
       assert.equal((yield* wakes(chief.threadId))[0]!.source.eventKind, "blocked");
+      yield* finish(chief.threadId);
 
       yield* finish(targets[1]!.threadId, "failed");
       const settled = (yield* wakes(chief.threadId)).filter(
@@ -677,7 +818,7 @@ it.layer(layerTest)("thread watches", (it) => {
 
   it.effect("keep a large group's wake within the limit", () =>
     Effect.gen(function* () {
-      const chief = yield* seed("crowd-chief");
+      const chief = yield* seedIdle("crowd-chief");
       const targets = yield* Effect.forEach(
         Array.from({ length: 60 }, (_, index) => `crowd-${index}`),
         (name) => seed(name),
@@ -705,7 +846,9 @@ it.layer(layerTest)("thread watches", (it) => {
       yield* block(single.threadId, "command");
       yield* finish(single.threadId);
       yield* finish(grouped.threadId);
+      yield* endTurns(chief.threadId);
       assert.lengthOf(yield* wakes(chief.threadId), 3);
+      yield* endTurns(chief.threadId);
       yield* sql`UPDATE orchestration_v2_thread_watches
         SET state = 'active', notified_blocker_ids_json = '[]'
         WHERE watcher_thread_id = ${chief.threadId}`;
@@ -715,6 +858,407 @@ it.layer(layerTest)("thread watches", (it) => {
         "settled_delivered",
         "settled_delivered",
       ]);
+    }),
+  );
+
+  it.effect("hold a group while its watcher's turn may still add members", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("filling-chief");
+      const quick = yield* seed("filling-quick");
+      const slow = yield* seed("filling-slow");
+      const wakeGroup = "filling";
+      yield* watch(chief, quick, { wakeGroup });
+      yield* finish(quick.threadId);
+      assert.lengthOf(yield* wakes(chief.threadId), 0);
+      yield* watch(chief, slow, { wakeGroup });
+      yield* finish(slow.threadId);
+      assert.lengthOf(yield* wakes(chief.threadId), 0);
+
+      yield* finish(chief.threadId);
+      const [wake, ...others] = yield* wakes(chief.threadId);
+      assert.lengthOf(others, 0);
+      assert.deepEqual(wake!.source.targetThreadIds, [quick.threadId, slow.threadId]);
+    }),
+  );
+
+  it.effect("wake once when several watches name the same thread", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("twice-chief");
+      const target = yield* seed("twice-target");
+      const rows = [
+        yield* watch(chief, target, { watchId: "watch:twice:launch" }),
+        yield* watch(chief, target, { watchId: "watch:twice:steer" }),
+      ];
+      yield* block(target.threadId, "user_input");
+      yield* Effect.forEach(rows, evaluate);
+      assert.deepEqual(kinds(yield* wakes(chief.threadId)), [["blocked", "queued"]]);
+      yield* block(target.threadId, "user_input", { status: "resolved" });
+
+      // A second message ran as its own turn, so the one wake has to name both outcomes.
+      yield* finishRun(target.threadId, "failed");
+      const second = yield* send(target.threadId, "again");
+      const later = yield* watch(chief, target, {
+        watchId: "watch:twice:again",
+        targetRunId: second.id,
+      });
+      yield* say(target.threadId, "Second answer.");
+      yield* finish(target.threadId);
+      const settled = (yield* wakes(chief.threadId)).filter(
+        ({ source }) => source.eventKind === "settled",
+      );
+      assert.lengthOf(settled, 1);
+      assert.include(settled[0]!.text, `Run ${target.runId}: failed`);
+      assert.include(
+        settled[0]!.text,
+        `Run ${second.id}: completed. Final message: Second answer.`,
+      );
+      assert.equal(settled[0]!.outcome, "failed");
+      assert.deepEqual(yield* Effect.forEach([...rows, later], stateOf), [
+        "settled_delivered",
+        "settled_delivered",
+        "settled_delivered",
+      ]);
+    }),
+  );
+
+  it.effect("drop a gone blocker's wake before the settled wake could start it", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const chief = yield* seed("stale-chief");
+      const target = yield* seed("stale-target");
+      yield* watch(chief, target);
+      yield* block(target.threadId, "command");
+      // Leaves the watcher idle with its queue unstarted, so the next dispatch promotes it.
+      const active = (yield* orchestrator.getThreadRecords(chief.threadId, ["runs"])).runs[0]!;
+      const at = yield* DateTime.now;
+      yield* sink.write({
+        commandId: CommandId.make("command:runtime-reconcile:stale-chief"),
+        events: [
+          events.runUpdated({
+            id: "event:stale-chief:ended",
+            threadId: chief.threadId,
+            runId: active.id,
+            occurredAt: at,
+            payload: { ...active, status: "completed", completedAt: at },
+          }),
+        ],
+      });
+      assert.deepEqual(kinds(yield* wakes(chief.threadId)), [["blocked", "queued"]]);
+      yield* finish(target.threadId, "interrupted");
+      const [blocked, settled] = yield* wakes(chief.threadId);
+      assert.equal(blocked!.run?.status, "cancelled");
+      assert.isNull(blocked!.run!.startedAt);
+      assert.notInclude(["queued", "cancelled"], settled!.run!.status);
+    }),
+  );
+
+  it.effect("drop a group member's gone blocker while the group still waits", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("member-chief");
+      const settled = yield* seed("member-settled");
+      const working = yield* seed("member-working");
+      yield* watch(chief, settled, { wakeGroup: "member" });
+      yield* watch(chief, working, { wakeGroup: "member" });
+      yield* block(settled.threadId, "command");
+      yield* block(working.threadId, "command");
+      yield* finish(settled.threadId, "interrupted");
+      assert.deepEqual(
+        (yield* wakes(chief.threadId))
+          .map(({ source, run }) => [source.targetThreadId, run?.status])
+          .toSorted(),
+        [
+          [settled.threadId, "cancelled"],
+          [working.threadId, "queued"],
+        ],
+      );
+    }),
+  );
+
+  it.effect("drop a blocker's wake when the server missed its answer", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient;
+      const chief = yield* seed("missed-chief");
+      const target = yield* seed("missed-target");
+      const row = yield* watch(chief, target);
+      const { event } = yield* block(target.threadId, "command");
+      yield* block(target.threadId, "auth_refresh");
+      yield* sink.write({
+        events: [
+          {
+            ...event,
+            id: EventId.make("event:missed-target:resolved"),
+            payload: { ...event.payload, status: "resolved", resolvedAt: yield* DateTime.now },
+          },
+        ],
+      });
+      // The crash also came before the wake was recorded on the watch.
+      yield* sql`UPDATE orchestration_v2_thread_watches SET notified_blocker_ids_json = '[]'
+        WHERE watch_id = ${row.watchId}`;
+      yield* evaluate(row);
+      assert.deepEqual(
+        (yield* wakes(chief.threadId))
+          .map(({ source, run }) => [source.requestKind, run?.status])
+          .toSorted(),
+        [
+          ["auth_refresh", "queued"],
+          ["command", "cancelled"],
+        ],
+      );
+      assert.equal(yield* stateOf(row), "active");
+    }),
+  );
+
+  it.effect("report an open question left by a settled thread until it is answered", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const chief = yield* seed("open-chief");
+      const target = yield* seed("open-target");
+      const { event } = yield* block(target.threadId, "user_input");
+      const open = {
+        ...event,
+        id: EventId.make("event:open-target:message"),
+        payload: { ...event.payload, responseCapability: { type: "message" as const } },
+      };
+      yield* sink.write({ events: [open] });
+      yield* finishRun(target.threadId);
+      const row = yield* watch(chief, target);
+      yield* evaluate(row);
+      assert.deepEqual(kinds(yield* wakes(chief.threadId)), [
+        ["blocked", "queued"],
+        ["settled", "queued"],
+      ]);
+      assert.equal(yield* stateOf(row), "settled_delivered");
+
+      const answered = {
+        ...open,
+        id: EventId.make("event:open-target:answered"),
+        payload: {
+          ...open.payload,
+          status: "resolved" as const,
+          resolvedAt: yield* DateTime.now,
+        },
+      };
+      yield* sink.write({ events: [answered] });
+      yield* handle(answered);
+      assert.deepEqual(kinds(yield* wakes(chief.threadId)), [
+        ["blocked", "cancelled"],
+        ["settled", "queued"],
+      ]);
+    }),
+  );
+
+  it.effect("wait for the watches a watched thread made, then send its own summary", () =>
+    Effect.gen(function* () {
+      const globalChief = yield* seed("nested-global");
+      const repoChief = yield* seed("nested-repo");
+      const worker = yield* seed("nested-worker");
+      const outer = yield* watch(globalChief, repoChief);
+      const inner = yield* watch(repoChief, worker, { createdAt: yield* now });
+      yield* say(repoChief.threadId, "Launched one worker.");
+      yield* finish(repoChief.threadId);
+      assert.lengthOf(yield* wakes(globalChief.threadId), 0);
+
+      yield* finish(worker.threadId);
+      assert.equal(yield* stateOf(inner), "settled_delivered");
+      assert.lengthOf(yield* wakes(globalChief.threadId), 0);
+      yield* say(repoChief.threadId, "The worker is done.");
+      yield* finish(repoChief.threadId);
+      const [wake, ...others] = yield* wakes(globalChief.threadId);
+      assert.lengthOf(others, 0);
+      assert.include(wake!.text, "The worker is done.");
+      assert.equal(yield* stateOf(outer), "settled_delivered");
+    }),
+  );
+
+  it.effect("settle at once when a finished thread's last watch is cancelled", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const globalChief = yield* seed("cancelled-global");
+      const repoChief = yield* seed("cancelled-repo");
+      const worker = yield* seed("cancelled-worker");
+      yield* watch(globalChief, repoChief);
+      const inner = yield* watch(repoChief, worker);
+      yield* finish(repoChief.threadId);
+      assert.lengthOf(yield* wakes(globalChief.threadId), 0);
+
+      const { thread } = yield* orchestrator.getThreadRecords(repoChief.threadId, []);
+      const archivedAt = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:cancelled-repo:archive"),
+            type: "thread.metadata-updated",
+            threadId: repoChief.threadId,
+            occurredAt: archivedAt,
+            payload: { ...thread, archivedAt },
+          },
+        ],
+      });
+      yield* evaluate(inner);
+      assert.equal(yield* stateOf(inner), "cancelled");
+      assert.lengthOf(yield* wakes(globalChief.threadId), 1);
+    }),
+  );
+
+  it.effect("let threads that watch each other settle, directly or through a third", () =>
+    Effect.gen(function* () {
+      const [first, second, third] = [
+        yield* seed("cycle-first"),
+        yield* seed("cycle-second"),
+        yield* seed("cycle-third"),
+      ];
+      const rows = [
+        yield* watch(first, second),
+        yield* watch(second, third),
+        yield* watch(third, first),
+        yield* watch(second, first),
+      ];
+      yield* finish(first.threadId);
+      yield* finish(second.threadId);
+      yield* finish(third.threadId);
+      for (const { threadId } of [first, second, third, first, second, third]) {
+        yield* endTurns(threadId);
+      }
+      assert.deepEqual(
+        yield* Effect.forEach(rows, stateOf),
+        rows.map(() => "settled_delivered" as const),
+      );
+    }),
+  );
+
+  it.effect("report the watched run, not a later one the thread ran for someone else", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("mission-chief");
+      const target = yield* seed("mission-target");
+      yield* watch(chief, target);
+      yield* say(target.threadId, "Half done.");
+      yield* finishRun(target.threadId, "failed");
+      yield* send(target.threadId, "unrelated");
+      yield* say(target.threadId, "Unrelated answer.");
+      yield* finish(target.threadId);
+      const [wake] = yield* wakes(chief.threadId);
+      assert.equal(wake!.outcome, "failed");
+      assert.include(wake!.text, "status failed");
+      assert.notInclude(wake!.text, "Unrelated answer.");
+    }),
+  );
+
+  it.effect("report a mission's last wake, not a fresh conversation that follows it", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("wake-chief");
+      const target = yield* seed("wake-target");
+      yield* watch(chief, target);
+      const child = yield* delegate(target, "subtask");
+      yield* say(target.threadId, "Delegated it.");
+      yield* finishRun(target.threadId);
+      yield* finishRun(child);
+      yield* deliverTo(target);
+      yield* say(target.threadId, "The subtask is merged.");
+      yield* finishRun(target.threadId);
+      yield* send(target.threadId, "unrelated", { freshContext: true });
+      yield* say(target.threadId, "Unrelated answer.");
+      yield* finish(target.threadId);
+      const [wake] = yield* wakes(chief.threadId);
+      assert.include(wake!.text, "Final message: The subtask is merged.");
+    }),
+  );
+
+  it.effect("never fall back to an earlier conversation when the watched run said nothing", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("silent-chief");
+      for (const options of [{ freshContext: true }, {}] as const) {
+        const target = yield* seed(`silent-target-${"freshContext" in options}`);
+        yield* say(target.threadId, "An earlier answer.");
+        yield* finishRun(target.threadId);
+        const run = yield* send(target.threadId, "new task", options);
+        yield* watch(chief, target, { targetRunId: run.id });
+        yield* say(target.threadId, " ");
+        yield* finish(target.threadId);
+        const wake = (yield* wakes(chief.threadId)).at(-1)!;
+        assert.include(wake.text, "status completed");
+        assert.notInclude(wake.text, "An earlier answer.");
+        assert.notInclude(wake.text, "Final message");
+      }
+    }),
+  );
+
+  it.effect("wait out a restart continuation whose start retry is not scheduled yet", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const chief = yield* seed("retry-chief");
+      const target = yield* seed("retry-target");
+      yield* finishRun(target.threadId, "cancelled");
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:retry-target:continue"),
+          messageId: MessageId.make("message:retry-target:continue"),
+          threadId: target.threadId,
+          text: "Continue",
+          createdBy: "agent",
+          creationSource: "server",
+          restartContinuationOfRunId: target.runId,
+        }),
+      );
+      const row = yield* watch(chief, target);
+      const continuation = (yield* orchestrator.getThreadRecords(target.threadId, [
+        "runs",
+      ])).runs.at(-1)!;
+      const at = yield* DateTime.now;
+      const failed = events.runUpdated({
+        id: "event:retry-target:failed",
+        threadId: target.threadId,
+        runId: continuation.id,
+        occurredAt: at,
+        payload: { ...continuation, status: "failed", startedAt: at, completedAt: at },
+      });
+      // Holding the thread's lock keeps the reaction that schedules the retry from running first.
+      yield* executor.withLock(
+        target.threadId,
+        Effect.gen(function* () {
+          yield* sink.write({ events: [failed] });
+          yield* handle(failed);
+          assert.equal(yield* stateOf(row), "active");
+          yield* outbox.enqueue([
+            {
+              id: `effect:restart-continuation:${continuation.id}`,
+              commandId: CommandId.make("command:retry-target:retry"),
+              threadId: target.threadId,
+              request: { type: "provider-runtime.continue", sourceRunId: continuation.id },
+            },
+          ]);
+          const cancelled = yield* outbox.cancelUnsettled({
+            threadId: target.threadId,
+            effectTypes: ["provider-runtime.continue"],
+            reason: "declined",
+          });
+          yield* outbox.signalCancellations(cancelled);
+        }),
+      );
+      yield* TestClock.adjust("1 minute");
+      yield* awaitWake(chief.threadId);
+      assert.include((yield* wakes(chief.threadId))[0]!.text, "status failed");
+    }),
+  );
+
+  it.effect("wake a watcher above the calling agent's own modes", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("limit-chief");
+      const target = yield* seed("limit-target");
+      const row = yield* watch(chief, target);
+      yield* finishRun(target.threadId);
+      yield* evaluate(row).pipe(
+        Effect.provideService(DispatchModeLimit, {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        }),
+      );
+      assert.equal(yield* stateOf(row), "settled_delivered");
     }),
   );
 
@@ -812,6 +1356,46 @@ it.layer(layerTest)("thread watches", (it) => {
       yield* awaitWake(liveChief.threadId);
       assert.lengthOf(yield* wakes(settledChief.threadId), 1);
       assert.lengthOf(yield* wakes(liveChief.threadId), 1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("follow events again after the event stream fails", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const failed = yield* Deferred.make<void>();
+      let streams = 0;
+      const layerFlaky = Layer.succeed(EventSink.EventSinkV2, {
+        ...sink,
+        stream: (input: Parameters<typeof sink.stream>[0]) =>
+          input?.reactor !== "lifecycle" || streams++ > 0
+            ? sink.stream(input)
+            : Stream.fromEffectDrain(Deferred.succeed(failed, undefined)).pipe(
+                Stream.concat(Stream.die("the stream broke")),
+              ),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* ThreadWatchReactor.ThreadWatchReactor;
+        const chief = yield* seed("flaky-chief");
+        const target = yield* seed("flaky-target");
+        yield* watch(chief, target);
+        yield* reactor.start();
+        yield* Deferred.await(failed);
+        yield* finishRun(target.threadId);
+        yield* TestClock.adjust("1 second");
+        yield* awaitWake(chief.threadId);
+        assert.lengthOf(yield* wakes(chief.threadId), 1);
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ThreadWatchReactor.layer).pipe(
+            Layer.provide(layerFlaky),
+            Layer.provide(
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(environmentId),
+              }),
+            ),
+          ),
+        ),
+      );
     }).pipe(Effect.scoped),
   );
 });
