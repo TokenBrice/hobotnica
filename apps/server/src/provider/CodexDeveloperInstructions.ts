@@ -1,3 +1,4 @@
+import type { OrchestrationV2ChiefOfStaffScope } from "@hobotnica/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 
@@ -5,6 +6,7 @@ import {
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
   HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS,
   HOBOTNICA_ORCHESTRATION_SECTIONS,
+  chiefOfStaffOrchestrationSection,
 } from "@hobotnica/provider-core/server/orchestrationInstructions";
 
 export interface HobotnicaToolAvailability {
@@ -34,12 +36,19 @@ export interface CodexRuntimeInfo {
 export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
   toolsAvailable: boolean | HobotnicaToolAvailability = true,
+  /** Ignored for a subagent. The caller leaves it out of a read-only turn. */
+  chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope,
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   const tools = toolInstructions(toolsAvailable);
   const sections =
     runtime.subagent === true
       ? HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS
-      : HOBOTNICA_ORCHESTRATION_SECTIONS;
+      : [
+          ...HOBOTNICA_ORCHESTRATION_SECTIONS,
+          ...(chiefOfStaffScope === undefined
+            ? []
+            : [chiefOfStaffOrchestrationSection(chiefOfStaffScope)]),
+        ];
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(

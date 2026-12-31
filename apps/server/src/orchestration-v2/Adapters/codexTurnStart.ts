@@ -2,7 +2,11 @@ import { codexDefaultReasoningEffortOverride } from "../../provider/CodexProvide
 import { ThreadId } from "@hobotnica/contracts";
 import { codexModelFamily, getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
 import { MCP_DIRECT_SERVER_ID, MCP_SERVER_ID, THREAD_ID_ENV } from "@hobotnica/shared/mcpIdentity";
-import type { ModelSelection, RuntimeMode } from "@hobotnica/contracts";
+import type {
+  ModelSelection,
+  OrchestrationV2ChiefOfStaffScope,
+  RuntimeMode,
+} from "@hobotnica/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
@@ -95,6 +99,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly browserToolsAvailable?: boolean;
     readonly forge?: boolean | undefined;
     readonly subagent?: boolean;
+    readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope | undefined;
     /** ChatGPT token sharing does not accept service tiers. */
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
@@ -158,6 +163,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             {
               browser: input.browserToolsAvailable === true,
             },
+            input.runtimePolicy.workspaceAccess === "read_only"
+              ? undefined
+              : input.chiefOfStaffScope,
           )
         : undefined;
     // Its own entry, so the folder list reaches the model without Hobotnica's MCP tools too.

@@ -6,7 +6,9 @@ import {
   HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS,
   HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
   HOBOTNICA_ORCHESTRATION_SECTIONS,
+  chiefOfStaffOrchestrationSection,
   hobotnicaAcpPromptWithInstructions,
+  type HobotnicaAcpInstructionState,
 } from "./orchestrationInstructions.ts";
 
 describe("Hobotnica orchestration instructions", () => {
@@ -184,6 +186,72 @@ describe("Hobotnica orchestration instructions", () => {
     ]) {
       assert.notInclude(readOnly, forbidden);
     }
+  });
+
+  it("keeps each Chief of Staff section short, scoped and explicit about top-level threads", () => {
+    const project = chiefOfStaffOrchestrationSection("project");
+    const global = chiefOfStaffOrchestrationSection("global");
+    for (const section of [project, global]) {
+      assert.isBelow(Buffer.byteLength(section, "utf8"), 1_000);
+      assert.include(section, 'override "agents NEVER create top-level threads"');
+      assert.include(section, "`hobotnica_thread_launch`");
+      assert.include(section, '`mode: "queue"`');
+      assert.include(section, "`hobotnica_pending_request`");
+      assert.notInclude(section, "—");
+    }
+    assert.include(project, "`launchedByThreadId`");
+    assert.include(project, "never approvals");
+    assert.notInclude(project, "scratch");
+    assert.include(global, "`chiefOfStaffThreadId`");
+    assert.include(global, "`scratch: true`");
+    assert.include(global, "You cannot launch top-level threads in other repos");
+    assert.include(global, "Escalate approvals and decisions to the user");
+  });
+
+  it("adds the Chief of Staff section to ACP only for a writable top-level thread with the role", () => {
+    const plain = {
+      interactionMode: "default",
+      hasHobotnicaMcp: true,
+      mcpFallback: "none",
+    } as const;
+    const deliver = (
+      state: HobotnicaAcpInstructionState,
+      previousState?: HobotnicaAcpInstructionState,
+    ) =>
+      hobotnicaAcpPromptWithInstructions({
+        prompt: "Go.",
+        state,
+        ...(previousState === undefined ? {} : { previousState }),
+      });
+    for (const chiefOfStaffScope of ["project", "global"] as const) {
+      const section = chiefOfStaffOrchestrationSection(chiefOfStaffScope);
+      const chief = { ...plain, chiefOfStaffScope };
+      const promoted = deliver(chief, plain);
+      assert.include(promoted, section);
+      // The section is the only difference, and it follows the rule it overrides.
+      assert.equal(promoted.replace(`\n\n${section}`, ""), deliver(plain));
+      assert.isAbove(
+        promoted.indexOf(section),
+        promoted.indexOf(HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim()),
+      );
+      assert.equal(deliver(chief, chief), "Go.");
+      assert.equal(deliver(plain, chief), deliver(plain));
+      for (const ineligible of [
+        { subagent: true },
+        { readOnly: true },
+        { hasHobotnicaMcp: false },
+      ] as const) {
+        const state = { ...plain, ...ineligible };
+        assert.equal(deliver({ ...state, chiefOfStaffScope }), deliver(state));
+      }
+    }
+    assert.include(
+      deliver(
+        { ...plain, chiefOfStaffScope: "global" },
+        { ...plain, chiefOfStaffScope: "project" },
+      ),
+      chiefOfStaffOrchestrationSection("global"),
+    );
   });
 
   it("delivers ACP instructions with HOBOTNICA_ACP_MCP_CALL fallback and deduplicates steady state", () => {

@@ -131,6 +131,7 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
       forge: mcpSession?.forge,
       subagent: isDelegatedAppThread(turnInput.appThread),
+      chiefOfStaffScope: turnInput.appThread.chiefOfStaffScope,
       omitServiceTier: adapterOptions.resolveRuntime !== undefined,
       ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
       ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

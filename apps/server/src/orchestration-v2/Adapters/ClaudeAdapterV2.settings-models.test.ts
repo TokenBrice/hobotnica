@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2DelegatedFrom,
   OrchestrationV2ProviderThread,
   ProviderDriverKind,
@@ -33,6 +34,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import { chiefOfStaffOrchestrationSection } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   resolveClaudeModelCatalog,
@@ -1405,6 +1407,84 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
       }
       assert.deepEqual(harness.liveSelectionChanges, []);
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect("reopens Claude with matching instructions when its Chief of Staff role changes", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-chief-" });
+      const harness = yield* makeWakeHarnessWithOptions({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: cwd },
+        freshQueueOnReopen: true,
+      });
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        threadId: harness.threadId,
+        environmentId: EnvironmentId.make("environment-claude-chief"),
+        providerSessionId: "claude-chief",
+        providerInstanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer claude-chief-fixture",
+        browserToolsAvailable: false,
+      });
+      let ordinal = 0;
+      const run = Effect.fnUntraced(function* (input: {
+        readonly scope?: OrchestrationV2ChiefOfStaffScope;
+        readonly readOnly?: true;
+      }) {
+        ordinal += 1;
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-chief-${ordinal}`),
+          providerTurnOrdinal: ordinal,
+          text: "Continue.",
+          attachments: [],
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            ...CLAUDE_TEST_RUNTIME_POLICY,
+            cwd,
+            ...(input.readOnly === true ? { workspaceAccess: "read_only" as const } : {}),
+          }),
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          appThread: {
+            ...turnInput.appThread,
+            ...(input.scope === undefined ? {} : { chiefOfStaffScope: input.scope }),
+          },
+        });
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: `chief-result-${ordinal}`, result: "Done." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        const prompt = harness.getOpenedOptions()?.systemPrompt;
+        return {
+          opened: harness.processQueues.length,
+          append: (typeof prompt === "object" && "append" in prompt ? prompt.append : "") ?? "",
+        };
+      });
+      const project = chiefOfStaffOrchestrationSection("project");
+      const global = chiefOfStaffOrchestrationSection("global");
+
+      const ordinary = yield* run({});
+      assert.equal(ordinary.opened, 1);
+      assert.notInclude(ordinary.append, "Chief of Staff");
+      const promoted = yield* run({ scope: "project" });
+      assert.equal(promoted.opened, 2);
+      assert.include(promoted.append, project);
+      assert.equal((yield* run({ scope: "project" })).opened, 2);
+      const widened = yield* run({ scope: "global" });
+      assert.equal(widened.opened, 3);
+      assert.include(widened.append, global);
+      assert.notInclude(widened.append, project);
+      const readOnly = yield* run({ scope: "global", readOnly: true });
+      assert.equal(readOnly.opened, 4);
+      assert.equal(readOnly.append, ordinary.append);
+      // An ordinary turn reuses that query, so the role left nothing in its key.
+      const demoted = yield* run({});
+      assert.equal(demoted.opened, 4);
+      assert.equal(demoted.append, ordinary.append);
     }).pipe(provideAdapterTestServices),
   );
 

@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EnvironmentId,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2ProviderThread,
   ProviderInstanceId,
   ProviderSessionId,
@@ -11,6 +13,8 @@ import {
   makeAcpAdapterV2,
 } from "@hobotnica/provider-acp/server/adapter";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import { chiefOfStaffOrchestrationSection } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +37,7 @@ type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
 type StopReason = Effect.Success<ReturnType<Runtime["prompt"]>>["stopReason"];
 
 const SESSION_ID = "mock-session-1";
+const THREAD_ID = ThreadId.make("thread-acp-instruction-delivery");
 const INSTRUCTIONS = "<hobotnica_instructions>";
 const RUNTIME_INFO = "<runtime_info>";
 const DEFAULT_MODE = "Hobotnica interaction mode: Default";
@@ -48,7 +53,7 @@ const open = Effect.fnUntraced(function* (input: {
   readonly afterPromptWireSettled?: () => Effect.Effect<void>;
 }) {
   const instanceId = ProviderInstanceId.make("acp-test-instruction-delivery");
-  const threadId = ThreadId.make("thread-acp-instruction-delivery");
+  const threadId = THREAD_ID;
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
   const prompts: Array<string> = [];
@@ -127,18 +132,24 @@ const open = Effect.fnUntraced(function* (input: {
       ordinal: number,
       messageText: string,
       interactionMode: "default" | "plan" = "default",
+      chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope,
     ) {
-      yield* runtime.startTurn(
-        makeTurnInput({
-          threadId,
-          providerThread: current,
-          instanceId,
-          runtimePolicy: { ...runtimePolicy, interactionMode },
-          now: yield* DateTime.now,
-          ordinal,
-          messageText,
-        }),
-      );
+      const turnInput = makeTurnInput({
+        threadId,
+        providerThread: current,
+        instanceId,
+        runtimePolicy: { ...runtimePolicy, interactionMode },
+        now: yield* DateTime.now,
+        ordinal,
+        messageText,
+      });
+      yield* runtime.startTurn({
+        ...turnInput,
+        appThread: {
+          ...turnInput.appThread,
+          ...(chiefOfStaffScope === undefined ? {} : { chiefOfStaffScope }),
+        },
+      });
       yield* until((event) => event.type === "turn.terminal");
       return prompts.at(-1) ?? "";
     }),
@@ -185,6 +196,36 @@ describe("AcpAdapterV2 instruction delivery", () => {
       assert.notInclude(planned, RUNTIME_INFO);
       assert.notEqual(reopened.delivered()?.instructions, record?.instructions);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "resends instructions once when the thread gains, changes or loses its staff role",
+    () =>
+      Effect.gen(function* () {
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-acp-chief"),
+          threadId: THREAD_ID,
+          providerSessionId: "acp-chief",
+          providerInstanceId: ProviderInstanceId.make("acp-test-instruction-delivery"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer acp-chief-fixture",
+          browserToolsAvailable: false,
+        });
+        const project = chiefOfStaffOrchestrationSection("project");
+        const global = chiefOfStaffOrchestrationSection("global");
+        const session = yield* open({});
+        assert.notInclude(yield* session.turn(1, "One"), "Chief of Staff");
+        const ordinary = session.delivered()?.instructions;
+        assert.include(yield* session.turn(2, "Two", "default", "project"), project);
+        assert.equal(yield* session.turn(3, "Three", "default", "project"), "Three");
+        const widened = yield* session.turn(4, "Four", "default", "global");
+        assert.include(widened, global);
+        assert.notInclude(widened, project);
+        const demoted = yield* session.turn(5, "Five");
+        assert.include(demoted, INSTRUCTIONS);
+        assert.notInclude(demoted, "Chief of Staff");
+        assert.equal(session.delivered()?.instructions, ordinary);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("resends instructions a reopened session lost before its first prompt", () =>

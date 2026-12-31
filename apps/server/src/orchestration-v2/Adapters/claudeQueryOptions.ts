@@ -7,7 +7,12 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { parseCliArgs } from "@hobotnica/shared/cliArgs";
 import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
-import { ClaudeSettings, type ModelSelection, type RuntimeMode } from "@hobotnica/contracts";
+import {
+  ClaudeSettings,
+  type ModelSelection,
+  type OrchestrationV2ChiefOfStaffScope,
+  type RuntimeMode,
+} from "@hobotnica/contracts";
 import {
   claudeLaunchArgDirectories,
   claudeLaunchArgParseOptions,
@@ -19,6 +24,7 @@ import {
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
   HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS,
   HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
+  chiefOfStaffOrchestrationSection,
 } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -201,6 +207,8 @@ export function makeClaudeQueryOptions(input: {
   readonly browserToolsAvailable?: boolean;
   readonly forge?: boolean;
   readonly subagent?: boolean;
+  /** Ignored for a subagent. The caller leaves it out of a read-only turn. */
+  readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope | undefined;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -381,7 +389,10 @@ export function makeClaudeQueryOptions(input: {
             ? (input.subagent === true
                 ? HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS
                 : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
-                  "\nUse delegate_task for cross-provider or background jobs and delegate_wave for batches. Native Agent: run_in_background:false.\n") +
+                  "\nUse delegate_task for cross-provider or background jobs and delegate_wave for batches. Native Agent: run_in_background:false.\n" +
+                  (input.chiefOfStaffScope === undefined
+                    ? ""
+                    : `\n${chiefOfStaffOrchestrationSection(input.chiefOfStaffScope)}\n`)) +
               (input.browserToolsAvailable === true ? HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS : "") +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS

@@ -316,6 +316,11 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       permissionMode: queryPolicy.permissionMode,
       limits: launchArgPermissionLimits,
     });
+    const subagent = isDelegatedAppThread(turnInput.appThread);
+    const chiefOfStaffScope =
+      subagent || turnInput.runtimePolicy.workspaceAccess === "read_only"
+        ? undefined
+        : turnInput.appThread.chiefOfStaffScope;
     // A new ceiling can lower what the launch arguments grant without changing the thread's policy.
     const queryPolicyKey = [
       claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides, turnInput.runtimePolicy.workspace, {
@@ -323,6 +328,8 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
         toolSearchOverride,
       }),
       launchPermissions.permissionMode,
+      // The system prompt is fixed when a query starts, so a changed role needs a new one.
+      chiefOfStaffScope ?? null,
       ...launchPermissions.droppedFlags,
     ].join("\n");
     let replaceStaleProcess = false;
@@ -449,7 +456,8 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     const queryOptions = makeClaudeQueryOptions({
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
       ...(mcpSession?.forge === undefined ? {} : { forge: mcpSession.forge }),
-      subagent: isDelegatedAppThread(turnInput.appThread),
+      subagent,
+      chiefOfStaffScope,
       modelSelection: turnInput.modelSelection,
       modelCatalog: catalog,
       nativeThreadId,

@@ -1,6 +1,9 @@
 import * as NodeAssert from "node:assert/strict";
 
-import { HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS } from "@hobotnica/provider-core/server/orchestrationInstructions";
+import {
+  HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  chiefOfStaffOrchestrationSection,
+} from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { describe, it } from "vite-plus/test";
 
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
@@ -76,6 +79,28 @@ describe("Codex orchestration context", () => {
     NodeAssert.ok(!childText.includes("delegate_task"));
     NodeAssert.ok(!childText.includes("hobotnica_thread_organize"));
     NodeAssert.ok(!childText.includes("hobotnica_thread_transfer"));
+  });
+});
+
+describe("Codex Chief of Staff context", () => {
+  it.each(["project", "global"] as const)("adds the %s section as its own entry", (scope) => {
+    const runtime = { model: "gpt-6.1-sol" };
+    const { hobotnica_orchestration_04: chief, ...ordinary } = buildCodexAdditionalContext(
+      runtime,
+      true,
+      scope,
+    );
+    NodeAssert.equal(chief?.value, chiefOfStaffOrchestrationSection(scope));
+    NodeAssert.ok(
+      Buffer.byteLength(chief.value, "utf8") <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+    );
+    NodeAssert.deepEqual(ordinary, buildCodexAdditionalContext(runtime));
+
+    const child = { ...runtime, subagent: true };
+    NodeAssert.deepEqual(
+      buildCodexAdditionalContext(child, true, scope),
+      buildCodexAdditionalContext(child),
+    );
   });
 });
 

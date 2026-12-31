@@ -157,9 +157,11 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
     const subagent =
       turnInput.appThread.lineage.relationshipToParent === "subagent" ||
       turnInput.appThread.delegatedFrom != null;
+    const { chiefOfStaffScope } = turnInput.appThread;
     const instructionState = {
       readOnly,
       subagent,
+      ...(chiefOfStaffScope === undefined ? {} : { chiefOfStaffScope }),
       interactionMode: turnInput.runtimePolicy.interactionMode,
       hasHobotnicaMcp: mcpSession !== undefined,
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,

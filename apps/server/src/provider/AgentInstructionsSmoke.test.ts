@@ -1,5 +1,8 @@
-import { ProviderInstanceId } from "@hobotnica/contracts";
-import { hobotnicaAcpPromptWithInstructions } from "@hobotnica/provider-core/server/orchestrationInstructions";
+import { type OrchestrationV2ChiefOfStaffScope, ProviderInstanceId } from "@hobotnica/contracts";
+import {
+  chiefOfStaffOrchestrationSection,
+  hobotnicaAcpPromptWithInstructions,
+} from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import { Tool } from "effect/ai";
@@ -306,6 +309,70 @@ describe("AgentInstructionsSmoke", () => {
       ]) {
         expect(text, `${label} must not contain ${forbidden}`).not.toContain(forbidden);
       }
+    }
+  });
+
+  it("gives each Chief of Staff scope its own section in Claude, Codex and ACP, and subagents none", () => {
+    const assemble = (input: {
+      readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope;
+      readonly subagent?: boolean;
+    }) => {
+      const { systemPrompt } = makeClaudeQueryOptions({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+          model: "claude-opus-5-5",
+        },
+        nativeThreadId: "instructions-smoke-chief-of-staff",
+        resume: false,
+        cwd: null,
+        mcpServers: { [MCP_SERVER_ID]: { type: "http", url: "http://127.0.0.1/mcp" } },
+        ...input,
+      });
+      return {
+        claude:
+          typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "",
+        codex: Object.values(
+          buildCodexAdditionalContext(
+            { model: "gpt-6.1-sol", subagent: input.subagent },
+            { browser: false },
+            input.chiefOfStaffScope,
+          ),
+        )
+          .map((entry) => entry.value)
+          .join("\n\n"),
+        acp: hobotnicaAcpPromptWithInstructions({
+          prompt: "Go.",
+          state: { interactionMode: "default", hasHobotnicaMcp: true, ...input },
+        }),
+      };
+    };
+    const registered = new Set(
+      SERVER_MCP_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools)),
+    );
+    const plain = assemble({});
+    for (const chiefOfStaffScope of ["project", "global"] as const) {
+      const section = chiefOfStaffOrchestrationSection(chiefOfStaffScope);
+      const other = chiefOfStaffOrchestrationSection(
+        chiefOfStaffScope === "project" ? "global" : "project",
+      );
+      const chief = assemble({ chiefOfStaffScope });
+      for (const driver of ["claude", "codex", "acp"] as const) {
+        expect(plain[driver], driver).not.toContain("Chief of Staff");
+        expect(chief[driver], driver).toContain(section);
+        expect(chief[driver], driver).not.toContain(other);
+        // Removing the section leaves exactly what an ordinary thread gets.
+        expect(chief[driver].replace(section, "").replace(/\n+/g, "\n"), driver).toBe(
+          plain[driver].replace(/\n+/g, "\n"),
+        );
+      }
+      expect(assemble({ chiefOfStaffScope, subagent: true })).toEqual(assemble({ subagent: true }));
+
+      const names = [...section.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)]
+        .map(([, name]) => name!)
+        .filter((name) => name !== "user_input");
+      expect(names).toContain("hobotnica_thread_launch");
+      for (const name of names) expect(registered.has(name), name).toBe(true);
+      for (const forbidden of FORBIDDEN_LEGACY_TOKENS) expect(section).not.toContain(forbidden);
     }
   });
 

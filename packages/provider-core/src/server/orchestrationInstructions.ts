@@ -1,4 +1,7 @@
-import type { ProviderInteractionMode } from "@hobotnica/contracts";
+import type {
+  OrchestrationV2ChiefOfStaffScope,
+  ProviderInteractionMode,
+} from "@hobotnica/contracts";
 import {
   ACP_MCP_CALL_ENV,
   ACP_MCP_ENTRYPOINT_ENV,
@@ -56,6 +59,25 @@ export const HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS = `
 ${HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
+const GLOBAL_CHIEF_OF_STAFF_SECTION = `## Global Chief of Staff
+
+This thread is the user's Global Chief of Staff. These rules override "agents NEVER create top-level threads" here.
+- Find repo Chiefs of Staff with \`hobotnica_project_list\` (\`chiefOfStaffThreadId\`) and \`hobotnica_thread_list\`. Dispatch repo work to them via \`hobotnica_thread_send\` (\`mode: "queue"\` for new missions).
+- For quick standalone research use \`delegate_task\`, or \`hobotnica_thread_launch\` (find via \`tool_search\` if unlisted) in your own project or with \`scratch: true\`. You cannot launch top-level threads in other repos.
+- Answer \`user_input\` questions via \`hobotnica_pending_request\` only when user intent makes the answer clear. Escalate approvals and decisions to the user.`;
+
+const PROJECT_CHIEF_OF_STAFF_SECTION = `## Project Chief of Staff
+
+This thread is this repository's Chief of Staff. These rules override "agents NEVER create top-level threads" here.
+- Launch a top-level Orchestrator thread in this project per implementation via \`hobotnica_thread_launch\` (find via \`tool_search\` if unlisted; defaults to an isolated worktree). Each gets its own sidebar thread, PR watch and \`delegate_wave\` subagents.
+- Track active Orchestrators with \`hobotnica_thread_list\` (\`launchedByThreadId\`). Coordinate via \`hobotnica_thread_send\` (\`mode: "queue"\`).
+- Answer clear questions via \`hobotnica_pending_request\`, never approvals. Escalate those to the user or the Global Chief of Staff.`;
+
+/** Only for a writable Chief of Staff thread that is not a subagent, after the orchestration sections. */
+export function chiefOfStaffOrchestrationSection(scope: OrchestrationV2ChiefOfStaffScope): string {
+  return scope === "global" ? GLOBAL_CHIEF_OF_STAFF_SECTION : PROJECT_CHIEF_OF_STAFF_SECTION;
+}
+
 export const HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## Hobotnica browser
@@ -87,6 +109,7 @@ const READ_ONLY_MCP_INSTRUCTIONS = `${THREAD_RECALL} Report findings in your rep
 export interface HobotnicaAcpInstructionState {
   readonly readOnly?: boolean;
   readonly subagent?: boolean;
+  readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope;
   readonly interactionMode: ProviderInteractionMode;
   readonly hasHobotnicaMcp: boolean;
   readonly browserToolsAvailable?: boolean;
@@ -106,6 +129,7 @@ export function hobotnicaAcpPromptWithInstructions(input: {
     input.previousState.hasHobotnicaMcp === input.state.hasHobotnicaMcp &&
     input.previousState.readOnly === input.state.readOnly &&
     input.previousState.subagent === input.state.subagent &&
+    input.previousState.chiefOfStaffScope === input.state.chiefOfStaffScope &&
     input.previousState.browserToolsAvailable === input.state.browserToolsAvailable &&
     input.previousState.mcpFallback === input.state.mcpFallback &&
     (input.previousState.proxiesHobotnicaMcp ?? false) ===
@@ -140,6 +164,9 @@ export function hobotnicaAcpPromptWithInstructions(input: {
           ? orchestration.replace(LATE_TOOLS_INSTRUCTION, PROXIED_TOOLS_INSTRUCTION)
           : orchestration,
       );
+      if (input.state.subagent !== true && input.state.chiefOfStaffScope !== undefined) {
+        instructions.push(chiefOfStaffOrchestrationSection(input.state.chiefOfStaffScope));
+      }
     }
     if (input.state.mcpFallback !== "none") {
       instructions.push(

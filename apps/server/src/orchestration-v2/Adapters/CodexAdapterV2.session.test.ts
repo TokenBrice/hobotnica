@@ -47,6 +47,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { applyUsageLimitsUpdate } from "@hobotnica/provider-core/server/usageLimits";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import { chiefOfStaffOrchestrationSection } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
@@ -306,6 +307,41 @@ describe("CodexAdapterV2 runtime policy", () => {
         );
       }
     }),
+  );
+
+  it.effect(
+    "sends the Chief of Staff section with a turn unless it is read-only or delegated",
+    () =>
+      Effect.gen(function* () {
+        const input = {
+          nativeThreadId: "native-chief",
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasHobotnicaMcp: true,
+        } satisfies Parameters<typeof buildCodexTurnStartParams>[0];
+        const ordinary = yield* buildCodexTurnStartParams(input);
+        for (const chiefOfStaffScope of ["project", "global"] as const) {
+          const chief = yield* buildCodexTurnStartParams({ ...input, chiefOfStaffScope });
+          assert.deepEqual(chief.additionalContext, {
+            ...ordinary.additionalContext,
+            hobotnica_orchestration_04: {
+              kind: "application",
+              value: chiefOfStaffOrchestrationSection(chiefOfStaffScope),
+            },
+          });
+          for (const ineligible of [
+            { subagent: true },
+            { runtimePolicy: { ...input.runtimePolicy, workspaceAccess: "read_only" as const } },
+            { hasHobotnicaMcp: false },
+          ]) {
+            assert.deepEqual(
+              yield* buildCodexTurnStartParams({ ...input, ...ineligible, chiefOfStaffScope }),
+              yield* buildCodexTurnStartParams({ ...input, ...ineligible }),
+            );
+          }
+        }
+      }),
   );
 
   it.effect("resends the workspace context on a later turn only while a setup script runs", () =>

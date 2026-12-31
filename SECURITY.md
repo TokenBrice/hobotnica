@@ -10,7 +10,7 @@ Read [Principals](#principals), then only the boundary you are changing:
 
 - [Auth and loopback](#auth-and-loopback): sessions, owner token, control socket, launch nonces
 - [Signed assets](#signed-assets) and [Markdown media](#local-media-in-cockpit-markdown)
-- [MCP boundaries](#mcp-boundaries): [worktree mutations](#managed-worktree-mutations), [secrets](#secret-requests), [waves](#delegated-wave-controls), [history](#delegated-history), [search](#full-history-mcp-search), [file inputs](#local-mcp-file-inputs)
+- [MCP boundaries](#mcp-boundaries): [Chief of Staff threads](#chief-of-staff-threads), [worktree mutations](#managed-worktree-mutations), [secrets](#secret-requests), [waves](#delegated-wave-controls), [history](#delegated-history), [search](#full-history-mcp-search), [file inputs](#local-mcp-file-inputs)
 - [Provider processes](#provider-processes): DeepSeek pools, GLM permissions
 - [Preview and bridge](#preview-and-bridge): HTML boards and capture, [Linux integrations](#personal-linux-workstation-integrations)
 - [In-scope vulnerabilities](#in-scope-vulnerabilities) and [enforcement files](#where-enforcement-lives)
@@ -33,6 +33,7 @@ It is **not a sandbox**: it intentionally launches coding agents (every driver i
 - **Authenticated local client** (cockpit browser or CLI): uses an HttpOnly session cookie from a single-use launch nonce (5 minute TTL), or the `0600` owner bearer token. Either one is the local owner, with full access as the server's OS user, including the loopback portrait proxy (`/api/claudeville/status`, `/api/claudeville/portrait`). Local sessions have no narrower scopes: a protected route answers `401` without a valid credential.
 - **Desktop shell** (`hobotnica-desktop`, native Linux/Wayland Tauri v2): renders the cockpit in an isolated `0700` WebKitGTK data directory (`<HOBOTNICA_HOME>/desktop-webview`) with `withGlobalTauri: false`, zero JS->Rust IPC, and no IPC permissions for the fallback page. It refuses `https://` or non-loopback server URLs. Navigation stays on the configured loopback scheme and port (`127.0.0.1`, `localhost`, `[::1]`) and local fallback pages, popup windows are denied, and `xdg-open` accepts only `http`, `https`, and `mailto` from main-frame user gestures.
 - **Agent inside a thread** (`/mcp`): uses a per-thread bearer credential from `McpSessionRegistry` to call the `/mcp` tools its capabilities, runtime-mode ceiling, live-caller check, and subagent policy (`hiddenFromSubagents`) allow. Rejected on every other route.
+- **Chief of Staff thread** (`/mcp`): an agent thread the local owner gave the `project` or `global` role. It keeps that thread's credential and limits, and may also start top-level threads [within its launch scope](#chief-of-staff-threads).
 - **Outside MCP client** (`/mcp`): uses the owner bearer token, so it holds the local owner's full authority.
 - **Signed asset URL** (minted by the authenticated `/api/assets/` flow): reads one file pinned by device/inode identity until expiry. A workspace HTML page's URL also serves [its folder subtree](#signed-assets).
 - **ClaudeVille bridge peer** (optional; loopback HTTP plus the `0600` `secrets/claudeville-bridge-token`): exchanges telemetry and triggers cockpit focus on loopback only. Upstream portrait reads (`/api/portrait*`) are loopback-only unauthenticated GETs and never carry the bridge token.
@@ -71,6 +72,20 @@ The server checks canonical containment, a single hard link, and matching file e
 Below Full access, thread MCP callers need recorded approval for push hooks from an adapter that displays Hobotnica's approval request. If the adapter cannot display it, Hobotnica skips the client prompt and keeps hooks off. An unsolicited client acceptance remains unconfirmed and cannot enable hooks.
 
 If a branch moves around PR creation, the result keeps the PR identity and reports the head discrepancy or missing confirmation. A PR write pinned to an expected head refuses a head that already moved, and GitHub merges compare the head atomically in the merge mutation.
+
+### Chief of Staff threads
+
+Only an authenticated local owner grants or removes the role, with the `thread.chief-of-staff.set`
+command over `/ws`. No `/mcp` tool can set it, so an agent cannot promote itself or another thread.
+
+The role belongs to one thread. Launched threads, forks, and subagents never inherit it. Deleting the
+thread clears it, and so does an `adopt-folder` move to another project when the scope is `project`.
+
+A thread without the role cannot launch top-level threads. A `project` Chief of Staff can launch them
+only in its own project, and a `global` one only in its own project or Scratch.
+`McpToolAccess.startsThreads` caps the runtime and interaction modes of every launch at the caller's
+own. The role grants no approval authority: approvals stay human-only, and a Chief of Staff can answer
+only pending questions. The role's instructions guide the agent and enforce none of these limits.
 
 ### Managed worktree mutations
 

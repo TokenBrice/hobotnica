@@ -13,8 +13,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import { chiefOfStaffOrchestrationSection } from "@hobotnica/provider-core/server/orchestrationInstructions";
+import { buildCodexTurnStartParams } from "./codexTurnStart.ts";
 import {
   CODEX_TEST_MODEL_SELECTION,
+  CODEX_TEST_RUNTIME_POLICY,
   makeCodexTestTurnInput,
   makeCodexReplayTurn,
   codexReplayPreamble,
@@ -315,6 +318,76 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           })),
         );
       }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("starts a Chief of Staff thread's turn with its role instructions", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "chief-thread";
+      const nativeTurnId = "chief-turn";
+      const chiefOfStaffScope = "project";
+      const params = yield* buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: "work" }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        hasHobotnicaMcp: true,
+        browserToolsAvailable: true,
+        chiefOfStaffScope,
+      });
+      assert.equal(
+        params.additionalContext?.hobotnica_orchestration_04?.value,
+        chiefOfStaffOrchestrationSection(chiefOfStaffScope),
+      );
+      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+      // The replay refuses a turn/start whose params differ from these.
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "chief-of-staff-turn",
+          entries: [
+            ...entries.slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "chief turn",
+              frame: { id: 3, method: "turn/start", params },
+            },
+            ...entries.slice(6),
+            {
+              type: "emit_inbound",
+              label: "done",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-codex-chief"),
+        threadId: harness.threadId,
+        providerSessionId: "chief-session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: true,
+      });
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("chief-attempt"),
+        text: "work",
+      });
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        appThread: { ...turnInput.appThread, chiefOfStaffScope },
+      });
+      yield* harness.firstTerminal;
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("adds the session MCP server and gives stdio servers the thread id", () =>

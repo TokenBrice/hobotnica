@@ -10,6 +10,7 @@ import {
   IssueUnavailableError,
   IssueTrackerKind,
   MessageId,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2Run,
   OrchestratorMcpCapabilitiesResult,
   ProjectId,
@@ -135,7 +136,10 @@ const expectWithinBudget = (label: string, measuredBytes: number, ceilingBytes: 
   expectBudgets([[label, measuredBytes, ceilingBytes]]);
 };
 
-const claudeSystemAppend = (subagent = false) => {
+const claudeSystemAppend = (
+  subagent = false,
+  chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope,
+) => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
@@ -145,17 +149,22 @@ const claudeSystemAppend = (subagent = false) => {
     resume: false,
     cwd: null,
     subagent,
+    chiefOfStaffScope,
     browserToolsAvailable: true,
     mcpServers: { hobotnica: { type: "http", url: "http://127.0.0.1/mcp" } },
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
-const codexAdditionalContext = (subagent = false) =>
+const codexAdditionalContext = (
+  subagent = false,
+  chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope,
+) =>
   Object.values(
     buildCodexAdditionalContext(
       { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high", subagent },
       { browser: true },
+      chiefOfStaffScope,
     ),
   )
     .map((entry) => entry.value)
@@ -171,6 +180,7 @@ const acpInstructions = (
   harness: "ACP" | "Antigravity",
   subagent = false,
   proxiesHobotnicaMcp = false,
+  chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope,
 ) => {
   const fallback = harness === "Antigravity" ? "none" : "shell";
   const prompt = hobotnicaAcpPromptWithInstructions({
@@ -182,6 +192,7 @@ const acpInstructions = (
       browserToolsAvailable: true,
       mcpFallback: fallback,
       proxiesHobotnicaMcp,
+      ...(chiefOfStaffScope === undefined ? {} : { chiefOfStaffScope }),
     },
   }).split("\n\n<user_request>")[0]!;
   return [
@@ -368,6 +379,38 @@ it.effect("agent context stays within the committed budget", () =>
     ]);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
+
+// Only Chief of Staff threads pay this, on top of the ordinary ceilings above.
+const CHIEF_OF_STAFF_MAX_EXTRA_BYTES = 1_000;
+
+it("a Chief of Staff thread adds one short section to the ordinary instructions", () => {
+  for (const scope of ["project", "global"] as const) {
+    expectBudgets([
+      [
+        `claude ${scope}`,
+        utf8Bytes(claudeSystemAppend(false, scope)) - utf8Bytes(claudeSystemAppend()),
+        CHIEF_OF_STAFF_MAX_EXTRA_BYTES,
+      ],
+      [
+        `codex ${scope}`,
+        utf8Bytes(codexAdditionalContext(false, scope)) - utf8Bytes(codexAdditionalContext()),
+        CHIEF_OF_STAFF_MAX_EXTRA_BYTES,
+      ],
+      ...(["ACP", "Antigravity"] as const).map(
+        (harness) =>
+          [
+            `${harness} ${scope}`,
+            utf8Bytes(acpInstructions(harness, false, false, scope)) -
+              utf8Bytes(acpInstructions(harness)),
+            CHIEF_OF_STAFF_MAX_EXTRA_BYTES,
+          ] as const,
+      ),
+    ]);
+    expect(claudeSystemAppend(true, scope)).toBe(claudeSystemAppend(true));
+    expect(codexAdditionalContext(true, scope)).toBe(codexAdditionalContext(true));
+    expect(acpInstructions("ACP", true, false, scope)).toBe(acpInstructions("ACP", true));
+  }
+});
 
 it.effect("orchestrator_capabilities result stays within the committed budget", () =>
   Effect.gen(function* () {
