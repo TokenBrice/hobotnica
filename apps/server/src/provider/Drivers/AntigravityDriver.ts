@@ -43,10 +43,12 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  claimAntigravityRuntimeTemp,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   readProfileAccountEmail,
   resolveAntigravityInstanceDirectories,
+  sweepableAntigravityRuntimeTemps,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import {
@@ -200,7 +202,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       Effect.orElseSucceed(() => undefined),
     );
     for (const directory of [
-      directories.runtimeTemp,
+      ...(yield* sweepableAntigravityRuntimeTemps(directories).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      )),
       path.join(profileDirectory, "antigravity-acp", "tmp"),
     ]) {
       const removeRetired = yield* retireAntigravityRuntimeTempDirs(directory).pipe(
@@ -273,13 +277,16 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
             }),
         ),
       );
-      const profile = yield* prepareAntigravityProfile({
-        profileDirectory,
-        baseEnv: processEnvironment,
-        auth,
-        userHome,
-        tempDirectory: directories.runtimeTemp,
-      }).pipe(
+      const profile = yield* claimAntigravityRuntimeTemp(directories).pipe(
+        Effect.flatMap((tempDirectory) =>
+          prepareAntigravityProfile({
+            profileDirectory,
+            baseEnv: processEnvironment,
+            auth,
+            userHome,
+            tempDirectory,
+          }),
+        ),
         profileLock.withPermits(1),
         Effect.provideService(FileSystem.FileSystem, profileFileSystem),
         Effect.provideService(Path.Path, path),
@@ -299,7 +306,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       // Remove after the child dies, best-effort on Windows where handles may outlive the kill;
       // the next driver start sweeps leftovers.
       const runtimeTempDirectory = yield* Effect.acquireRelease(
-        fileSystem.makeTempDirectory({ directory: profile.tempDirectory, prefix: "run-" }).pipe(
+        fileSystem.makeTempDirectory({ directory: profile.tempDirectory, prefix: "r-" }).pipe(
           Effect.mapError(
             (cause) =>
               new ProviderSetupError({

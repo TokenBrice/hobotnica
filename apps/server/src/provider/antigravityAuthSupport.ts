@@ -198,22 +198,118 @@ export function isAntigravitySignInRequiredError(error: unknown): boolean {
 
 export interface AntigravityInstanceDirectories {
   readonly profile: string;
-  /** Keep beside the profile: 120-character archive members under its longer name would exceed Windows' 260-character limit. */
+  /** Linux only: holds `runtimeTemp` in shared /tmp. `claimAntigravityRuntimeTemp` checks its owner. */
+  readonly runtimeTempRoot?: string;
   readonly runtimeTemp: string;
+  /**
+   * Where Linux falls back to, and what it used before /tmp. Keep beside the profile: 120-character
+   * archive members under its longer name would exceed Windows' 260-character limit.
+   */
+  readonly stateRuntimeTemp: string;
 }
 
-/** Hashes the instance ID so case-only differences stay separate on case-insensitive filesystems. */
+/**
+ * Hashes the instance ID so case-only differences stay separate on case-insensitive filesystems.
+ * Linux's runtime temp is short because sockets bound under TMPDIR must fit in 108 bytes. A 1 GB
+ * unpack rules out $XDG_RUNTIME_DIR. Its hash covers `stateDir`: a start sweeps only its own server's.
+ */
 export const resolveAntigravityInstanceDirectories = Effect.fn(
   "resolveAntigravityInstanceDirectories",
 )(function* (stateDir: string, instanceId: ProviderInstanceId) {
   const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
-  const key = Hex.encode(yield* digest.digest(Digest.sha256, new TextEncoder().encode(instanceId)));
-  return {
-    profile: path.join(stateDir, "providers", "antigravity", key),
-    runtimeTemp: path.join(stateDir, "antigravity-tmp", key.slice(0, 12)),
-  } satisfies AntigravityInstanceDirectories;
+  const hash = (value: string) =>
+    digest
+      .digest(Digest.sha256, new TextEncoder().encode(value))
+      .pipe(Effect.map((bytes) => Hex.encode(bytes)));
+  const key = yield* hash(instanceId);
+  const profile = path.join(stateDir, "providers", "antigravity", key);
+  const stateRuntimeTemp = path.join(stateDir, "antigravity-tmp", key.slice(0, 12));
+  const inState: AntigravityInstanceDirectories = {
+    profile,
+    runtimeTemp: stateRuntimeTemp,
+    stateRuntimeTemp,
+  };
+  const uid = yield* HostProcess.UserId;
+  if ((yield* HostProcess.Platform) !== "linux" || uid === undefined) return inState;
+  const owner = yield* hash(`${path.resolve(stateDir)}\0${instanceId}`);
+  const runtimeTempRoot = path.join("/tmp", `hbt-agy-${uid}-${owner.slice(0, 10)}`);
+  // One level down, so the sweep's renames and prefix scan stay inside the owner-only root.
+  return { ...inState, runtimeTempRoot, runtimeTemp: path.join(runtimeTempRoot, "t") };
 });
+
+/** Without following a symlink: a directory only this user can enter. */
+const isOwnerOnlyDirectory = Effect.fn("antigravityAuthSupport.isOwnerOnlyDirectory")(function* (
+  directory: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const uid = yield* HostProcess.UserId;
+  const info = yield* fs.lstat(directory);
+  return (
+    info.type === "Directory" &&
+    uid !== undefined &&
+    Option.contains(info.uid, uid) &&
+    (info.mode & 0o077) === 0
+  );
+});
+
+/** The runtime loads the libraries it unpacks, which a noexec mount refuses. */
+const allowsExecution = Effect.fn("antigravityAuthSupport.allowsExecution")(function* (
+  directory: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const probe = yield* fs.makeTempFileScoped({ directory, prefix: "x-" });
+  yield* fs.chmod(probe, 0o700);
+  return yield* Effect.promise(() =>
+    NodeFSP.access(probe, NodeFS.constants.X_OK).then(
+      () => true,
+      () => false,
+    ),
+  );
+}, Effect.scoped);
+
+/**
+ * Creates the short root in shared /tmp and returns `runtimeTemp`, or `stateRuntimeTemp` when the
+ * root cannot be used. Call before each launch: a /tmp cleaner may have removed the root, letting
+ * another user take its name. An unexpected root is never repaired, since others may have written to it.
+ */
+export const claimAntigravityRuntimeTemp = Effect.fn("claimAntigravityRuntimeTemp")(function* (
+  directories: AntigravityInstanceDirectories,
+) {
+  const root = directories.runtimeTempRoot;
+  if (root === undefined) return directories.runtimeTemp;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const usable = yield* Effect.gen(function* () {
+    yield* assertNotStockT3Home(root);
+    // Without the sticky bit, other users could replace the root after this check.
+    const parent = yield* fs.stat(path.dirname(root));
+    if ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0) return false;
+    yield* fs
+      .makeDirectory(root, { mode: 0o700 })
+      .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+    return (yield* isOwnerOnlyDirectory(root)) && (yield* allowsExecution(root));
+  }).pipe(Effect.orElseSucceed(() => false));
+  if (usable) return directories.runtimeTemp;
+  yield* Effect.logWarning(
+    "The short Antigravity runtime temp directory is not usable; browser sockets may exceed the path limit.",
+    { root },
+  );
+  return directories.stateRuntimeTemp;
+});
+
+/** Runtime temps a driver start may sweep. Another user's root in shared /tmp is left alone. */
+export const sweepableAntigravityRuntimeTemps = Effect.fn("sweepableAntigravityRuntimeTemps")(
+  function* (directories: AntigravityInstanceDirectories) {
+    const root = directories.runtimeTempRoot;
+    const owned =
+      root !== undefined &&
+      (yield* isOwnerOnlyDirectory(root).pipe(Effect.orElseSucceed(() => false)));
+    return owned
+      ? [directories.runtimeTemp, directories.stateRuntimeTemp]
+      : [directories.stateRuntimeTemp];
+  },
+);
 
 function quoteBrowserArgument(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;

@@ -28,8 +28,10 @@ import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   type AntigravityAuthConfig,
+  type AntigravityInstanceDirectories,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  claimAntigravityRuntimeTemp,
   clearAntigravityCredentialOrigin,
   clearImportedAntigravityToken,
   importAgyCliTokenToProfile,
@@ -45,6 +47,7 @@ import {
   resolveAgyCliTokenPath,
   resolveAntigravityInstanceDirectories,
   restoreAntigravityTokenBackup,
+  sweepableAntigravityRuntimeTemps,
 } from "./antigravityAuthSupport.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
@@ -231,9 +234,183 @@ describe("Antigravity process environment", () => {
       expect(
         extracted(path.join(directories.profile, "antigravity-acp", "tmp")).length,
       ).toBeGreaterThanOrEqual(260);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerWin32))),
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerWin32)),
+    ),
+  );
+
+  it.effect("leaves room for browser sockets under Linux's 108-byte limit", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const socketBytes = (runtimeTemp: string) =>
+        // sun_path is 108 bytes including the terminating NUL.
+        Buffer.byteLength(
+          path.join(
+            runtimeTemp,
+            "r-AbC123",
+            "playwright_chromiumdev_profile-AbCdEf",
+            "SingletonSocket",
+          ),
+        ) + 1;
+      for (const [stateDir, uid] of [
+        ["/home/very-long-username/.local/share/hobotnica/userdata", 1000],
+        [`/home/${"deep/".repeat(40)}userdata`, 4_294_967_294],
+      ] as const) {
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          stateDir,
+          ProviderInstanceId.make("antigravity"),
+        ).pipe(Effect.provideService(HostProcess.UserId, uid));
+        expect(directories.runtimeTempRoot).toMatch(
+          new RegExp(`^/tmp/hbt-agy-${uid}-[0-9a-f]{10}$`),
+        );
+        expect(directories.runtimeTemp).toBe(`${directories.runtimeTempRoot}/t`);
+        expect(socketBytes(directories.runtimeTemp)).toBeLessThan(108);
+        expect(socketBytes(directories.stateRuntimeTemp)).toBeGreaterThan(108);
+      }
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix)),
+    ),
+  );
+
+  it.effect("gives each Linux user, state directory, and instance its own runtime temp", () =>
+    Effect.gen(function* () {
+      const runtimeTemp = (stateDir: string, instanceId: string, uid = 1000) =>
+        resolveAntigravityInstanceDirectories(stateDir, ProviderInstanceId.make(instanceId)).pipe(
+          Effect.provideService(HostProcess.UserId, uid),
+          Effect.map((directories) => directories.runtimeTemp),
+        );
+      const live = yield* runtimeTemp("/state/live", "antigravity");
+      const others = yield* Effect.all([
+        runtimeTemp("/state/live", "Antigravity"),
+        runtimeTemp("/state/dev", "antigravity"),
+        runtimeTemp("/state/live", "antigravity", 1001),
+      ]);
+      expect(new Set([live, ...others].map((entry) => entry.toLowerCase())).size).toBe(4);
+      expect(yield* runtimeTemp("/state/dev/../live/", "antigravity")).toBe(live);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix)),
+    ),
+  );
+
+  it.effect("keeps the runtime temp in the state directory outside Linux", () =>
+    Effect.gen(function* () {
+      const directories = yield* resolveAntigravityInstanceDirectories(
+        "/userdata",
+        ProviderInstanceId.make("antigravity"),
+      );
+      expect(directories.runtimeTempRoot).toBeUndefined();
+      expect(directories.runtimeTemp).toBe("/userdata/antigravity-tmp/ac0a3dfd6ddd");
+      expect(directories.stateRuntimeTemp).toBe(directories.runtimeTemp);
+      expect(yield* claimAntigravityRuntimeTemp(directories)).toBe(directories.runtimeTemp);
+      expect(yield* sweepableAntigravityRuntimeTemps(directories)).toEqual([
+        directories.runtimeTemp,
+      ]);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.provide(
+        Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix, FileSystem.layerNoop({})),
+      ),
+    ),
   );
 });
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "Antigravity short runtime temp root",
+  () => {
+    const makeDirectories = Effect.fn("makeRuntimeTempDirectories")(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const shared = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-agy-root-" });
+      const root = path.join(shared, "root");
+      return {
+        shared,
+        root,
+        directories: {
+          profile: path.join(shared, "profile"),
+          runtimeTempRoot: root,
+          runtimeTemp: path.join(root, "t"),
+          stateRuntimeTemp: path.join(shared, "state-tmp"),
+        },
+      };
+    });
+
+    it.effect("creates an owner-only root and reuses it", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { shared, root, directories } = yield* makeDirectories();
+        yield* fs.chmod(shared, 0o1777);
+
+        for (let launch = 0; launch < 2; launch += 1) {
+          expect(yield* claimAntigravityRuntimeTemp(directories)).toBe(directories.runtimeTemp);
+          const info = yield* fs.lstat(root);
+          expect(info.type).toBe("Directory");
+          expect(info.mode & 0o777).toBe(0o700);
+          expect(yield* fs.readDirectory(root)).toEqual([]);
+        }
+        expect(yield* sweepableAntigravityRuntimeTemps(directories)).toEqual([
+          directories.runtimeTemp,
+          directories.stateRuntimeTemp,
+        ]);
+      }).pipe(Effect.provide(layerNodePlatform)),
+    );
+
+    it.effect("falls back to the state directory and never touches a root it cannot trust", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const uid = yield* HostProcess.UserId;
+        if (uid === undefined) return yield* Effect.die("Expected a POSIX user ID.");
+        const expectFallback = Effect.fn("expectFallback")(function* (
+          directories: AntigravityInstanceDirectories,
+        ) {
+          expect(yield* claimAntigravityRuntimeTemp(directories)).toBe(
+            directories.stateRuntimeTemp,
+          );
+          expect(yield* sweepableAntigravityRuntimeTemps(directories)).toEqual([
+            directories.stateRuntimeTemp,
+          ]);
+        });
+
+        const linked = yield* makeDirectories();
+        const target = path.join(linked.shared, "target");
+        yield* fs.makeDirectory(target, { mode: 0o700 });
+        yield* fs.symlink(target, linked.root);
+        yield* expectFallback(linked.directories);
+        expect(yield* fs.readLink(linked.root)).toBe(target);
+        expect(yield* fs.readDirectory(target)).toEqual([]);
+
+        const foreign = yield* makeDirectories();
+        yield* fs.makeDirectory(foreign.root, { mode: 0o700 });
+        yield* expectFallback(foreign.directories).pipe(
+          Effect.provideService(HostProcess.UserId, uid + 1),
+        );
+        expect(yield* fs.readDirectory(foreign.root)).toEqual([]);
+
+        const open = yield* makeDirectories();
+        yield* fs.makeDirectory(open.root);
+        yield* fs.chmod(open.root, 0o755);
+        yield* expectFallback(open.directories);
+        expect((yield* fs.lstat(open.root)).mode & 0o777).toBe(0o755);
+
+        const file = yield* makeDirectories();
+        yield* fs.writeFileString(file.root, "occupied");
+        yield* expectFallback(file.directories);
+
+        const unsticky = yield* makeDirectories();
+        yield* fs.chmod(unsticky.shared, 0o777);
+        yield* expectFallback(unsticky.directories);
+        expect(yield* fs.exists(unsticky.root)).toBe(false);
+
+        const missing = yield* makeDirectories();
+        yield* fs.remove(missing.shared, { recursive: true });
+        yield* expectFallback(missing.directories);
+      }).pipe(Effect.provide(layerNodePlatform)),
+    );
+  },
+);
 
 describe("Antigravity authorization URL", () => {
   it.effect(

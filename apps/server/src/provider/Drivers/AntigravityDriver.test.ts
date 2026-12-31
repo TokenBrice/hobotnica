@@ -35,6 +35,7 @@ import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
   resolveAgyCliTokenPath,
   resolveAntigravityInstanceDirectories,
+  type AntigravityInstanceDirectories,
 } from "../antigravityAuthSupport.ts";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -72,6 +73,17 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
+/** On Linux the root is in the real /tmp, outside the test's scoped directories. */
+const removeRuntimeTempRootAfterTest = Effect.fn("removeRuntimeTempRootAfterTest")(function* ({
+  runtimeTempRoot,
+}: AntigravityInstanceDirectories) {
+  if (runtimeTempRoot === undefined) return;
+  const fs = yield* FileSystem.FileSystem;
+  yield* Effect.addFinalizer(() =>
+    fs.remove(runtimeTempRoot, { recursive: true, force: true }).pipe(Effect.orDie),
+  );
+});
+
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   options: {
     readonly config?: Partial<AntigravitySettings>;
@@ -91,6 +103,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const mockAgentPath = yield* bundledMockAgentPath;
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
+  yield* removeRuntimeTempRootAfterTest(directories);
   const profileDirectory = directories.profile;
   const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
 
@@ -361,6 +374,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           h.second.executablePath,
         ]);
         for (const launch of agentLaunches) {
+          expect(h.path.dirname(launch.tempDirectory ?? "")).toBe(h.directories.runtimeTemp);
           expect(launch.args).toEqual([
             "acp",
             "--gemini-dir",
@@ -826,8 +840,16 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           config.stateDir,
           instanceId,
         );
-        const legacyRoot = path.join(directories.profile, "antigravity-acp", "tmp");
-        for (const root of [directories.runtimeTemp, legacyRoot]) {
+        yield* removeRuntimeTempRootAfterTest(directories);
+        if (directories.runtimeTempRoot !== undefined) {
+          yield* fs.makeDirectory(directories.runtimeTempRoot, { mode: 0o700 });
+        }
+        const roots = new Set([
+          directories.runtimeTemp,
+          directories.stateRuntimeTemp,
+          path.join(directories.profile, "antigravity-acp", "tmp"),
+        ]);
+        for (const root of roots) {
           const orphan = path.join(root, "run-orphan", "_MEI123", "google3");
           yield* fs.makeDirectory(orphan, { recursive: true });
           yield* fs.writeFileString(path.join(orphan, "payload.bin"), "stale");
@@ -847,8 +869,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             }),
           ),
         );
-        expect(yield* fs.exists(directories.runtimeTemp)).toBe(false);
-        expect(yield* fs.exists(legacyRoot)).toBe(false);
+        for (const root of roots) expect(yield* fs.exists(root)).toBe(false);
       }),
   );
 
