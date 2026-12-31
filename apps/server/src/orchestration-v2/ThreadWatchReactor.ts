@@ -1,0 +1,759 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - a synchronous digest of a few watch ids.
+import * as NodeCrypto from "node:crypto";
+
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Notification,
+  type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2UserInputQuestion,
+  type RuntimeRequestId,
+  type ThreadId,
+} from "@hobotnica/contracts";
+import {
+  delegatedTaskProgress,
+  delegatedTaskReportRuns,
+  SUBAGENT_RESULT_TURN_ITEM_TYPES,
+  subagentResultForRun,
+  subagentStopNotice,
+} from "@hobotnica/provider-core/server/subagentProjection";
+import { isPullRequestWatchTask } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
+import { formatThreadLink } from "@hobotnica/shared/threadLinks";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as KeyedLock from "../lib/KeyedLock.ts";
+import { forkParked } from "../serverActivation.ts";
+import { visibleThreadPullRequests } from "../sourceControl/threadPullRequests.ts";
+import { isTerminalRunStatus } from "./CommandPolicy.ts";
+import { contextBoundaryOrdinal } from "./contextBoundary.ts";
+import * as EventSink from "./EventSink.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import {
+  defaultOperatorActionSummary,
+  operatorActionSummaryForTurnItem,
+} from "./projection/shellProjection.ts";
+import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import { truncateUtf8Head } from "./storageCaps.ts";
+import * as ThreadWatchStore from "./ThreadWatchStore.ts";
+
+export class ThreadWatchReactor extends Context.Service<
+  ThreadWatchReactor,
+  {
+    readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
+    /** Delivers whatever the watch owes now: its settlement, or its pending blockers. */
+    readonly evaluateWatch: (watch: ThreadWatchStore.ThreadWatchRow) => Effect.Effect<void>;
+  }
+>()("hobotnica/orchestration-v2/ThreadWatchReactor") {}
+
+const MAX_WAKE_BYTES = 4096;
+const MAX_TITLE_BYTES = 160;
+const MAX_PULL_REQUEST_BYTES = 1024;
+const MIN_GROUP_BODY_BYTES = 48;
+
+const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
+
+const titleOf = (thread: Pick<OrchestrationV2AppThread, "title"> | null) =>
+  truncateUtf8Head(
+    thread?.title.replace(/\s+/g, " ").trim() || "Untitled thread",
+    MAX_TITLE_BYTES,
+    "…",
+  );
+
+const outputText = (output: NonNullable<OrchestrationV2Run["output"]>) =>
+  `Structured output: ${JSON.stringify(output.value)}`;
+
+type SettledStatus = "completed" | "failed" | "interrupted" | "cancelled";
+
+interface Settlement {
+  readonly watch: ThreadWatchStore.ThreadWatchRow;
+  readonly title: string;
+  readonly link: string;
+  readonly status: SettledStatus;
+  readonly pullRequests: ReadonlyArray<string>;
+  /** What the thread returned, or why it has nothing to return. */
+  readonly body: string | undefined;
+  /** Questions a settled thread can still be answered. */
+  readonly openQuestionIds: ReadonlySet<string>;
+}
+
+const settledStatus = (status: OrchestrationV2Run["status"]): SettledStatus =>
+  status === "completed" || status === "failed" || status === "interrupted" ? status : "cancelled";
+
+const notificationOutcome = (
+  statuses: ReadonlyArray<SettledStatus>,
+): OrchestrationV2Notification["outcome"] =>
+  statuses.includes("failed")
+    ? "failed"
+    : statuses.every((status) => status === "completed")
+      ? "completed"
+      : "cancelled";
+
+function pullRequestText(pullRequests: ReadonlyArray<string>, maxBytes: number): string {
+  if (pullRequests.length === 0) return "";
+  const render = (count: number) => {
+    const omitted = pullRequests.length - count;
+    const listed = pullRequests.slice(0, count).join(", ");
+    return ` Pull requests: ${listed}${omitted === 0 ? "" : `${count === 0 ? "" : ", "}${omitted} more`}.`;
+  };
+  let count = pullRequests.length;
+  while (count > 0 && byteLength(render(count)) > maxBytes) count -= 1;
+  return byteLength(render(count)) > maxBytes ? "" : render(count);
+}
+
+function settledText(settlement: Settlement): string {
+  const head = `Watched thread ${settlement.link} settled with status ${settlement.status}.${pullRequestText(settlement.pullRequests, MAX_PULL_REQUEST_BYTES)}`;
+  const tail = `Read more with hobotnica_thread_read, threadId ${settlement.watch.targetThreadId}.`;
+  if (settlement.body === undefined) return truncateUtf8Head(`${head}\n\n${tail}`, MAX_WAKE_BYTES);
+  const room = MAX_WAKE_BYTES - byteLength(head) - byteLength(tail) - 4;
+  return truncateUtf8Head(
+    `${head}\n\n${truncateUtf8Head(settlement.body, room)}\n\n${tail}`,
+    MAX_WAKE_BYTES,
+  );
+}
+
+function groupText(wakeGroup: string, settlements: ReadonlyArray<Settlement>): string {
+  const heading = `All ${settlements.length} watched threads in wake group "${truncateUtf8Head(wakeGroup, 96, "…")}" settled. Read more of one with hobotnica_thread_read.`;
+  const overflow = (count: number) => `...and ${count} more; find them with hobotnica_thread_list.`;
+  let remaining =
+    MAX_WAKE_BYTES - byteLength(heading) - byteLength(overflow(settlements.length)) - 2;
+  const share = Math.floor(remaining / settlements.length) - 1;
+  const lines: Array<string> = [];
+  for (const settlement of settlements) {
+    let line = `- ${settlement.link}: ${settlement.status}.`;
+    line += pullRequestText(settlement.pullRequests, Math.floor((share - byteLength(line)) / 2));
+    const room = share - byteLength(line) - 1;
+    if (settlement.body !== undefined && room >= MIN_GROUP_BODY_BYTES) {
+      line += ` ${truncateUtf8Head(settlement.body.replace(/\s+/g, " "), room, "…")}`;
+    }
+    if (byteLength(line) + 1 > remaining) break;
+    remaining -= byteLength(line) + 1;
+    lines.push(line);
+  }
+  const omitted = settlements.length - lines.length;
+  return [heading, ...lines, ...(omitted === 0 ? [] : [overflow(omitted)])].join("\n");
+}
+
+function inlineQuestions(
+  input: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  maxBytes: number,
+): { readonly text: string; readonly complete: boolean } {
+  let complete = input.length > 0;
+  const cut = (text: string, maxChars: number) => {
+    if (text.length > maxChars) complete = false;
+    return text.slice(0, maxChars);
+  };
+  const questions = input.map((question) => {
+    if (question.initialAnswer !== undefined) complete = false;
+    return {
+      id: question.id,
+      prompt: cut(question.question, 448),
+      ...(question.multiSelect === true ? { multiSelect: true } : {}),
+      ...(question.allowCustomAnswer === false ? { allowCustomAnswer: false } : {}),
+      ...(question.required === false ? { required: false } : {}),
+      options: question.options.map((option) => {
+        if (option.preview !== undefined) complete = false;
+        return {
+          label: cut(option.label, 96),
+          description: cut(option.description, 128),
+          ...(option.value === undefined ? {} : { value: option.value }),
+        };
+      }),
+    };
+  });
+  const serialize = () => JSON.stringify({ questions });
+  while (questions.length > 0 && byteLength(serialize()) > maxBytes) {
+    complete = false;
+    const last = questions.at(-1)!;
+    if (last.options.length > 0) last.options.pop();
+    else questions.pop();
+  }
+  return { text: serialize(), complete };
+}
+
+const make = Effect.gen(function* () {
+  const engine = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const store = yield* ThreadWatchStore.ThreadWatchStore;
+  const sink = yield* EventSink.EventSinkV2;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  // Every wake of a watcher is decided and sent under its key, so a wake group settles once and a
+  // blocker's wake stays ahead of its cancel.
+  const watchers = yield* KeyedLock.make<ThreadId>();
+  const continuations = yield* FiberMap.make<string>();
+
+  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
+  const linkTo = (threadId: ThreadId, title: string) =>
+    Effect.map(environment.getEnvironmentId, (environmentId) =>
+      formatThreadLink({ environmentId, threadId }, title),
+    );
+
+  const wake = Effect.fnUntraced(function* (input: {
+    readonly watcherThreadId: ThreadId;
+    readonly key: string;
+    readonly text: string;
+    readonly notification: OrchestrationV2Notification;
+  }) {
+    yield* engine.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`server:thread-watch:${input.key}`),
+      threadId: input.watcherThreadId,
+      messageId: MessageId.make(`message:thread-watch:${input.key}`),
+      text: input.text,
+      notification: input.notification,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
+
+  const blockerKey = (watchId: string, requestId: string) => `blocked:${watchId}:${requestId}`;
+
+  const cancelBlockerWakes = Effect.fnUntraced(function* (
+    watch: ThreadWatchStore.ThreadWatchRow,
+    requestIds: ReadonlyArray<string>,
+  ) {
+    if (requestIds.length === 0) return;
+    const { runs } = yield* projections.getThreadRecords(watch.watcherThreadId, ["runs"], {
+      runStatuses: ["queued"],
+    });
+    for (const requestId of requestIds) {
+      const key = blockerKey(watch.watchId, requestId);
+      const messageId = MessageId.make(`message:thread-watch:${key}`);
+      const queued = runs.find((run) => run.userMessageId === messageId);
+      if (queued === undefined) continue;
+      yield* engine
+        .dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make(`server:thread-watch-cancel:${key}`),
+          threadId: watch.watcherThreadId,
+          runId: queued.id,
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("cancelling a thread watch blocker wake failed", {
+              watchId: watch.watchId,
+              requestId,
+              cause,
+            }),
+          ),
+        );
+    }
+  });
+
+  /** The watch as stored now, or undefined once it ended or its watcher can no longer be woken. */
+  const liveWatch = Effect.fnUntraced(function* (watchId: string) {
+    const watch = Option.getOrUndefined(yield* store.getById(watchId));
+    if (watch?.state !== "active") return undefined;
+    const watcher = yield* projections.findThread(watch.watcherThreadId);
+    if (watcher === null || watcher.deletedAt !== null || watcher.archivedAt !== null) {
+      yield* store.cancelByWatcher(watch.watcherThreadId, yield* nowIso);
+      return undefined;
+    }
+    return watch;
+  });
+
+  // Mirrors ThreadManagementService's owed output: a run that ended without its result still owes
+  // it until a newer run is asked for one or the conversation starts afresh.
+  const owesOutput = Effect.fnUntraced(function* (
+    run: OrchestrationV2Run,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    if (
+      run.outputSchema === undefined ||
+      run.delegatedTaskId !== undefined ||
+      run.status !== "completed" ||
+      run.output !== undefined
+    ) {
+      return false;
+    }
+    const later = runs.filter((candidate) => candidate.ordinal > run.ordinal);
+    if (
+      later.some(
+        (candidate) =>
+          candidate.outputSchema !== undefined &&
+          candidate.delegatedTaskId === undefined &&
+          candidate.status !== "queued" &&
+          !cancelledBeforeStart(candidate),
+      )
+    ) {
+      return false;
+    }
+    const fresh = later.filter((candidate) => candidate.freshContext === true);
+    if (fresh.length === 0) return true;
+    const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
+      turnItemTypes: ["user_message"],
+      turnItemRunIds: fresh.map((candidate) => candidate.id),
+    });
+    return contextBoundaryOrdinal({ runs, turnItems }) <= run.ordinal;
+  });
+
+  // Declining a restart continuation emits no event, so its watch is rechecked from here.
+  const recheckAfterContinuation = (
+    watch: ThreadWatchStore.ThreadWatchRow,
+    run: OrchestrationV2Run,
+  ) =>
+    FiberMap.run(continuations, `${watch.watchId}:${run.id}`, { onlyIfMissing: true })(
+      engine
+        .awaitRestartContinuation(run)
+        .pipe(Effect.andThen(Effect.suspend(() => evaluateWatch(watch)))),
+    ).pipe(Effect.asVoid);
+
+  /** What the target came to, or undefined while it still has work. */
+  const settlementOf = Effect.fn("ThreadWatchReactor.settlementOf")(function* (
+    watch: ThreadWatchStore.ThreadWatchRow,
+  ) {
+    const { targetThreadId } = watch;
+    const target = yield* projections.findThread(targetThreadId);
+    const title = titleOf(target);
+    const base = {
+      watch,
+      title,
+      link: yield* linkTo(targetThreadId, title),
+      pullRequests: visibleThreadPullRequests(target?.pullRequests ?? []).map(
+        (link) => `${link.url} (${link.snapshot?.state ?? "state unknown"})`,
+      ),
+      openQuestionIds: new Set<string>(),
+    };
+    const cancelled = (body: string): Settlement => ({ ...base, status: "cancelled", body });
+    if (target === null || target.deletedAt !== null) {
+      return cancelled("Target thread was deleted.");
+    }
+
+    // The watched run and its restart continuations, in order.
+    const watched = yield* projections.getThreadRecords(targetThreadId, ["runs"], {
+      runIds: [watch.targetRunId],
+      includeRestartContinuations: true,
+    });
+    const run = watched.runs.at(-1);
+    if (run === undefined) return cancelled("The watched run is no longer in the thread.");
+    if (!isTerminalRunStatus(run.status)) return undefined;
+    if (yield* engine.restartContinuationPending(run)) {
+      yield* recheckAfterContinuation(watch, run);
+      return undefined;
+    }
+
+    // Read after that check: a continuation commits its run before its effect settles.
+    const records = yield* projections.getThreadRecords(
+      targetThreadId,
+      ["runs", "messages", "subagents", "providerThreads", "runtimeRequests"],
+      { messageRoles: ["user"], monitorNotificationsOnly: true },
+    );
+    if (yield* owesOutput(run, records.runs)) return undefined;
+    const progress = delegatedTaskProgress({
+      ...records,
+      providerThreads: records.providerThreads.map((thread) => ({
+        pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
+          (task) => !isPullRequestWatchTask(task),
+        ),
+      })),
+    });
+    const rolledBack =
+      progress.resultRun === undefined &&
+      records.runs.every((candidate) => isTerminalRunStatus(candidate.status));
+    if (!rolledBack && progress.state !== "result_available") return undefined;
+    let undecided: OrchestrationV2Run | undefined;
+    if (
+      yield* engine.delegatedTaskResultPending(targetThreadId, undefined, (pending) => {
+        undecided = pending;
+      })
+    ) {
+      if (undecided !== undefined) yield* recheckAfterContinuation(watch, undecided);
+      return undefined;
+    }
+
+    // Progress skips a run that never started; an older run's result is not the watched one's.
+    const latest = progress.resultRun;
+    const resultRun = latest !== undefined && latest.ordinal > run.ordinal ? latest : run;
+    const output = run.output ?? resultRun.output;
+    const reportRunIds = [
+      resultRun.id,
+      ...delegatedTaskReportRuns(records, resultRun).map((report) => report.id),
+    ];
+    const reports =
+      output === undefined
+        ? yield* projections.getThreadRecords(targetThreadId, ["messages", "turnItems"], {
+            messageRoles: ["assistant"],
+            messageRunIds: reportRunIds,
+            turnItemRunIds: reportRunIds,
+            turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+          })
+        : undefined;
+    let body: string | undefined;
+    if (output !== undefined) {
+      body = outputText(output);
+    } else if (reports !== undefined) {
+      const result = subagentResultForRun(
+        {
+          runs: records.runs,
+          messages: [...records.messages, ...reports.messages],
+          turnItems: reports.turnItems,
+          providerTurns: [],
+        },
+        resultRun,
+      );
+      if (
+        result.messageId !== null ||
+        result.turnItemId !== null ||
+        subagentStopNotice(reports, resultRun) !== undefined
+      ) {
+        body = `Final message: ${result.text}`;
+      }
+    }
+    return {
+      ...base,
+      status: settledStatus(resultRun.status),
+      body,
+      openQuestionIds: new Set<string>(
+        records.runtimeRequests.flatMap((request) =>
+          request.status === "pending" && request.responseCapability.type === "message"
+            ? [request.id]
+            : [],
+        ),
+      ),
+    } satisfies Settlement;
+  });
+
+  const deliverSettled = Effect.fnUntraced(function* (settlement: Settlement) {
+    const { watch } = settlement;
+    yield* wake({
+      watcherThreadId: watch.watcherThreadId,
+      key: `settled:${watch.watchId}`,
+      text: settledText(settlement),
+      notification: {
+        source: {
+          kind: "thread_watch",
+          watchId: watch.watchId,
+          targetThreadId: watch.targetThreadId,
+          eventKind: "settled",
+        },
+        outcome: notificationOutcome([settlement.status]),
+        summary: `Thread "${settlement.title}" ${settlement.status}`,
+      },
+    });
+    yield* cancelAnsweredBlockers(settlement);
+    yield* store.markSettledDelivered(watch.watchId, yield* nowIso);
+  });
+
+  // The watch leaves `active` here, so a blocker that expires afterwards finds no watch to cancel for.
+  const cancelAnsweredBlockers = ({ watch, openQuestionIds }: Settlement) =>
+    cancelBlockerWakes(
+      watch,
+      watch.notifiedBlockerIds.filter((requestId) => !openQuestionIds.has(requestId)),
+    );
+
+  const deliverGroup = Effect.fnUntraced(function* (
+    wakeGroup: string,
+    settlements: ReadonlyArray<Settlement>,
+  ) {
+    const first = settlements[0]!.watch;
+    const watchIds = settlements.map(({ watch }) => watch.watchId);
+    const members = NodeCrypto.createHash("sha256")
+      .update(watchIds.toSorted().join("\n"))
+      .digest("hex")
+      .slice(0, 16);
+    yield* wake({
+      watcherThreadId: first.watcherThreadId,
+      key: `group:${first.watcherThreadId}:${wakeGroup}:${members}`,
+      text: groupText(wakeGroup, settlements),
+      notification: {
+        source: {
+          kind: "thread_watch",
+          watchId: first.watchId,
+          targetThreadId: first.targetThreadId,
+          eventKind: "settled",
+          targetThreadIds: settlements.map(({ watch }) => watch.targetThreadId),
+        },
+        outcome: notificationOutcome(settlements.map(({ status }) => status)),
+        summary:
+          settlements.length === 1
+            ? `Thread "${settlements[0]!.title}" ${settlements[0]!.status}`
+            : `${settlements.length} watched threads settled`,
+      },
+    });
+    yield* Effect.forEach(settlements, cancelAnsweredBlockers, { discard: true });
+    yield* store.markGroupSettledDelivered(
+      first.watcherThreadId,
+      wakeGroup,
+      watchIds,
+      yield* nowIso,
+    );
+  });
+
+  /** Returns whether the target settled, though its group may still wait for others. */
+  const settle = Effect.fnUntraced(function* (watch: ThreadWatchStore.ThreadWatchRow) {
+    const settlement = yield* settlementOf(watch);
+    if (settlement === undefined) return false;
+    if (watch.wakeGroup === null) {
+      yield* deliverSettled(settlement);
+      return true;
+    }
+    const members = yield* store.listByWatcherGroup(watch.watcherThreadId, watch.wakeGroup);
+    const settlements: Array<Settlement> = [];
+    for (const member of members) {
+      if (member.state !== "active") continue;
+      const settled = member.watchId === watch.watchId ? settlement : yield* settlementOf(member);
+      if (settled === undefined) return true;
+      settlements.push(settled);
+    }
+    yield* deliverGroup(watch.wakeGroup, settlements);
+    return true;
+  });
+
+  const notifyBlocker = Effect.fnUntraced(function* (
+    watch: ThreadWatchStore.ThreadWatchRow,
+    sourceThreadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    if (!watch.notifyOnBlocked || watch.notifiedBlockerIds.includes(requestId)) return;
+    const request = yield* projections.getRuntimeRequest(sourceThreadId, requestId);
+    if (request?.status !== "pending") return;
+    const isTarget = sourceThreadId === watch.targetThreadId;
+    // The delegating thread is already woken for its own task's question, and only one may answer.
+    if (!isTarget && request.kind === "user_input") return;
+    const target = yield* projections.findThread(watch.targetThreadId);
+    if (target === null || target.deletedAt !== null) return;
+    const title = titleOf(target);
+    const targetLink = yield* linkTo(target.id, title);
+    const source = isTarget ? target : yield* projections.findThread(sourceThreadId);
+    const text = yield* blockerText({
+      request,
+      sourceThreadId,
+      subject: isTarget
+        ? `Watched thread ${targetLink}`
+        : `Subagent ${yield* linkTo(sourceThreadId, titleOf(source))} of watched thread ${targetLink}`,
+    });
+    yield* wake({
+      watcherThreadId: watch.watcherThreadId,
+      key: blockerKey(watch.watchId, request.id),
+      text,
+      notification: {
+        source: {
+          kind: "thread_watch",
+          watchId: watch.watchId,
+          targetThreadId: watch.targetThreadId,
+          eventKind: "blocked",
+          requestId: request.id,
+          requestKind: request.kind,
+        },
+        outcome: "updated",
+        summary:
+          request.kind === "user_input"
+            ? `Thread "${title}" has a question`
+            : `Thread "${title}" needs ${request.kind === "auth_refresh" ? "sign-in" : "approval"}`,
+      },
+    });
+    yield* store.recordNotifiedBlocker(watch.watchId, request.id, yield* nowIso);
+  });
+
+  const blockerText = Effect.fnUntraced(function* (input: {
+    readonly request: OrchestrationV2RuntimeRequest;
+    readonly sourceThreadId: ThreadId;
+    readonly subject: string;
+  }) {
+    const { request, sourceThreadId, subject } = input;
+    const { turnItems } = yield* projections.getThreadRecords(sourceThreadId, ["turnItems"], {
+      turnItemTypes: ["user_input_request", "approval_request"],
+      turnItemNodeIds: [request.nodeId],
+    });
+    const item = turnItems.find(
+      (candidate) =>
+        (candidate.type === "user_input_request" || candidate.type === "approval_request") &&
+        candidate.requestId === request.id,
+    );
+    const stale = "If it is no longer pending, it was answered or dismissed.";
+    if (request.kind !== "user_input") {
+      const need = request.kind === "auth_refresh" ? "a new sign-in" : "approval";
+      const summary = operatorActionSummaryForTurnItem(
+        item ?? null,
+        defaultOperatorActionSummary("approval", request.kind),
+      );
+      return truncateUtf8Head(
+        `${subject} is blocked until a person gives it ${need} (requestId ${request.id}, kind ${request.kind}): ${summary}\n\nThis requires human action in Cockpit or Triage. Never try to approve it yourself: tell the user what is waiting. ${stale}`,
+        MAX_WAKE_BYTES,
+      );
+    }
+    const situation =
+      request.responseCapability.type === "message"
+        ? "asked a question and is still working"
+        : "is blocked on a question and cannot continue until it is answered";
+    const lead = `${subject} ${situation} (requestId ${request.id}).`;
+    const target = `threadId ${sourceThreadId}, requestId ${request.id}`;
+    const answer = `Answer with hobotnica_pending_request action respond, ${target}, and answers mapping each question id to a string (or string[] for multiSelect) only when the user's instructions make the answer clear; otherwise ask the user, then answer it. ${stale}`;
+    const readFirst = `The inline questions are incomplete. Read the full request first with hobotnica_pending_request action read, ${target}. `;
+    const questions = inlineQuestions(
+      item?.type === "user_input_request" ? item.questions : [],
+      MAX_WAKE_BYTES - byteLength(lead) - byteLength(readFirst) - byteLength(answer) - 4,
+    );
+    return truncateUtf8Head(
+      `${lead}\n\n${questions.text}\n\n${questions.complete ? "" : readFirst}${answer}`,
+      MAX_WAKE_BYTES,
+    );
+  });
+
+  /** Runs `act` on the live watch under its watcher's lock; one watch's failure is only its own. */
+  const withWatch = <E>(
+    { watchId, watcherThreadId }: ThreadWatchStore.ThreadWatchRow,
+    act: (watch: ThreadWatchStore.ThreadWatchRow) => Effect.Effect<void, E>,
+  ) =>
+    watchers
+      .withLock(
+        watcherThreadId,
+        liveWatch(watchId).pipe(
+          Effect.flatMap((watch) => (watch === undefined ? Effect.void : act(watch))),
+        ),
+      )
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("evaluating a thread watch failed", { watchId, cause }),
+        ),
+      );
+
+  const notifyPendingBlockers = Effect.fnUntraced(function* (
+    watch: ThreadWatchStore.ThreadWatchRow,
+  ) {
+    if (!watch.notifyOnBlocked) return;
+    const seen = new Set<ThreadId>([watch.targetThreadId]);
+    // Grows as it is walked, so it reaches every descendant once.
+    for (const threadId of seen) {
+      const { runtimeRequests } = yield* projections.getThreadRecords(threadId, [
+        "runtimeRequests",
+      ]);
+      for (const request of runtimeRequests) {
+        if (request.status === "pending") yield* notifyBlocker(watch, threadId, request.id);
+      }
+      for (const child of yield* engine.listAppOwnedChildThreadIds(threadId)) seen.add(child);
+    }
+  });
+
+  const evaluateWatch: ThreadWatchReactor["Service"]["evaluateWatch"] = Effect.fn(
+    "ThreadWatchReactor.evaluateWatch",
+  )(function* (row) {
+    yield* withWatch(row, (watch) =>
+      settle(watch).pipe(
+        Effect.flatMap((settled) => (settled ? Effect.void : notifyPendingBlockers(watch))),
+      ),
+    );
+  });
+
+  /** Active watches on the thread, or on a thread it works for as a subagent. */
+  const watchesReaching = Effect.fnUntraced(function* (threadId: ThreadId) {
+    // Read first: with nothing watched, which is the usual case, no thread is decoded.
+    const active = yield* store.listActive();
+    if (active.length === 0) return [];
+    const targets = new Set<ThreadId>();
+    let next: ThreadId | null = threadId;
+    while (next !== null && !targets.has(next)) {
+      targets.add(next);
+      const thread: OrchestrationV2AppThread | null = yield* projections.findThread(next);
+      next =
+        thread?.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+    }
+    return active.filter((watch) => targets.has(watch.targetThreadId));
+  });
+
+  const handle: ThreadWatchReactor["Service"]["handle"] = Effect.fnUntraced(
+    function* (event) {
+      switch (event.type) {
+        case "thread.deleted": {
+          yield* store.cancelByWatcher(event.threadId, yield* nowIso);
+          const watches = yield* store.listActiveByTarget(event.threadId);
+          yield* Effect.forEach(watches, (watch) => withWatch(watch, settle), { discard: true });
+          return;
+        }
+        case "runtime-request.updated": {
+          const { id: requestId, status } = event.payload;
+          yield* Effect.forEach(
+            yield* watchesReaching(event.threadId),
+            (row) =>
+              withWatch(row, (watch) =>
+                status === "pending"
+                  ? notifyBlocker(watch, event.threadId, requestId)
+                  : cancelBlockerWakes(watch, [requestId]),
+              ),
+            { discard: true },
+          );
+          return;
+        }
+        case "run.updated":
+        case "run.output-submitted":
+        case "subagent.updated":
+        case "provider-thread.updated":
+        case "turn-item.updated":
+        // A stopped wave or wake group can close without another run on its thread.
+        case "wave.settled":
+        case "wake-group.updated":
+          yield* Effect.forEach(
+            yield* watchesReaching(event.threadId),
+            (row) => withWatch(row, settle),
+            { discard: true },
+          );
+          return;
+        default:
+          return;
+      }
+    },
+    (effect, event) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("reacting to a watched thread's event failed", {
+            threadId: event.threadId,
+            eventType: event.type,
+            cause,
+          }),
+        ),
+      ),
+  );
+
+  const start: ThreadWatchReactor["Service"]["start"] = Effect.fn("ThreadWatchReactor.start")(
+    function* () {
+      const reactions = yield* KeyedLock.makeRunner<ThreadId>();
+      const recover = store.listActive().pipe(
+        Effect.flatMap((watches) =>
+          Effect.forEach(
+            watches,
+            (watch) => reactions.run(watch.targetThreadId, evaluateWatch(watch)),
+            { discard: true },
+          ),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("recovering thread watches failed", { cause }),
+        ),
+      );
+      yield* forkParked(
+        Effect.gen(function* () {
+          // `engine.streamReactorEvents` picks its start only when first pulled. Fixing the start
+          // here, before the sweep reads, replays whatever commits while it runs.
+          const afterSequence = yield* sink.latestSequence();
+          yield* recover;
+          yield* Stream.runForEach(
+            sink.stream({ afterSequence, reactor: "lifecycle" }),
+            ({ event }) => reactions.run(event.threadId, handle(event)),
+          );
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("thread watch event stream failed", { cause }),
+          ),
+        ),
+      );
+    },
+  );
+
+  return { start, handle, evaluateWatch } satisfies ThreadWatchReactor["Service"];
+});
+
+export const layer = Layer.effect(ThreadWatchReactor, make);
