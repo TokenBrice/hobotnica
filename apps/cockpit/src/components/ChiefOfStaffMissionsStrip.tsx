@@ -157,7 +157,7 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
 }: ChiefOfStaffMissionsStripProps) {
   const t = useT("navigation");
   const missions = useCockpitStore(
-    useShallow((state) => selectChiefOfStaffMissions(state.shell, threadId)),
+    useShallow((state) => selectChiefOfStaffMissions(state, threadId)),
   );
   const homeProjectId = useCockpitStore((state) =>
     scope === "global" ? (state.shell.threadsById[threadId]?.projectId ?? null) : null,
@@ -174,6 +174,11 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
   const leadTitle = lead.thread.title || t("Untitled thread");
   const panelId = missionsPanelId(threadId);
 
+  // Collapsing a quiet strip unmounts it, so focus goes back to the header pill.
+  const collapse = () => {
+    onToggle();
+    (active ? toggleRef : pillRef)?.current?.focus();
+  };
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
       event.key !== "Escape" ||
@@ -187,8 +192,7 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
     }
     event.preventDefault();
     event.stopPropagation();
-    onToggle();
-    (active ? toggleRef : pillRef)?.current?.focus();
+    collapse();
   };
 
   return (
@@ -207,7 +211,7 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
         aria-expanded={expanded}
         aria-controls={expanded ? panelId : undefined}
         title={expanded ? t("Collapse missions") : t("Expand missions")}
-        onClick={onToggle}
+        onClick={expanded ? collapse : onToggle}
         className="cos-missions-toggle"
       >
         <span className="cos-missions-eyebrow">{heading}</span>

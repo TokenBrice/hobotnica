@@ -2547,11 +2547,22 @@ export const NavRail = memo(function NavRail({
     );
   }
 
+  // The launcher coordinates other projects too, so its missions can all sit outside this one.
+  const hasMissionsOnlyElsewhere =
+    scopedProject !== null &&
+    activeMissionId !== null &&
+    normalizedQuery.length === 0 &&
+    missionStatsByLauncher.has(activeMissionId) &&
+    [...flatThreads.active, ...flatThreads.settled].every(
+      ({ thread }) => thread.id === activeMissionId,
+    );
   const emptyProjectHint =
     scopedProject !== null ? (
       <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
         <p className="text-xs text-[var(--ink-muted)]">
-          {t("No active threads in {project}", { project: scopedProject.title })}
+          {hasMissionsOnlyElsewhere
+            ? t("No missions in {project}", { project: scopedProject.title })
+            : t("No active threads in {project}", { project: scopedProject.title })}
         </p>
         <button
           type="button"
@@ -2895,7 +2906,7 @@ export const NavRail = memo(function NavRail({
                 {remoteActiveSearchRows.map((row) => renderRemoteSearchRow(row, "active"))}
               </div>
             ) : null}
-            {isScopedProjectIdle ? emptyProjectHint : null}
+            {isScopedProjectIdle || hasMissionsOnlyElsewhere ? emptyProjectHint : null}
           </div>
         )}
 

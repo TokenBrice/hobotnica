@@ -1621,18 +1621,22 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
     seedMissions([{ status: "running" }]);
     act(() => root.render(<StreamHeader />));
     expect(pill()?.getAttribute("aria-expanded")).toBe("false");
-    expect(pill()?.getAttribute("aria-controls")).toBe(`cos-missions-${threadId}`);
     act(() => pill()!.click());
     expect(pill()?.getAttribute("aria-expanded")).toBe("true");
+    // No strip renders under a standalone header, so there is no panel to name.
+    expect(pill()?.hasAttribute("aria-controls")).toBe(false);
 
     const onToggleMissions = vi.fn();
     act(() =>
       root.render(<StreamHeader missionsExpanded={false} onToggleMissions={onToggleMissions} />),
     );
     expect(pill()?.getAttribute("aria-expanded")).toBe("false");
+    expect(pill()?.hasAttribute("aria-controls")).toBe(false);
     act(() => pill()!.click());
     expect(onToggleMissions).toHaveBeenCalledOnce();
     expect(pill()?.getAttribute("aria-expanded")).toBe("false");
+    act(() => root.render(<StreamHeader missionsExpanded onToggleMissions={onToggleMissions} />));
+    expect(pill()?.getAttribute("aria-controls")).toBe(`cos-missions-${threadId}`);
   });
 
   it("keeps the badge and the most urgent count in the narrowest slots", () => {
@@ -1668,6 +1672,8 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
       ]);
       expect(segments[1]!.dataset.segmentTone).toBe("warn");
       expect(badge()!.dataset.short).toBe("CoS");
+      act(() => seedMissions([blockedMission], { chiefOfStaffScope: "global" }));
+      expect(badge()!.dataset.short).toBe("G CoS");
     } finally {
       delete container.dataset.split;
       narrowSlot.remove();
@@ -1679,6 +1685,7 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
     act(() => root.render(<StreamHeader />));
     await act(async () => setLanguage("sr-Cyrl"));
     expect(badge()?.textContent).toBe("Глобални ШК");
+    expect(badge()?.dataset.short).toBe("Г ШК");
     expect(chip()?.textContent).toBe("Од: Pharos CoS");
   });
 });

@@ -753,6 +753,7 @@ export default {
   Question: "Питање",
   "Human approval": "Одобрење човека",
   "Sign-in": "Пријава",
+  Settled: "Окончано",
   Cancelled: "Отказано",
   Interrupted: "Прекинуто",
   "Wake group": "Група за буђење",

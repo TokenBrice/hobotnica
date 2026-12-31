@@ -269,6 +269,22 @@ describe("ChiefOfStaffMissionsStrip", () => {
     escape(open());
     expect(strip()).toBeNull();
     expect(document.activeElement).toBe(pill());
+
+    act(() => pill().click());
+    toggle().focus();
+    act(() => toggle().click());
+    expect(strip()).toBeNull();
+    expect(document.activeElement).toBe(pill());
+  });
+
+  it("shows for a lone quota-limited mission and keeps its own badge", () => {
+    seed({ limited: { status: "failed", lastErrorClass: "usage_limit" } });
+    act(() => root.render(<Harness />));
+    expect(strip()?.dataset.tone).toBe("failed");
+    expect(container.querySelector("[data-count]")?.textContent).toBe("1 FAILED");
+    act(() => toggle().click());
+    expect(row("limited").dataset.state).toBe("limited");
+    expect(row("limited").querySelector("[data-mission-state]")?.textContent).toBe("Limited");
   });
 
   it("translates its labels but not mission titles", async () => {

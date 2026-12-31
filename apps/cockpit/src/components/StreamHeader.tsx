@@ -146,13 +146,14 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage, t: Transla
 }
 
 function MissionsPill({
-  threadId,
+  panelId,
   summary,
   expanded,
   onToggle,
   buttonRef,
 }: {
-  readonly threadId: string;
+  /** The open missions panel. While it is closed, no element has its id. */
+  readonly panelId: string | undefined;
   readonly summary: ChiefOfStaffMissionSummary;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -182,7 +183,7 @@ function MissionsPill({
       data-cos-missions-pill="true"
       data-tone={tone}
       aria-expanded={expanded}
-      aria-controls={missionsPanelId(threadId)}
+      aria-controls={panelId}
       aria-label={t("Missions: {summary}", {
         summary: segments.map(({ label }) => label).join(" · "),
       })}
@@ -276,7 +277,7 @@ export const StreamHeader = memo(function StreamHeader({
     useShallow((state) =>
       chiefThreadId === null
         ? NO_MISSION_SUMMARY
-        : summarizeMissions(selectChiefOfStaffMissions(state.shell, chiefThreadId)),
+        : summarizeMissions(selectChiefOfStaffMissions(state, chiefThreadId)),
     ),
   );
   const activeRunId = useCockpitStore(
@@ -653,7 +654,7 @@ export const StreamHeader = memo(function StreamHeader({
       {chiefOfStaffScope !== null ? (
         <span
           data-cos-badge={chiefOfStaffScope}
-          data-short={tCommon("CoS")}
+          data-short={chiefOfStaffScope === "global" ? t("G CoS") : tCommon("CoS")}
           data-tone="brand"
           title={
             chiefOfStaffScope === "global"
@@ -668,7 +669,7 @@ export const StreamHeader = memo(function StreamHeader({
 
       {missions.totalCount > 0 ? (
         <MissionsPill
-          threadId={thread.id}
+          panelId={missionsExpanded === true ? missionsPanelId(thread.id) : undefined}
           summary={missions}
           expanded={missionsExpanded ?? ownMissionsThreadId === thread.id}
           onToggle={

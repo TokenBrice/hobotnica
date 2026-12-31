@@ -3,26 +3,29 @@ import type {
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { shallow } from "zustand/shallow";
-
-import { resolveThreadAttention } from "../state/attentionInbox.ts";
+import { resolveThreadAttention, type AttentionInboxRow } from "../state/attentionInbox.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
-  backgroundUserActions,
+  createNavTelemetrySelector,
+  createNavThreadsSelector,
+  type TelemetryChildSummary,
+} from "../state/navSelectors.ts";
+import {
   findChildAttentionOwner,
-  indexChildNeedsYouCounts,
-  isListedOrchestratorThread,
   isLiveShellThread,
-  isThreadSettled,
-  resolveThreadCardStatus,
-  selectChildPendingOperatorActionsForRoot,
+  isRuntimeRequestOperatorTargeted,
+  type FlatNavThreadsResult,
+  type FlatNavThreadSummary,
   type ShellState,
   type ThreadCardStatus,
 } from "../state/shellReducer.ts";
+import { registerSessionTeardown } from "../state/store/sessionTeardown.ts";
+import type { CockpitStoreState } from "../state/store/types.ts";
 import { compareIsoTimestamps } from "../state/valueHelpers.ts";
+import { missionBucket, resolveNavSummaryStatus } from "./navMissions.ts";
 
 /** Roster order. Only `blocked`, `failed` and `live` count as activity. */
-const MISSION_GROUPS = ["blocked", "failed", "limited", "live", "idle", "settled"] as const;
+const MISSION_GROUPS = ["blocked", "failed", "live", "idle", "settled"] as const;
 export type MissionGroup = (typeof MISSION_GROUPS)[number];
 
 export interface ChiefOfStaffMission {
@@ -36,12 +39,14 @@ export interface ChiefOfStaffMission {
 export interface ChiefOfStaffMissionSummary {
   readonly blockedCount: number;
   readonly liveCount: number;
+  /** Includes missions stopped by a quota limit, as the sidebar counts them. */
   readonly failedCount: number;
   readonly totalCount: number;
 }
 
 type ThreadsById = ShellState["threadsById"];
 type AttentionKind = "approval" | "input" | "paused";
+type MissionsByLauncher = ReadonlyMap<string, ReadonlyArray<ChiefOfStaffMission>>;
 
 const NO_MISSIONS: ReadonlyArray<ChiefOfStaffMission> = [];
 export const NO_MISSION_SUMMARY: ChiefOfStaffMissionSummary = {
@@ -51,114 +56,87 @@ export const NO_MISSION_SUMMARY: ChiefOfStaffMissionSummary = {
   totalCount: 0,
 };
 
-function missionGroup(settled: boolean, kind: ThreadCardStatus["kind"]): MissionGroup {
-  if (settled) return "settled";
-  switch (kind) {
-    case "approval":
-    case "input":
-    case "paused":
-      return "blocked";
-    case "preparing":
-    case "goal":
-    case "working":
-    case "waiting":
-      return "live";
-    case "failed":
-      return "failed";
-    case "limited":
-      return "limited";
-    case "done":
-    case "idle":
-      return "idle";
-  }
-}
-
-const missionsByThread = new WeakMap<WireOrchestrationV2ThreadShell, ChiefOfStaffMission>();
-
-/** Keeps a mission's identity while its shell row and status hold, so shallow selectors settle. */
-function toMission(
-  shell: ShellState,
-  thread: WireOrchestrationV2ThreadShell,
-  childBackgroundCount: number,
-): ChiefOfStaffMission {
-  const activeSubagentCount = thread.activeSubagentCount ?? 0;
-  const childActionCount = indexChildNeedsYouCounts(shell.threadsById).get(thread.id) ?? 0;
-  const childActions =
-    childActionCount > 0 ? selectChildPendingOperatorActionsForRoot(shell, thread.id) : [];
-  const status = resolveThreadCardStatus(thread, {
-    activeChildCount: activeSubagentCount,
-    childPendingCount: childActionCount + childBackgroundCount,
-    childNeedsApproval: childActions.some(({ kind }) => kind !== "question"),
-    childNeedsInput:
-      childBackgroundCount > 0 || childActions.some(({ kind }) => kind === "question"),
-    // The index counts a child's paused tasks, which the action list leaves out.
-    childHasPausedTask: childActionCount > childActions.length,
-  });
-  const previous = missionsByThread.get(thread);
-  if (previous !== undefined && shallow(previous.status, status)) return previous;
-  const mission = {
-    id: thread.id,
-    thread,
-    status,
-    group: missionGroup(isThreadSettled(thread), status.kind),
-    activeSubagentCount,
-  };
-  missionsByThread.set(thread, mission);
-  return mission;
-}
-
 function compareMissions(left: ChiefOfStaffMission, right: ChiefOfStaffMission): number {
   return (
     MISSION_GROUPS.indexOf(left.group) - MISSION_GROUPS.indexOf(right.group) ||
+    // A quota limit lifts on its own, so real failures lead their group.
+    Number(left.status.kind === "limited") - Number(right.status.kind === "limited") ||
     // Launch order, not activity, keeps rows still while their missions stream.
     compareIsoTimestamps(right.thread.createdAt, left.thread.createdAt) ||
     left.id.localeCompare(right.id)
   );
 }
 
-const missionIndexes = new WeakMap<
-  ThreadsById,
-  ReadonlyMap<string, ReadonlyArray<ChiefOfStaffMission>>
->();
+/**
+ * Launched missions by Chief of Staff thread. It reads the sidebar's own fleet and telemetry
+ * selectors, so the header pill and the strip cannot disagree with the sidebar's counts.
+ */
+function createMissionIndexer() {
+  const selectFleet = createNavThreadsSelector();
+  const selectTelemetry = createNavTelemetrySelector();
+  // Keeps a mission's identity while its row and telemetry hold, so shallow selectors settle.
+  const missionsBySummary = new WeakMap<
+    FlatNavThreadSummary,
+    { readonly telemetry: TelemetryChildSummary | undefined; readonly mission: ChiefOfStaffMission }
+  >();
+  let previousFleet: FlatNavThreadsResult | undefined;
+  let previousTelemetry: ReadonlyMap<string, TelemetryChildSummary> | undefined;
+  let index: MissionsByLauncher = new Map();
 
-/** Launched missions by Chief of Staff thread, in one pass per shell version. */
-function indexMissions(shell: ShellState): ReadonlyMap<string, ReadonlyArray<ChiefOfStaffMission>> {
-  const cached = missionIndexes.get(shell.threadsById);
-  if (cached !== undefined) return cached;
-  const launched: WireOrchestrationV2ThreadShell[] = [];
-  const childBackgroundCounts = new Map<string, number>();
-  for (const thread of Object.values(shell.threadsById)) {
-    if (thread.launchedByThreadId != null && isListedOrchestratorThread(thread)) {
-      launched.push(thread);
-    } else if (isLiveShellThread(thread) && thread.lineage.relationshipToParent === "subagent") {
-      const count = backgroundUserActions(thread).length;
-      const owner = count > 0 ? findChildAttentionOwner(shell.threadsById, thread) : null;
-      if (owner !== null) {
-        childBackgroundCounts.set(owner, (childBackgroundCounts.get(owner) ?? 0) + count);
-      }
+  const toMission = (
+    summary: FlatNavThreadSummary,
+    telemetry: TelemetryChildSummary | undefined,
+  ): ChiefOfStaffMission => {
+    const cached = missionsBySummary.get(summary);
+    if (cached !== undefined && cached.telemetry === telemetry) return cached.mission;
+    const { thread } = summary;
+    const status = resolveNavSummaryStatus(summary, telemetry, thread.lastVisitedAt ?? null);
+    const mission: ChiefOfStaffMission = {
+      id: thread.id,
+      thread,
+      status,
+      group: summary.settled ? "settled" : (missionBucket(status) ?? "idle"),
+      activeSubagentCount: Math.max(summary.activeSubagentCount, telemetry?.activeCount ?? 0),
+    };
+    missionsBySummary.set(summary, { telemetry, mission });
+    return mission;
+  };
+
+  return (state: Pick<CockpitStoreState, "shell" | "subagentTelemetryByKey">) => {
+    const fleet = selectFleet(state);
+    const telemetryByThreadId = selectTelemetry(state);
+    if (fleet === previousFleet && telemetryByThreadId === previousTelemetry) return index;
+    previousFleet = fleet;
+    previousTelemetry = telemetryByThreadId;
+    const next = new Map<string, ChiefOfStaffMission[]>();
+    for (const summary of [...fleet.active, ...fleet.settled]) {
+      const { id, launchedByThreadId } = summary.thread;
+      if (launchedByThreadId === undefined || launchedByThreadId === id) continue;
+      const mission = toMission(summary, telemetryByThreadId.get(id));
+      const missions = next.get(launchedByThreadId);
+      if (missions === undefined) next.set(launchedByThreadId, [mission]);
+      else missions.push(mission);
     }
-  }
-  const index = new Map<string, ChiefOfStaffMission[]>();
-  for (const thread of launched) {
-    const mission = toMission(shell, thread, childBackgroundCounts.get(thread.id) ?? 0);
-    const missions = index.get(thread.launchedByThreadId!);
-    if (missions === undefined) index.set(thread.launchedByThreadId!, [mission]);
-    else missions.push(mission);
-  }
-  for (const missions of index.values()) missions.sort(compareMissions);
-  missionIndexes.set(shell.threadsById, index);
-  return index;
+    for (const missions of next.values()) missions.sort(compareMissions);
+    index = next;
+    return index;
+  };
 }
+
+let indexMissions = createMissionIndexer();
+registerSessionTeardown(() => {
+  indexMissions = createMissionIndexer();
+});
 
 /**
  * The missions one Chief of Staff follows, most urgent first. The header pill and the missions
  * strip both read this list, so any other source of missions is merged here.
  */
 export function selectChiefOfStaffMissions(
-  shell: ShellState,
+  state: Pick<CockpitStoreState, "shell" | "subagentTelemetryByKey">,
   threadId: string,
 ): ReadonlyArray<ChiefOfStaffMission> {
-  return indexMissions(shell).get(threadId) ?? NO_MISSIONS;
+  return indexMissions(state).get(threadId) ?? NO_MISSIONS;
 }
 
 export function summarizeMissions(
@@ -209,18 +187,111 @@ type ThreadWatchSource = Extract<
   { readonly kind: "thread_watch" }
 >;
 
-/** Whether the request a blocked wake reported still waits for the operator. */
-export function isWatchRequestPending(
+type WatchTarget = Pick<ThreadWatchSource, "targetThreadId" | "requestId">;
+type AttentionTarget = Pick<AttentionInboxRow, "destination" | "focus">;
+
+interface WaitingRequest {
+  readonly thread: WireOrchestrationV2ThreadShell;
+  readonly id: string;
+  readonly kind: NonNullable<
+    WireOrchestrationV2ThreadShell["pendingOperatorActions"]
+  >[number]["kind"];
+}
+
+interface WaitingRequests {
+  readonly known: ReadonlyArray<WaitingRequest>;
+  /** Threads that wait on more requests than their shell row names, because the server caps it. */
+  readonly capped: ReadonlyArray<WireOrchestrationV2ThreadShell>;
+}
+
+const waitingRequests = new WeakMap<ThreadsById, WaitingRequests>();
+
+/** Every request a live thread waits on, in one pass per shell version. */
+function indexWaitingRequests(threadsById: ThreadsById): WaitingRequests {
+  const cached = waitingRequests.get(threadsById);
+  if (cached !== undefined) return cached;
+  const known: WaitingRequest[] = [];
+  const capped: WireOrchestrationV2ThreadShell[] = [];
+  for (const thread of Object.values(threadsById)) {
+    if (!isLiveShellThread(thread)) continue;
+    const listed = thread.pendingOperatorActions ?? [];
+    for (const { id, kind } of listed) known.push({ thread, id, kind });
+    let namedCount = listed.length;
+    const request = thread.pendingRuntimeRequest;
+    if (request !== null && !listed.some(({ id }) => id === request.id)) {
+      const kind = request.kind === "user_input" ? "question" : "approval";
+      known.push({ thread, id: request.id, kind });
+      if (isRuntimeRequestOperatorTargeted(thread)) namedCount += 1;
+    }
+    if ((thread.pendingOperatorActionCount ?? 0) > namedCount) capped.push(thread);
+  }
+  const index = { known, capped };
+  waitingRequests.set(threadsById, index);
+  return index;
+}
+
+/** Whether a thread is the watched one or a subagent working for it, at any depth. */
+function worksFor(
   threadsById: ThreadsById,
-  { targetThreadId, requestId }: Pick<ThreadWatchSource, "targetThreadId" | "requestId">,
+  thread: WireOrchestrationV2ThreadShell,
+  targetThreadId: string,
 ): boolean {
-  const target = threadsById[targetThreadId];
-  if (!isLiveShellThread(target)) return false;
-  // A wake can report a request that belongs to one of the target's subagents.
-  if ((indexChildNeedsYouCounts(threadsById).get(targetThreadId) ?? 0) > 0) return true;
-  const known = new Set((target.pendingOperatorActions ?? []).map(({ id }) => id));
-  if (target.pendingRuntimeRequest !== null) known.add(target.pendingRuntimeRequest.id);
-  // The server caps the listed actions, so a higher count can hide this request.
-  if ((target.pendingOperatorActionCount ?? 0) > known.size) return true;
-  return requestId === undefined ? known.size > 0 : known.has(requestId);
+  if (findChildAttentionOwner(threadsById, thread) === targetThreadId) return true;
+  const seen = new Set<string>();
+  let current: WireOrchestrationV2ThreadShell | undefined = thread;
+  while (current !== undefined && !seen.has(current.id)) {
+    if (current.id === targetThreadId) return true;
+    const { lineage }: WireOrchestrationV2ThreadShell = current;
+    if (lineage.relationshipToParent !== "subagent" || lineage.parentThreadId === null)
+      return false;
+    seen.add(current.id);
+    current = threadsById[lineage.parentThreadId];
+  }
+  return false;
+}
+
+/** Where the request a blocked wake reported still waits, or `null` once it was answered. */
+export function resolveWatchPendingAttention(
+  { shell }: Pick<CockpitStoreState, "shell">,
+  { targetThreadId, requestId }: WatchTarget,
+): AttentionTarget | null {
+  const { threadsById } = shell;
+  if (!isLiveShellThread(threadsById[targetThreadId])) return null;
+  // A wake that names no request can only point at whatever the thread waits on now.
+  if (requestId === undefined) {
+    return resolveThreadAttention(shell, targetThreadId, "approval") ?? null;
+  }
+  const { known, capped } = indexWaitingRequests(threadsById);
+  const match = known.find(
+    ({ id, thread }) => id === requestId && worksFor(threadsById, thread, targetThreadId),
+  );
+  if (match !== undefined) {
+    const { kind, thread } = match;
+    const owner = findChildAttentionOwner(threadsById, thread);
+    return {
+      destination: owner ?? thread.id,
+      focus: {
+        requestId,
+        childKey: owner === null ? null : thread.id,
+        sourceAction: { threadId: thread.id, kind },
+      },
+    };
+  }
+  // Only the thread's own view lists a request its capped row leaves out.
+  const holder = capped.find((thread) => worksFor(threadsById, thread, targetThreadId));
+  if (holder === undefined) return null;
+  return {
+    destination: holder.id,
+    focus: {
+      requestId,
+      childKey: null,
+      sourceAction: { threadId: holder.id, kind: "approval" },
+    },
+  };
+}
+
+export function reviewWatchAttention(source: WatchTarget): void {
+  const state = useCockpitStore.getState();
+  const attention = resolveWatchPendingAttention(state, source);
+  if (attention !== null) state.jumpToAttention(attention.destination, attention.focus);
 }

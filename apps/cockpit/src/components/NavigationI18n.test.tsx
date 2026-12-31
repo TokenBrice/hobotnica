@@ -83,6 +83,20 @@ describe("Navigation Serbian Cyrillic localization", () => {
     expect(container.querySelector("[data-active-mission-filter-chip]")?.textContent).toBe(
       "Мисије нити Fleet command",
     );
+    act(() =>
+      useCockpitStore.setState(({ shell }) => ({
+        selectedProjectFilterId: "proj-other",
+        shell: {
+          ...shell,
+          projectsById: {
+            ...shell.projectsById,
+            "proj-other": makeProject({ id: "proj-other", title: "Other Repo" }),
+          },
+        },
+      })),
+    );
+    expect(container.textContent).toContain("Нема мисија у пројекту Other Repo");
+    act(() => useCockpitStore.setState({ selectedProjectFilterId: null }));
     await renderRail(true);
     expect(container.querySelector("[data-spine-chief-pip]")?.textContent).toBe("Г");
   });

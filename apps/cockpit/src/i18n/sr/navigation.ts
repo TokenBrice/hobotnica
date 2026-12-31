@@ -129,6 +129,7 @@ export default {
     "Нема одговарајућих нити. Унесите 2 или више знакова за претрагу старије историје.",
   "No matching threads.": "Нема одговарајућих нити.",
   "No active threads in {project}": "Нема активних нити у пројекту {project}",
+  "No missions in {project}": "Нема мисија у пројекту {project}",
   "No active threads.": "Нема активних нити.",
   "No settled threads.": "Нема завршених нити.",
   "Searching older threads...": "Претраживање старијих нити...",
@@ -143,6 +144,7 @@ export default {
     "Заменити нит {title} на месту глобалног шефа кабинета?",
   "GLOBAL CoS": "ГЛОБАЛНИ ШК",
   G: "Г",
+  "G CoS": "Г ШК",
   "{count} LIVE": { one: "{count} АКТИВНА", few: "{count} АКТИВНЕ", other: "{count} АКТИВНИХ" },
   "{count} BLOCKED": {
     one: "{count} БЛОКИРАНА",

@@ -57,7 +57,7 @@ import {
   translateTurnItemStatus,
 } from "./commandRowShared.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
-import { isWatchRequestPending, reviewThreadAttention } from "./chiefOfStaffMissions.ts";
+import { resolveWatchPendingAttention, reviewWatchAttention } from "./chiefOfStaffMissions.ts";
 import { ThreadWatchTag } from "./TimelineSourceThread.tsx";
 import {
   displaySystemNotice,
@@ -258,7 +258,7 @@ function ThreadWatchRow({
       ? item.source
       : null;
   const canReview = useCockpitStore(
-    (state) => humanWatch !== null && isWatchRequestPending(state.shell.threadsById, humanWatch),
+    (state) => humanWatch !== null && resolveWatchPendingAttention(state, humanWatch) !== null,
   );
   const Icon = THREAD_WATCH_ICONS[kind];
   const text = displayWorkNotice(item, t);
@@ -273,7 +273,7 @@ function ThreadWatchRow({
         <button
           type="button"
           data-watch-review={humanWatch.targetThreadId}
-          onClick={() => reviewThreadAttention(humanWatch.targetThreadId, "approval")}
+          onClick={() => reviewWatchAttention(humanWatch)}
           className="timeline-watch-review"
         >
           {t("Review")}

@@ -39,7 +39,8 @@ export function resolveNavSummaryStatus(
   });
 }
 
-function missionBucket(status: ThreadCardStatus): "live" | "blocked" | "failed" | null {
+/** The one count an unsettled mission adds to, in the sidebar, the header pill and the strip. */
+export function missionBucket(status: ThreadCardStatus): "live" | "blocked" | "failed" | null {
   switch (status.kind) {
     case "preparing":
     case "goal":

@@ -691,6 +691,199 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(openThreadBeside.mock.calls).toEqual([["second"]]);
   });
 
+  describe("reviewing the request a blocked thread watch reported", () => {
+    const threadId = "thread-chief";
+    type Shell = Partial<WireOrchestrationV2ThreadShell>;
+    const approval = (id: string) => ({
+      kind: "approval" as const,
+      id,
+      summary: "Run command",
+      createdAt: T0,
+    });
+    const subagentOf = (parentThreadId: string, rootThreadId = parentThreadId): Shell => ({
+      lineage: { parentThreadId, relationshipToParent: "subagent", rootThreadId },
+    });
+    const jumpToAttention = vi.fn();
+    const review = () => container.querySelector<HTMLButtonElement>("[data-watch-review]");
+
+    function show(requestId: string | undefined, threads: Readonly<Record<string, Shell>>) {
+      const base = makeUserRow(threadId, "wake", 0, "");
+      const row = {
+        ...base,
+        item: {
+          ...base.item,
+          type: "notification",
+          source: {
+            kind: "thread_watch",
+            watchId: "watch-1",
+            targetThreadId: "mission",
+            eventKind: "blocked",
+            requestKind: "command",
+            ...(requestId === undefined ? {} : { requestId }),
+          },
+          outcome: "updated",
+          summary: 'Thread "Mission" needs approval',
+        },
+      } as unknown as WireOrchestrationV2ProjectedTurnItem;
+      jumpToAttention.mockReset();
+      act(() => {
+        useCockpitStore.setState((state) => ({
+          activeThreadId: threadId,
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId,
+            projection: makeTimelineProjection(threadId, [row]),
+          },
+          shell: {
+            ...state.shell,
+            threadsById: Object.fromEntries(
+              Object.entries(threads).map(([id, shell]) => [id, makeThreadShell(id, shell)]),
+            ),
+          },
+          jumpToAttention,
+        }));
+        root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+      });
+    }
+    const reviewed = () => {
+      act(() => review()!.click());
+      return jumpToAttention.mock.calls;
+    };
+
+    it("targets the wake's own request when two approvals wait", () => {
+      const waiting: Shell = {
+        pendingRuntimeRequest: { id: "first", kind: "command", createdAt: T0 },
+        pendingOperatorActions: [approval("first"), approval("second")],
+        pendingOperatorActionCount: 2,
+      };
+      const target = (destination: string, childKey: string | null, source: string) => [
+        [
+          destination,
+          { requestId: "second", childKey, sourceAction: { threadId: source, kind: "approval" } },
+        ],
+      ];
+      show("second", { mission: waiting });
+      expect(reviewed()).toEqual(target("mission", null, "mission"));
+
+      show("second", {
+        mission: { ...waiting, pendingOperatorActions: [approval("first"), approval("third")] },
+        child: { ...waiting, ...subagentOf("mission") },
+      });
+      expect(reviewed()).toEqual(target("mission", "child", "child"));
+
+      // A subagent of a forked mission names the fork's source as its root.
+      show("second", {
+        source: {},
+        mission: {
+          lineage: {
+            parentThreadId: "source",
+            relationshipToParent: "fork",
+            rootThreadId: "source",
+          },
+        },
+        child: subagentOf("mission", "source"),
+        grandchild: { ...waiting, ...subagentOf("child", "source") },
+      });
+      expect(reviewed()).toEqual(target("source", "grandchild", "grandchild"));
+    });
+
+    it("hides once its request is answered, even while other requests wait", () => {
+      const other: Shell = {
+        pendingRuntimeRequest: { id: "other", kind: "command", createdAt: T0 },
+        pendingOperatorActions: [approval("other")],
+        pendingOperatorActionCount: 1,
+      };
+      const answered: Shell = { status: "running" };
+      show("answered", { mission: answered, child: { ...other, ...subagentOf("mission") } });
+      expect(review()).toBeNull();
+      show("answered", { mission: other });
+      expect(review()).toBeNull();
+      // A request on a thread that does not work for the mission is not the mission's.
+      show("other", { mission: answered, sibling: other });
+      expect(review()).toBeNull();
+      show("other", { mission: other, child: { ...other, ...subagentOf("mission") } });
+      expect(review()).not.toBeNull();
+      show("other", { mission: { ...other, archivedAt: T0 } });
+      expect(review()).toBeNull();
+    });
+
+    it("falls back to counts only for a capped list or a wake without a request id", () => {
+      const listed: Shell = { pendingOperatorActions: [approval("a"), approval("b")] };
+      show("hidden", {
+        mission: {},
+        child: { ...listed, pendingOperatorActionCount: 3, ...subagentOf("mission") },
+      });
+      // The child's own view lists every request, so Review opens that.
+      expect(reviewed()).toEqual([
+        [
+          "child",
+          {
+            requestId: "hidden",
+            childKey: null,
+            sourceAction: { threadId: "child", kind: "approval" },
+          },
+        ],
+      ]);
+      // The most urgent request is always reported, so it accounts for the missing one here.
+      show("hidden", {
+        mission: {
+          ...listed,
+          pendingOperatorActionCount: 3,
+          pendingRuntimeRequest: { id: "urgent", kind: "command", createdAt: T0 },
+        },
+      });
+      expect(review()).toBeNull();
+
+      show(undefined, { mission: { ...listed, pendingOperatorActionCount: 2 } });
+      expect(reviewed()).toEqual([["mission", expect.objectContaining({ requestId: "a" })]]);
+      show(undefined, { mission: {} });
+      expect(review()).toBeNull();
+    });
+  });
+
+  it("tells completed and settled thread watch wakes apart in Serbian", async () => {
+    const threadId = "thread-chief";
+    const wake = (id: string, ordinal: number) => {
+      const base = makeUserRow(threadId, id, ordinal, "");
+      return {
+        ...base,
+        item: {
+          ...base.item,
+          type: "notification",
+          source: {
+            kind: "thread_watch",
+            watchId: id,
+            targetThreadId: "mission",
+            eventKind: "settled",
+          },
+          outcome: "completed",
+          summary: `Thread "Mission" ${id}`,
+        },
+      } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    };
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, [wake("completed", 0), wake("settled", 1)]),
+      },
+    });
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    const tags = () =>
+      Array.from(
+        container.querySelectorAll("[data-thread-watch] [data-hud-tag]"),
+        (tag) => tag.textContent,
+      );
+    expect(tags()).toEqual(["Completed", "Settled"]);
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(tags()).toEqual(["Завршено", "Окончано"]);
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
   it("offers to show one earlier item in a 601-row timeline", () => {
     const threadId = "thread-live-one-hidden";
     const rows = [

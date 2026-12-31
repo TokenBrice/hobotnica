@@ -15,12 +15,14 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { applyOlderSettledThreadsPage, createInitialShellState } from "../state/shellReducer.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
+import { ChiefOfStaffMissionsStrip } from "./ChiefOfStaffMissionsStrip.tsx";
 import { ContextMenu } from "./ContextMenu.tsx";
 import * as cardParts from "./ThreadCardParts.tsx";
 import { NavRail } from "./NavRail.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { checkpoint } from "../state/threadReading.ts";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
+import { StreamHeader } from "./StreamHeader.tsx";
 import {
   makeNamedProject,
   makeNavThread,
@@ -3199,6 +3201,113 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       click(pill("global")!);
       expect(cardIds()).toEqual(["global", "m-live"]);
       expect(missionChip()).not.toBeNull();
+    });
+
+    it("offers every project when the filtered missions all sit outside the selected one", () => {
+      const launchedByThreadId = "global";
+      seedThreads(
+        makeChief("global", "proj-b", "global", { title: "Fleet command" }),
+        makeNavThread("m-wait", "proj-b", { launchedByThreadId, createdAt: T2 }),
+        makeNavThread("other", "proj-a", { createdAt: T1 }),
+      );
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-a"));
+      render();
+      expect(button(container, "Show all projects")).toBeUndefined();
+      click(pill("global")!);
+      expect(cardIds()).toEqual(["global"]);
+      expect(container.textContent).toContain("No missions in Alpha");
+      expect(container.textContent).not.toContain("No active threads in Alpha");
+
+      click(button(container, "Show all projects"));
+      expect(cardIds()).toEqual(["global", "m-wait"]);
+      expect(missionChip()).not.toBeNull();
+      expect(container.textContent).not.toContain("No missions in");
+    });
+
+    it("agrees with the header pill and the missions strip on every mission count", () => {
+      const launched = (id: string, overrides: Parameters<typeof makeNavThread>[2] = {}) =>
+        makeNavThread(id, "proj-a", { launchedByThreadId: "global", ...overrides });
+      const child = (
+        missionId: string,
+        overrides: Partial<Omit<WireSubagentTelemetryEntry, "supersedes">> = {},
+      ) =>
+        makeTelemetryEntry({
+          key: `child-${missionId}`,
+          subagentId: `child-${missionId}`,
+          owningThreadId: missionId,
+          ...overrides,
+        });
+      const chief = makeChief("global", "proj-b", "global");
+      const counts = () => [
+        pill("global")?.textContent,
+        container.querySelector("[data-cos-missions-pill]")?.textContent,
+        Array.from(container.querySelectorAll("[data-count]"), (el) => el.textContent).join(" · "),
+      ];
+      const agreeOn = (text: string) => expect(counts()).toEqual([text, text, text]);
+
+      seedThreads(chief, launched("quota", { status: "failed", lastErrorClass: "usage_limit" }));
+      act(() =>
+        root.render(
+          <>
+            <NavRail searchInputRef={createRef()} onStartDraft={vi.fn()} />
+            <StreamHeader threadId="global" />
+            <ChiefOfStaffMissionsStrip
+              threadId="global"
+              scope="global"
+              expanded={false}
+              onToggle={vi.fn()}
+            />
+          </>,
+        ),
+      );
+      agreeOn("1 FAILED");
+
+      // Telemetry can lead the shell row, which still reads as idle here.
+      act(() => {
+        seedThreads(chief, launched("busy"), launched("stuck"));
+        useCockpitStore.setState({ subagentTelemetryByKey: { busy: child("busy") } });
+      });
+      agreeOn("1 LIVE");
+      act(() =>
+        useCockpitStore.setState({
+          subagentTelemetryByKey: {
+            busy: child("busy"),
+            stuck: child("stuck", { phase: "awaiting_approval" }),
+          },
+        }),
+      );
+      agreeOn("1 LIVE · 1 BLOCKED");
+
+      act(() =>
+        useCockpitStore.setState(({ shell }) => ({
+          subagentTelemetryByKey: {},
+          shell: {
+            ...shell,
+            threadsById: {
+              global: chief,
+              here: makeNavThread("here", "proj-b", {
+                launchedByThreadId: "global",
+                status: "failed",
+              }),
+              busy: launched("busy", { status: "running", activityRunStatus: "running" }),
+            },
+          },
+        })),
+      );
+      agreeOn("1 LIVE · 1 FAILED");
+      // Archiving a project hides its missions without touching any thread.
+      act(() =>
+        useCockpitStore.setState(({ shell }) => ({
+          shell: {
+            ...shell,
+            projectsById: {
+              ...shell.projectsById,
+              "proj-a": { ...makeNamedProject("proj-a", "Alpha"), archivedAt: T1 },
+            },
+          },
+        })),
+      );
+      agreeOn("1 FAILED");
     });
 
     it("toggles the missions filter from the row menu and drops it when the role ends", () => {
