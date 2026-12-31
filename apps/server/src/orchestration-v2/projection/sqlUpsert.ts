@@ -30,6 +30,7 @@ export const EVENT_TOUCHES_THREAD: Readonly<Record<OrchestrationV2DomainEvent["t
   "thread.unsnoozed": false,
   "thread.pinned": false,
   "thread.auto-settle-set": false,
+  "thread.chief-of-staff-updated": false,
   "thread.unpinned": false,
   "thread.pin-reordered": false,
   "thread.active-reordered": false,
