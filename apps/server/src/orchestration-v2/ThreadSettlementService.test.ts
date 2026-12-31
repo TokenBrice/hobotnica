@@ -60,6 +60,7 @@ import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testk
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
+import { tryWorkspaceCleanupReservation } from "../workspace/workspaceLease.ts";
 import {
   commands as testCommands,
   events,
@@ -3107,5 +3108,83 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         }
       }).pipe(Effect.provide(fixture.layer), Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
     }),
+  );
+
+  it.effect(
+    "skips settle scripts on fenced threads or co-users and waits on cleanup reservations",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const worktreePath = "/worktrees/fenced-settle";
+        const fence = {
+          status: "completed" as const,
+          root: worktreePath,
+          deleteBranch: true,
+          checkouts: [],
+          branches: [],
+        };
+        const fencedSelf = {
+          ...appThread("fenced-self", "settled", worktreePath),
+          worktreeCleanupState: fence,
+        };
+        const selfFixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [fencedSelf],
+          existingWorktreePaths: [worktreePath],
+        });
+        yield* runSettlementCleanup(fencedSelf).pipe(Effect.provide(selfFixture.layerCleanup));
+        assert.equal(yield* Queue.size(selfFixture.scriptRuns), 0);
+
+        const peer = appThread("fenced-peer", "settled", worktreePath);
+        const fencedCoUser = {
+          ...appThread("fenced-co-user", "settled", worktreePath),
+          worktreeCleanupState: fence,
+        };
+        const coUserFixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [peer, fencedCoUser],
+          existingWorktreePaths: [worktreePath],
+        });
+        yield* runSettlementCleanup(peer).pipe(Effect.provide(coUserFixture.layerCleanup));
+        assert.equal(yield* Queue.size(coUserFixture.scriptRuns), 0);
+
+        // Hold a cleanup reservation while settle cleanup starts, then fence the thread before releasing.
+        let current = appThread("reserved-settle", "settled", worktreePath);
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const reservedFixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [current],
+          existingWorktreePaths: [worktreePath],
+          projections: {
+            getThread: () => Effect.sync(() => current),
+            getThreadWorktreePaths: () => Effect.succeed([]),
+            findThread: () => Effect.sync(() => current),
+            getSettlementCandidates: () => Effect.succeed([]),
+          } as unknown as ProjectionStore.ProjectionStoreV2Shape,
+        });
+        const fs = FileSystem.makeNoop({ realPath: (p) => Effect.succeed(p) });
+        const path = yield* Path.Path;
+        const holder = yield* tryWorkspaceCleanupReservation(
+          fs,
+          path,
+          worktreePath,
+          Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+        const settleFiber = yield* runSettlementCleanup(current).pipe(
+          Effect.provide(reservedFixture.layerCleanup),
+          Effect.forkChild,
+        );
+        // Settle cleanup stays blocked on the reservation until cleanup finishes and fences the thread.
+        yield* Queue.take(reservedFixture.stoppedOnSettle);
+        assert.isUndefined(settleFiber.pollUnsafe());
+        assert.equal(yield* Queue.size(reservedFixture.scriptRuns), 0);
+        current = { ...current, worktreeCleanupState: fence };
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+        yield* Fiber.join(settleFiber);
+        assert.equal(yield* Queue.size(reservedFixture.scriptRuns), 0);
+      }).pipe(Effect.provide(Path.layer)),
   );
 });

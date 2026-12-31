@@ -525,6 +525,7 @@ export const OrchestrationV2Command = Schema.Union([
     expectedWorktreePath: TrimmedNonEmptyString,
     expectedBranch: GitRefName,
     state: WorktreeCleanupState,
+    retireSharers: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),

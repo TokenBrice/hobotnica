@@ -910,7 +910,7 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.mapError(taskError("remove"))),
         checkSharer: (sharerId) =>
           requireNoScript(sharerId).pipe(Effect.mapError(taskError("remove"))),
-        record: (state) =>
+        record: (state, options) =>
           threadManagement
             .dispatch({
               type: "thread.worktree-cleanup.record",
@@ -923,6 +923,7 @@ const make = Effect.gen(function* () {
               expectedWorktreePath: worktreePath,
               expectedBranch: branch,
               state,
+              ...(options?.retireSharers === true ? { retireSharers: true } : {}),
             })
             .pipe(Effect.asVoid, Effect.mapError(taskError("remove"))),
       })

@@ -95,17 +95,21 @@ export function storageCleanupThreadIdle(
   thread: OrchestrationV2ThreadShell,
   now: number,
   settings: LimitRecoverySettings,
+  options?: { readonly allowCompletedCleanupFence?: boolean },
 ): boolean {
-  return thread.worktreePath !== null && threadIdle(thread, now, settings);
+  return thread.worktreePath !== null && threadIdle(thread, now, settings, options);
 }
 
 function threadIdle(
   thread: OrchestrationV2ThreadShell,
   now: number,
   settings: LimitRecoverySettings,
+  options?: { readonly allowCompletedCleanupFence?: boolean },
 ): boolean {
   return (
-    thread.worktreeCleanupState === undefined &&
+    (thread.worktreeCleanupState === undefined ||
+      (options?.allowCompletedCleanupFence === true &&
+        thread.worktreeCleanupState.status === "completed")) &&
     thread.activeRunId === null &&
     (thread.status === "idle" ||
       thread.status === "completed" ||
@@ -205,6 +209,36 @@ export function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | 
     }
   }
   return owner;
+}
+
+/**
+ * Whether `deleted` (with a cleanup fence) owns all `group` members as completed-fenced
+ * subagent descendants, even when an intermediate subagent parent moved elsewhere or was deleted.
+ */
+export function deletedFencedWorktreeOwner(
+  deleted: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "worktreeCleanupState">,
+  group: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "worktreeCleanupState">>,
+  knownById: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "id" | "lineage">>,
+): ReadonlyArray<ThreadId> | null {
+  if (deleted.worktreeCleanupState === undefined || group.length === 0) return null;
+  const externalAncestors = new Set<ThreadId>();
+  for (const member of group) {
+    if (member.worktreeCleanupState?.status !== "completed") return null;
+    let current: Pick<OrchestrationV2ThreadShell, "id" | "lineage"> = member;
+    const seen = new Set<ThreadId>();
+    while (current.id !== deleted.id) {
+      if (seen.has(current.id) || current.lineage.relationshipToParent !== "subagent") return null;
+      seen.add(current.id);
+      const parentId = current.lineage.parentThreadId;
+      if (parentId === null) return null;
+      if (parentId === deleted.id) break;
+      const parent = knownById.get(parentId);
+      if (parent === undefined) return null;
+      if (!group.some((entry) => entry.id === parentId)) externalAncestors.add(parentId);
+      current = parent;
+    }
+  }
+  return [...externalAncestors];
 }
 
 export function worktreeSettlementChain(

@@ -73,8 +73,11 @@ export type CleanupMerged = (input: {
   readonly authorize: Effect.Effect<void, TaskFolderError>;
   /** Runs for each subagent sharing the checkout, before the fence and before every removal. */
   readonly checkSharer: (threadId: ThreadId) => Effect.Effect<void, TaskFolderError>;
-  /** Fences the thread and every subagent sharing its checkout, or fails while one is busy. */
-  readonly record: (state: WorktreeCleanupState) => Effect.Effect<void, TaskFolderError>;
+  /** Fences the thread (and sharers when `retireSharers` is true), or fails while busy. */
+  readonly record: (
+    state: WorktreeCleanupState,
+    options?: { readonly retireSharers?: boolean },
+  ) => Effect.Effect<void, TaskFolderError>;
 }) => Effect.Effect<WorktreeMcpCleanupResult, TaskFolderError>;
 
 /** The Git and folder helpers `TaskFolders` shares with its own create and remove. */
@@ -223,7 +226,9 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
         let fenced = false;
         const checkBindings = Effect.gen(function* () {
           // Read before the bindings: a thread that joins in between is refused as unknown.
-          const sharers = new Map((yield* readSharers).map((shell) => [shell.id, shell]));
+          const sharers = new Map(
+            (yield* readSharers).sharers.map(({ shell }) => [shell.id, shell]),
+          );
           const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
           for (const binding of bindings) {
             if (
@@ -722,7 +727,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
               .filter(({ present }) => present)
               .map(({ worktreePath }) => worktreePath),
         };
-        yield* record(state);
+        yield* record(state, { retireSharers: true });
         pending = true;
         fenced = true;
         const checkouts: WorktreeCleanupOutcome[] = [...state.checkouts];
@@ -769,6 +774,8 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
                   const rechecked = yield* inspect(entry);
                   if (!rechecked.present || rechecked.oid !== oid)
                     return yield* refuse("The checkout changed during cleanup.");
+                  yield* checkProcesses;
+                  yield* checkBindings;
                   yield* authorize;
                   yield* command(source, ["worktree", "remove", "--", target]);
                 }
@@ -837,16 +844,25 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
             const listed = yield* command(source, ["worktree", "list", "--porcelain", "-z"]);
             if (listed.stdout.split("\0").includes(`branch ${branchRef}`))
               return retain("Branch is checked out elsewhere.");
-            const retired = new Set([threadId]);
-            for (const sharer of yield* readSharers)
-              if (sharer.worktreeCleanupState !== undefined) retired.add(sharer.id);
-            const { threads, archivedThreads } = yield* projections.getShellSnapshot();
-            if (
-              [...threads, ...archivedThreads].some(
-                (other) => other.branch === branch && !retired.has(other.id),
+            const checkBranchUsers = Effect.gen(function* () {
+              const retired = new Set([threadId]);
+              for (const { shell } of (yield* readSharers).sharers) {
+                if (shell.worktreeCleanupState === undefined)
+                  return `Subagent ${shell.id} shares this worktree and still has active or pending work.`;
+                yield* checkSharer(shell.id);
+                retired.add(shell.id);
+              }
+              const { threads, archivedThreads } = yield* projections.getShellSnapshot();
+              if (
+                [...threads, ...archivedThreads].some(
+                  (other) => other.branch === branch && !retired.has(other.id),
+                )
               )
-            )
-              return retain("Another thread uses this branch name.");
+                return "Another thread uses this branch name.";
+              return null;
+            });
+            const branchBlocked = yield* checkBranchUsers;
+            if (branchBlocked !== null) return retain(branchBlocked);
             yield* authorize;
             const intent = { ...proof, deletionIntentOid: oid };
             recordedFolder =
@@ -854,6 +870,16 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
                 ? { ...recordedFolder, primary: intent }
                 : { ...recordedFolder, tracked: { ...recordedFolder.tracked, [source]: intent } };
             yield* store.put(recordedFolder);
+            const listedAfterPut = yield* command(source, [
+              "worktree",
+              "list",
+              "--porcelain",
+              "-z",
+            ]);
+            if (listedAfterPut.stdout.split("\0").includes(`branch ${branchRef}`))
+              return retain("Branch is checked out elsewhere.");
+            const branchBlockedAfterPut = yield* checkBranchUsers;
+            if (branchBlockedAfterPut !== null) return retain(branchBlockedAfterPut);
             yield* authorize;
             const deleted = yield* command(
               source,

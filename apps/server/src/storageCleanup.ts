@@ -66,6 +66,7 @@ import {
   storageCleanupThreadIdle as isStorageCleanupThreadIdle,
   worktreeCleanupEnabled,
   worktreeCleanupOff,
+  deletedFencedWorktreeOwner,
   worktreeOwner,
   worktreeSettlementChain,
 } from "./storageCleanup/policies.ts";
@@ -456,6 +457,11 @@ export const make = Effect.gen(function* () {
     const deletedKeys = yield* Effect.forEach(deletedThreads, (thread) =>
       canonical(thread.worktreePath!),
     );
+    const deletedById = new Map(deletedThreads.map((thread) => [thread.id, thread] as const));
+    const allKnownById = new Map<ThreadId, Pick<OrchestrationV2ThreadShell, "id" | "lineage">>([
+      ...threadsById,
+      ...deletedById,
+    ]);
     const deletedByPath = Map.groupBy(deletedThreads, (_thread, index) => deletedKeys[index]!);
     const candidates = [
       ...[...groups].map(
@@ -467,7 +473,8 @@ export const make = Effect.gen(function* () {
             ?.find(
               (deleted) =>
                 resolveWorktreeCleanup(serverSettings, deleted.projectId).worktreeOnDelete &&
-                worktreeOwner([deleted, ...group]) === deleted,
+                (worktreeOwner([deleted, ...group]) === deleted ||
+                  deletedFencedWorktreeOwner(deleted, group, allKnownById) !== null),
             ) ??
           worktreeOwner(group) ??
           group[0]!,
@@ -559,10 +566,19 @@ export const make = Effect.gen(function* () {
           )
             return keep(`may belong to deleted thread ${unreadable.threadId}, which is unreadable`);
         }
-        if (members.length > 1 && worktreeOwner(members) === undefined)
+        const fencedAncestors = deleted
+          ? deletedFencedWorktreeOwner(thread, group, allKnownById)
+          : null;
+        if (members.length > 1 && worktreeOwner(members) === undefined && fencedAncestors === null)
           return keep(`shared by ${members.length} threads`);
         if (project === undefined) return keep("project is unavailable");
-        if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
+        if (
+          !group.every((member) =>
+            storageCleanupThreadIdle(member, now, serverSettings, {
+              allowCompletedCleanupFence: deleted,
+            }),
+          )
+        )
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");
         if (group.some((member) => member.branch !== thread.branch))
@@ -658,6 +674,7 @@ export const make = Effect.gen(function* () {
             ...new Set([
               ...latest.map((entry) => entry.threadId),
               ...ancestors.map((ancestor) => ancestor.id),
+              ...(fencedAncestors?.filter((ancestorId) => !deletedById.has(ancestorId)) ?? []),
             ]),
           ];
           const latestShellsById =
@@ -681,7 +698,15 @@ export const make = Effect.gen(function* () {
           const latestKeys = yield* Effect.forEach(latestGroup, (shell) =>
             shell.worktreePath === null ? Effect.succeed(null) : canonical(shell.worktreePath),
           );
-          const latestOwner = worktreeOwner(deleted ? [thread, ...latestGroup] : latestGroup);
+          const latestKnownById = new Map<
+            ThreadId,
+            Pick<OrchestrationV2ThreadShell, "id" | "lineage">
+          >([...latestShellsById, ...deletedById]);
+          const latestOwner =
+            worktreeOwner(deleted ? [thread, ...latestGroup] : latestGroup) ??
+            (deleted && deletedFencedWorktreeOwner(thread, latestGroup, latestKnownById) !== null
+              ? thread
+              : undefined);
           if (
             latestGroup.length !== group.length ||
             latestOwner?.id !== thread.id ||
@@ -694,7 +719,9 @@ export const make = Effect.gen(function* () {
                 !Equal.equals(shell.settledAt, previous.settledAt) ||
                 (pruning && !Equal.equals(shell.lastVisitedAt, previous.lastVisitedAt)) ||
                 (shell.settledAt !== null && !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
-                !storageCleanupThreadIdle(shell, now, serverSettings) ||
+                !storageCleanupThreadIdle(shell, now, serverSettings, {
+                  allowCompletedCleanupFence: deleted,
+                }) ||
                 latestKeys[index] !== worktreeKey ||
                 storageCleanupActivityAt(shell) !== storageCleanupActivityAt(previous)
               );

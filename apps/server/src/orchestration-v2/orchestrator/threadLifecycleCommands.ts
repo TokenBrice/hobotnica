@@ -29,7 +29,11 @@ import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import { planThreadDeletion } from "../ThreadDeletion.ts";
 import { forkableSourceRunStatusError, isForkableSourceRunStatus } from "../ThreadForkService.ts";
 import { withoutGuestAttribution } from "../guestAttribution.ts";
-import { listWorktreeSharers, shellBlocksCleanup } from "../worktreeSharers.ts";
+import {
+  listWorktreeSharers,
+  shellBlocksCleanup,
+  worktreePathsOverlapLexical,
+} from "../worktreeSharers.ts";
 import { threadLockHeld, type OrchestratorServices } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import { decodeDelegatedTaskRow, lifecycleHasActiveWork } from "./delegatedTaskReducer.ts";
@@ -138,15 +142,29 @@ export function hasWorkBlockingCleanup(
 function taskHoldsChild(task: OrchestrationV2Subagent): boolean {
   const lifecycle = decodeDelegatedTaskRow(task);
   if (lifecycle._tag !== "Unrecognized") return lifecycle._tag !== "Settled";
-  // Legacy rows can retain a resumable pause even in a terminal status.
-  const { status, workState, cancelledRunId, pause } = lifecycle.raw;
+  // Legacy rows can retain a resumable pause or pending auto-resume even in a terminal status.
+  const { status, workState, cancelledRunId, pause, autoResumePending } = lifecycle.raw;
   return (
     workState === "paused" ||
+    autoResumePending === true ||
     status === "idle" ||
     isOrchestrationV2WorkActive(status) ||
     (cancelledRunId === undefined &&
       pause?.canContinueInSession === true &&
       pause.remainingContinuations > 0)
+  );
+}
+
+/** Whether an app-owned parent task row is affirmatively settled. */
+function appOwnedTaskSettled(task: OrchestrationV2Subagent): boolean {
+  return decodeDelegatedTaskRow(task)._tag === "Settled";
+}
+
+/** Whether a provider-native task row is affirmatively settled or resting as idle. */
+function nativeTaskSettledOrIdle(task: OrchestrationV2Subagent): boolean {
+  const lifecycle = decodeDelegatedTaskRow(task);
+  return (
+    lifecycle._tag === "Settled" || (lifecycle._tag === "Active" && lifecycle.status === "idle")
   );
 }
 
@@ -868,6 +886,22 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     );
   });
 
+  /** Whether an ancestor outside the checkout can still wake an idle native child. */
+  const ancestorCanWakeNativeChild = Effect.fnUntraced(function* (
+    command: WorktreeCleanupRecordCommand,
+    ancestorId: ThreadId,
+  ) {
+    const records = yield* projectionStore
+      .getThreadRecords(ancestorId, ["runs", "providerSessions"])
+      .pipe(mapDispatchError(command));
+    return (
+      records.runs.some((run) => run.status === "queued" || isActiveRun(run)) ||
+      (yield* effectOutbox.hasUnsettledWork(ancestorId).pipe(mapDispatchError(command))) ||
+      (yield* Effect.filter(records.providerSessions, ({ id }) => providerSessions.isLive(id)))
+        .length > 0
+    );
+  });
+
   const dispatchWorktreeCleanupRecord = Effect.fnUntraced(function* (
     command: WorktreeCleanupRecordCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -887,9 +921,10 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
         shell.chiefOfStaffScope !== undefined
       )
         return yield* reject(command, "invalid", "The caller does not own this worktree.");
-      // A demoted launcher can still record the outcome of removals already in flight.
+      // A demoted launcher can record progress or completion for an existing pending fence,
+      // but never open a new fence or retire additional sharers.
       if (
-        shell.worktreeCleanupState?.status !== "pending" &&
+        (shell.worktreeCleanupState?.status !== "pending" || command.retireSharers === true) &&
         !isActiveChiefOfStaff(yield* findThread(command.parentThreadId))
       )
         return yield* reject(
@@ -929,43 +964,118 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
       );
     if (yield* threadBlocksCleanup(command, shell))
       return yield* reject(command, "busy", "The child still has active or pending work.");
-    // A fenced sharer passed these checks when its fence opened and can start nothing since.
-    const sharers = (yield* listWorktreeSharers(projectionStore, {
-      id: command.threadId,
-      worktreePath: command.expectedWorktreePath,
-    }).pipe(mapDispatchError(command))).filter(
-      (sharer) => sharer.worktreeCleanupState === undefined,
-    );
-    const siblings = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
-    for (const sharer of sharers) {
-      const parentId = sharer.lineage.parentThreadId!;
-      const tasks = siblings.get(parentId) ?? (yield* tasksOf(command, parentId));
-      siblings.set(parentId, tasks);
+
+    const sharersToFence: Array<ThreadId> = [];
+    if (command.retireSharers === true) {
+      const { sharers, hasOtherBinding } = yield* listWorktreeSharers(projectionStore, {
+        id: command.threadId,
+        worktreePath: command.expectedWorktreePath,
+      }).pipe(mapDispatchError(command));
+      if (hasOtherBinding)
+        return yield* reject(command, "busy", "Another thread binds this worktree.");
+      const sharerIds = new Set(sharers.map(({ shell: sharer }) => sharer.id));
+      const allBindings = yield* projectionStore
+        .getThreadWorktreePaths({ includeArchived: true })
+        .pipe(mapDispatchError(command));
       if (
-        // One that joined after the locks were chosen could start work during this check.
-        !(yield* threadLockHeld(sharer.id)) ||
-        (yield* threadBlocksCleanup(command, sharer)) ||
-        tasks.some(
-          (task) =>
-            task.childThreadId === sharer.id &&
-            // A native subagent rests as idle, and only the provider session, not live here,
-            // could wake it.
-            (task.origin === "app_owned"
-              ? taskHoldsChild(task)
-              : lifecycleHasActiveWork(decodeDelegatedTaskRow(task))),
+        allBindings.some(
+          (binding) =>
+            binding.threadId !== command.threadId &&
+            !sharerIds.has(binding.threadId) &&
+            worktreePathsOverlapLexical(command.expectedWorktreePath, binding.worktreePath),
         )
       )
-        return yield* reject(
-          command,
-          "busy",
-          `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
-        );
+        return yield* reject(command, "busy", "Another thread binds this worktree.");
+      const siblings = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+      const ancestorBlocked = new Map<ThreadId, boolean>();
+      for (const { shell: sharer, ancestors } of sharers) {
+        const alreadyFenced = sharer.worktreeCleanupState !== undefined;
+        // Every sharer and intermediate ancestor must be locked before checking tasks and sessions.
+        if (!alreadyFenced && !(yield* threadLockHeld(sharer.id)))
+          return yield* reject(
+            command,
+            "busy",
+            `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
+          );
+        for (const ancestorId of ancestors) {
+          if (!(yield* threadLockHeld(ancestorId)))
+            return yield* reject(
+              command,
+              "busy",
+              `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
+            );
+        }
+        const parentId = sharer.lineage.parentThreadId!;
+        const tasks = siblings.get(parentId) ?? (yield* tasksOf(command, parentId));
+        siblings.set(parentId, tasks);
+        const matchingTasks = tasks.filter((task) => task.childThreadId === sharer.id);
+        if (!alreadyFenced) {
+          if (yield* threadBlocksCleanup(command, sharer))
+            return yield* reject(
+              command,
+              "busy",
+              `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
+            );
+          if (
+            matchingTasks.length === 0 ||
+            matchingTasks.some((task) =>
+              task.origin === "app_owned"
+                ? !appOwnedTaskSettled(task)
+                : task.origin === "provider_native"
+                  ? !nativeTaskSettledOrIdle(task)
+                  : true,
+            )
+          )
+            return yield* reject(
+              command,
+              "busy",
+              `Subagent ${sharer.id} shares this worktree and still has active or pending work.`,
+            );
+        }
+        // A provider-native child shares its ancestor's provider session: any live unfenced
+        // ancestor outside the checkout could reactivate and wake it, even on retry.
+        if (
+          sharer.creationSource === "provider" ||
+          matchingTasks.some((task) => task.origin === "provider_native")
+        ) {
+          for (const ancestorId of ancestors) {
+            if (sharerIds.has(ancestorId)) continue;
+            let blocked = ancestorBlocked.get(ancestorId);
+            if (blocked === undefined) {
+              const ancestor = yield* findThread(ancestorId);
+              blocked =
+                ancestor === null ||
+                ancestor.deletedAt === null ||
+                (yield* ancestorCanWakeNativeChild(command, ancestorId));
+              ancestorBlocked.set(ancestorId, blocked);
+            }
+            if (blocked)
+              return yield* reject(
+                command,
+                "busy",
+                `Subagent ${sharer.id} shares this worktree and its parent session may still be active.`,
+              );
+          }
+        }
+        if (!alreadyFenced) sharersToFence.push(sharer.id);
+      }
+    } else if (previous === undefined) {
+      const allBindings = yield* projectionStore
+        .getThreadWorktreePaths({ includeArchived: true })
+        .pipe(mapDispatchError(command));
+      if (
+        allBindings.some(
+          (binding) =>
+            binding.threadId !== command.threadId &&
+            worktreePathsOverlapLexical(command.expectedWorktreePath, binding.worktreePath),
+        )
+      )
+        return yield* reject(command, "busy", "Another thread binds this worktree.");
     }
     const occurredAt = yield* DateTime.now;
-    // Removal takes the checkout from every sharer, so all retire in the commit that opens the
-    // fence. Only the target reconciles removals: a sharer's fence starts complete and never
-    // holds up deleting its thread.
-    for (const { id } of sharers) {
+    // Removal takes the checkout from every sharer, so all retire in the commit that opens or
+    // explicitly retries the fence. Progress and completion writes never add a fence.
+    for (const id of sharersToFence) {
       yield* emit(
         events,
         command,

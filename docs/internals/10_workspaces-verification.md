@@ -69,9 +69,12 @@ serializes work on a checkout:
   [`worktreeSharers.ts`](../../apps/server/src/orchestration-v2/worktreeSharers.ts) is the one rule for
   which bindings cleanup may retire with its target;
   [SECURITY.md](../../SECURITY.md#managed-worktree-mutations) owns the policy. The lock set is chosen
-  before the locks are held, so the record command lists the sharers again under them and refuses one
-  whose lock it does not hold. Before each removal, `cleanupMerged` refuses a sharer with no fence.
-  Enforced by `WorktreeMcpService.test.ts` ("cleanup of Chief of Staff launches").
+  before the locks are held, so an opening or retry record lists sharers and intermediate lineage
+  ancestors again under those locks and refuses any unlocked thread, non-sharer binding, missing
+  parent task, or live ancestor session for a provider-native child. Progress and completion records
+  never add fences. `cleanupMerged` rechecks sharers, scripts, and branch users right before each Git
+  removal and branch delete, and settle-script starts serialize with the cleanup reservation and skip
+  fenced threads. Enforced by `WorktreeMcpService.test.ts` ("cleanup of Chief of Staff launches").
 
 ## Project files
 

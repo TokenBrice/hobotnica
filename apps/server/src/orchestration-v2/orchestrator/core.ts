@@ -673,15 +673,20 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       command.type === "thread.worktree-cleanup.record" &&
       command.parentThreadId !== command.threadId
     ) {
-      // The fence retires every subagent sharing the checkout, so none may start work meanwhile.
-      const sharers = yield* listWorktreeSharers(projectionStore, {
-        id: command.threadId,
-        worktreePath: command.expectedWorktreePath,
-      }).pipe(mapDispatchError(command));
-      return yield* withOrderedLocks(
-        new Set([command.parentThreadId, command.threadId, ...sharers.map(({ id }) => id)]),
-        dispatchWithReceiptEffect(command),
-      );
+      const lockIds = new Set<ThreadId>([command.parentThreadId, command.threadId]);
+      if (command.retireSharers === true) {
+        // The fence retires every subagent sharing the checkout and reads each ancestor's task
+        // rows and session state, so lock them together in lineage order.
+        const { sharers } = yield* listWorktreeSharers(projectionStore, {
+          id: command.threadId,
+          worktreePath: command.expectedWorktreePath,
+        }).pipe(mapDispatchError(command));
+        for (const sharer of sharers) {
+          lockIds.add(sharer.shell.id);
+          for (const ancestorId of sharer.ancestors) lockIds.add(ancestorId);
+        }
+      }
+      return yield* withOrderedLocks(lockIds, dispatchWithReceiptEffect(command));
     }
     if (command.type === "thread.chief-of-staff.set") {
       const setChiefOfStaff = dispatchWithReceiptEffect(command);

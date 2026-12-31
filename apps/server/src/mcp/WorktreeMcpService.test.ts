@@ -1404,6 +1404,7 @@ describe("cleanup of Chief of Staff launches", () => {
       parentThreadId: threadId,
       expectedWorktreePath: target.worktreePath ?? root,
       expectedBranch: branch,
+      retireSharers: true,
       state: {
         status: "pending",
         root: target.worktreePath ?? root,
@@ -2384,8 +2385,8 @@ describe("cleanup of Chief of Staff launches", () => {
     },
   );
 
-  it.effect.each(["starts work", "joins"] as const)(
-    "refuses the fence when a subagent %s while cleanup waits for its locks",
+  it.effect.each(["starts work", "joins", "forks", "subdirectory"] as const)(
+    "refuses the fence when a thread %s while cleanup waits for its locks",
     (race) =>
       Effect.gen(function* () {
         const { record, store, now } = yield* seed(
@@ -2405,17 +2406,434 @@ describe("cleanup of Chief of Staff launches", () => {
             const fiber = yield* Effect.forkChild(Effect.flip(record));
             while ((yield* Queue.take(requests)) !== directId);
             if (race === "joins") yield* share(nestedId, directId, root);
+            else if (race === "forks")
+              yield* bind(ThreadId.make("thread:late-fork"), {
+                branch,
+                worktreePath: root,
+                lineage: {
+                  parentThreadId: directId,
+                  rootThreadId: targetId,
+                  relationshipToParent: "fork",
+                },
+              });
+            else if (race === "subdirectory")
+              yield* bind(ThreadId.make("thread:late-subdir"), {
+                branch,
+                worktreePath: `${root}/packages`,
+                lineage: subagentOf(directId),
+              });
             else yield* store.apply(runOf(directId, "queued", now));
             return fiber;
           }),
         ).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
         expect(yield* Fiber.join(fiber)).toMatchObject({
           reason: "busy",
-          cause: expect.stringContaining(race === "joins" ? nestedId : directId),
+          cause: expect.stringContaining(
+            race === "forks" || race === "subdirectory"
+              ? "Another thread binds this worktree."
+              : race === "joins"
+                ? nestedId
+                : directId,
+          ),
         });
         for (const id of [targetId, directId])
           expect((yield* store.getThread(id)).worktreeCleanupState).toBeUndefined();
       }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("does not let progress writes or a demoted launcher retire a latecomer sharer", () => {
+    const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+    return Effect.gen(function* () {
+      const { cwd, worktreePath, fs, git } = yield* checkout(state);
+      const { cleanup, store, demote } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { worktreePath, launchedByThreadId: threadId },
+      );
+      yield* share(directId, targetId, worktreePath);
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      // Join a latecomer right after git worktree remove, before the progress write lands.
+      let joined = false;
+      const { dispatch } = threads;
+      const spy = vi.spyOn(threads, "dispatch").mockImplementation((command) =>
+        !joined &&
+        command.type === "thread.worktree-cleanup.record" &&
+        command.state.checkouts.some((entry) => entry.status === "removed")
+          ? Effect.sync(() => {
+              joined = true;
+            }).pipe(
+              Effect.andThen(
+                share(nestedId, directId, worktreePath).pipe(
+                  Effect.provideService(ProjectionStoreV2, store),
+                  Effect.orDie,
+                ),
+              ),
+              Effect.andThen(dispatch(command)),
+            )
+          : dispatch(command),
+      );
+      const result = yield* cleanup().pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+      expect(joined).toBe(true);
+      expect(result.checkouts[0]?.status).toBe("removed");
+      expect(result.branches).toEqual([
+        {
+          path: worktreePath,
+          status: "kept",
+          reason: `Subagent ${nestedId} shares this worktree and still has active or pending work.`,
+        },
+      ]);
+      expect(yield* fs.exists(worktreePath)).toBe(false);
+      expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+      expect((yield* store.getThread(nestedId)).worktreeCleanupState).toBeUndefined();
+
+      // A demoted launcher can record progress without retireSharers, never expand the fence.
+      const secondTarget = ThreadId.make("mcp:launch:demoted-retry");
+      const secondRoot = "/managed/demoted-retry";
+      const now = yield* DateTime.now;
+      yield* store.apply(
+        events.threadCreated({
+          id: `create:${secondTarget}`,
+          occurredAt: now,
+          payload: threadFixture({
+            id: secondTarget,
+            title: secondTarget,
+            projectId: taskFoldersTestProjectId,
+            modelSelection,
+            createdAt: now,
+            branch,
+            worktreePath: secondRoot,
+            launchedByThreadId: threadId,
+          }),
+        }),
+      );
+      const pendingState = {
+        status: "pending" as const,
+        root: secondRoot,
+        deleteBranch: true,
+        checkouts: [],
+        branches: [],
+      };
+      yield* threads.dispatch({
+        type: "thread.worktree-cleanup.record",
+        commandId: CommandId.make("demoted:open"),
+        threadId: secondTarget,
+        parentThreadId: threadId,
+        expectedWorktreePath: secondRoot,
+        expectedBranch: branch,
+        retireSharers: true,
+        state: pendingState,
+      });
+      const lateId = ThreadId.make("thread:late-demoted");
+      yield* share(lateId, secondTarget, secondRoot);
+      yield* demote;
+      expect(
+        yield* threads
+          .dispatch({
+            type: "thread.worktree-cleanup.record",
+            commandId: CommandId.make("demoted:expand"),
+            threadId: secondTarget,
+            parentThreadId: threadId,
+            expectedWorktreePath: secondRoot,
+            expectedBranch: branch,
+            retireSharers: true,
+            state: pendingState,
+          })
+          .pipe(Effect.flip),
+      ).toMatchObject({ reason: "invalid" });
+      yield* threads.dispatch({
+        type: "thread.worktree-cleanup.record",
+        commandId: CommandId.make("demoted:progress"),
+        threadId: secondTarget,
+        parentThreadId: threadId,
+        expectedWorktreePath: secondRoot,
+        expectedBranch: branch,
+        state: { ...pendingState, status: "completed" },
+      });
+      expect((yield* store.getThread(lateId)).worktreeCleanupState).toBeUndefined();
+    }).pipe(Effect.provide(layer(state)));
+  });
+
+  it.effect.each(["same branch", "null branch", "checked out elsewhere"] as const)(
+    "rechecks branch users and git occupancy after saving branch deletion intent (%s)",
+    (scenario) => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, git } = yield* checkout(state);
+        const { cleanup, store } = yield* seed(
+          { chiefOfStaffScope: "project" },
+          { worktreePath, launchedByThreadId: threadId },
+        );
+        yield* share(directId, targetId, worktreePath);
+        const folders = yield* TaskFolderStore;
+        const { put } = folders;
+        const saved = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const spy = vi
+          .spyOn(folders, "put")
+          .mockImplementation((folder) =>
+            put(folder).pipe(
+              Effect.andThen(Deferred.succeed(saved, undefined)),
+              Effect.andThen(Deferred.await(release)),
+            ),
+          );
+        const fiber = yield* Effect.forkChild(
+          cleanup().pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore()))),
+        );
+        yield* Effect.raceFirst(
+          Deferred.await(saved),
+          Fiber.join(fiber).pipe(
+            Effect.andThen(Effect.die("Cleanup skipped branch deletion intent.")),
+          ),
+        );
+        if (scenario === "checked out elsewhere") {
+          yield* git.execute({
+            operation: "test.checkoutBranch",
+            cwd,
+            args: ["checkout", branch],
+          });
+        } else {
+          yield* share(
+            nestedId,
+            directId,
+            worktreePath,
+            scenario === "null branch" ? { branch: null } : {},
+          );
+        }
+        yield* Deferred.succeed(release, undefined);
+        const result = yield* Fiber.join(fiber);
+        expect(result.checkouts[0]?.status).toBe("removed");
+        expect(result.branches).toEqual([
+          {
+            path: worktreePath,
+            status: "kept",
+            reason:
+              scenario === "checked out elsewhere"
+                ? "Branch is checked out elsewhere."
+                : `Subagent ${nestedId} shares this worktree and still has active or pending work.`,
+          },
+        ]);
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+        expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+        if (scenario !== "checked out elsewhere")
+          expect((yield* store.getThread(nestedId)).worktreeCleanupState).toBeUndefined();
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  it.effect(
+    "reauthorizes after the final sharer script check and blocks rebinding onto a fenced checkout",
+    () => {
+      const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+      return Effect.gen(function* () {
+        const { cwd, worktreePath, fs, git } = yield* checkout(state);
+        const { cleanup, demote, store } = yield* seed(
+          { chiefOfStaffScope: "project" },
+          { worktreePath, launchedByThreadId: threadId },
+        );
+        yield* share(directId, targetId, worktreePath);
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const bystanderId = ThreadId.make("thread:rebind-bystander");
+        yield* bind(bystanderId, { branch: null, worktreePath: null });
+        const runner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+        // Demote the launcher during the final sharer check right before git worktree remove,
+        // and verify another thread cannot bind onto the pending checkout in flight.
+        let sharerChecks = 0;
+        let rebindResult: unknown = null;
+        const runnerSpy = vi.spyOn(runner, "isActive").mockImplementation((id) =>
+          Effect.gen(function* () {
+            if (id !== directId) return false;
+            sharerChecks += 1;
+            if (sharerChecks === 4) {
+              rebindResult = yield* threads
+                .dispatch({
+                  type: "thread.metadata.update",
+                  commandId: CommandId.make("rebind:fenced"),
+                  threadId: bystanderId,
+                  worktreePath: `${worktreePath}/packages`,
+                })
+                .pipe(Effect.flip);
+              yield* demote;
+            }
+            return false;
+          }).pipe(Effect.orDie),
+        );
+        const result = yield* cleanup().pipe(
+          Effect.ensuring(Effect.sync(() => runnerSpy.mockRestore())),
+        );
+        expect(sharerChecks).toBe(4);
+        expect(rebindResult).toMatchObject({
+          reason: "busy",
+          cause: expect.stringContaining("fenced for cleanup"),
+        });
+        expect(result.checkouts).toEqual([
+          {
+            path: worktreePath,
+            status: "kept",
+            reason: expect.stringContaining("Chief of Staff"),
+          },
+        ]);
+        expect(yield* fs.exists(worktreePath)).toBe(true);
+        expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+        expect((yield* store.getThread(bystanderId)).worktreePath).toBeNull();
+      }).pipe(Effect.provide(layer(state)));
+    },
+  );
+
+  it.effect("rechecks a sharer's project script after the second inspection before removal", () => {
+    const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+    return Effect.gen(function* () {
+      const { cwd, worktreePath, fs, git } = yield* checkout(state);
+      const { cleanup, store } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { worktreePath, launchedByThreadId: threadId },
+      );
+      yield* share(directId, targetId, worktreePath);
+      const runner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+      // 1: initial checkBindings, 2: pre-fence, 3: pre-inspect, 4: post-inspect right before remove.
+      let sharerChecks = 0;
+      const runnerSpy = vi.spyOn(runner, "isActive").mockImplementation((id) =>
+        Effect.sync(() => {
+          if (id !== directId) return false;
+          sharerChecks += 1;
+          return sharerChecks >= 4;
+        }),
+      );
+      const result = yield* cleanup().pipe(
+        Effect.ensuring(Effect.sync(() => runnerSpy.mockRestore())),
+      );
+      expect(sharerChecks).toBe(4);
+      expect(result.checkouts).toEqual([
+        { path: worktreePath, status: "kept", reason: "A project script is still active." },
+      ]);
+      expect(yield* fs.exists(worktreePath)).toBe(true);
+      expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+      expect((yield* store.getThread(directId)).worktreeCleanupState?.status).toBe("completed");
+    }).pipe(Effect.provide(layer(state)));
+  });
+
+  it.effect.each([
+    "missing parent task",
+    "active follow-up task",
+    "autoResumePending completed task",
+  ] as const)("refuses a shared subagent without affirmative parent settlement (%s)", (scenario) =>
+    Effect.gen(function* () {
+      const { record, store, now } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { launchedByThreadId: threadId },
+      );
+      if (scenario === "missing parent task") {
+        yield* bind(directId, { branch, worktreePath: root, lineage: subagentOf(targetId) });
+      } else if (scenario === "autoResumePending completed task") {
+        yield* share(directId, targetId, root, {}, { autoResumePending: true });
+      } else {
+        yield* share(directId, targetId, root);
+        yield* store.apply(
+          events.subagentUpdated({
+            id: "task:followup-running",
+            occurredAt: now,
+            payload: subagentFixture({
+              id: NodeId.make("task:followup-running"),
+              threadId: targetId,
+              parentNodeId: NodeId.make("parent:followup"),
+              childThreadId: directId,
+              runId: null,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              origin: "app_owned",
+              createdBy: "agent",
+              prompt: "Follow-up",
+              status: "running",
+              result: null,
+              completedAt: null,
+              updatedAt: now,
+            }),
+          }),
+        );
+      }
+      expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "busy" });
+      for (const id of [targetId, directId])
+        expect((yield* store.getThread(id)).worktreeCleanupState).toBeUndefined();
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect.each([
+    "live moved parent with native child",
+    "live moved parent with app-owned child",
+    "deleted parent with native child",
+  ] as const)("locks and checks an intermediate parent outside the checkout (%s)", (scenario) => {
+    const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+    return Effect.gen(function* () {
+      const { cwd, worktreePath, fs, path, git } = yield* checkout(state);
+      const { cleanup, record, store, now } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { worktreePath, launchedByThreadId: threadId },
+      );
+      const middleId = ThreadId.make("thread:middle-outside");
+      const movedPath = path.join(path.dirname(worktreePath), "elsewhere");
+      const isDeletedParent = scenario === "deleted parent with native child";
+      const isNativeChild = scenario !== "live moved parent with app-owned child";
+      yield* bind(
+        middleId,
+        {
+          branch: "other-branch",
+          worktreePath: isDeletedParent ? worktreePath : movedPath,
+          lineage: subagentOf(targetId),
+          ...(isDeletedParent ? { deletedAt: now } : {}),
+        },
+        { threadId: targetId },
+      );
+      yield* share(
+        nestedId,
+        middleId,
+        worktreePath,
+        isNativeChild ? { creationSource: "provider" } : {},
+        isNativeChild
+          ? { origin: "provider_native", status: "idle", result: null, completedAt: null }
+          : {},
+      );
+      if (scenario === "live moved parent with native child") {
+        expect(yield* record.pipe(Effect.flip)).toMatchObject({
+          reason: "busy",
+          cause: expect.stringContaining("parent session may still be active"),
+        });
+        const result = yield* cleanup();
+        expect(result.checkouts).toEqual([
+          {
+            path: worktreePath,
+            status: "kept",
+            reason: expect.stringContaining("parent session may still be active"),
+          },
+        ]);
+        expect(yield* fs.exists(worktreePath)).toBe(true);
+        expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+      } else {
+        const removed = { path: worktreePath, status: "removed" };
+        expect(yield* cleanup()).toEqual({ checkouts: [removed], branches: [removed] });
+        expect(yield* fs.exists(worktreePath)).toBe(false);
+        expect(yield* git.listLocalBranchNames(cwd)).not.toContain(branch);
+        expect((yield* store.getThread(nestedId)).worktreeCleanupState?.status).toBe("completed");
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.restoreAllMocks())), Effect.provide(layer(state)));
+  });
+
+  it.effect("allows deleting a retired sharer while the target fence is still pending", () =>
+    Effect.gen(function* () {
+      const { record, store } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { launchedByThreadId: threadId },
+      );
+      yield* share(directId, targetId, root);
+      yield* record;
+      expect((yield* store.getThread(targetId)).worktreeCleanupState?.status).toBe("pending");
+      expect((yield* store.getThread(directId)).worktreeCleanupState?.status).toBe("completed");
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete:pending-sharer"),
+        threadId: directId,
+      });
+      expect((yield* store.getThread(directId)).deletedAt).not.toBeNull();
+      expect((yield* store.getThread(targetId)).worktreeCleanupState?.status).toBe("pending");
+    }).pipe(Effect.provide(layer())),
   );
 
   it.effect("stops before a removal when a subagent joins the checkout after the fence", () => {

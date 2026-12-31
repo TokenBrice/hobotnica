@@ -25,6 +25,7 @@ import { isActiveRun } from "../CommandPolicy.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { ProjectionStoreThreadNotFoundError } from "../ProjectionStore.ts";
 import { QUOTA_SWITCH_COOLDOWN_MS } from "../QuotaRoutingService.ts";
+import { worktreePathsOverlapLexical } from "../worktreeSharers.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import {
@@ -199,6 +200,28 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
       (command.worktreePath !== undefined || command.branch !== undefined)
     ) {
       return yield* reject(command, "busy", "This thread's worktree is fenced for cleanup.");
+    }
+    if (
+      command.type === "thread.metadata.update" &&
+      command.worktreePath !== undefined &&
+      command.worktreePath !== null &&
+      command.worktreePath !== thread.worktreePath
+    ) {
+      const bindings = yield* projectionStore
+        .getThreadWorktreePaths({ includeArchived: true })
+        .pipe(mapDispatchError(command));
+      for (const binding of bindings) {
+        if (
+          binding.threadId === thread.id ||
+          !worktreePathsOverlapLexical(command.worktreePath, binding.worktreePath)
+        )
+          continue;
+        const other = yield* projectionStore
+          .getThreadShell(binding.threadId)
+          .pipe(mapDispatchError(command));
+        if (other?.worktreeCleanupState?.status === "pending")
+          return yield* reject(command, "busy", "This worktree is fenced for cleanup.");
+      }
     }
     if (
       command.type === "thread.metadata.update" &&

@@ -41,7 +41,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { canonicalWorkspacePath } from "../workspace/workspaceLease.ts";
+import { canonicalWorkspacePath, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
@@ -961,6 +961,13 @@ export const layerCleanup = Layer.effect(
           ) {
             continue;
           }
+          if (other.worktreeCleanupState !== undefined) {
+            return {
+              blocked: true as const,
+              reason: "cleanup-fenced" as const,
+              coUserThreadId: other.id,
+            };
+          }
           if (other.settledAt === null) {
             return {
               blocked: true as const,
@@ -1014,70 +1021,83 @@ export const layerCleanup = Layer.effect(
         );
         yield* scripts.stopOnSettle(threadId);
         const worktreePath = settled.worktreePath;
-        if (worktreePath === null) return;
-        if (!(yield* fileSystem.exists(worktreePath))) {
-          const project = Option.getOrUndefined(yield* projects.getShell(settled.projectId));
-          if (
-            project !== undefined &&
-            settleProjectScript(resolveProjectScripts(yield* settings.getSettings, project))
-          ) {
-            yield* Effect.logWarning(
-              "settle script skipped: the thread's worktree no longer exists",
-              {
-                threadId,
-                worktreePath,
-              },
-            );
-          }
-          return;
-        }
-        const coUsers = yield* inspectSharedWorktreeCoUsers(threadId, worktreePath);
-        if (coUsers.blocked) {
-          yield* Effect.logDebug("settle script deferred for shared worktree co-user", {
-            threadId,
-            worktreePath,
-            reason: coUsers.reason,
-            coUserThreadId: coUsers.coUserThreadId,
-          });
-          return;
-        }
-        const thread = yield* findSettledThread(threadId, settledAtMs);
-        if (thread === null || thread.worktreePath !== worktreePath) return;
-
-        // Persist the claim before spawning so recovery cannot start an ambiguous launch twice.
-        yield* Effect.uninterruptibleMask((restore) =>
+        if (worktreePath === null || settled.worktreeCleanupState !== undefined) return;
+        // Serialize settle-script starts with worktree cleanup so no script starts in a retiring checkout.
+        yield* withTurnStartReservation(
+          fileSystem,
+          path,
+          worktreePath,
           Effect.gen(function* () {
-            if (
-              !(yield* outbox.setSettlementScriptClaim(
-                effectId,
-                workerId,
-                true,
-                coUsers.settledCoUsers,
-              ))
-            ) {
+            if (!(yield* fileSystem.exists(worktreePath))) {
+              const project = Option.getOrUndefined(yield* projects.getShell(settled.projectId));
+              if (
+                project !== undefined &&
+                settleProjectScript(resolveProjectScripts(yield* settings.getSettings, project))
+              ) {
+                yield* Effect.logWarning(
+                  "settle script skipped: the thread's worktree no longer exists",
+                  {
+                    threadId,
+                    worktreePath,
+                  },
+                );
+              }
               return;
             }
-            const releaseClaim = outbox.setSettlementScriptClaim(effectId, workerId, false);
-            const run = yield* restore(
-              scripts.runForThread({
+            const coUsers = yield* inspectSharedWorktreeCoUsers(threadId, worktreePath);
+            if (coUsers.blocked) {
+              yield* Effect.logDebug("settle script deferred for shared worktree co-user", {
                 threadId,
-                projectId: thread.projectId,
                 worktreePath,
-                trigger: "settle",
-                observeCompletion: {},
-              }),
-            ).pipe(
-              Effect.onExit((exit) => {
-                // The runner only returns typed errors before a child is spawned.
-                const neverStarted = Exit.isSuccess(exit)
-                  ? exit.value.status !== "started"
-                  : Cause.hasFails(exit.cause);
-                return neverStarted ? Effect.asVoid(releaseClaim) : Effect.void;
+                reason: coUsers.reason,
+                coUserThreadId: coUsers.coUserThreadId,
+              });
+              return;
+            }
+            const thread = yield* findSettledThread(threadId, settledAtMs);
+            if (
+              thread === null ||
+              thread.worktreePath !== worktreePath ||
+              thread.worktreeCleanupState !== undefined
+            )
+              return;
+
+            // Persist the claim before spawning so recovery cannot start an ambiguous launch twice.
+            yield* Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                if (
+                  !(yield* outbox.setSettlementScriptClaim(
+                    effectId,
+                    workerId,
+                    true,
+                    coUsers.settledCoUsers,
+                  ))
+                ) {
+                  return;
+                }
+                const releaseClaim = outbox.setSettlementScriptClaim(effectId, workerId, false);
+                const run = yield* restore(
+                  scripts.runForThread({
+                    threadId,
+                    projectId: thread.projectId,
+                    worktreePath,
+                    trigger: "settle",
+                    observeCompletion: {},
+                  }),
+                ).pipe(
+                  Effect.onExit((exit) => {
+                    // The runner only returns typed errors before a child is spawned.
+                    const neverStarted = Exit.isSuccess(exit)
+                      ? exit.value.status !== "started"
+                      : Cause.hasFails(exit.cause);
+                    return neverStarted ? Effect.asVoid(releaseClaim) : Effect.void;
+                  }),
+                );
+                if (run.status === "started" && run.completion) {
+                  yield* FiberSet.run(settleCompletions)(Effect.interruptible(run.completion));
+                }
               }),
             );
-            if (run.status === "started" && run.completion) {
-              yield* FiberSet.run(settleCompletions)(Effect.interruptible(run.completion));
-            }
           }),
         );
       }),

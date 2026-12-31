@@ -794,7 +794,7 @@ it.effect.each([
             assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
             assert.isAbove(peak, 1);
             assert.isAtMost(peak, 16);
-            assert.equal(probes, 3 * 64);
+            assert.equal(probes, 4 * 64);
             break;
           case "unreadable cwd":
           case "stat permission denied":

@@ -1006,4 +1006,79 @@ describe("settled worktree rechecks", () => {
         }),
       ),
   );
+
+  it.effect.each(["completed", "completed-moved-parent", "pending"] as const)(
+    "reclaims a deleted pending target only when fenced sharers are completed (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnDelete: true,
+        });
+        const ownerId = ThreadId.make("deleted-pending-target");
+        const middleId = ThreadId.make("moved-intermediate-parent");
+        const sharerId = ThreadId.make("fenced-sharer");
+        const fence = (status: "pending" | "completed") => ({
+          status,
+          root: fixture.worktree,
+          deleteBranch: true,
+          checkouts: [],
+          branches: [],
+        });
+        fixture.setDeletedThreads([
+          shell({
+            id: ownerId,
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            lineage: {
+              rootThreadId: ownerId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            deletedAt: at(-DAY_MS),
+            worktreeCleanupState: fence("pending"),
+          }),
+        ]);
+        const sharerFenceStatus = scenario === "pending" ? "pending" : "completed";
+        const middle =
+          scenario === "completed-moved-parent"
+            ? [
+                shell({
+                  id: middleId,
+                  branch: "other",
+                  worktreePath: `${fixture.worktree}-elsewhere`,
+                  lineage: {
+                    rootThreadId: ownerId,
+                    parentThreadId: ownerId,
+                    relationshipToParent: "subagent",
+                  },
+                  status: "completed",
+                }),
+              ]
+            : [];
+        fixture.setThreads([
+          ...middle,
+          shell({
+            id: sharerId,
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            lineage: {
+              rootThreadId: ownerId,
+              parentThreadId: scenario === "completed-moved-parent" ? middleId : ownerId,
+              relationshipToParent: "subagent",
+            },
+            status: "completed",
+            worktreeCleanupState: fence(sharerFenceStatus),
+          }),
+        ]);
+        const report = yield* fixture.service.sweepNow;
+        const removed = scenario !== "pending";
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
+        expect(report.entries.find((entry) => entry.threadId === ownerId)).toMatchObject({
+          outcome: removed ? "removed" : "kept",
+          ...(removed ? {} : { reason: "Thread is running or has pending work" }),
+        });
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
 });
