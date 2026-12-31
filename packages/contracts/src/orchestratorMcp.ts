@@ -430,6 +430,9 @@ export const orchestratorMcpQueueSendNext = (
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+/** For a thread run the caller watches, which wakes it like a running task's completion. */
+export const ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT =
+  "Completion or a blocker wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
@@ -1023,6 +1026,10 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
       description: "JSON Schema returned as `output` via `hobotnica_thread_wait`. Never steers.",
     }),
   ),
+  watch: Schema.optional(Schema.Boolean.annotate({ description: "Wake on settle/blocker." })),
+  wakeGroup: Schema.optionalKey(
+    DelegatedWakeGroup.annotate({ description: "Group settled wakes." }),
+  ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
@@ -1037,6 +1044,8 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  /** Set only when a watch was asked for: whether this run will wake the caller. */
+  watching: Schema.optional(Schema.Boolean),
   next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;

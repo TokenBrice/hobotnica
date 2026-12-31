@@ -9,6 +9,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as ThreadWatchStore from "../../../orchestration-v2/ThreadWatchStore.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
@@ -81,8 +82,13 @@ const agentProjectRow = ({
   ...(archivedAt == null ? {} : { archivedAt }),
 });
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  hobotnica_thread_launch: McpToolAccess.startsThreads((input) => input, launchThread),
+const handlers = (
+  threadWatches: ThreadWatchStore.ThreadWatchStore["Service"] | undefined,
+): McpToolAccess.Handlers<typeof ProjectToolkit.tools> => ({
+  hobotnica_thread_launch: McpToolAccess.startsThreads(
+    (input) => input,
+    (input, modes) => launchThread(input, modes, threadWatches),
+  ),
   hobotnica_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const { threads } = yield* readCaller();
@@ -214,3 +220,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     { linkedCallers: "allowed", allowSubagents: false },
   ),
 });
+
+export const layer = McpToolAccess.toLayer(
+  ProjectToolkit,
+  // Optional: MCP-only harnesses run without a watch store, and then refuse to watch.
+  Effect.serviceOption(ThreadWatchStore.ThreadWatchStore).pipe(
+    Effect.map((threadWatches) => handlers(Option.getOrUndefined(threadWatches))),
+  ),
+);

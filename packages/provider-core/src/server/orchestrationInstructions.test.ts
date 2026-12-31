@@ -196,10 +196,15 @@ describe("Hobotnica orchestration instructions", () => {
       assert.include(section, 'override "agents NEVER create top-level threads"');
       assert.include(section, "`hobotnica_thread_launch`");
       assert.include(section, '`mode: "queue"`');
+      assert.include(section, "`watch: true`");
+      assert.include(section, "`wakeGroup`");
+      assert.include(section, "Follow `next`; don't poll");
       assert.include(section, "`hobotnica_pending_request`");
       assert.notInclude(section, "—");
     }
     assert.include(project, "`launchedByThreadId`");
+    assert.include(project, "Launches watch by default");
+    assert.include(project, "Act on blocker and settlement wakes");
     assert.include(project, "never approvals");
     assert.notInclude(project, "scratch");
     assert.include(global, "`chiefOfStaffThreadId`");

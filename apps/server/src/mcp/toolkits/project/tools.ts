@@ -3,6 +3,7 @@ import { McpModelSelection } from "../../advertisedJsonSchema.ts";
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
+  DelegatedWakeGroup,
   NonNegativeInt,
   ModelSelection,
   TrimmedNonEmptyString,
@@ -158,11 +159,7 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     "Launch a top-level thread. Use `projectId` or `scratch`. Retry by `clientRequestId`. Cite `link`.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
-    scratch: Schema.optional(
-      Schema.Boolean.annotate({
-        description: "Scratch folder only.",
-      }),
-    ),
+    scratch: Schema.optional(Schema.Boolean),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(McpModelSelection),
@@ -171,13 +168,12 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "Chief of Staff default: a new worktree from the project's branch or detached commit; the shared folder without a commit or Git, and in Scratch. Otherwise project settings, which may create a worktree. Use root for the shared checkout.",
+          "CoS default: new worktree from the project's branch or detached commit; shared folder in Scratch or without a commit. Others follow project settings. root: shared checkout.",
       }),
     ),
     message: Schema.optional(
       Schema.String.check(Schema.isMaxLength(120000)).annotate({
-        description:
-          "First prompt. A Chief of Staff must send this or attachments; other launches stay idle without.",
+        description: "First prompt. A Chief of Staff (CoS) needs this or attachments.",
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
@@ -186,6 +182,10 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
         description: "Needs message.",
       }),
     ),
+    watch: Schema.optional(
+      Schema.Boolean.annotate({ description: "Wake on settle/blocker. CoS default: true." }),
+    ),
+    wakeGroup: Schema.optionalKey(DelegatedWakeGroup),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   }),
   success: Schema.Struct({
@@ -195,6 +195,8 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     modelSelection: ModelSelection,
     runId: Schema.NullOr(RunId),
     status: Schema.NullOr(OrchestrationV2RunStatus),
+    watching: Schema.optional(Schema.Boolean),
+    next: Schema.optional(Schema.String),
   }),
   dependencies: [
     ...shared.dependencies,

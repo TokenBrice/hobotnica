@@ -13,12 +13,15 @@ import {
   type ProjectScript,
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
+  ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT,
+  RunId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -32,6 +35,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadWatchStore from "../../../orchestration-v2/ThreadWatchStore.ts";
+import * as SqliteTestkit from "../../../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -140,7 +145,16 @@ const clientLaunchHarness = (input: {
               title: launch.title,
               modelSelection: launch.modelSelection,
             },
-            runs: [],
+            runs:
+              launch.initialMessage === undefined
+                ? []
+                : [
+                    {
+                      id: RunId.make(`run:${launch.threadId}`),
+                      status: "queued",
+                      userMessageId: launch.initialMessage.messageId,
+                    },
+                  ],
           },
           resumed: false,
         } as unknown as ThreadLaunch.ThreadLaunchResult);
@@ -1631,8 +1645,14 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     readonly providers?: readonly ServerProvider[];
     /** Runs after a launch's own checks and before it waits its turn to commit. */
     readonly beforeCommit?: Effect.Effect<void>;
+    /** "unsaved" fails every save; "absent" runs without a store. */
+    readonly watchStore?: "unsaved" | "absent";
   } = {},
 ) {
+  const watches = Context.get(
+    yield* Layer.build(ThreadWatchStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
+    ThreadWatchStore.ThreadWatchStore,
+  );
   const fileSystem = yield* FileSystem.FileSystem;
   const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "chief-launch-" });
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -1713,9 +1733,28 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
       }),
     }),
   );
+  const layerWatches =
+    options.watchStore === "absent"
+      ? Layer.empty
+      : Layer.succeed(ThreadWatchStore.ThreadWatchStore, {
+          ...watches,
+          ...(options.watchStore === "unsaved"
+            ? {
+                create: () =>
+                  Effect.fail(
+                    new ThreadWatchStore.ThreadWatchStoreError({
+                      operation: "create",
+                      cause: "full",
+                    }),
+                  ),
+              }
+            : {}),
+        });
   const toolkit = yield* ProjectToolkit.pipe(
     Effect.provide(
-      McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+        Layer.provide(Layer.merge(dependencies, layerWatches)),
+      ),
     ),
   );
   const launch = ({
@@ -1730,6 +1769,8 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     /** Null sends none. */
     readonly message?: string | null;
     readonly clientRequestId?: string;
+    readonly watch?: boolean;
+    readonly wakeGroup?: string;
   }) =>
     toolkit
       .handle("hobotnica_thread_launch", {
@@ -1747,7 +1788,7 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     git
       .execute({ operation: "test.git", cwd: workspaceRoot, args })
       .pipe(Effect.map(({ stdout }) => stdout.trim()));
-  return { ...harness, caller, stored, launch, launched, runGit, scratchProjects };
+  return { ...harness, caller, stored, launch, launched, runGit, scratchProjects, watches };
 });
 
 it.effect("a project Chief of Staff launches worktree threads in its own project only", () =>
@@ -2070,4 +2111,126 @@ it.effect("refuses a launch from ordinary, delegated and subagent threads", () =
       expect(launched).toHaveLength(0);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a Chief of Staff launch watches its first run unless told not to", () =>
+  Effect.gen(function* () {
+    const { launch, launched, watches } = yield* threadLaunchHarness({
+      chiefOfStaffScope: "project",
+    });
+
+    const watched = yield* launch({ clientRequestId: "fix-1" });
+    expect(watched).toMatchObject({
+      watching: true,
+      next: ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT,
+    });
+    const threadId = launched[0]!.threadId;
+    const runId = RunId.make(`run:${threadId}`);
+    const watchId = `watch:launch:${threadId}:${runId}`;
+    const createdAt = "1970-01-01T00:00:00.000Z";
+    const saved = {
+      watchId,
+      watcherThreadId: chiefThreadId,
+      targetThreadId: threadId,
+      targetRunId: runId,
+      wakeGroup: null,
+      notifyOnBlocked: true,
+      notifiedBlockerIds: [],
+      state: "active",
+      createdAt,
+      updatedAt: createdAt,
+    };
+    expect(yield* watches.listActive()).toEqual([saved]);
+
+    // A replayed launch keeps its first watch.
+    yield* TestClock.adjust("1 minute");
+    expect(yield* launch({ clientRequestId: "fix-1" })).toEqual(watched);
+    expect(yield* watches.listActive()).toEqual([saved]);
+
+    // Once that watch has fired, a replay must not promise another wake.
+    yield* watches.markSettledDelivered(watchId, createdAt);
+    const ended = yield* launch({ clientRequestId: "fix-1" });
+    expect(ended).toMatchObject({ threadId, watching: false });
+    expect(ended).not.toMatchObject({ next: ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT });
+    expect(yield* watches.listActive()).toEqual([]);
+
+    const unwatched = yield* launch({ watch: false });
+    expect(unwatched).not.toHaveProperty("watching");
+    expect(unwatched).not.toHaveProperty("next");
+    expect(yield* watches.listActive()).toEqual([]);
+
+    for (const input of [{ wakeGroup: "batch" }, { watch: true, wakeGroup: "batch" }])
+      expect(yield* launch(input)).toMatchObject({ watching: true });
+    expect(yield* watches.listByWatcherGroup(chiefThreadId, "batch")).toHaveLength(2);
+
+    const count = launched.length;
+    expect(yield* launch({ watch: false, wakeGroup: "batch" })).toMatchObject({
+      code: "invalid_request",
+      message: "wakeGroup requires watch: true.",
+    });
+    expect(launched).toHaveLength(count);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a launch without a watch store starts nothing it was to watch", () =>
+  Effect.gen(function* () {
+    const { launch, launched } = yield* threadLaunchHarness(
+      { chiefOfStaffScope: "project" },
+      { watchStore: "absent" },
+    );
+    expect(yield* launch({})).toMatchObject({
+      code: "orchestration_error",
+      message: "Thread watches are unavailable on this server.",
+    });
+    expect(launched).toHaveLength(0);
+    expect(yield* launch({ watch: false })).toMatchObject({ threadId: launched[0]?.threadId });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a launch whose watch cannot be saved still names the thread it started", () =>
+  Effect.gen(function* () {
+    const { launch, launched } = yield* threadLaunchHarness(
+      { chiefOfStaffScope: "project" },
+      { watchStore: "unsaved" },
+    );
+    expect(yield* launch({})).toMatchObject({
+      threadId: launched[0]?.threadId,
+      watching: false,
+      next: expect.stringContaining("nothing will wake this thread"),
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses a watched launch from a client outside any thread", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launch = (input: { readonly watch?: boolean; readonly wakeGroup?: string }) =>
+      toolkit
+        .handle("hobotnica_thread_launch", { projectId, title: "Fix", message: "Fix it", ...input })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)?.result),
+          Effect.provide(dependencies),
+        );
+    for (const input of [{ watch: true }, { wakeGroup: "batch" }]) {
+      expect(yield* launch(input), JSON.stringify(input)).toMatchObject({
+        code: "invalid_request",
+        message: "Async thread watches require a Hobotnica thread caller.",
+      });
+    }
+    expect(launched).toHaveLength(0);
+    for (const input of [{}, { watch: false }])
+      expect(yield* launch(input)).not.toHaveProperty("watching");
+    expect(launched).toHaveLength(2);
+  }),
 );

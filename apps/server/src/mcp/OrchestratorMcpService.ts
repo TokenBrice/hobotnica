@@ -37,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import { SubagentActivityHub } from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -130,6 +131,10 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   // Optional: MCP-only harnesses run without an outbox, and then never shorten a wait.
   const outbox = Option.getOrUndefined(yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2));
+  // Optional for the same harnesses, which then refuse to watch.
+  const threadWatches = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadWatchStore.ThreadWatchStore),
+  );
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const activity = yield* SubagentActivityHub;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -162,7 +167,7 @@ const make = Effect.gen(function* () {
     taskResults,
     taskStatus,
   );
-  const threads = makeThreads(threadManagement, access, taskResults);
+  const threads = makeThreads({ threadManagement, threadWatches }, access, taskResults);
 
   return OrchestratorMcpService.of({
     requestSecret,

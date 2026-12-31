@@ -25,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import type * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as Claims from "../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../project/ProjectService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -45,6 +46,7 @@ import {
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { StartedModes } from "./McpToolAccess.ts";
 import { requireAdvertisedModel, validateModelOptions } from "./orchestrator/targets.ts";
+import { requestedWatchStore, watchRun } from "./orchestrator/threads.ts";
 import {
   assertLiveCaller,
   type Caller,
@@ -68,6 +70,8 @@ export interface ThreadLaunchInput {
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
   readonly clientRequestId?: string | undefined;
+  readonly watch?: boolean | undefined;
+  readonly wakeGroup?: string | undefined;
 }
 
 function worktreeCheckHint(
@@ -245,6 +249,7 @@ const heldOptions = ({ caller }: Caller, { instanceId }: ModelSelection) =>
 export const launchThread = Effect.fnUntraced(function* (
   input: ThreadLaunchInput,
   { runtimeMode, interactionMode, linkOrigin }: StartedModes,
+  threadWatches: ThreadWatchStore.ThreadWatchStore["Service"] | undefined,
 ) {
   const context = yield* readCaller();
   const { caller, scope } = context;
@@ -255,6 +260,12 @@ export const launchThread = Effect.fnUntraced(function* (
     return yield* invalidLaunch(
       "Chief of Staff launches require an initial message or attachments.",
     );
+  // Checked before the launch, so a refused watch creates no thread.
+  const watchStore = yield* requestedWatchStore(input, {
+    threadWatches,
+    fromThread: caller !== undefined,
+    byDefault: true,
+  });
   // A retry with the same key replays the first launch: the ids derive
   // from the caller and the key, and the launch service replays a
   // command it already accepted.
@@ -598,6 +609,18 @@ export const launchThread = Effect.fnUntraced(function* (
     : chiefOfStaffLaunches.withPermits(1)(launchAsChiefOfStaff(caller.id));
   const thread = result.projection.thread;
   const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+  const watch =
+    caller === undefined || watchStore === undefined
+      ? {}
+      : run === undefined
+        ? { watching: false }
+        : yield* watchRun(watchStore, {
+            watchId: `watch:launch:${thread.id}:${run.id}`,
+            watcherThreadId: caller.id,
+            targetThreadId: thread.id,
+            targetRunId: run.id,
+            wakeGroup: input.wakeGroup ?? null,
+          });
   return {
     threadId: thread.id,
     link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
@@ -605,5 +628,6 @@ export const launchThread = Effect.fnUntraced(function* (
     modelSelection: thread.modelSelection,
     runId: run?.id ?? null,
     status: run?.status ?? null,
+    ...watch,
   };
 });

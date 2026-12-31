@@ -7,6 +7,7 @@ import {
   isLiveSubagentShell,
   MessageId,
   NodeId,
+  ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT,
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderDriverKind,
@@ -37,6 +38,7 @@ import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -390,6 +392,150 @@ describe("OrchestratorMcpService thread lookup", () => {
         );
       }),
   );
+
+  describe("watched sends", () => {
+    const target = liveThreadShell(ThreadId.make("thread:watch-target"));
+    const callerThread = liveThreadShell(ThreadId.make("thread:watch-caller"));
+    const childThread: OrchestrationV2ThreadShell = {
+      ...liveThreadShell(ThreadId.make("thread:watch-child")),
+      lineage: {
+        rootThreadId: callerThread.id,
+        parentThreadId: callerThread.id,
+        relationshipToParent: "subagent",
+      },
+    };
+    const caller: McpInvocationScope = {
+      ...client,
+      client: undefined,
+      thread: {
+        threadId: callerThread.id,
+        providerSessionId: "session:watch-caller",
+        providerInstanceId: callerThread.providerInstanceId,
+      },
+    };
+    const runId = RunId.make("run:watched");
+    const shells = [target, callerThread, childThread];
+    const layerService = (sent: Ref.Ref<number>) =>
+      service(shells, sent, {
+        getThreadRecords: () => Effect.succeed(idleThreadProjection(callerThread)),
+        getProjectThreadRecords: ({ threadId }) =>
+          Effect.succeed(
+            idleThreadProjection(shells.find((shell) => shell.id === threadId) ?? target),
+          ),
+        sendToThread: ({ mode }) =>
+          Ref.update(sent, (count) => count + 1).pipe(
+            Effect.as({
+              run: { id: runId, status: "queued" },
+              delivery: mode === "queue" ? "queued" : "started",
+              dispatch: { sequence: 1, storedEvents: [] },
+            } as never),
+          ),
+      });
+    const layerWatches = ThreadWatchStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory));
+
+    it.effect("saves one watch per run and tells the caller not to poll", () =>
+      Effect.gen(function* () {
+        const sent = yield* Ref.make(0);
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const watches = yield* ThreadWatchStore.ThreadWatchStore;
+          const send = (input: Partial<Parameters<typeof mcp.sendToThread>[1]>) =>
+            mcp.sendToThread(caller, { threadId: target.id, message: "hello", ...input });
+
+          for (const input of [{}, { watch: false }]) {
+            const plain = yield* send(input);
+            assert.notProperty(plain, "watching");
+            assert.notProperty(plain, "next");
+          }
+          assert.deepEqual(yield* watches.listActive(), []);
+
+          const watched = yield* send({ watch: true });
+          assert.isTrue(watched.watching);
+          assert.equal(watched.next, ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT);
+          const watchId = `watch:send:${callerThread.id}:${target.id}:${runId}`;
+          const saved = yield* watches.listActive();
+          assert.lengthOf(saved, 1);
+          assert.deepInclude(saved[0], {
+            watchId,
+            watcherThreadId: callerThread.id,
+            targetThreadId: target.id,
+            targetRunId: runId,
+            wakeGroup: null,
+            notifyOnBlocked: true,
+            createdAt: "1970-01-01T00:00:00.000Z",
+          });
+
+          const queued = yield* send({ watch: true, mode: "queue" });
+          assert.include(queued.next, '"action":"promote_to_steer"');
+          assert.isTrue(queued.next?.endsWith(ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT));
+          assert.deepEqual(yield* watches.listActive(), saved);
+
+          yield* watches.markSettledDelivered(watchId, saved[0]!.createdAt);
+          assert.isFalse((yield* send({ watch: true })).watching);
+        }).pipe(Effect.provide(layerService(sent).pipe(Layer.provideMerge(layerWatches))));
+      }),
+    );
+
+    it.effect("watches when only a wakeGroup is given", () =>
+      Effect.gen(function* () {
+        const sent = yield* Ref.make(0);
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const watches = yield* ThreadWatchStore.ThreadWatchStore;
+          const result = yield* mcp.sendToThread(caller, {
+            threadId: target.id,
+            message: "hello",
+            wakeGroup: "batch",
+          });
+          assert.isTrue(result.watching);
+          const group = yield* watches.listByWatcherGroup(callerThread.id, "batch");
+          assert.deepEqual(
+            group.map((watch) => watch.targetRunId),
+            [runId],
+          );
+        }).pipe(Effect.provide(layerService(sent).pipe(Layer.provideMerge(layerWatches))));
+      }),
+    );
+
+    it.effect("refuses a watch it cannot keep before sending", () =>
+      Effect.gen(function* () {
+        const sent = yield* Ref.make(0);
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const watches = yield* ThreadWatchStore.ThreadWatchStore;
+          for (const [scope, input, message] of [
+            [client, { watch: true }, "require a Hobotnica thread caller"],
+            [client, { wakeGroup: "batch" }, "require a Hobotnica thread caller"],
+            [caller, { watch: false, wakeGroup: "batch" }, "wakeGroup requires watch: true."],
+            [caller, { watch: true, threadId: callerThread.id }, "cannot watch itself"],
+            [caller, { watch: true, threadId: childThread.id }, "already wake their parent"],
+          ] as const) {
+            const error = yield* mcp
+              .sendToThread(scope, { threadId: target.id, message: "hello", ...input })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "invalid_request", message);
+            assert.include(error.message, message);
+          }
+          assert.equal(yield* Ref.get(sent), 0);
+          assert.deepEqual(yield* watches.listActive(), []);
+        }).pipe(Effect.provide(layerService(sent).pipe(Layer.provideMerge(layerWatches))));
+      }),
+    );
+
+    it.effect("refuses to watch on a server without a watch store", () =>
+      Effect.gen(function* () {
+        const sent = yield* Ref.make(0);
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const error = yield* mcp
+            .sendToThread(caller, { threadId: target.id, message: "hello", watch: true })
+            .pipe(Effect.flip);
+          assert.equal(error.code, "orchestration_error");
+          assert.equal(yield* Ref.get(sent), 0);
+        }).pipe(Effect.provide(layerService(sent)));
+      }),
+    );
+  });
 
   it.effect("refuses a clientRequestId already used for a different message", () =>
     Effect.gen(function* () {

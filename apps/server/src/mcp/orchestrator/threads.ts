@@ -2,6 +2,7 @@ import {
   CommandId,
   MessageId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type OrchestratorMcpThreadInterruptResult,
@@ -10,6 +11,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadWaitResult,
   type ThreadId,
+  isDelegatedAppThread,
   orchestratorMcpQueueSendNext,
 } from "@hobotnica/contracts";
 import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
@@ -22,6 +24,7 @@ import {
 import { checkDelegatedStopModes } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import type * as ThreadWatchStore from "../../orchestration-v2/ThreadWatchStore.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
 import {
@@ -77,6 +80,61 @@ import {
 import type { makeAccess } from "./access.ts";
 import type { makeTaskResults } from "./taskResults.ts";
 import type { OrchestratorMcpServiceShape } from "../OrchestratorMcpService.ts";
+
+type ThreadWatches = ThreadWatchStore.ThreadWatchStore["Service"];
+
+/** The store for a call that watches its run, or undefined for one that does not. */
+export const requestedWatchStore = Effect.fn("mcp.requestedWatchStore")(function* (
+  input: { readonly watch?: boolean | undefined; readonly wakeGroup?: string | undefined },
+  {
+    threadWatches,
+    fromThread,
+    byDefault,
+  }: {
+    readonly threadWatches: ThreadWatches | undefined;
+    readonly fromThread: boolean;
+    /** Whether a thread's call watches when it says nothing about it. */
+    readonly byDefault: boolean;
+  },
+) {
+  if (input.watch === false && input.wakeGroup !== undefined)
+    return yield* failure("invalid_request", "wakeGroup requires watch: true.");
+  if (!(input.watch ?? (input.wakeGroup !== undefined || (fromThread && byDefault))))
+    return undefined;
+  if (!fromThread)
+    return yield* failure(
+      "invalid_request",
+      "Async thread watches require a Hobotnica thread caller.",
+    );
+  return (
+    threadWatches ??
+    (yield* failure("orchestration_error", "Thread watches are unavailable on this server."))
+  );
+});
+
+/** Runs after the message was accepted, so an unsaved watch is reported and never fails the call. */
+export const watchRun = Effect.fn("mcp.watchRun")(function* (
+  threadWatches: ThreadWatches,
+  watch: Omit<ThreadWatchStore.CreateThreadWatchInput, "notifyOnBlocked" | "createdAt">,
+) {
+  const createdAt = DateTime.formatIso(yield* DateTime.now);
+  return yield* threadWatches.create({ ...watch, notifyOnBlocked: true, createdAt }).pipe(
+    // A replayed call gets its first watch back, which may have ended since.
+    Effect.map(({ state }) =>
+      state === "active"
+        ? { watching: true, next: ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT }
+        : { watching: false, next: "This run's watch already ended, so it wakes nothing now." },
+    ),
+    Effect.catch((error) =>
+      Effect.logWarning("Failed to save a thread watch", { watchId: watch.watchId, error }).pipe(
+        Effect.as({
+          watching: false,
+          next: "The message was accepted, but its watch could not be saved, so nothing will wake this thread. Do not send it again. Follow it with `hobotnica_thread_wait`.",
+        }),
+      ),
+    ),
+  );
+});
 
 type ThreadReads = ThreadManagementService.ThreadManagementService["Service"];
 type SearchThread = ThreadReads["searchThread"];
@@ -290,7 +348,13 @@ const searchWithoutSiblings = Effect.fnUntraced(function* (
 });
 
 export const makeThreads = (
-  threadManagement: ThreadManagementService.ThreadManagementService["Service"],
+  {
+    threadManagement,
+    threadWatches,
+  }: {
+    readonly threadManagement: ThreadManagementService.ThreadManagementService["Service"];
+    readonly threadWatches: ThreadWatches | undefined;
+  },
   access: ReturnType<typeof makeAccess>,
   taskResults: ReturnType<typeof makeTaskResults>,
 ) => {
@@ -755,6 +819,18 @@ export const makeThreads = (
     yield* assertLiveCallerForOtherThread(scope, parent, target);
     yield* assertTargetWithinLimits(limits, target.thread);
     yield* assertSendableThread(target.thread, parent?.thread.id);
+    const watchStore = yield* requestedWatchStore(input, {
+      threadWatches,
+      fromThread: parent !== undefined,
+      byDefault: false,
+    });
+    if (watchStore !== undefined && input.threadId === parent?.thread.id)
+      return yield* failure("invalid_request", "A thread cannot watch itself.");
+    if (watchStore !== undefined && isDelegatedAppThread(target.thread))
+      return yield* failure(
+        "invalid_request",
+        "Delegated children already wake their parent automatically.",
+      );
 
     const mode = input.mode ?? "auto";
     const key = yield* requestKey(input.clientRequestId);
@@ -810,6 +886,31 @@ export const makeThreads = (
         `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
       );
     }
+    const watch =
+      parent === undefined || watchStore === undefined
+        ? undefined
+        : yield* watchRun(watchStore, {
+            watchId: `watch:send:${parent.thread.id}:${input.threadId}:${result.run.id}`,
+            watcherThreadId: parent.thread.id,
+            targetThreadId: input.threadId,
+            targetRunId: result.run.id,
+            wakeGroup: input.wakeGroup ?? null,
+          });
+    // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
+    const queueNext =
+      mode === "queue" &&
+      !input.freshContext &&
+      input.outputSchema === undefined &&
+      input.threadId !== parent?.thread.id
+        ? orchestratorMcpQueueSendNext(
+            result.delivery,
+            // `hobotnica_queue` is hidden from subagents.
+            scope.thread?.subagent === true
+              ? undefined
+              : { threadId: input.threadId, queuedRunId: result.run.id },
+          )
+        : undefined;
+    const next = [queueNext, watch?.next].filter((part) => part !== undefined).join(" ");
     return {
       threadId: input.threadId,
       link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -819,21 +920,8 @@ export const makeThreads = (
       status: result.run.status,
       delivery: result.delivery,
       ...(result.read === undefined ? {} : { read: result.read }),
-      // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
-      ...(mode === "queue" &&
-      !input.freshContext &&
-      input.outputSchema === undefined &&
-      input.threadId !== parent?.thread.id
-        ? {
-            next: orchestratorMcpQueueSendNext(
-              result.delivery,
-              // `hobotnica_queue` is hidden from subagents.
-              scope.thread?.subagent === true
-                ? undefined
-                : { threadId: input.threadId, queuedRunId: result.run.id },
-            ),
-          }
-        : {}),
+      ...(watch === undefined ? {} : { watching: watch.watching }),
+      ...(next === "" ? {} : { next }),
     } satisfies OrchestratorMcpThreadSendResult;
   });
 

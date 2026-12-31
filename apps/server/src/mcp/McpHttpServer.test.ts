@@ -13,6 +13,7 @@ import {
   PreviewTabId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -48,6 +49,12 @@ import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
+import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
+import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
@@ -61,6 +68,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -3230,6 +3238,7 @@ it.effect(
             McpHttpServer.layerProjectRegistration,
           ),
         ).pipe(
+          Layer.provide(ThreadWatchStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -3432,6 +3441,144 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("a thread watch store provided to layerTools reaches both launch and send", () => {
+  const chiefThreadId = ThreadId.make("thread:chief");
+  const targetThreadId = ThreadId.make("thread:orchestrator");
+  const projectId = ProjectId.make("project:watched");
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" };
+  const launchRunId = RunId.make("run:launched");
+  const sendRunId = RunId.make("run:sent");
+  const shell = (id: ThreadId) => ({
+    ...McpToolAccessTestkit.liveThreadShell(id),
+    projectId,
+    ...(id === chiefThreadId ? { chiefOfStaffScope: "project" as const } : {}),
+  });
+  const chiefScope = {
+    ...invocation,
+    thread: { ...invocation.thread, threadId: chiefThreadId },
+    discoveryThread: shell(chiefThreadId),
+    capabilities: new Set(["orchestration"] as const),
+  };
+  const layerServices = Layer.mergeAll(
+    Layer.mock(AssetSigner.AssetSigner)({}),
+    Layer.mock(TaskFolders.TaskFolders)({}),
+    Layer.mock(McpProviderSessions.McpProviderSessions)({
+      watchCredential: () => undefined,
+      toolResultEpoch: () => Effect.succeed(0),
+      recordToolResult: () => Effect.void,
+    }),
+    Layer.mock(IssueService.IssueService)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: "/projects",
+      isScratchProject: () => Effect.succeed(false),
+    }),
+    Layer.mock(Orchestrator.OrchestratorV2)({}),
+    Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+    Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+    Layer.mock(PreviewBrowser.PreviewBrowser)({}),
+    Layer.mock(PreviewManager.PreviewManager)({}),
+    Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+    Layer.mock(ProjectService.ProjectService)({
+      getById: (id) =>
+        Effect.succeedSome({
+          id,
+          title: "Watched project",
+          workspaceRoot: "/projects/watched",
+          defaultModelSelection: modelSelection,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          deletedAt: null,
+        }),
+    }),
+    Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({}),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+    Layer.mock(PullRequestService.PullRequestService)({}),
+    Layer.mock(GitManager.GitManager)({}),
+    Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(ServerSecretStore.ServerSecretStore)({}),
+    Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
+    Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+    Layer.mock(ThreadSearch.ThreadSearch)({}),
+    Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(id === chiefThreadId || id === targetThreadId ? shell(id) : null),
+      getThreadRecords: (id) =>
+        Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell(id))),
+      getProjectThreadRecords: ({ threadId: id }) =>
+        Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell(id))),
+      countActiveLaunchedByThreadId: () => Effect.succeed(0),
+      sendToThread: () =>
+        Effect.succeed({
+          run: { id: sendRunId, status: "running" },
+          delivery: "started",
+          dispatch: { sequence: 1, storedEvents: [] },
+        } as never),
+    }),
+    Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+      launch: (input) =>
+        Effect.succeed({
+          threadId: input.threadId,
+          projection: {
+            thread: {
+              id: input.threadId,
+              projectId: input.projectId,
+              title: input.title,
+              modelSelection: input.modelSelection,
+            },
+            runs: [
+              {
+                id: launchRunId,
+                status: "queued",
+                userMessageId: input.initialMessage?.messageId,
+              },
+            ],
+          },
+          resumed: false,
+        } as unknown as ThreadLaunchService.ThreadLaunchResult),
+    }),
+    McpToolAccessTestkit.layerTestSubagentActivity,
+    DocumentText.layer,
+    ServerSettings.layerTest(),
+    configTest("t3-mcp-thread-watch-"),
+  ).pipe(Layer.provideMerge(layerNodePlatform));
+  return Effect.gen(function* () {
+    const launched = yield* callTool(
+      "hobotnica_thread_launch",
+      { title: "Fix", message: "Fix it", workspaceStrategy: { type: "root" } },
+      chiefScope,
+    );
+    expect(launched.structuredContent).toMatchObject({ runId: launchRunId, watching: true });
+    const sent = yield* callTool(
+      "hobotnica_thread_send",
+      { threadId: targetThreadId, message: "Status?", watch: true, wakeGroup: "repos" },
+      chiefScope,
+    );
+    expect(sent.structuredContent).toMatchObject({ runId: sendRunId, watching: true });
+
+    const watches = yield* ThreadWatchStore.ThreadWatchStore;
+    const saved = yield* watches.listActiveByWatcher(chiefThreadId);
+    expect(saved.map(({ targetRunId, wakeGroup }) => [targetRunId, wakeGroup]).toSorted()).toEqual([
+      [launchRunId, null],
+      [sendRunId, "repos"],
+    ]);
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerTools.pipe(
+        Layer.provideMerge(layerInProcessMcpServer),
+        // `server.ts` supplies the store the same way, and no type reports its absence.
+        Layer.provideMerge(ThreadWatchStore.layer),
+        Layer.provide(layerServices),
+        Layer.provide(SqliteTestkit.layerMemory),
+      ),
+    ),
+  );
+});
 
 const subagentMatrixScope = (subagent: boolean): McpInvocationContext.McpInvocationScope => ({
   ...invocation,
