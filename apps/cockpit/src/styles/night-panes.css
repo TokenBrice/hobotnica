@@ -493,6 +493,22 @@
   border-radius: 0 var(--radius-control) var(--radius-control) 0;
   box-shadow: none;
 }
+[data-chat-focus] .msg-dispatch-body {
+  padding-left: 0;
+}
+[data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="global-cos"],
+[data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="project-cos"],
+[data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="agent"] {
+  border: 0;
+  border-left: 2px solid color-mix(in oklab, var(--msg-tier-accent) 70%, var(--ink-muted));
+  background: color-mix(in oklab, var(--msg-tier-accent) 4%, var(--surface-canvas));
+  padding: 10px 16px;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  box-shadow: none;
+}
+[data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="global-cos"] {
+  border-left-width: 3px;
+}
 [data-chat-focus] .hud-turn-assistant {
   padding-left: 0;
 }
@@ -507,14 +523,31 @@
   border-radius: var(--radius-control);
 }
 [data-chat-pane][data-split] .hud-operator-frame {
+  /* Keep human turns cyan across all split panes so pane-2 violet never clashes with Project CoS. */
   background: linear-gradient(
     105deg,
-    color-mix(in oklab, var(--pane-signal) 10%, var(--surface-panel)),
+    color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-panel)),
     var(--surface-panel)
   );
-  border-left: 2px solid var(--pane-signal);
+  border-left: 2px solid var(--syn-cyan);
   border-radius: 0;
   box-shadow: none;
+}
+[data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="global-cos"],
+[data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="project-cos"],
+[data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="agent"] {
+  background: linear-gradient(
+    105deg,
+    color-mix(in oklab, var(--msg-tier-accent) 9%, var(--surface-panel)),
+    var(--msg-tier-bg, var(--surface-panel))
+  );
+  border-color: var(--msg-tier-border, var(--hairline-subtle));
+  border-left: 2px solid var(--msg-tier-accent);
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="global-cos"] {
+  border-left-width: 3px;
 }
 [data-chat-pane][data-split]
   .hud-turn-assistant:is([data-latest-answer="true"], :has(.quote-into, .quote-into-receipt)):has(
@@ -562,6 +595,21 @@
   [data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:not(:disabled)::before {
     background: ButtonFace;
     box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  [data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="global-cos"],
+  [data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="global-cos"] {
+    border: 1px solid CanvasText;
+    border-left: 4px double Highlight;
+  }
+  [data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="project-cos"],
+  [data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="project-cos"] {
+    border: 1px solid CanvasText;
+    border-left: 3px solid Highlight;
+  }
+  [data-chat-pane][data-split] .hud-operator-frame[data-sender-tier="agent"],
+  [data-chat-focus] [data-chat-pane] .hud-operator-frame[data-sender-tier="agent"] {
+    border: 1px dashed CanvasText;
+    border-left: 2px solid CanvasText;
   }
 }
 

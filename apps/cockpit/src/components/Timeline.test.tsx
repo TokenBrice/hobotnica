@@ -3888,6 +3888,316 @@ describe("Timeline signal spine and HUD stamps", () => {
     expect(group.textContent).toContain("Edited 2 files");
     expect(group.querySelector("[data-diff-ratio]")?.getAttribute("data-diff-ratio")).toBe("6/10");
   });
+
+  it("renders Tri-Hue sender differentiation for Global CoS, live and archived Project CoS, generic agent, linkedSender, forks, blank titles, attachment-only cards, and stays stable across heartbeats", () => {
+    const threadId = "thread-tri-hue";
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-human", 0, "Human prompt"),
+      {
+        ...makeUserRow(threadId, "u-self", 1, "Self continuation"),
+        item: {
+          ...makeUserRow(threadId, "u-self", 1, "Self continuation").item,
+          createdBy: "agent",
+          senderThreadId: threadId,
+        },
+      },
+      {
+        // Inherited self-continuation from a forked parent thread must also stay non-dispatched.
+        position: 2,
+        visibility: "inherited",
+        sourceThreadId: "thread-fork-parent",
+        sourceItemId: "u-inherited-self",
+        item: {
+          ...makeUserRow("thread-fork-parent", "u-inherited-self", 2, "Parent self continuation")
+            .item,
+          createdBy: "agent",
+          senderThreadId: "thread-fork-parent",
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-global", 3, "Global CoS mission"),
+        item: {
+          ...makeUserRow(threadId, "u-global", 3, "Global CoS mission").item,
+          createdBy: "agent",
+          senderThreadId: "cos-global",
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-global-blank", 4, "Untitled Global CoS mission"),
+        item: {
+          ...makeUserRow(threadId, "u-global-blank", 4, "Untitled Global CoS mission").item,
+          createdBy: "agent",
+          senderThreadId: "cos-global-blank",
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-project-live", 5, "Live Project CoS mission"),
+        item: {
+          ...makeUserRow(threadId, "u-project-live", 5, "Live Project CoS mission").item,
+          createdBy: "agent",
+          senderThreadId: "cos-project-live",
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-project-archived", 6, "Archived Project CoS mission"),
+        item: {
+          ...makeUserRow(threadId, "u-project-archived", 6, "Archived Project CoS mission").item,
+          createdBy: "agent",
+          senderThreadId: "cos-project-archived",
+          inputIntent: "steer",
+          freshContext: true,
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-agent", 7, "Peer agent handoff"),
+        item: {
+          ...makeUserRow(threadId, "u-agent", 7, "Peer agent handoff").item,
+          createdBy: "agent",
+          senderThreadId: "peer-agent",
+        },
+      },
+      {
+        // linkedSender takes precedence over a conflicting local senderThreadId.
+        ...makeUserRow(threadId, "u-linked", 8, "Remote runner handoff"),
+        item: {
+          ...makeUserRow(threadId, "u-linked", 8, "Remote runner handoff").item,
+          createdBy: "agent",
+          senderThreadId: "cos-global",
+          linkedSender: {
+            environmentId: "mac-studio",
+            threadId: "remote-1",
+            title: "Release Runner",
+          },
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-unloaded", 9, "Unloaded thread handoff"),
+        item: {
+          ...makeUserRow(threadId, "u-unloaded", 9, "Unloaded thread handoff").item,
+          createdBy: "agent",
+          senderThreadId: "thread-missing-9999",
+        },
+      },
+      {
+        ...makeUserRow(threadId, "u-attachment-only", 10, ""),
+        item: {
+          ...makeUserRow(threadId, "u-attachment-only", 10, "").item,
+          createdBy: "agent",
+          senderThreadId: "cos-global",
+          scheduledTaskId: "sched-1",
+          attachments: [
+            {
+              type: "file",
+              id: "att-1",
+              name: "report.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 512,
+            },
+          ],
+        },
+      },
+    ];
+
+    const selectThread = vi.fn();
+    const openThreadBeside = vi.fn();
+    useCockpitStore.setState((state) => ({
+      activeThreadId: threadId,
+      activeThread: {
+        ...state.activeThread,
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+      shell: {
+        ...state.shell,
+        threadsById: {
+          // Even if the current thread itself is Global CoS, a self-continuation stays baseline-styled.
+          [threadId]: makeThreadShell(threadId, { chiefOfStaffScope: "global" }),
+          "thread-fork-parent": makeThreadShell("thread-fork-parent", {
+            title: "Parent CoS",
+            chiefOfStaffScope: "project",
+          }),
+          "cos-global": makeThreadShell("cos-global", {
+            title: "ROGER",
+            chiefOfStaffScope: "global",
+          }),
+          "cos-global-blank": makeThreadShell("cos-global-blank", {
+            title: "   ",
+            chiefOfStaffScope: "global",
+          }),
+          "cos-project-live": makeThreadShell("cos-project-live", {
+            title: "CoS-LIVE",
+            chiefOfStaffScope: "project",
+          }),
+          "peer-agent": makeThreadShell("peer-agent", { title: "Orchestrator" }),
+        },
+        archivedThreadsById: {
+          "cos-project-archived": makeThreadShell("cos-project-archived", {
+            title: "CoS-PHAROS-WATCH",
+            chiefOfStaffScope: "project",
+            archivedAt: T0,
+          }),
+        },
+      },
+      selectThread,
+      openThreadBeside,
+    }));
+
+    const commits = vi.fn();
+    act(() => {
+      root.render(
+        <Profiler id="tri-hue" onRender={commits}>
+          <Timeline threadId={threadId} onOpenImage={vi.fn()} />
+        </Profiler>,
+      );
+    });
+
+    const byId = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-message-item-id="${id}"]`)!;
+
+    // Human baseline
+    expect(byId("u-human").dataset.senderTier).toBe("human");
+    expect(byId("u-human").querySelector("article")?.getAttribute("aria-label")).toBe(
+      "Human message",
+    );
+    expect(byId("u-human").querySelector(".hud-operator-caret")?.textContent).toBe("›");
+    expect(byId("u-human").querySelector(".msg-dispatch-head")).toBeNull();
+
+    // Direct and inherited self-continuations keep baseline frame but announce "Automatic message".
+    for (const id of ["u-self", "u-inherited-self"]) {
+      expect(byId(id).dataset.senderTier).toBe("human");
+      expect(byId(id).querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Automatic message",
+      );
+      expect(byId(id).querySelector(".hud-operator-caret")?.textContent).toBe("›");
+      expect(byId(id).querySelector(".msg-dispatch-head")).toBeNull();
+      expect(byId(id).querySelector("[data-sender-pill]")).toBeNull();
+    }
+
+    // Global CoS: brushed champagne-gold tier, header pill, inline Copy+time, no redundant bottom footer
+    const globalCard = byId("u-global");
+    expect(globalCard.dataset.senderTier).toBe("global-cos");
+    expect(globalCard.querySelector("article")?.getAttribute("aria-label")).toBe(
+      "Global Chief of Staff message from ROGER",
+    );
+    expect(globalCard.querySelector(".hud-operator-caret")?.textContent).toBe("»");
+    expect(globalCard.children).toHaveLength(1);
+    const globalPill = globalCard.querySelector<HTMLButtonElement>(
+      '[data-sender-pill="global-cos"]',
+    )!;
+    expect(globalPill.textContent).toContain("GLOBAL");
+    expect(globalPill.textContent).toContain("ROGER");
+    expect(globalPill.getAttribute("aria-label")).toBe(
+      "GLOBAL · ROGER, open Global Chief of Staff thread",
+    );
+    expect(globalCard.querySelector(".msg-dispatch-actions button")?.textContent).toContain("Copy");
+
+    // Blank/whitespace sender title omits dangling separator dot.
+    const blankGlobalPill = byId("u-global-blank").querySelector<HTMLButtonElement>(
+      '[data-sender-pill="global-cos"]',
+    )!;
+    expect(blankGlobalPill.textContent).toBe("◆GLOBAL");
+    expect(blankGlobalPill.getAttribute("aria-label")).toBe(
+      "GLOBAL, open Global Chief of Staff thread",
+    );
+
+    // Live Project CoS in threadsById
+    const liveProjectCard = byId("u-project-live");
+    expect(liveProjectCard.dataset.senderTier).toBe("project-cos");
+    const liveProjectPill = liveProjectCard.querySelector<HTMLButtonElement>(
+      '[data-sender-pill="project-cos"]',
+    )!;
+    expect(liveProjectPill.textContent).toBe("◈CoS·CoS-LIVE");
+    expect(liveProjectPill.getAttribute("aria-label")).toBe(
+      "CoS · CoS-LIVE, open Project Chief of Staff thread",
+    );
+
+    // Archived Project CoS via archivedThreadsById, secondary provenance stays below card without duplicate Copy
+    const archivedProjectCard = byId("u-project-archived");
+    expect(archivedProjectCard.dataset.senderTier).toBe("project-cos");
+    expect(archivedProjectCard.querySelector("article")?.getAttribute("aria-label")).toBe(
+      "Project Chief of Staff message from CoS-PHAROS-WATCH",
+    );
+    expect(archivedProjectCard.querySelector(".hud-operator-caret")?.textContent).toBe("▸");
+    const archivedProjectPill = archivedProjectCard.querySelector<HTMLButtonElement>(
+      '[data-sender-pill="project-cos"]',
+    )!;
+    expect(archivedProjectPill.textContent).toContain("CoS");
+    expect(archivedProjectPill.textContent).toContain("CoS-PHAROS-WATCH");
+    expect(
+      archivedProjectCard.querySelectorAll('button[aria-label="Copy user message"]'),
+    ).toHaveLength(1);
+    expect(
+      Array.from(archivedProjectCard.querySelectorAll(".hud-tag"), (tag) => tag.textContent),
+    ).toEqual(["interrupt & restart", "fresh context"]);
+
+    // Generic local agent fallback
+    const agentCard = byId("u-agent");
+    expect(agentCard.dataset.senderTier).toBe("agent");
+    expect(agentCard.querySelector(".hud-operator-caret")?.textContent).toBe("▹");
+    const agentPill = agentCard.querySelector<HTMLButtonElement>('[data-sender-pill="agent"]')!;
+    expect(agentPill.textContent).toContain("From");
+    expect(agentPill.textContent).toContain("Orchestrator");
+    expect(agentPill.getAttribute("aria-label")).toBe("From Orchestrator, open thread");
+
+    // Remote linkedSender wins over conflicting senderThreadId and renders muted HudTag (not button)
+    const linkedCard = byId("u-linked");
+    expect(linkedCard.dataset.senderTier).toBe("agent");
+    expect(linkedCard.querySelector("[data-sender-pill]")).toBeNull();
+    expect(linkedCard.querySelector(".msg-sender-linked")?.textContent).toContain("Release Runner");
+
+    // Unloaded sender falls back to generic clickable "from thread"
+    const unloadedPill = byId("u-unloaded").querySelector<HTMLButtonElement>(
+      '[data-sender-pill="agent"]',
+    )!;
+    expect(unloadedPill.textContent).toContain("from thread");
+    expect(unloadedPill.getAttribute("aria-label")).toBe("From thread, open thread");
+
+    // Attachment-only dispatched card renders header pill, attachment, and secondary chip without orphan caret or Copy button.
+    const attachmentCard = byId("u-attachment-only");
+    expect(attachmentCard.dataset.senderTier).toBe("global-cos");
+    expect(attachmentCard.querySelector(".hud-operator-caret")).toBeNull();
+    expect(attachmentCard.querySelector('button[aria-label="Copy user message"]')).toBeNull();
+    expect(attachmentCard.textContent).toContain("report.pdf");
+    expect(
+      Array.from(attachmentCard.querySelectorAll(".hud-tag"), (tag) => tag.textContent),
+    ).toEqual(["scheduled"]);
+
+    // Click and Shift+click navigation on sender pills
+    act(() => {
+      globalPill.click();
+      archivedProjectPill.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+      agentPill.click();
+    });
+    expect(selectThread.mock.calls).toEqual([["cos-global"], ["peer-agent"]]);
+    expect(openThreadBeside.mock.calls).toEqual([["cos-project-archived"]]);
+
+    // Unrelated shell heartbeats must not re-render settled UserMessageRows.
+    commits.mockClear();
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            ...state.shell.threadsById,
+            "unrelated-thread": makeThreadShell("unrelated-thread", { updatedAt: T1 }),
+          },
+        },
+      }));
+    });
+    expect(commits).not.toHaveBeenCalled();
+
+    // Removing a live Project CoS from threadsById demotes its card cleanly to generic clickable agent.
+    act(() => {
+      useCockpitStore.setState((state) => {
+        const { "cos-project-live": _removed, ...rest } = state.shell.threadsById;
+        return { shell: { ...state.shell, threadsById: rest } };
+      });
+    });
+    expect(byId("u-project-live").dataset.senderTier).toBe("agent");
+    expect(
+      byId("u-project-live").querySelector('[data-sender-pill="agent"]')?.textContent,
+    ).toContain("from thread");
+  });
 });
 
 describe("Conversation catch-up", () => {

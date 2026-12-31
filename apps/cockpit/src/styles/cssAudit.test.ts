@@ -849,4 +849,36 @@ describe("tactical composer CTA stylesheet", () => {
       /--hud-perm-top:\s*transparent;/u,
     );
   });
+
+  it("preserves non-color forced-colors tier borders across base, split, focus, and Overdrive, and disarms Focus+Overdrive pill glow", () => {
+    const timelineCss = NodeFS.readFileSync(NodePath.join(STYLES, "timeline.css"), "utf8");
+    const nightPanesCss = NodeFS.readFileSync(NodePath.join(STYLES, "night-panes.css"), "utf8");
+    const overdriveCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-overdrive.css"), "utf8");
+    const forcedOf = (css: string) =>
+      extractBlocks(css, FORCED_COLORS)
+        .map(({ body }) => body)
+        .join("\n");
+
+    for (const [name, css] of [
+      ["timeline.css", timelineCss],
+      ["night-panes.css", nightPanesCss],
+      ["hud-overdrive.css", overdriveCss],
+    ] as const) {
+      const forced = forcedOf(css);
+      expect(forced, `${name} global-cos forced-colors`).toMatch(
+        /\.hud-operator-frame\[data-sender-tier="global-cos"\][^{]*\{[^}]*border-left:\s*4px double Highlight;/su,
+      );
+      expect(forced, `${name} project-cos forced-colors`).toMatch(
+        /\.hud-operator-frame\[data-sender-tier="project-cos"\][^{]*\{[^}]*border-left:\s*3px solid Highlight;/su,
+      );
+      expect(forced, `${name} agent forced-colors`).toMatch(
+        /\.hud-operator-frame\[data-sender-tier="agent"\][^{]*\{[^}]*border:\s*1px dashed CanvasText;/su,
+      );
+    }
+
+    // Focus+Overdrive reset must beat the (0,4,0) Overdrive pill glow rule and clear linked tag shadows.
+    expect(overdriveCss).toMatch(
+      /\[data-hud="overdrive"\]\s+\[data-chat-focus\]\s+\[data-chat-pane\]\s+\.hud-operator-frame\[data-sender-tier\]\s+:is\(\.msg-sender-pill,\s*\.msg-sender-linked\)\s*\{[^}]*box-shadow:\s*none;[^}]*text-shadow:\s*none;/su,
+    );
+  });
 });

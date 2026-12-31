@@ -956,4 +956,162 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
       observer.restore();
     }
   });
+
+  it("localizes Tri-Hue Chief of Staff sender pills and accessible card labels live between EN and sr-Cyrl", async () => {
+    const observer = mockResizeObserver();
+    try {
+      const rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> = [
+        projectRow({
+          ...baseItem("u-human", 0),
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: "msg-u-human",
+          inputIntent: "turn_start",
+          text: "Human prompt",
+          attachments: [],
+        }),
+        projectRow({
+          ...baseItem("u-auto", 1),
+          type: "user_message",
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: "msg-u-auto",
+          inputIntent: "turn_start",
+          senderThreadId: THREAD_ID,
+          text: "Automatic continuation",
+          attachments: [],
+        }),
+        projectRow({
+          ...baseItem("u-global", 2),
+          type: "user_message",
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: "msg-u-global",
+          inputIntent: "turn_start",
+          senderThreadId: "cos-global",
+          text: "Global CoS brief",
+          attachments: [],
+        }),
+        projectRow({
+          ...baseItem("u-project", 3),
+          type: "user_message",
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: "msg-u-project",
+          inputIntent: "turn_start",
+          senderThreadId: "cos-project",
+          text: "Project CoS brief",
+          attachments: [],
+        }),
+        projectRow({
+          ...baseItem("u-agent", 4),
+          type: "user_message",
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: "msg-u-agent",
+          inputIntent: "turn_start",
+          senderThreadId: "peer-agent",
+          text: "Peer brief",
+          attachments: [],
+        }),
+      ];
+
+      useCockpitStore.setState((state) => ({
+        activeThreadId: THREAD_ID,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: THREAD_ID,
+          projection: makeTimelineProjection(rows),
+        },
+        shell: {
+          ...state.shell,
+          threadsById: {
+            [THREAD_ID]: makeThreadShell(THREAD_ID),
+            "cos-global": makeThreadShell("cos-global", {
+              title: "ROGER",
+              chiefOfStaffScope: "global",
+            }),
+            "cos-project": makeThreadShell("cos-project", {
+              title: "CoS-PHAROS-WATCH",
+              chiefOfStaffScope: "project",
+            }),
+            "peer-agent": makeThreadShell("peer-agent", { title: "Orchestrator" }),
+          },
+        },
+      }));
+
+      act(() => {
+        root.render(<Timeline threadId={THREAD_ID} onOpenImage={vi.fn()} />);
+      });
+
+      const byId = (id: string) =>
+        container.querySelector<HTMLElement>(`[data-message-item-id="${id}"]`)!;
+
+      expect(byId("u-human").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Human message",
+      );
+      expect(byId("u-auto").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Automatic message",
+      );
+      expect(byId("u-global").querySelector('[data-sender-pill="global-cos"]')?.textContent).toBe(
+        "◆GLOBAL·ROGER",
+      );
+      expect(
+        byId("u-global")
+          .querySelector('[data-sender-pill="global-cos"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("GLOBAL · ROGER, open Global Chief of Staff thread");
+      expect(byId("u-project").querySelector('[data-sender-pill="project-cos"]')?.textContent).toBe(
+        "◈CoS·CoS-PHAROS-WATCH",
+      );
+      expect(byId("u-agent").querySelector('[data-sender-pill="agent"]')?.textContent).toBe(
+        "↳FromOrchestrator",
+      );
+
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+
+      expect(byId("u-human").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Порука корисника",
+      );
+      expect(byId("u-auto").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Аутоматска порука",
+      );
+      expect(byId("u-global").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Порука глобалног шефа кабинета (ROGER)",
+      );
+      expect(byId("u-project").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Порука шефа кабинета пројекта (CoS-PHAROS-WATCH)",
+      );
+      expect(byId("u-agent").querySelector("article")?.getAttribute("aria-label")).toBe(
+        "Порука из нити Orchestrator",
+      );
+      expect(byId("u-global").querySelector('[data-sender-pill="global-cos"]')?.textContent).toBe(
+        "◆ГЛОБАЛНИ·ROGER",
+      );
+      expect(
+        byId("u-global")
+          .querySelector('[data-sender-pill="global-cos"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("ГЛОБАЛНИ · ROGER, отвори нит глобалног шефа кабинета");
+      expect(byId("u-project").querySelector('[data-sender-pill="project-cos"]')?.textContent).toBe(
+        "◈ШК·CoS-PHAROS-WATCH",
+      );
+      expect(
+        byId("u-project")
+          .querySelector('[data-sender-pill="project-cos"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("ШК · CoS-PHAROS-WATCH, отвори нит шефа кабинета пројекта");
+      expect(byId("u-agent").querySelector('[data-sender-pill="agent"]')?.textContent).toBe(
+        "↳ИзOrchestrator",
+      );
+      expect(
+        byId("u-agent").querySelector('[data-sender-pill="agent"]')?.getAttribute("aria-label"),
+      ).toBe("Из Orchestrator, отвори нит");
+    } finally {
+      observer.restore();
+    }
+  });
 });

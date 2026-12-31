@@ -260,16 +260,125 @@ describe("QueueTray", () => {
     act(() => findButtonByText(container, "Show 2 more queued")!.click());
 
     const links = Array.from(container.querySelectorAll<HTMLButtonElement>("li button")).filter(
-      (button) => (button.ariaLabel ?? button.title).startsWith("Open thread"),
+      (button) => button.title.startsWith("Click to open "),
     );
-    expect(links.map((link) => [link.textContent, link.title])).toEqual([
-      ["from Release lead", "Open thread Release lead"],
-      ["Open thread", "Click to open Audit, Shift+click to open it beside this thread"],
+    expect(links.map((link) => [link.textContent, link.ariaLabel, link.title])).toEqual([
+      [
+        "from Release lead",
+        "From Release lead, open thread",
+        "Click to open Release lead, Shift+click to open it beside this thread",
+      ],
+      [
+        "Open thread",
+        "Open thread Audit",
+        "Click to open Audit, Shift+click to open it beside this thread",
+      ],
     ]);
     act(() => links.forEach((link) => link.click()));
     expect(selectThread.mock.calls).toEqual([["sender"], ["child"]]);
     // Another environment's thread is named, but this cockpit cannot open it.
     expect(container.querySelectorAll("li")[3]!.textContent).toContain("from Far thread");
+  });
+
+  it("styles queued sender badges by tier including live and archived Chief of Staff threads and supports Shift+click open beside", () => {
+    const queue = makeQueue(["global", "project-live", "project-archived", "agent", "linked"]);
+    const [globalMsg, projectLiveMsg, projectArchivedMsg, agentMsg, linkedMsg] = queue.messages;
+    const projection = {
+      ...queue,
+      messages: [
+        { ...globalMsg!, createdBy: "agent" as const, senderThreadId: "cos-global" },
+        { ...projectLiveMsg!, createdBy: "agent" as const, senderThreadId: "cos-project-live" },
+        {
+          ...projectArchivedMsg!,
+          createdBy: "agent" as const,
+          senderThreadId: "cos-project-archived",
+        },
+        { ...agentMsg!, createdBy: "agent" as const, senderThreadId: "peer-agent" },
+        {
+          ...linkedMsg!,
+          createdBy: "agent" as const,
+          linkedSender: { environmentId: "mac", threadId: "remote-1", title: "Release Runner" },
+        },
+      ],
+    };
+    const selectThread = vi.fn();
+    const openThreadBeside = vi.fn();
+    useCockpitStore.setState((state) => ({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      shell: {
+        ...state.shell,
+        threadsById: {
+          "cos-global": makeThreadShell("cos-global", {
+            title: "ROGER",
+            chiefOfStaffScope: "global",
+          }),
+          "cos-project-live": makeThreadShell("cos-project-live", {
+            title: "CoS-LIVE",
+            chiefOfStaffScope: "project",
+          }),
+          "peer-agent": makeThreadShell("peer-agent", { title: "Orchestrator" }),
+        },
+        archivedThreadsById: {
+          "cos-project-archived": makeThreadShell("cos-project-archived", {
+            title: "CoS-PHAROS-WATCH",
+            chiefOfStaffScope: "project",
+            archivedAt: T0,
+          }),
+        },
+      },
+      selectThread,
+      openThreadBeside,
+    }));
+
+    act(() => root.render(<QueueTray threadId="thread-1" />));
+    act(() => findButtonByText(container, "Show 3 more queued")!.click());
+
+    const rows = Array.from(container.querySelectorAll(".hud-queue-row"));
+    const globalBtn = rows[0]!.querySelector<HTMLButtonElement>('[data-sender-tier="global-cos"]')!;
+    const projectLiveBtn = rows[1]!.querySelector<HTMLButtonElement>(
+      '[data-sender-tier="project-cos"]',
+    )!;
+    const projectArchivedBtn = rows[2]!.querySelector<HTMLButtonElement>(
+      '[data-sender-tier="project-cos"]',
+    )!;
+    const agentBtn = rows[3]!.querySelector<HTMLButtonElement>('[data-sender-tier="agent"]')!;
+
+    expect(globalBtn.dataset.tone).toBe("gold");
+    expect(globalBtn.className).toContain("msg-sender-tag");
+    expect(globalBtn.textContent).toContain("GLOBAL · ROGER");
+    expect(globalBtn.getAttribute("aria-label")).toBe(
+      "GLOBAL · ROGER, open Global Chief of Staff thread",
+    );
+
+    expect(projectLiveBtn.dataset.tone).toBe("brand");
+    expect(projectLiveBtn.textContent).toContain("CoS · CoS-LIVE");
+    expect(projectLiveBtn.getAttribute("aria-label")).toBe(
+      "CoS · CoS-LIVE, open Project Chief of Staff thread",
+    );
+
+    expect(projectArchivedBtn.dataset.tone).toBe("brand");
+    expect(projectArchivedBtn.textContent).toContain("CoS · CoS-PHAROS-WATCH");
+    expect(projectArchivedBtn.getAttribute("aria-label")).toBe(
+      "CoS · CoS-PHAROS-WATCH, open Project Chief of Staff thread",
+    );
+
+    expect(agentBtn.dataset.tone).toBe("muted");
+    expect(agentBtn.className).toContain("msg-sender-tag");
+    expect(agentBtn.textContent).toBe("from Orchestrator");
+    expect(agentBtn.getAttribute("aria-label")).toBe("From Orchestrator, open thread");
+
+    const linkedTag = rows[4]!.querySelector<HTMLElement>('[data-hud-tag="muted"]')!;
+    expect(rows[4]!.querySelector("button[data-sender-tier]")).toBeNull();
+    expect(linkedTag.className).toContain("msg-sender-tag");
+    expect(linkedTag.textContent).toContain("from Release Runner");
+
+    act(() => {
+      globalBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+      projectArchivedBtn.click();
+    });
+    expect(openThreadBeside.mock.calls).toEqual([["cos-global"]]);
+    expect(selectThread.mock.calls).toEqual([["cos-project-archived"]]);
   });
 
   it("tags queued thread watch wakes and links every thread of a wake group", () => {

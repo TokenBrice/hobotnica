@@ -759,4 +759,21 @@ export default {
   "Wake group": "Група за буђење",
   'Wake group "{name}"': "Група за буђење „{name}“",
   Review: "Прегледај",
+  GLOBAL: "ГЛОБАЛНИ",
+  "Human message": "Порука корисника",
+  "Automatic message": "Аутоматска порука",
+  "Global Chief of Staff message": "Порука глобалног шефа кабинета",
+  "Global Chief of Staff message from {sender}": "Порука глобалног шефа кабинета ({sender})",
+  "Project Chief of Staff message": "Порука шефа кабинета пројекта",
+  "Project Chief of Staff message from {sender}": "Порука шефа кабинета пројекта ({sender})",
+  "Thread message from {sender}": "Порука из нити {sender}",
+  "Message from another thread": "Порука из друге нити",
+  "GLOBAL, open Global Chief of Staff thread": "ГЛОБАЛНИ, отвори нит глобалног шефа кабинета",
+  "GLOBAL · {title}, open Global Chief of Staff thread":
+    "ГЛОБАЛНИ · {title}, отвори нит глобалног шефа кабинета",
+  "CoS, open Project Chief of Staff thread": "ШК, отвори нит шефа кабинета пројекта",
+  "CoS · {title}, open Project Chief of Staff thread":
+    "ШК · {title}, отвори нит шефа кабинета пројекта",
+  "From {title}, open thread": "Из {title}, отвори нит",
+  "From thread, open thread": "Из нити, отвори нит",
 } satisfies Messages;

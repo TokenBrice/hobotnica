@@ -27,6 +27,8 @@
   --ink-faint: #57585b;
   --ink-link-underline: rgba(255, 255, 255, 0.26);
   --accent-brand: #a28ee8;
+  /* Cooler brushed platinum-champagne on charcoal so it stays distinct from Obsidian amber. */
+  --cos-global: #d8c78e;
   --accent-primary: #eaebed;
   --accent-primary-hover: #ffffff;
   --accent-primary-foreground: #0a0b0c;

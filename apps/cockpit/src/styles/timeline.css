@@ -9,6 +9,172 @@
   mask-image: linear-gradient(to bottom, #000 68%, transparent);
 }
 
+/* Tri-Hue Executive Split: Global CoS (champagne-gold), Project CoS (orchid violet), Agent (slate). */
+.hud-operator-frame[data-sender-tier="global-cos"] {
+  --msg-tier-accent: var(--cos-global);
+  --msg-tier-border: color-mix(in oklab, var(--msg-tier-accent) 44%, var(--hairline-subtle));
+  --msg-tier-bg: color-mix(in oklab, var(--msg-tier-accent) 4.5%, var(--surface-panel));
+  --msg-pill-ink: color-mix(in oklab, var(--msg-tier-accent) 88%, var(--ink-primary));
+  --msg-pill-border: color-mix(in oklab, var(--msg-tier-accent) 56%, transparent);
+  --msg-pill-bg: color-mix(in oklab, var(--msg-tier-accent) 10%, var(--surface-code));
+  border-color: var(--msg-tier-border);
+  border-left: 3px solid var(--msg-tier-accent);
+  background: var(--msg-tier-bg);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--msg-tier-accent) 15%, transparent);
+  /* 3px rail + 13px left padding aligns inner text identically with 2px + 14px tiers. */
+  padding: 10px 14px 10px 13px;
+}
+
+.hud-operator-frame[data-sender-tier="project-cos"] {
+  --msg-tier-accent: var(--accent-brand);
+  --msg-tier-border: color-mix(in oklab, var(--msg-tier-accent) 44%, var(--hairline-subtle));
+  --msg-tier-bg: color-mix(in oklab, var(--msg-tier-accent) 5.5%, var(--surface-panel));
+  --msg-pill-ink: color-mix(in oklab, var(--msg-tier-accent) 78%, var(--ink-primary));
+  --msg-pill-border: color-mix(in oklab, var(--msg-tier-accent) 58%, transparent);
+  --msg-pill-bg: color-mix(in oklab, var(--msg-tier-accent) 12%, var(--surface-code));
+  border-color: var(--msg-tier-border);
+  border-left: 2px solid var(--msg-tier-accent);
+  background: var(--msg-tier-bg);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--msg-tier-accent) 15%, transparent);
+  padding: 10px 14px;
+}
+
+.hud-operator-frame[data-sender-tier="agent"] {
+  --msg-tier-accent: color-mix(in oklab, var(--ink-secondary) 64%, var(--hairline-strong));
+  --msg-tier-border: color-mix(in oklab, var(--ink-secondary) 24%, var(--hairline-subtle));
+  --msg-tier-bg: color-mix(in oklab, var(--ink-secondary) 3%, var(--surface-panel));
+  --msg-pill-ink: var(--ink-secondary);
+  --msg-pill-border: color-mix(in oklab, var(--ink-secondary) 30%, var(--hairline-subtle));
+  --msg-pill-bg: color-mix(in oklab, var(--ink-secondary) 6%, var(--surface-code));
+  border-color: var(--msg-tier-border);
+  border-left: 2px solid var(--msg-tier-accent);
+  background: var(--msg-tier-bg);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--ink-secondary) 8%, transparent);
+  padding: 10px 14px;
+}
+
+[data-hud="stealth"] .hud-operator-frame[data-sender-tier] {
+  box-shadow: none;
+}
+
+.msg-dispatch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.msg-dispatch-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.msg-age-tooltip-bottom {
+  top: 100%;
+  bottom: auto;
+  margin-top: 4px;
+  margin-bottom: 0;
+}
+
+.msg-dispatch-body {
+  position: relative;
+  padding-left: 20px;
+}
+
+.msg-dispatch-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font-size: 0.9375rem;
+  color: color-mix(in oklab, var(--msg-tier-accent) 92%, transparent);
+}
+
+/* Optical balance: triangle glyphs render smaller in Martian Mono than the double chevron. */
+.hud-operator-frame:is([data-sender-tier="project-cos"], [data-sender-tier="agent"])
+  .msg-dispatch-caret {
+  font-size: 1.125rem;
+}
+
+.msg-sender-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--msg-pill-border, var(--hairline-strong));
+  border-radius: var(--radius-chip);
+  background: var(--msg-pill-bg, var(--surface-code));
+  color: var(--msg-pill-ink, var(--ink-secondary));
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 16px;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.msg-sender-pill:hover {
+  border-color: color-mix(in oklab, var(--msg-tier-accent) 84%, transparent);
+  background: color-mix(in oklab, var(--msg-tier-accent) 18%, var(--surface-code));
+  color: var(--ink-primary);
+}
+
+.msg-sender-pill:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.msg-sender-glyph {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  color: var(--msg-tier-accent, currentColor);
+  line-height: 1;
+}
+
+.msg-sender-scope {
+  flex-shrink: 0;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  white-space: nowrap;
+}
+
+.msg-sender-scope-from {
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+
+.msg-sender-sep {
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+
+.msg-sender-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-stamp.hud-tag.msg-sender-linked {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 2px 7px;
+  line-height: 16px;
+  text-transform: none;
+  letter-spacing: 0.04em;
+}
+
 .turn-ledger-row {
   position: relative;
   display: flex;
@@ -107,6 +273,18 @@
   .hud-operator-frame {
     padding-left: 12px;
     padding-right: 12px;
+  }
+
+  .hud-operator-frame[data-sender-tier] {
+    padding-inline: 12px;
+  }
+
+  .hud-operator-frame[data-sender-tier="global-cos"] {
+    padding-left: 11px;
+  }
+
+  .msg-dispatch-body {
+    padding-left: 0;
   }
 
   .timeline-group-nested {
@@ -770,6 +948,30 @@
 }
 
 @media (forced-colors: active) {
+  .hud-operator-frame[data-sender-tier="global-cos"] {
+    border: 1px solid CanvasText;
+    border-left: 4px double Highlight;
+  }
+  .hud-operator-frame[data-sender-tier="project-cos"] {
+    border: 1px solid CanvasText;
+    border-left: 3px solid Highlight;
+  }
+  .hud-operator-frame[data-sender-tier="agent"] {
+    border: 1px dashed CanvasText;
+    border-left: 2px solid CanvasText;
+  }
+  .msg-sender-pill {
+    border: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .msg-sender-pill:focus-visible {
+    outline: 2px solid Highlight;
+  }
+  .user-message-clipped {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
   .reading-marker {
     border-top: 1px solid CanvasText;
   }

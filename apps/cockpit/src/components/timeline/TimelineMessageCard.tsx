@@ -24,7 +24,7 @@ import {
   useQuoteIntoDraft,
 } from "../QuoteIntoDraft.tsx";
 import { pickReplyExcerpt } from "../quoteExcerpt.ts";
-import { MessageSenderLink } from "../TimelineSourceThread.tsx";
+import { MessageSenderBadge, useMessageSender } from "../TimelineSourceThread.tsx";
 import { useCopyFeedback } from "../useTimedFeedback.ts";
 
 const USER_MESSAGE_COLLAPSE_CHAR_THRESHOLD = 600;
@@ -63,7 +63,13 @@ function extractContextThreadRef(
   return null;
 }
 
-const RelativeAgeBadge = memo(function RelativeAgeBadge({ iso }: { readonly iso: string }) {
+const RelativeAgeBadge = memo(function RelativeAgeBadge({
+  iso,
+  tooltipPlacement = "top",
+}: {
+  readonly iso: string;
+  readonly tooltipPlacement?: "top" | "bottom" | undefined;
+}) {
   const nowMs = useSharedClock(true, 60_000);
   const relativeAge = formatRelativeAge(iso, nowMs);
   if (!relativeAge) return null;
@@ -80,7 +86,11 @@ const RelativeAgeBadge = memo(function RelativeAgeBadge({ iso }: { readonly iso:
       {wallTime ? (
         <span
           role="tooltip"
-          className="pointer-events-none absolute right-0 bottom-full z-[var(--z-popover)] mb-1 hidden whitespace-nowrap rounded-[var(--radius-chip)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] group-hover/time:block"
+          className={
+            tooltipPlacement === "bottom"
+              ? "msg-age-tooltip-bottom pointer-events-none absolute right-0 bottom-full z-[var(--z-popover)] mb-1 hidden whitespace-nowrap rounded-[var(--radius-chip)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] group-hover/time:block"
+              : "pointer-events-none absolute right-0 bottom-full z-[var(--z-popover)] mb-1 hidden whitespace-nowrap rounded-[var(--radius-chip)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)] group-hover/time:block"
+          }
         >
           {wallTime}
         </span>
@@ -120,24 +130,26 @@ function ModelSwitchTag({ from, to }: WireOrchestrationV2ModelSwitch) {
 }
 
 export const UserMessageRow = memo(function UserMessageRow({
+  threadId,
   reveal,
   item,
   onOpenImage,
 }: {
+  readonly threadId?: string | undefined;
   readonly reveal: boolean;
   readonly item: WireOrchestrationV2UserMessageTurnItem;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
   const t = useT("timeline");
   const selectThread = useCockpitStore((state) => state.selectThread);
+  const sender = useMessageSender(item, threadId);
+  const isDispatched = sender.tier !== "human";
 
   const isSteer = item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
-  const hasProvenanceChips =
+  const hasSecondaryProvenanceChips =
     isSteer ||
     Boolean(item.freshContext) ||
     Boolean(item.scheduledTaskId) ||
-    item.linkedSender !== undefined ||
-    item.senderThreadId !== undefined ||
     Boolean(item.workflowScript) ||
     item.modelSwitch !== undefined;
 
@@ -186,130 +198,200 @@ export const UserMessageRow = memo(function UserMessageRow({
   });
 
   const contextRecords = item.context?.records ?? [];
+  const cardAriaLabel =
+    sender.tier === "global-cos"
+      ? sender.title
+        ? t("Global Chief of Staff message from {sender}", { sender: sender.title })
+        : t("Global Chief of Staff message")
+      : sender.tier === "project-cos"
+        ? sender.title
+          ? t("Project Chief of Staff message from {sender}", { sender: sender.title })
+          : t("Project Chief of Staff message")
+        : sender.tier === "agent"
+          ? sender.title
+            ? t("Thread message from {sender}", { sender: sender.title })
+            : t("Message from another thread")
+          : item.createdBy === "user"
+            ? t("Human message")
+            : t("Automatic message");
+  const dispatchGlyph =
+    sender.tier === "global-cos" ? "»" : sender.tier === "project-cos" ? "▸" : "▹";
 
-  return (
-    <div data-message-role="user" data-message-item-id={item.id} className="group flex flex-col">
-      <div className="hud-operator-frame hud-chamfer-sm relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] border-l-2 border-l-[var(--syn-cyan)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]">
-        <span
-          aria-hidden="true"
-          className="hud-operator-caret pointer-events-none absolute top-2.5 left-3 select-none font-mono text-sm leading-[22px]"
-        >
-          ›
-        </span>
+  const copyButton = item.text ? (
+    <button
+      type="button"
+      onClick={() => copy(item.text)}
+      aria-label={t("Copy user message")}
+      className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+    >
+      {copied ? (
+        <Check className="h-3 w-3 text-[var(--status-success)]" />
+      ) : (
+        <Copy className="h-3 w-3" />
+      )}
+      {copied ? t("Copied") : t("Copy")}
+    </button>
+  ) : null;
 
-        {item.text ? (
-          <div>
-            <div
-              className={
-                isOverflowing && !expanded && !reveal
-                  ? "user-message-clipped relative max-h-44 overflow-hidden"
-                  : undefined
-              }
-            >
-              <div
-                ref={textRef}
-                className="whitespace-pre-wrap break-words text-sm leading-[22px] text-[var(--ink-primary)]"
-              >
-                {item.text}
-              </div>
-            </div>
-            {isOverflowing && !reveal ? (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((prev) => !prev)}
-                className="mt-1.5 inline-flex cursor-pointer items-center text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              >
-                {expanded
-                  ? t("Show less")
-                  : t(
-                      hiddenLines === 1
-                        ? "Show full message (+{count} line)"
-                        : "Show full message (+{count} lines)",
-                      { count: hiddenLines },
-                    )}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {contextRecords.length > 0 ? (
-          <div className={item.text ? "mt-2 flex flex-wrap gap-1.5" : "flex flex-wrap gap-1.5"}>
-            {contextRecords.map((record) => {
-              const threadRef = extractContextThreadRef(record);
-              return threadRef !== null ? (
-                <button
-                  key={record.contextId}
-                  type="button"
-                  onClick={() => selectThread(threadRef.threadId)}
-                  className="inline-flex cursor-pointer items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--accent-brand)] hover:border-[var(--hairline-strong)]"
-                >
-                  {threadRef.title || record.label}
-                </button>
-              ) : (
-                <span
-                  key={record.contextId}
-                  className="inline-flex items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]"
-                >
-                  {formatContextPillLabel(record)}
-                </span>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {item.attachments.length > 0 ? (
-          <MessageAttachments
-            attachments={item.attachments}
-            onOpenImage={onOpenImage}
+  const messageBody = (
+    <>
+      {item.text ? (
+        <div>
+          <div
             className={
-              item.text || contextRecords.length > 0
-                ? "mt-2 flex flex-wrap gap-2"
-                : "flex flex-wrap gap-2"
+              isOverflowing && !expanded && !reveal
+                ? "user-message-clipped relative max-h-44 overflow-hidden"
+                : undefined
             }
-          />
-        ) : null}
-      </div>
-
-      <div className="mt-1 flex items-center justify-between gap-2 px-1 text-2xs text-[var(--ink-muted)]">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {isSteer ? (
-            <HudTag tone="cyan">
-              {item.providerTurnId === null ? t("interrupt & restart") : t("steer")}
-            </HudTag>
-          ) : null}
-          {item.freshContext ? <HudTag tone="muted">{t("fresh context")}</HudTag> : null}
-          {item.scheduledTaskId ? <HudTag tone="muted">{t("scheduled")}</HudTag> : null}
-          <MessageSenderLink message={item} />
-          {item.workflowScript ? <HudTag tone="muted">{t("workflow")}</HudTag> : null}
-          {item.modelSwitch ? <ModelSwitchTag {...item.modelSwitch} /> : null}
-        </div>
-
-        <div
-          className={`flex shrink-0 items-center gap-1.5 transition-opacity ${
-            copied || hasProvenanceChips
-              ? "opacity-100"
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-          }`}
-        >
-          {item.text ? (
+          >
+            <div
+              ref={textRef}
+              className="whitespace-pre-wrap break-words text-sm leading-[22px] text-[var(--ink-primary)]"
+            >
+              {item.text}
+            </div>
+          </div>
+          {isOverflowing && !reveal ? (
             <button
               type="button"
-              onClick={() => copy(item.text)}
-              aria-label={t("Copy user message")}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((prev) => !prev)}
+              className="mt-1.5 inline-flex cursor-pointer items-center text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
-              {copied ? (
-                <Check className="h-3 w-3 text-[var(--status-success)]" />
-              ) : (
-                <Copy className="h-3 w-3" />
-              )}
-              {copied ? t("Copied") : t("Copy")}
+              {expanded
+                ? t("Show less")
+                : t(
+                    hiddenLines === 1
+                      ? "Show full message (+{count} line)"
+                      : "Show full message (+{count} lines)",
+                    { count: hiddenLines },
+                  )}
             </button>
           ) : null}
-          <RelativeAgeBadge iso={item.updatedAt} />
         </div>
-      </div>
+      ) : null}
+
+      {contextRecords.length > 0 ? (
+        <div className={item.text ? "mt-2 flex flex-wrap gap-1.5" : "flex flex-wrap gap-1.5"}>
+          {contextRecords.map((record) => {
+            const threadRef = extractContextThreadRef(record);
+            return threadRef !== null ? (
+              <button
+                key={record.contextId}
+                type="button"
+                onClick={() => selectThread(threadRef.threadId)}
+                className="inline-flex cursor-pointer items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--accent-brand)] hover:border-[var(--hairline-strong)]"
+              >
+                {threadRef.title || record.label}
+              </button>
+            ) : (
+              <span
+                key={record.contextId}
+                className="inline-flex items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]"
+              >
+                {formatContextPillLabel(record)}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {item.attachments.length > 0 ? (
+        <MessageAttachments
+          attachments={item.attachments}
+          onOpenImage={onOpenImage}
+          className={
+            item.text || contextRecords.length > 0
+              ? "mt-2 flex flex-wrap gap-2"
+              : "flex flex-wrap gap-2"
+          }
+        />
+      ) : null}
+    </>
+  );
+
+  const secondaryChips = hasSecondaryProvenanceChips ? (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {isSteer ? (
+        <HudTag tone="cyan">
+          {item.providerTurnId === null ? t("interrupt & restart") : t("steer")}
+        </HudTag>
+      ) : null}
+      {item.freshContext ? <HudTag tone="muted">{t("fresh context")}</HudTag> : null}
+      {item.scheduledTaskId ? <HudTag tone="muted">{t("scheduled")}</HudTag> : null}
+      {item.workflowScript ? <HudTag tone="muted">{t("workflow")}</HudTag> : null}
+      {item.modelSwitch ? <ModelSwitchTag {...item.modelSwitch} /> : null}
+    </div>
+  ) : null;
+
+  return (
+    <div
+      data-message-role="user"
+      data-message-item-id={item.id}
+      data-sender-tier={sender.tier}
+      className="group flex flex-col"
+    >
+      <article
+        aria-label={cardAriaLabel}
+        data-sender-tier={sender.tier}
+        className="hud-operator-frame hud-chamfer-sm relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] border-l-2 border-l-[var(--syn-cyan)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]"
+      >
+        {isDispatched ? (
+          <>
+            <div className="msg-dispatch-head">
+              <MessageSenderBadge sender={sender} variant="pill" />
+              <div className="msg-dispatch-actions">
+                {copyButton}
+                <RelativeAgeBadge iso={item.updatedAt} tooltipPlacement="bottom" />
+              </div>
+            </div>
+            <div className="msg-dispatch-body">
+              {item.text ? (
+                <span
+                  aria-hidden="true"
+                  className="hud-operator-caret msg-dispatch-caret pointer-events-none select-none font-mono text-sm leading-[22px]"
+                >
+                  {dispatchGlyph}
+                </span>
+              ) : null}
+              {messageBody}
+            </div>
+          </>
+        ) : (
+          <>
+            <span
+              aria-hidden="true"
+              className="hud-operator-caret pointer-events-none absolute top-2.5 left-3 select-none font-mono text-sm leading-[22px]"
+            >
+              ›
+            </span>
+            {messageBody}
+          </>
+        )}
+      </article>
+
+      {isDispatched ? (
+        secondaryChips !== null ? (
+          <div className="mt-1 flex items-center justify-between gap-2 px-1 text-2xs text-[var(--ink-muted)]">
+            {secondaryChips}
+          </div>
+        ) : null
+      ) : (
+        <div className="mt-1 flex items-center justify-between gap-2 px-1 text-2xs text-[var(--ink-muted)]">
+          {secondaryChips ?? <div className="flex min-w-0 flex-wrap items-center gap-1.5" />}
+
+          <div
+            className={`flex shrink-0 items-center gap-1.5 transition-opacity ${
+              copied || hasSecondaryProvenanceChips
+                ? "opacity-100"
+                : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+            }`}
+          >
+            {copyButton}
+            <RelativeAgeBadge iso={item.updatedAt} />
+          </div>
+        </div>
+      )}
     </div>
   );
 });

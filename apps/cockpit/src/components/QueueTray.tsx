@@ -17,6 +17,7 @@ import {
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import "../styles/hud-rail.css";
+import "../styles/hud-workspace.css";
 import { useT, type Translator } from "../i18n/index.ts";
 import { IS_MAC, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import {
@@ -433,7 +434,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         <OpenThreadLink threadId={noticeThreads[0]!} />
                       ) : message && fromOtherThread ? (
                         <span className="flex max-w-[40%] shrink-0">
-                          <MessageSenderLink message={message} />
+                          <MessageSenderLink message={message} currentThreadId={threadId} />
                         </span>
                       ) : null}
                     </div>

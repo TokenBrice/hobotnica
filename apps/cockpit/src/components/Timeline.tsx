@@ -212,7 +212,12 @@ const TimelineRow = memo(function TimelineRow({
       ) : null}
 
       {row.item.type === "user_message" ? (
-        <UserMessageRow reveal={reveal} item={row.item} onOpenImage={onOpenImage} />
+        <UserMessageRow
+          threadId={threadId}
+          reveal={reveal}
+          item={row.item}
+          onOpenImage={onOpenImage}
+        />
       ) : row.item.type === "assistant_message" ? (
         <AssistantMessageRow
           threadId={threadId}

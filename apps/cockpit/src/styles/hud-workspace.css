@@ -5,6 +5,11 @@
  * stealth intensity flattens both without extra rules. Nothing here animates.
  */
 
+/* Brushed champagne-gold for Global CoS, kept cooler and lower-chroma than hazard amber. */
+:root {
+  --cos-global: #e6c269;
+}
+
 /* Bracketed mono tag on top of the cyber-hud stamp: [ TOOL_RUN ]. data-tone picks the tint. */
 .hud-stamp.hud-tag {
   --hud-tag-c: var(--ink-secondary);
@@ -50,6 +55,15 @@ button.hud-stamp.hud-tag:hover {
 
 .hud-tag[data-tone="brand"] {
   --hud-tag-c: var(--accent-brand);
+}
+
+.hud-tag[data-tone="gold"] {
+  --hud-tag-c: var(--cos-global);
+}
+
+.hud-stamp.hud-tag.msg-sender-tag {
+  text-transform: none;
+  letter-spacing: 0.04em;
 }
 
 .hud-tag[data-tone="success"] {

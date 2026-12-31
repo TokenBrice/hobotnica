@@ -867,6 +867,53 @@
   text-shadow: 0 0 10px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 92%, transparent);
 }
 
+[data-hud="overdrive"] .hud-operator-frame[data-sender-tier="global-cos"] {
+  border-color: color-mix(in oklab, var(--msg-tier-accent) 62%, var(--hairline-subtle));
+  border-left: 3px solid var(--msg-tier-accent);
+  background: linear-gradient(
+    118deg,
+    color-mix(in oklab, var(--msg-tier-accent) 11%, var(--surface-panel)) 0%,
+    var(--msg-tier-bg, var(--surface-panel)) 52%,
+    var(--surface-panel) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--msg-tier-accent) 30%, transparent),
+    0 0 18px -10px color-mix(in oklab, var(--msg-tier-accent) 48%, transparent);
+}
+
+[data-hud="overdrive"] .hud-operator-frame[data-sender-tier="project-cos"] {
+  border-color: color-mix(in oklab, var(--msg-tier-accent) 62%, var(--hairline-subtle));
+  border-left: 2px solid var(--msg-tier-accent);
+  background: linear-gradient(
+    118deg,
+    color-mix(in oklab, var(--msg-tier-accent) 13%, var(--surface-panel)) 0%,
+    var(--msg-tier-bg, var(--surface-panel)) 52%,
+    var(--surface-panel) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--msg-tier-accent) 30%, transparent),
+    0 0 18px -10px color-mix(in oklab, var(--msg-tier-accent) 56%, transparent);
+}
+
+[data-hud="overdrive"] .hud-operator-frame[data-sender-tier="agent"] {
+  border-color: var(--msg-tier-border, var(--hairline-subtle));
+  border-left: 2px solid var(--msg-tier-accent);
+  background: var(--msg-tier-bg, var(--surface-panel));
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--ink-secondary) 14%, transparent);
+}
+
+[data-hud="overdrive"]
+  .hud-operator-frame:is([data-sender-tier="global-cos"], [data-sender-tier="project-cos"])
+  .msg-dispatch-caret {
+  text-shadow: 0 0 8px color-mix(in oklab, var(--msg-tier-accent) 70%, transparent);
+}
+
+[data-hud="overdrive"]
+  .hud-operator-frame:is([data-sender-tier="global-cos"], [data-sender-tier="project-cos"])
+  .msg-sender-pill {
+  box-shadow: 0 0 10px -4px color-mix(in oklab, var(--msg-tier-accent) 54%, transparent);
+}
+
 [data-hud="overdrive"] .hud-signal::before {
   width: 2.5px;
   box-shadow: 0 0 10px color-mix(in oklab, var(--hud-signal-c) 72%, transparent);
@@ -1495,6 +1542,15 @@
   background-image: none;
 }
 
+[data-hud="overdrive"]
+  [data-chat-focus]
+  [data-chat-pane]
+  .hud-operator-frame[data-sender-tier]
+  :is(.msg-sender-pill, .msg-sender-linked) {
+  box-shadow: none;
+  text-shadow: none;
+}
+
 /* ============================================================================
  * ACCESSIBILITY GATES: prefers-reduced-motion & forced-colors
  * ============================================================================ */
@@ -1528,5 +1584,20 @@
 
   [data-hud="overdrive"] .syn-grid-bar-fill {
     mask-image: none;
+  }
+
+  [data-hud="overdrive"] .hud-operator-frame[data-sender-tier="global-cos"] {
+    border: 1px solid CanvasText;
+    border-left: 4px double Highlight;
+  }
+
+  [data-hud="overdrive"] .hud-operator-frame[data-sender-tier="project-cos"] {
+    border: 1px solid CanvasText;
+    border-left: 3px solid Highlight;
+  }
+
+  [data-hud="overdrive"] .hud-operator-frame[data-sender-tier="agent"] {
+    border: 1px dashed CanvasText;
+    border-left: 2px solid CanvasText;
   }
 }

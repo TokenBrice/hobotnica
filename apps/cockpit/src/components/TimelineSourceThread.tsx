@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationV2ConversationMessage,
   WireOrchestrationV2Notification,
+  WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
@@ -8,9 +9,82 @@ import type { ReactNode } from "react";
 
 import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import type { CockpitStoreState } from "../state/store/types.ts";
 import { openThread } from "./chiefOfStaffMissions.ts";
 import { HudTag } from "./commandRowShared.tsx";
 import { noticeThreadIds, threadWatchKind } from "./workNotice.ts";
+
+export type MessageSenderTier = "human" | "global-cos" | "project-cos" | "agent";
+
+export interface ResolvedMessageSender {
+  readonly tier: MessageSenderTier;
+  /** Local thread id when clickable; null for human messages or remote linked senders. */
+  readonly threadId: string | null;
+  readonly title: string | undefined;
+  readonly isLinked: boolean;
+}
+
+function lookupShellThread(
+  shell: CockpitStoreState["shell"],
+  threadId: string | undefined,
+): WireOrchestrationV2ThreadShell | undefined {
+  if (threadId === undefined) return undefined;
+  return shell.threadsById[threadId] ?? shell.archivedThreadsById?.[threadId];
+}
+
+function normalizeTitle(title: string | undefined): string | undefined {
+  return title && title.trim().length > 0 ? title : undefined;
+}
+
+/** Resolves a message's external sender tier purely from the client shell (including archived threads). */
+export function useMessageSender(
+  message: Pick<WireOrchestrationV2ConversationMessage, "senderThreadId" | "linkedSender"> & {
+    readonly threadId?: string | undefined;
+  },
+  currentThreadId?: string | undefined,
+): ResolvedMessageSender {
+  const { senderThreadId, linkedSender } = message;
+  // Guard self-continuations so a thread never styles its own continuation as a dispatch to itself.
+  const externalThreadId =
+    linkedSender !== undefined ||
+    senderThreadId === undefined ||
+    senderThreadId === message.threadId ||
+    (currentThreadId !== undefined && senderThreadId === currentThreadId)
+      ? undefined
+      : senderThreadId;
+
+  const rawTitle = useCockpitStore(
+    (state) => lookupShellThread(state.shell, externalThreadId)?.title,
+  );
+  const chiefScope = useCockpitStore(
+    (state) => lookupShellThread(state.shell, externalThreadId)?.chiefOfStaffScope,
+  );
+
+  if (linkedSender !== undefined) {
+    return {
+      tier: "agent",
+      threadId: null,
+      title: normalizeTitle(linkedSender.title),
+      isLinked: true,
+    };
+  }
+  if (externalThreadId === undefined) {
+    return {
+      tier: "human",
+      threadId: null,
+      title: undefined,
+      isLinked: false,
+    };
+  }
+  const tier: MessageSenderTier =
+    chiefScope === "global" ? "global-cos" : chiefScope === "project" ? "project-cos" : "agent";
+  return {
+    tier,
+    threadId: externalThreadId,
+    title: normalizeTitle(rawTitle),
+    isLinked: false,
+  };
+}
 
 /** MCP tools whose call launches, writes to or stops one other thread. */
 const THREAD_ACTION_TOOLS: ReadonlySet<string | null> = new Set([
@@ -45,42 +119,190 @@ function resultThreadId(value: unknown, depth = 6): string | null {
   return resultThreadId(record.structuredContent ?? record.content ?? record.text, depth - 1);
 }
 
-/** Names the thread whose agent sent a message, and opens it. */
-export function MessageSenderLink({
-  message: { senderThreadId, linkedSender },
+/** Renders a pre-resolved sender badge either as a compact queue tag or a timeline header pill. */
+export function MessageSenderBadge({
+  sender,
+  variant = "tag",
 }: {
-  readonly message: Pick<WireOrchestrationV2ConversationMessage, "senderThreadId" | "linkedSender">;
+  readonly sender: ResolvedMessageSender;
+  readonly variant?: "tag" | "pill" | undefined;
 }) {
   const t = useT("timeline");
-  const title = useCockpitStore((state) =>
-    senderThreadId === undefined ? undefined : state.shell.threadsById[senderThreadId]?.title,
-  );
+  if (sender.tier === "human") return null;
+
   // A linked sender's thread lives in another environment, which this cockpit cannot open.
-  if (linkedSender) {
+  if (sender.isLinked) {
+    if (variant === "pill") {
+      return (
+        <HudTag tone="muted" className="msg-sender-linked">
+          <span aria-hidden="true" className="msg-sender-glyph">
+            ↳
+          </span>
+          {sender.title ? (
+            <>
+              <span className="msg-sender-scope msg-sender-scope-from">{t("From")}</span>
+              <span className="msg-sender-title" title={sender.title}>
+                {sender.title}
+              </span>
+            </>
+          ) : (
+            <span className="msg-sender-title">{t("from thread")}</span>
+          )}
+        </HudTag>
+      );
+    }
     return (
-      <HudTag tone="muted">
+      <HudTag tone="muted" className="msg-sender-tag">
         <span className="truncate">
-          {linkedSender.title
-            ? t("from {sender}", { sender: linkedSender.title })
-            : t("from thread")}
+          {sender.title ? t("from {sender}", { sender: sender.title }) : t("from thread")}
         </span>
       </HudTag>
     );
   }
-  if (senderThreadId === undefined) return null;
+
+  if (sender.threadId === null) return null;
+  const targetThreadId = sender.threadId;
+  const name = sender.title ?? shortThreadId(targetThreadId);
+  const openHint = t("Click to open {title}, Shift+click to open it beside this thread", {
+    title: name,
+  });
+  // Start each accessible name with the visible label text (WCAG 2.5.3 Label in Name).
+  const openLabel =
+    sender.tier === "global-cos"
+      ? sender.title
+        ? t("GLOBAL · {title}, open Global Chief of Staff thread", { title: sender.title })
+        : t("GLOBAL, open Global Chief of Staff thread")
+      : sender.tier === "project-cos"
+        ? sender.title
+          ? t("CoS · {title}, open Project Chief of Staff thread", { title: sender.title })
+          : t("CoS, open Project Chief of Staff thread")
+        : sender.title
+          ? t("From {title}, open thread", { title: sender.title })
+          : t("From thread, open thread");
+
+  if (variant === "pill") {
+    return (
+      <button
+        type="button"
+        data-sender-pill={sender.tier}
+        aria-label={openLabel}
+        title={openHint}
+        onClick={(event) => openThread(targetThreadId, event)}
+        className="msg-sender-pill"
+      >
+        <span aria-hidden="true" className="msg-sender-glyph">
+          {sender.tier === "global-cos" ? "◆" : sender.tier === "project-cos" ? "◈" : "↳"}
+        </span>
+        {sender.tier === "global-cos" ? (
+          <>
+            <span className="msg-sender-scope">{t("GLOBAL")}</span>
+            {sender.title ? (
+              <>
+                <span aria-hidden="true" className="msg-sender-sep">
+                  ·
+                </span>
+                <span className="msg-sender-title">{sender.title}</span>
+              </>
+            ) : null}
+          </>
+        ) : sender.tier === "project-cos" ? (
+          <>
+            <span className="msg-sender-scope">{t("CoS")}</span>
+            {sender.title ? (
+              <>
+                <span aria-hidden="true" className="msg-sender-sep">
+                  ·
+                </span>
+                <span className="msg-sender-title">{sender.title}</span>
+              </>
+            ) : null}
+          </>
+        ) : sender.title ? (
+          <>
+            <span className="msg-sender-scope msg-sender-scope-from">{t("From")}</span>
+            <span className="msg-sender-title">{sender.title}</span>
+          </>
+        ) : (
+          <span className="msg-sender-title">{t("from thread")}</span>
+        )}
+      </button>
+    );
+  }
+
+  if (sender.tier === "global-cos") {
+    return (
+      <button
+        type="button"
+        data-tone="gold"
+        data-sender-tier="global-cos"
+        aria-label={openLabel}
+        title={openHint}
+        onClick={(event) => openThread(targetThreadId, event)}
+        className="hud-stamp hud-tag msg-sender-tag"
+      >
+        <span aria-hidden="true" className="msg-sender-glyph">
+          ◆
+        </span>
+        <span className="truncate">
+          {sender.title ? `${t("GLOBAL")} · ${sender.title}` : t("GLOBAL")}
+        </span>
+      </button>
+    );
+  }
+
+  if (sender.tier === "project-cos") {
+    return (
+      <button
+        type="button"
+        data-tone="brand"
+        data-sender-tier="project-cos"
+        aria-label={openLabel}
+        title={openHint}
+        onClick={(event) => openThread(targetThreadId, event)}
+        className="hud-stamp hud-tag msg-sender-tag"
+      >
+        <span aria-hidden="true" className="msg-sender-glyph">
+          ◈
+        </span>
+        <span className="truncate">
+          {sender.title ? `${t("CoS")} · ${sender.title}` : t("CoS")}
+        </span>
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
-      data-tone="brand"
-      title={title ? t("Open thread {title}", { title }) : t("Open thread")}
-      onClick={() => useCockpitStore.getState().selectThread(senderThreadId)}
-      className="hud-stamp hud-tag"
+      data-tone="muted"
+      data-sender-tier="agent"
+      aria-label={openLabel}
+      title={openHint}
+      onClick={(event) => openThread(targetThreadId, event)}
+      className="hud-stamp hud-tag msg-sender-tag"
     >
       <span className="truncate">
-        {title ? t("from {sender}", { sender: title }) : t("from thread")}
+        {sender.title ? t("from {sender}", { sender: sender.title }) : t("from thread")}
       </span>
     </button>
   );
+}
+
+/** Names the thread whose agent sent a message, and opens it. */
+export function MessageSenderLink({
+  message,
+  currentThreadId,
+  variant = "tag",
+}: {
+  readonly message: Pick<
+    WireOrchestrationV2ConversationMessage,
+    "senderThreadId" | "linkedSender"
+  > & { readonly threadId?: string | undefined };
+  readonly currentThreadId?: string | undefined;
+  readonly variant?: "tag" | "pill" | undefined;
+}) {
+  const sender = useMessageSender(message, currentThreadId);
+  return <MessageSenderBadge sender={sender} variant={variant} />;
 }
 
 /** Thread ids share a long prefix, so the end tells two threads apart. */
@@ -90,7 +312,7 @@ function shortThreadId(threadId: string): string {
 
 function useOpenThreadCopy(threadId: string) {
   const t = useT("timeline");
-  const title = useCockpitStore((state) => state.shell.threadsById[threadId]?.title);
+  const title = useCockpitStore((state) => lookupShellThread(state.shell, threadId)?.title);
   return {
     title,
     label: title ? t("Open thread {title}", { title }) : t("Open thread"),
