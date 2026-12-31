@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import type { WireOrchestrationV2ChiefOfStaffScope } from "@hobotnica/contracts/cockpitWireTypes";
+
 import { createExternalStoreCache } from "./externalStoreCache.ts";
 
 export interface ContextMenuActionItem {
@@ -52,6 +54,10 @@ export type ContextMenuPayload =
       readonly onSelect: (threadId: string) => void;
       readonly onRename: (threadId: string) => void;
       readonly onRequestDelete: (threadId: string) => void;
+      /** Asks before the role moves away from another thread. */
+      readonly onRequestChiefOfStaffReplace?:
+        | ((threadId: string, scope: WireOrchestrationV2ChiefOfStaffScope) => void)
+        | undefined;
       readonly reorder?: ThreadMenuReorder | undefined;
     }
   | {

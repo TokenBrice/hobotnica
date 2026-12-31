@@ -10,6 +10,7 @@ import {
   applyShellHttpSnapshot,
   applyShellStreamItem,
   createInitialShellState,
+  findOtherChiefOfStaff,
   formatCockpitDocumentTitle,
   isListedOrchestratorThread,
   isThreadSettled,
@@ -1788,6 +1789,68 @@ describe("shellReducer", () => {
       });
     expect(update("new").archivedThreadsById).toBe(state.archivedThreadsById);
     expect(Object.keys(update("old").archivedThreadsById)).toEqual(["kept"]);
+  });
+
+  it("pins Chief of Staff threads transitively without lifting a project's own above other projects", () => {
+    const rows = [
+      makeThread("a-new", "proj-a", { createdAt: "2026-11-27T12:00:00.000Z" }),
+      makeThread("a-lead", "proj-a", { activeOrderKey: "0a" }),
+      makeThread("a-chief", "proj-a", { activeOrderKey: "zz", chiefOfStaffScope: "project" }),
+      makeThread("b-keyed", "proj-b", { activeOrderKey: "mb" }),
+      makeThread("b-chief", "proj-b", { activeOrderKey: "tb", chiefOfStaffScope: "project" }),
+      makeThread("b-global", "proj-b", { activeOrderKey: "yy", chiefOfStaffScope: "global" }),
+    ];
+    const order = (threads: typeof rows, projectFilterId: string | null) =>
+      selectFlatNavThreads(
+        {
+          ...createInitialShellState(),
+          projectsById: {
+            "proj-a": makeProject("proj-a", "A"),
+            "proj-b": makeProject("proj-b", "B"),
+          },
+          threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+        },
+        { projectFilterId },
+      ).active.map((item) => item.thread.id);
+
+    // Every rotation, forwards and reversed: an intransitive comparator depends on input order.
+    for (let shift = 0; shift < rows.length; shift += 1) {
+      const rotated = [...rows.slice(shift), ...rows.slice(0, shift)];
+      for (const input of [rotated, rotated.toReversed()]) {
+        expect(order(input, null)).toEqual([
+          "b-global",
+          "a-lead",
+          "a-new",
+          "b-keyed",
+          "b-chief",
+          "a-chief",
+        ]);
+        expect(order(input, "proj-a")).toEqual(["a-chief", "a-lead", "a-new"]);
+        expect(order(input, "proj-b")).toEqual(["b-global", "b-chief", "b-keyed"]);
+      }
+    }
+  });
+
+  it("finds the thread that would lose the Chief of Staff role", () => {
+    const threadsById = Object.fromEntries(
+      [
+        makeThread("a-chief", "proj-a", { chiefOfStaffScope: "project" }),
+        makeThread("a-plain", "proj-a"),
+        makeThread("b-plain", "proj-b"),
+        makeThread("b-archived", "proj-b", {
+          chiefOfStaffScope: "project",
+          archivedAt: "2026-11-27T12:00:00.000Z",
+        }),
+        makeThread("b-global", "proj-b", { chiefOfStaffScope: "global" }),
+      ].map((thread) => [thread.id, thread]),
+    );
+    const holder = (id: string, scope: "project" | "global") =>
+      findOtherChiefOfStaff(threadsById, threadsById[id]!, scope)?.id ?? null;
+    expect(holder("a-plain", "project")).toBe("a-chief");
+    expect(holder("a-chief", "project")).toBeNull();
+    expect(holder("b-plain", "project")).toBeNull();
+    expect(holder("a-plain", "global")).toBe("b-global");
+    expect(holder("b-global", "global")).toBeNull();
   });
 
   it("orders active threads by activeOrderKey and unsettledAt/createdAt without jumping on updatedAt bumps", () => {

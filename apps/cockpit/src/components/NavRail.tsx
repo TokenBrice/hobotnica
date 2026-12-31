@@ -1,6 +1,7 @@
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ChiefOfStaffScope,
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -63,7 +64,9 @@ import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.t
 import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { projectRemovalBlock } from "../state/projectRemoval.ts";
 import {
+  chiefOfStaffRank,
   createSettledNavSummaryFromAppThread,
+  findOtherChiefOfStaff,
   isListedOrchestratorThread,
   isThreadSettled,
   matchesFlatNavQuery,
@@ -89,6 +92,7 @@ import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 import { RailTraces } from "./RailTraces.tsx";
 import {
+  ChiefOfStaffBadge,
   extractPortraitEffort,
   resolvePortraitProviderDriver,
   resolveThreadTone,
@@ -172,7 +176,8 @@ function resolveSectionDropTarget(
   let rawPlacement: ThreadDropPlacement = "after";
   for (const cardEl of cardEls) {
     const threadId = cardEl.dataset.threadCard;
-    if (!threadId) continue;
+    // Pinned Chief of Staff rows are no drop targets; skipping them resolves to the nearest one.
+    if (!threadId || !visibleIds.includes(threadId)) continue;
     const rect = cardEl.getBoundingClientRect();
     const midY = rect.top + rect.height / 2;
     if (clientY < midY) {
@@ -323,7 +328,13 @@ const NavSpineReticle = memo(function NavSpineReticle({
   const statusLabel = formatSpineStatusLabel(status, t);
   const displayTitle = thread.title || t("Untitled thread");
   const projectLabel = project?.title ?? t("No project");
-  const tooltip = [projectLabel, displayTitle, statusLabel].filter(Boolean).join(" · ");
+  const chiefLabel =
+    thread.chiefOfStaffScope === undefined
+      ? null
+      : thread.chiefOfStaffScope === "global"
+        ? t("Global Chief of Staff")
+        : t("Project Chief of Staff");
+  const tooltip = [projectLabel, displayTitle, chiefLabel, statusLabel].filter(Boolean).join(" · ");
   const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
   const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
   const resolvedEffort = extractPortraitEffort(thread.modelSelection.options);
@@ -376,6 +387,15 @@ const NavSpineReticle = memo(function NavSpineReticle({
       ) : (
         <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="sm" />
       )}
+      {chiefLabel !== null ? (
+        <span
+          aria-hidden="true"
+          data-spine-chief-pip={thread.chiefOfStaffScope}
+          className="nav-spine-pane-pip nav-spine-chief-pip"
+        >
+          {t("CoS")}
+        </span>
+      ) : null}
       {paneNumber > 0 ? (
         <span aria-hidden="true" data-spine-pane-pip={paneNumber} className="nav-spine-pane-pip">
           0{paneNumber}
@@ -434,6 +454,9 @@ function InlineTitleRenameForm({
 const ROW_ACTION_FADE_CLASS =
   "bg-[var(--row-bg)] pl-1 before:pointer-events-none before:absolute before:inset-y-0 before:-left-4 before:w-4 before:bg-gradient-to-l before:from-[var(--row-bg)] before:to-transparent";
 
+const ROW_CONFIRM_CANCEL_CLASS =
+  "cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]";
+
 function RowDeleteConfirm({
   className,
   cancelButtonRef,
@@ -475,7 +498,72 @@ function RowDeleteConfirm({
           event.stopPropagation();
           onCancel();
         }}
-        className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+        className={ROW_CONFIRM_CANCEL_CLASS}
+      >
+        {t("Cancel")}
+      </button>
+    </div>
+  );
+}
+
+/** Sits below the row content: naming the current holder needs more room than the action corner. */
+function RowChiefOfStaffConfirm({
+  thread,
+  scope,
+  onEnd,
+}: {
+  readonly thread: Pick<WireOrchestrationV2ThreadShell, "id" | "projectId">;
+  readonly scope: WireOrchestrationV2ChiefOfStaffScope;
+  readonly onEnd: (threadId: string, scope: WireOrchestrationV2ChiefOfStaffScope | null) => void;
+}) {
+  const t = useT("navigation");
+  // Read live, so the question never names a thread that lost the role while it was open.
+  const holderTitle = useCockpitStore((state) => {
+    const holder = findOtherChiefOfStaff(state.shell.threadsById, thread, scope);
+    return holder === null ? null : holder.title || t("Untitled thread");
+  });
+  const question =
+    scope === "global"
+      ? holderTitle === null
+        ? t("Set as Global Chief of Staff?")
+        : t("Replace {title} as Global Chief of Staff?", { title: holderTitle })
+      : holderTitle === null
+        ? t("Set as Project Chief of Staff?")
+        : t("Replace {title} as Project Chief of Staff?", { title: holderTitle });
+  const end = (from: HTMLElement, next: WireOrchestrationV2ChiefOfStaffScope | null) => {
+    from
+      .closest("[data-thread-card],[data-settled-thread-row]")
+      ?.querySelector<HTMLElement>(":scope > button")
+      ?.focus();
+    onEnd(thread.id, next);
+  };
+  return (
+    <div
+      role="group"
+      aria-label={question}
+      data-chief-of-staff-confirm={scope}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          end(event.currentTarget, null);
+        }
+      }}
+      className="relative z-10 flex basis-full flex-wrap items-center gap-1 px-2.5 pb-2 text-2xs text-[var(--ink-primary)]"
+    >
+      <span className="line-clamp-3 basis-full break-words">{question}</span>
+      <button
+        type="button"
+        onClick={(event) => end(event.currentTarget, scope)}
+        className="cursor-pointer rounded-[var(--radius-chip)] border border-[var(--syn-brand-border)] bg-[var(--syn-brand-surface)] px-1.5 text-2xs font-semibold text-[var(--accent-brand)] hover:text-[var(--ink-primary)]"
+      >
+        {t("Confirm")}
+      </button>
+      <button
+        type="button"
+        autoFocus
+        onClick={(event) => end(event.currentTarget, null)}
+        className={ROW_CONFIRM_CANCEL_CLASS}
       >
         {t("Cancel")}
       </button>
@@ -596,6 +684,7 @@ const ThreadCard = memo(function ThreadCard({
   isSelected,
   isRenaming,
   confirmDelete,
+  confirmChiefScope,
   isDragging,
   isAnyDragging,
   dropIndicator,
@@ -603,6 +692,7 @@ const ThreadCard = memo(function ThreadCard({
   onSelect,
   onToggleSettle,
   onConfirmDeleteChange,
+  onConfirmChiefEnd,
   onDelete,
   onRenameEnd,
   onOpenBeside,
@@ -618,6 +708,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
+  readonly confirmChiefScope: WireOrchestrationV2ChiefOfStaffScope | null;
   readonly isDragging: boolean;
   readonly isAnyDragging: boolean;
   readonly dropIndicator: ThreadDropPlacement | null;
@@ -625,6 +716,10 @@ const ThreadCard = memo(function ThreadCard({
   readonly onSelect: (threadId: string) => void;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
+  readonly onConfirmChiefEnd: (
+    threadId: string,
+    scope: WireOrchestrationV2ChiefOfStaffScope | null,
+  ) => void;
   readonly onDelete: (threadId: string) => void;
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
@@ -730,7 +825,9 @@ const ThreadCard = memo(function ThreadCard({
       data-selected={isSelected ? "true" : undefined}
       data-tone={tone}
       onPointerDown={
-        isRenaming || confirmDelete ? undefined : (event) => onDragPointerDown(event, thread.id)
+        isRenaming || confirmDelete || confirmChiefScope !== null
+          ? undefined
+          : (event) => onDragPointerDown(event, thread.id)
       }
       className={`nav-thread nav-thread-card group relative rounded-[var(--radius-control)] ${
         isDragging ? "opacity-45" : ""
@@ -767,12 +864,19 @@ const ThreadCard = memo(function ThreadCard({
       {canReview ? (
         <div className="pointer-events-none px-2.5 py-2 text-left">{cardInner}</div>
       ) : null}
+      {confirmChiefScope !== null ? (
+        <RowChiefOfStaffConfirm
+          thread={thread}
+          scope={confirmChiefScope}
+          onEnd={onConfirmChiefEnd}
+        />
+      ) : null}
 
       <ThreadRowActions
         threadId={thread.id}
         settled={settled}
         confirmDelete={confirmDelete}
-        hideActions={isRenaming || isAnyDragging}
+        hideActions={isRenaming || isAnyDragging || confirmChiefScope !== null}
         positionClassName="bottom-1.5 right-1.5"
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}
@@ -793,9 +897,11 @@ const SettledThreadRow = memo(function SettledThreadRow({
   isSelected,
   isRenaming,
   confirmDelete,
+  confirmChiefScope,
   onSelect,
   onToggleSettle,
   onConfirmDeleteChange,
+  onConfirmChiefEnd,
   onDelete,
   onRenameEnd,
   onOpenBeside,
@@ -809,9 +915,14 @@ const SettledThreadRow = memo(function SettledThreadRow({
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
   readonly confirmDelete: boolean;
+  readonly confirmChiefScope: WireOrchestrationV2ChiefOfStaffScope | null;
   readonly onSelect: (threadId: string) => void;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
+  readonly onConfirmChiefEnd: (
+    threadId: string,
+    scope: WireOrchestrationV2ChiefOfStaffScope | null,
+  ) => void;
   readonly onDelete: (threadId: string) => void;
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
@@ -853,7 +964,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
     <div
       data-settled-thread-row={thread.id}
       data-selected={isSelected ? "true" : undefined}
-      className="nav-thread group relative flex items-start rounded-[var(--radius-control)]"
+      className="nav-thread group relative flex flex-wrap items-start rounded-[var(--radius-control)]"
     >
       {plan !== null ? <ThreadPlanTrace plan={plan} /> : null}
       {isRenaming ? (
@@ -909,6 +1020,9 @@ const SettledThreadRow = memo(function SettledThreadRow({
                   {project?.title ?? t("No project")}
                 </span>
               )}
+              {thread.chiefOfStaffScope !== undefined ? (
+                <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
+              ) : null}
               {plan !== null ? <ThreadPlanChip plan={plan} /> : null}
               {thread.branch ? (
                 <span
@@ -938,12 +1052,19 @@ const SettledThreadRow = memo(function SettledThreadRow({
           </span>
         </button>
       )}
+      {confirmChiefScope !== null ? (
+        <RowChiefOfStaffConfirm
+          thread={thread}
+          scope={confirmChiefScope}
+          onEnd={onConfirmChiefEnd}
+        />
+      ) : null}
 
       <ThreadRowActions
         threadId={thread.id}
         settled={summary.settled}
         confirmDelete={confirmDelete}
-        hideActions={isRenaming}
+        hideActions={isRenaming || confirmChiefScope !== null}
         positionClassName="bottom-1.5 right-1.5"
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}
@@ -1023,6 +1144,7 @@ export const NavRail = memo(function NavRail({
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const setThreadChiefOfStaff = useCockpitStore((state) => state.setThreadChiefOfStaff);
   const loadOlderSettledThreads = useCockpitStore((state) => state.loadOlderSettledThreads);
 
   const [query, setQuery] = useState("");
@@ -1030,6 +1152,10 @@ export const NavRail = memo(function NavRail({
   const [collapsedSectors, setCollapsedSectors] = useState<Readonly<Record<string, boolean>>>({});
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
+  const [chiefConfirm, setChiefConfirm] = useState<{
+    readonly threadId: string;
+    readonly scope: WireOrchestrationV2ChiefOfStaffScope;
+  } | null>(null);
   const [removeProjectTarget, setRemoveProjectTarget] = useState<NavProjectRef | null>(null);
   const [dragState, setDragState] = useState<ActiveThreadDragState | null>(null);
   const [pendingOrderOverrides, setPendingOrderOverrides] = useState<
@@ -1190,6 +1316,12 @@ export const NavRail = memo(function NavRail({
         sector.aggregateTone = pipTone;
       }
     }
+    // Pin within each sector after grouping, so sector order still follows first appearance.
+    for (const sector of byKey.values()) {
+      sector.items.sort(
+        (left, right) => chiefOfStaffRank(left.thread) - chiefOfStaffRank(right.thread),
+      );
+    }
     return Array.from(byKey.values());
   }, [flatThreads.active, lastVisitedAtByThreadId, showProjectSectors, t, telemetryByRootThreadId]);
 
@@ -1302,6 +1434,9 @@ export const NavRail = memo(function NavRail({
   };
 
   const readReorderScope = (threadId: string) => {
+    // Pinned Chief of Staff rows keep their place, and the server rejects reordering them.
+    const reorderableIds = (items: ReadonlyArray<FlatNavThreadSummary>) =>
+      items.flatMap(({ thread }) => (thread.chiefOfStaffScope === undefined ? [thread.id] : []));
     const current = latestNavRef.current;
     if (current.showProjectSectors) {
       const sector = current.projectSectors.find((group) =>
@@ -1313,13 +1448,13 @@ export const NavRail = memo(function NavRail({
             navRef.current?.querySelectorAll<HTMLElement>("[data-sector-threads]") ?? [],
           ).find((el) => el.dataset.sectorThreads === sector.key) ?? null;
         return {
-          visibleIds: sector.items.map((entry) => entry.thread.id),
+          visibleIds: reorderableIds(sector.items),
           containerEl,
         };
       }
     }
     return {
-      visibleIds: current.flatThreads.active.map((entry) => entry.thread.id),
+      visibleIds: reorderableIds(current.flatThreads.active),
       containerEl:
         navRef.current?.querySelector<HTMLElement>('[data-thread-section="active"]') ?? null,
     };
@@ -1337,7 +1472,9 @@ export const NavRail = memo(function NavRail({
       currentShell,
       orderKeyOverrides ? { orderKeyOverrides } : undefined,
     );
-    const fullOrderedThreads = fullFlat.active.map((entry) => entry.thread);
+    const fullOrderedThreads = fullFlat.active
+      .map((entry) => entry.thread)
+      .filter((thread) => thread.chiefOfStaffScope === undefined);
     const updates = planThreadReorder({
       fullOrderedThreads,
       visibleOrderedIds,
@@ -1407,7 +1544,8 @@ export const NavRail = memo(function NavRail({
     if (query.trim().length > 0) return;
     if (isNonDraggableTarget(event.target)) return;
 
-    if (readReorderScope(threadId).visibleIds.length < 2) return;
+    const { visibleIds } = readReorderScope(threadId);
+    if (visibleIds.length < 2 || !visibleIds.includes(threadId)) return;
 
     const win = globalThis.window;
     if (!win) return;
@@ -1679,9 +1817,20 @@ export const NavRail = memo(function NavRail({
   );
 
   const handleConfirmDeleteChange = useCallback((threadId: string, open: boolean) => {
-    if (open) setRenamingThreadId(null);
+    if (open) {
+      setRenamingThreadId(null);
+      setChiefConfirm(null);
+    }
     setConfirmDeleteThreadId(open ? threadId : null);
   }, []);
+
+  const handleConfirmChiefEnd = useCallback(
+    (threadId: string, scope: WireOrchestrationV2ChiefOfStaffScope | null) => {
+      setChiefConfirm(null);
+      if (scope !== null) void setThreadChiefOfStaff(threadId, scope);
+    },
+    [setThreadChiefOfStaff],
+  );
 
   const handleMoveThread = (threadId: string, move: ThreadMenuMove) => {
     const visibleIds = readReorderScope(threadId).visibleIds;
@@ -1721,12 +1870,20 @@ export const NavRail = memo(function NavRail({
       onRename: (id) => {
         if (isSpine) setSidebarCollapsed(false);
         setConfirmDeleteThreadId(null);
+        setChiefConfirm(null);
         setRenamingThreadId(id);
       },
       onRequestDelete: (id) => {
         if (isSpine) setSidebarCollapsed(false);
         setRenamingThreadId(null);
+        setChiefConfirm(null);
         setConfirmDeleteThreadId(id);
+      },
+      onRequestChiefOfStaffReplace: (id, scope) => {
+        if (isSpine) setSidebarCollapsed(false);
+        setRenamingThreadId(null);
+        setConfirmDeleteThreadId(null);
+        setChiefConfirm({ threadId: id, scope });
       },
       ...(reorderable && cardId !== undefined && rowIndex !== -1
         ? {
@@ -2040,6 +2197,7 @@ export const NavRail = memo(function NavRail({
         isSelected={summary.thread.id === activeThreadId}
         isRenaming={renamingThreadId === summary.thread.id}
         confirmDelete={confirmDeleteThreadId === summary.thread.id}
+        confirmChiefScope={chiefConfirm?.threadId === summary.thread.id ? chiefConfirm.scope : null}
         isDragging={isDragging}
         isAnyDragging={dragState !== null}
         dropIndicator={dropIndicator}
@@ -2047,6 +2205,7 @@ export const NavRail = memo(function NavRail({
         onSelect={handleSelectThread}
         onToggleSettle={handleToggleSettle}
         onConfirmDeleteChange={handleConfirmDeleteChange}
+        onConfirmChiefEnd={handleConfirmChiefEnd}
         onDelete={handleDeleteThread}
         onRenameEnd={handleRenameEnd}
         onOpenBeside={onOpenBeside}
@@ -2452,9 +2611,13 @@ export const NavRail = memo(function NavRail({
                     isSelected={summary.thread.id === activeThreadId}
                     isRenaming={renamingThreadId === summary.thread.id}
                     confirmDelete={confirmDeleteThreadId === summary.thread.id}
+                    confirmChiefScope={
+                      chiefConfirm?.threadId === summary.thread.id ? chiefConfirm.scope : null
+                    }
                     onSelect={handleSelectThread}
                     onToggleSettle={handleToggleSettle}
                     onConfirmDeleteChange={handleConfirmDeleteChange}
+                    onConfirmChiefEnd={handleConfirmChiefEnd}
                     onDelete={handleDeleteThread}
                     onRenameEnd={handleRenameEnd}
                     onOpenBeside={onOpenBeside}

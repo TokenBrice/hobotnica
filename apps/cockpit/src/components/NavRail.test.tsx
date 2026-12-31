@@ -2661,6 +2661,209 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(activeIds()).toEqual(["t-act-3", "t-act-2", "t-act-1"]);
   });
 
+  describe("Chief of Staff rows", () => {
+    const dispatchCommand = vi.fn();
+    const cardIds = (scope: ParentNode = container) =>
+      Array.from(scope.querySelectorAll<HTMLElement>("[data-thread-card]")).map(
+        (el) => el.dataset.threadCard,
+      );
+    const card = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-thread-card="${id}"]`)!;
+    const button = (scope: ParentNode, label: string) =>
+      Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
+        (item) => item.textContent?.trim() === label,
+      )!;
+    const render = (collapsed = false) =>
+      act(() => {
+        root.render(
+          collapsed ? (
+            <NavRail collapsed searchInputRef={createRef()} onStartDraft={vi.fn()} />
+          ) : (
+            <NavRailWithContextMenu searchInputRef={createRef()} onStartDraft={vi.fn()} />
+          ),
+        );
+      });
+    const openMenu = (id: string) =>
+      act(() => {
+        closeContextMenu();
+        card(id).dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+        );
+      });
+    const click = (el: HTMLElement) => act(() => el.click());
+
+    beforeEach(() => {
+      window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
+      dispatchCommand.mockReset().mockResolvedValue({ sequence: 1 });
+      useCockpitStore.setState({
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: {
+            "proj-a": makeNamedProject("proj-a", "Alpha"),
+            "proj-b": makeNamedProject("proj-b", "Beta"),
+          },
+          threadsById: {
+            "a-1": makeNavThread("a-1", "proj-a", { title: "Alpha One", activeOrderKey: "eb" }),
+            "b-1": makeNavThread("b-1", "proj-b", { title: "Beta One", activeOrderKey: "hb" }),
+            "a-2": makeNavThread("a-2", "proj-a", { title: "Alpha Two", activeOrderKey: "mb" }),
+            "b-chief": makeNavThread("b-chief", "proj-b", {
+              title: "Beta Chief",
+              activeOrderKey: "tb",
+              chiefOfStaffScope: "project",
+            }),
+          },
+        },
+        dispatchCommand: dispatchCommand as never,
+      });
+    });
+
+    afterEach(() => {
+      window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
+    });
+
+    it("pins the row inside its project without reordering project sectors", () => {
+      render();
+      expect(cardIds()).toEqual(["a-1", "b-1", "a-2", "b-chief"]);
+      click(container.querySelector<HTMLElement>('[data-nav-group-toggle="true"]')!);
+      const sectors = Array.from(container.querySelectorAll<HTMLElement>("[data-project-sector]"));
+      expect(sectors.map((el) => [el.dataset.projectSector, cardIds(el)])).toEqual([
+        ["proj-a", ["a-1", "a-2"]],
+        ["proj-b", ["b-chief", "b-1"]],
+      ]);
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-b"));
+      expect(cardIds()).toEqual(["b-chief", "b-1"]);
+    });
+
+    it("labels cards, settled rows and spine reticles in text", () => {
+      const shell = useCockpitStore.getState().shell;
+      useCockpitStore.setState((state) => ({
+        uiPrefs: { ...state.uiPrefs, settledShelfExpanded: true },
+        shell: {
+          ...shell,
+          threadsById: {
+            ...shell.threadsById,
+            old: makeNavThread("old", "proj-a", { settledAt: T1, chiefOfStaffScope: "global" }),
+          },
+        },
+      }));
+      render();
+      const badge = (el: Element) =>
+        el.querySelector("[data-chief-of-staff-badge]")?.textContent ?? null;
+      expect(badge(card("b-chief"))).toBe("CoS");
+      expect(badge(card("a-1"))).toBeNull();
+      expect(badge(container.querySelector('[data-settled-thread-row="old"]')!)).toBe("Global CoS");
+
+      render(true);
+      const reticle = container.querySelector('[data-nav-spine-item="b-chief"]')!;
+      expect(reticle.getAttribute("aria-label")).toContain("Project Chief of Staff");
+      expect(reticle.querySelector("[data-spine-chief-pip]")?.textContent).toBe("CoS");
+      expect(
+        container.querySelector('[data-nav-spine-item="a-1"] [data-spine-chief-pip]'),
+      ).toBeNull();
+    });
+
+    it("cannot be dragged, moved, or given a new key by another thread's reorder", async () => {
+      act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-b"));
+      const shell = useCockpitStore.getState().shell;
+      useCockpitStore.setState({
+        shell: {
+          ...shell,
+          // Unkeyed neighbors force a spread of the whole visible order.
+          threadsById: {
+            ...shell.threadsById,
+            "b-1": makeNavThread("b-1", "proj-b", { createdAt: T3 }),
+            "b-2": makeNavThread("b-2", "proj-b", { createdAt: T2 }),
+            "b-3": makeNavThread("b-3", "proj-b", { createdAt: T1 }),
+          },
+        },
+      });
+      render();
+      const cards = mockActiveCardRects(container, 200);
+      expect(cardIds()).toEqual(["b-chief", "b-1", "b-2", "b-3"]);
+
+      const drag = async (from: HTMLElement, startY: number, endY: number) =>
+        act(async () => {
+          from.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: startY }));
+          window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: endY }));
+          window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: endY }));
+          await Promise.resolve();
+        });
+      act(() => {
+        cards[0]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 230 }));
+        window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 440 }));
+      });
+      expect(container.querySelector("[data-thread-dragging]")).toBeNull();
+      act(() => {
+        window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 440 }));
+      });
+      expect(dispatchCommand).not.toHaveBeenCalled();
+
+      openMenu("b-chief");
+      const menuText = container.querySelector('[data-context-menu="primary"]')!.textContent;
+      expect(menuText).toContain("Remove Chief of Staff");
+      expect(menuText).not.toContain("Move down");
+      expect(menuText).not.toContain("Auto-settle");
+      act(() => closeContextMenu());
+
+      // Dropping onto the pinned row lands right below it.
+      await drag(cards[2]!, 350, 210);
+      const reordered = dispatchCommand.mock.calls.map(([command]) => command);
+      expect(reordered.length).toBeGreaterThan(0);
+      expect(reordered.every((command) => command.type === "thread.active.reorder")).toBe(true);
+      expect(reordered.map((command) => command.threadId)).not.toContain("b-chief");
+      expect(cardIds()).toEqual(["b-chief", "b-2", "b-1", "b-3"]);
+    });
+
+    it("confirms before replacing a holder and dispatches a free role at once", () => {
+      render();
+      const confirm = () =>
+        card("b-1").querySelector<HTMLElement>('[data-chief-of-staff-confirm="project"]');
+
+      openMenu("b-1");
+      click(button(container, "Set as Project Chief of Staff"));
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(confirm()!.textContent).toContain("Replace Beta Chief as Project Chief of Staff?");
+      expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
+
+      act(() => {
+        confirm()!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(confirm()).toBeNull();
+      expect(document.activeElement).toBe(card("b-1").querySelector(":scope > button"));
+      expect(dispatchCommand).not.toHaveBeenCalled();
+
+      openMenu("b-1");
+      click(button(container, "Set as Project Chief of Staff"));
+      click(button(confirm()!, "Confirm"));
+      expect(confirm()).toBeNull();
+      expect(dispatchCommand.mock.calls).toEqual([
+        [
+          {
+            type: "thread.chief-of-staff.set",
+            commandId: expect.any(String),
+            threadId: "b-1",
+            scope: "project",
+          },
+        ],
+      ]);
+
+      // Another project's slot is free, and so is the global one.
+      dispatchCommand.mockClear();
+      openMenu("a-1");
+      click(button(container, "Set as Project Chief of Staff"));
+      openMenu("a-1");
+      click(button(container, "Set as Global Chief of Staff"));
+      expect(container.querySelector("[data-chief-of-staff-confirm]")).toBeNull();
+      expect(dispatchCommand.mock.calls.map(([command]) => command.scope)).toEqual([
+        "project",
+        "global",
+      ]);
+    });
+  });
+
   it("rebuilds visibleIds at drop time after a background shell update lands mid-drag", async () => {
     const dispatched: Array<{ readonly type: string; readonly [key: string]: unknown }> = [];
     const dispatchCommand = vi.fn(async (command: { readonly type: string }) => {

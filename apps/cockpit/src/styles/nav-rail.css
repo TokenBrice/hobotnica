@@ -454,6 +454,11 @@
   pointer-events: none;
 }
 
+.nav-spine-chief-pip {
+  inset: 1px auto auto 2px;
+  color: var(--accent-brand);
+}
+
 .nav-spine-overflow {
   display: inline-flex;
   flex-shrink: 0;

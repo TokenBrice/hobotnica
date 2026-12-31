@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2AppThread,
+  WireOrchestrationV2ChiefOfStaffScope,
   WireOrchestrationV2OlderSettledCursor,
   WireOrchestrationV2OlderSettledThreads,
   WireOrchestrationV2OlderSettledThreadsPage,
@@ -993,6 +994,32 @@ export interface FlatNavThreadsResult {
   readonly unloadedSettledCount: number;
 }
 
+/** Sort rank of the pinned Chief of Staff rows: global, then project, then everything else. */
+export function chiefOfStaffRank(
+  thread: Pick<WireOrchestrationV2ThreadShell, "chiefOfStaffScope">,
+): 0 | 1 | 2 {
+  if (thread.chiefOfStaffScope === "global") return 0;
+  return thread.chiefOfStaffScope === "project" ? 1 : 2;
+}
+
+/** The other loaded thread that would lose the role if `thread` took it. */
+export function findOtherChiefOfStaff(
+  threadsById: ShellState["threadsById"],
+  thread: Pick<WireOrchestrationV2ThreadShell, "id" | "projectId">,
+  scope: WireOrchestrationV2ChiefOfStaffScope,
+): WireOrchestrationV2ThreadShell | null {
+  return (
+    Object.values(threadsById).find(
+      (other) =>
+        other.id !== thread.id &&
+        other.chiefOfStaffScope === scope &&
+        other.deletedAt === null &&
+        other.archivedAt === null &&
+        (scope === "global" || other.projectId === thread.projectId),
+    ) ?? null
+  );
+}
+
 function compareActiveFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
   const leftKey = left.thread.activeOrderKey || null;
   const rightKey = right.thread.activeOrderKey || null;
@@ -1190,7 +1217,15 @@ export function selectFlatNavThreads(
     }
   }
 
-  const sortedActive = active.toSorted(compareActiveFlatThreads);
+  // Across projects only the global role is pinned: project sectors follow first appearance here,
+  // so lifting a project's own Chief of Staff would reorder them.
+  const pinRank = ({ thread }: FlatNavThreadSummary) =>
+    projectFilterId === null && thread.chiefOfStaffScope === "project"
+      ? 2
+      : chiefOfStaffRank(thread);
+  const sortedActive = active.toSorted(
+    (left, right) => pinRank(left) - pinRank(right) || compareActiveFlatThreads(left, right),
+  );
   const sortedSettled = settled.toSorted(compareSettledFlatThreads);
 
   return {

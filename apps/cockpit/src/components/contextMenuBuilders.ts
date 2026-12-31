@@ -1,3 +1,5 @@
+import type { WireOrchestrationV2ChiefOfStaffScope } from "@hobotnica/contracts/cockpitWireTypes";
+
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { getT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
@@ -13,7 +15,11 @@ import type {
   ContextMenuPayload,
   ThreadMenuReorder,
 } from "../state/contextMenu.ts";
-import { isThreadSettled } from "../state/shellReducer.ts";
+import {
+  findOtherChiefOfStaff,
+  isListedOrchestratorThread,
+  isThreadSettled,
+} from "../state/shellReducer.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { reportCommandFailure } from "../state/useThreadDispatch.ts";
 import { toggleThreadLibrary } from "../state/workspaceCommands.ts";
@@ -113,6 +119,9 @@ interface ThreadMenuOptions {
   readonly onStartDraft?: ((projectId?: string | null) => void) | undefined;
   readonly onRename?: ((threadId: string) => void) | undefined;
   readonly onRequestDelete?: ((threadId: string) => void) | undefined;
+  readonly onRequestChiefOfStaffReplace?:
+    | ((threadId: string, scope: WireOrchestrationV2ChiefOfStaffScope) => void)
+    | undefined;
   readonly reorder?: ThreadMenuReorder | undefined;
 }
 
@@ -125,7 +134,7 @@ function buildThreadMenu(
   state: CockpitState,
   options: ThreadMenuOptions,
 ): { readonly label: string; readonly items: ReadonlyArray<ContextMenuItem> } {
-  const { threadId, reorder } = options;
+  const { threadId } = options;
   const shellThread = state.shell.threadsById[threadId] ?? null;
   const projection = rootSession(state, threadId).projection;
   const thread = shellThread ?? projection?.thread ?? null;
@@ -133,6 +142,9 @@ function buildThreadMenu(
 
   const project = state.shell.projectsById[thread.projectId] ?? null;
   const settled = isThreadSettled(thread);
+  const chiefScope = thread.chiefOfStaffScope ?? null;
+  // The server rejects moving a pinned Chief of Staff.
+  const reorder = chiefScope === null ? options.reorder : undefined;
   const autoSettleEnabled = thread.autoSettleDisabledAt == null;
   const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
   const isFilteredToProject = project !== null && state.selectedProjectFilterId === project.id;
@@ -263,8 +275,68 @@ function buildThreadMenu(
       onSelect: () => state.setSelectedProjectFilterId(isFilteredToProject ? null : project.id),
     });
   }
-  items.push(
-    {
+  if (isListedOrchestratorThread(thread)) {
+    const chiefItem = (
+      scope: WireOrchestrationV2ChiefOfStaffScope,
+      label: string,
+      replaceLabel: (title: string) => string,
+    ): ContextMenuItem => {
+      const findHolder = () =>
+        findOtherChiefOfStaff(useCockpitStore.getState().shell.threadsById, thread, scope);
+      const id = `chief-of-staff-${scope}`;
+      const set = () => void state.setThreadChiefOfStaff(threadId, scope);
+      const requestReplace = options.onRequestChiefOfStaffReplace;
+      if (requestReplace) {
+        return {
+          kind: "action",
+          id,
+          label,
+          onSelect: () => (findHolder() === null ? set() : requestReplace(threadId, scope)),
+        };
+      }
+      // Without a row to confirm in, naming the current holder in a submenu is the confirmation.
+      const holder = findHolder();
+      if (holder === null) return { kind: "action", id, label, onSelect: set };
+      return {
+        kind: "submenu",
+        id,
+        label,
+        items: [
+          {
+            kind: "action",
+            id: `${id}-replace`,
+            label: replaceLabel(holder.title || t("Untitled thread")),
+            onSelect: set,
+          },
+        ],
+      };
+    };
+    if (chiefScope !== "project") {
+      items.push(
+        chiefItem("project", t("Set as Project Chief of Staff"), (title) =>
+          t("Replace {title} as Project Chief of Staff?", { title }),
+        ),
+      );
+    }
+    if (chiefScope !== "global") {
+      items.push(
+        chiefItem("global", t("Set as Global Chief of Staff"), (title) =>
+          t("Replace {title} as Global Chief of Staff?", { title }),
+        ),
+      );
+    }
+    if (chiefScope !== null) {
+      items.push({
+        kind: "action",
+        id: "chief-of-staff-remove",
+        label: t("Remove Chief of Staff"),
+        onSelect: () => void state.setThreadChiefOfStaff(threadId, null),
+      });
+    }
+  }
+  // The Chief of Staff never settles automatically, so the setting would do nothing.
+  if (chiefScope === null) {
+    items.push({
       kind: "submenu",
       id: "auto-settle",
       label: t("Auto-settle behavior"),
@@ -302,9 +374,9 @@ function buildThreadMenu(
             ),
         },
       ],
-    },
-    { kind: "separator", id: "sep-tools" },
-  );
+    });
+  }
+  items.push({ kind: "separator", id: "sep-tools" });
   if (cwd) {
     items.push({
       kind: "action",
@@ -479,6 +551,7 @@ export function resolveContextMenuContent(
         onStartDraft: payload.onStartDraft,
         onRename: payload.onRename,
         onRequestDelete: payload.onRequestDelete,
+        onRequestChiefOfStaffReplace: payload.onRequestChiefOfStaffReplace,
         reorder: payload.reorder,
       });
     }

@@ -1921,6 +1921,21 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
       },
 
+      setThreadChiefOfStaff: async (threadId, scope) => {
+        const epoch = runtime.epoch;
+        try {
+          await get().dispatchCommand({
+            type: "thread.chief-of-staff.set",
+            commandId: newClientId("cmd"),
+            threadId,
+            scope,
+          });
+        } catch (error) {
+          if (epoch !== runtime.epoch) return;
+          set({ lastError: `Could not update Chief of Staff. ${errorMessageOf(error)}` });
+        }
+      },
+
       dispatchCommand: async (command) => {
         if (
           command.type === "runtime-request.respond" ||

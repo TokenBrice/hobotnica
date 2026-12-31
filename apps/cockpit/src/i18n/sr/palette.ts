@@ -166,6 +166,13 @@ export default {
   "Auto-settle behavior": "Аутоматско завршавање",
   "Auto-settle enabled": "Аутоматско завршавање укључено",
   "Keep active": "Задржи активно",
+  "Set as Project Chief of Staff": "Постави за шефа кабинета пројекта",
+  "Set as Global Chief of Staff": "Постави за глобалног шефа кабинета",
+  "Replace {title} as Project Chief of Staff?":
+    "Заменити нит {title} на месту шефа кабинета пројекта?",
+  "Replace {title} as Global Chief of Staff?":
+    "Заменити нит {title} на месту глобалног шефа кабинета?",
+  "Remove Chief of Staff": "Уклони улогу шефа кабинета",
   "Open workspace in editor": "Отвори радни простор у уређивачу",
   "Actions for {title}": "Радње за {title}",
   thread: "нит",

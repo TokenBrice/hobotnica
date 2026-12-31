@@ -132,4 +132,15 @@ export default {
   "Searching older threads...": "Претраживање старијих нити...",
   "Show 25 more": "Прикажи још 25",
   "Focus pane {slot}": "Фокусирај панел {slot}",
+  Confirm: "Потврди",
+  CoS: "ШК",
+  "Global CoS": "Глобални ШК",
+  "Project Chief of Staff": "Шеф кабинета пројекта",
+  "Global Chief of Staff": "Глобални шеф кабинета",
+  "Set as Project Chief of Staff?": "Поставити за шефа кабинета пројекта?",
+  "Set as Global Chief of Staff?": "Поставити за глобалног шефа кабинета?",
+  "Replace {title} as Project Chief of Staff?":
+    "Заменити нит {title} на месту шефа кабинета пројекта?",
+  "Replace {title} as Global Chief of Staff?":
+    "Заменити нит {title} на месту глобалног шефа кабинета?",
 } satisfies Messages;

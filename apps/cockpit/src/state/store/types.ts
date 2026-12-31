@@ -5,6 +5,7 @@ import type {
   WireLocalAuthSessionState,
   WireModelSelection,
   WireOrchestrationV2AppThread,
+  WireOrchestrationV2ChiefOfStaffScope,
   WireOrchestrationV2DispatchCommandResult,
   WireOrchestrationV2ForceStopThreadResult,
   WireOrchestrationV2GetTurnItemResult,
@@ -543,6 +544,11 @@ export interface CockpitStoreState {
   readonly dispatchCommand: (
     command: WirePublicOrchestrationV2Command,
   ) => Promise<WireOrchestrationV2DispatchCommandResult>;
+  /** Gives the thread the role, taking it from any other holder; null removes it. Failures land in `lastError`. */
+  readonly setThreadChiefOfStaff: (
+    threadId: string,
+    scope: WireOrchestrationV2ChiefOfStaffScope | null,
+  ) => Promise<void>;
   /** Resends a rejected launch under its original IDs. */
   readonly retryFailedLaunch: (projectId: string) => Promise<void>;
   readonly discardFailedLaunch: (projectId: string) => void;

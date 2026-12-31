@@ -147,6 +147,114 @@ describe("unified thread context menu builder", () => {
     expect(labels(unordered.items).some((label) => label.startsWith("Move "))).toBe(false);
   });
 
+  describe("Chief of Staff", () => {
+    const cosLabels = (items: ReadonlyArray<ContextMenuItem>) =>
+      labels(items).filter((label) => label.includes("Chief of Staff"));
+    const setThreads = (...threads: ReadonlyArray<WireOrchestrationV2ThreadShell>) =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+        },
+      }));
+    const rowMenu = (id: string, overrides = {}) =>
+      resolveContextMenuContent(navRowPayload(rowElement({ "data-thread-card": id }), overrides))
+        .items;
+
+    it("offers the roles the thread does not hold and removal once it holds one", () => {
+      setThreads(
+        makeMenuThread("plain"),
+        makeMenuThread("project", { chiefOfStaffScope: "project" }),
+        makeMenuThread("global", { chiefOfStaffScope: "global" }),
+      );
+      expect(cosLabels(rowMenu("plain"))).toEqual([
+        "Set as Project Chief of Staff",
+        "Set as Global Chief of Staff",
+      ]);
+      expect(cosLabels(rowMenu("project"))).toEqual([
+        "Set as Global Chief of Staff",
+        "Remove Chief of Staff",
+      ]);
+      expect(cosLabels(rowMenu("global"))).toEqual([
+        "Set as Project Chief of Staff",
+        "Remove Chief of Staff",
+      ]);
+    });
+
+    it("offers no role on threads that cannot hold one", () => {
+      const lineage = makeMenuThread("base").lineage;
+      setThreads(
+        makeMenuThread("subagent", { lineage: { ...lineage, relationshipToParent: "subagent" } }),
+        makeMenuThread("side", { lineage: { ...lineage, sideChat: true } }),
+        makeMenuThread("step", { lineage: { ...lineage, workflowStep: true } }),
+        makeMenuThread("archived", { archivedAt: T0 }),
+      );
+      for (const id of ["subagent", "side", "step", "archived"]) {
+        expect(labels(rowMenu(id))).toContain("Settle");
+        expect(cosLabels(rowMenu(id))).toEqual([]);
+      }
+    });
+
+    it("hides reorder and auto-settle on a pinned thread", () => {
+      setThreads(makeMenuThread("chief", { chiefOfStaffScope: "project" }));
+      const items = labels(
+        rowMenu("chief", { reorder: { canMoveUp: true, canMoveDown: true, onMove: vi.fn() } }),
+      );
+      for (const hidden of ["Move to top", "Move up", "Move down", "Auto-settle behavior"]) {
+        expect(items).not.toContain(hidden);
+      }
+      expect(items).toContain("Copy");
+    });
+
+    it("dispatches a free role and removal immediately, and asks the row before replacing", () => {
+      const onRequestChiefOfStaffReplace = vi.fn();
+      const overrides = { onRequestChiefOfStaffReplace };
+      setThreads(
+        makeMenuThread("holder", { chiefOfStaffScope: "project" }),
+        makeMenuThread("plain"),
+      );
+      selectItem(rowMenu("plain", overrides), "Set as Global Chief of Staff");
+      expect(dispatchCommand).toHaveBeenLastCalledWith({
+        type: "thread.chief-of-staff.set",
+        commandId: expect.any(String),
+        threadId: "plain",
+        scope: "global",
+      });
+      selectItem(rowMenu("holder", overrides), "Remove Chief of Staff");
+      expect(dispatchCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({ threadId: "holder", scope: null }),
+      );
+      expect(onRequestChiefOfStaffReplace).not.toHaveBeenCalled();
+
+      dispatchCommand.mockClear();
+      selectItem(rowMenu("plain", overrides), "Set as Project Chief of Staff");
+      expect(onRequestChiefOfStaffReplace).toHaveBeenCalledWith("plain", "project");
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    });
+
+    it("names the current holder in a submenu when the menu has no row to confirm in", () => {
+      setThreads(
+        makeMenuThread("holder", { title: "Old Chief", chiefOfStaffScope: "project" }),
+        makeMenuThread("plain"),
+      );
+      const { items } = resolveContextMenuContent({ kind: "thread", threadId: "plain" });
+      const submenu = items.find((item) => item.id === "chief-of-staff-project");
+      if (submenu?.kind !== "submenu") throw new Error("missing replacement submenu");
+      selectItem(submenu.items, "Replace Old Chief as Project Chief of Staff?");
+      expect(dispatchCommand).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: "plain", scope: "project" }),
+      );
+    });
+
+    it("reports a rejected change through lastError", async () => {
+      dispatchCommand.mockRejectedValue(new Error("Thread is archived."));
+      await useCockpitStore.getState().setThreadChiefOfStaff("active", "global");
+      expect(useCockpitStore.getState().lastError).toBe(
+        "Could not update Chief of Staff. Thread is archived.",
+      );
+    });
+  });
+
   it("localizes built-in labels in Serbian while copied values, payloads, and project names stay verbatim", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

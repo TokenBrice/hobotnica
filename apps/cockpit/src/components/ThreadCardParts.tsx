@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ChiefOfStaffScope,
   WireOrchestrationV2ThreadShell,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -259,6 +260,23 @@ export function ThreadPlanTrace({ plan }: { readonly plan: NavPlanReadout }) {
   );
 }
 
+export function ChiefOfStaffBadge({
+  scope,
+}: {
+  readonly scope: WireOrchestrationV2ChiefOfStaffScope;
+}) {
+  const t = useT("navigation");
+  return (
+    <span
+      data-chief-of-staff-badge={scope}
+      title={scope === "global" ? t("Global Chief of Staff") : t("Project Chief of Staff")}
+      className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] border border-[var(--syn-brand-border)] bg-[var(--syn-brand-surface)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
+    >
+      {scope === "global" ? t("Global CoS") : t("CoS")}
+    </span>
+  );
+}
+
 function AgentCountChip({ count, tone }: { readonly count: number; readonly tone: AgentTone }) {
   const t = useT("navigation");
   return (
@@ -505,6 +523,7 @@ export function ThreadCardBody({
   const showBranch = Boolean(thread.branch && thread.branch.length > 0);
   const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
   const hasMetaRow =
+    thread.chiefOfStaffScope !== undefined ||
     hasGitHobotnicaDraft ||
     plan !== null ||
     activeChildCount > 0 ||
@@ -567,6 +586,9 @@ export function ThreadCardBody({
 
       {hasMetaRow ? (
         <div className="nav-thread-meta mt-1 text-2xs">
+          {thread.chiefOfStaffScope !== undefined ? (
+            <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
+          ) : null}
           {hasGitHobotnicaDraft ? (
             <span
               data-githobotnica-draft-badge="true"
