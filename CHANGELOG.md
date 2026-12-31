@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-31
+
+Hobotnica 0.6.8 hardens the **Hobotnica <-> ClaudeVille portrait and telemetry bridge** for idle, restarted, and repo-specific **Chief of Staff (CoS)** threads, populates authoritative workspace `cwd` for non-worktree threads and native subagents, and renders crisp pixel-art ClaudeVille portraits inside **Tier 1 (Global CoS)** and **Tier 2 (Project CoS)** star cores in **Constellation (`Ctrl+1`)**.
+
+> Upgrading from `v0.6.7` requires no SQLite schema migrations, wire-contract changes, or settings changes.
+
+### Added
+
+- **Constellation (`Ctrl+1`) Tier 1 & Tier 2 Chief of Staff star-core portraits (Canvas + SVG parity):** when ClaudeVille portraits are enabled and at least one CoS star is on screen, circularly clips pixel-crisp ClaudeVille agent busts (`ctx.imageSmoothingEnabled = false` on Canvas and `image-rendering: pixelated` with `<clipPath>` and `<image onError>` fallback on SVG) inside the Global CoS and Project CoS corona rings while keeping Tier 3+ regular Orchestrators on their repo favicons and falling back seamlessly to the 4-point compass star / repo favicons whenever ClaudeVille is disabled, loading, or errored.
+
+### Fixed
+
+- **Authoritative ClaudeVille portrait resolution & cache-key isolation (`?chiefOfStaffScope=` + `?project=`):** stops forwarding Hobotnica's internal `thread.activeProviderThreadId` (`provider-thread:...`) as `nativeSessionId` across all root-thread `AgentPortrait` callers (`ThreadCardParts`, `NavRail` collapsed spine and settled rows); introduces sanitized single-segment `project` slugs (`sanitizeProjectSlug` / `deriveProjectSlug`) and allowlists `chiefOfStaffScope` (`"project" | "global"`) + `project` across Cockpit `identityKey` (with opaque hashed `identityRevision` for provider-thread reattachment), `http.ts`, and `claudeVilleProtocol.ts` server `portraitCache` keys; resolves authoritative `chiefOfStaffScope`, `project` slug, and `nativeThreadRef.nativeId` server-side from `ProjectionStoreV2` / `ProjectStoreV2` by `threadId` (failing closed on store errors and isolating direct and nested provider-native subagents); and routes `/api/portrait*` GETs through Linux peer-UID-verified loopback requests (`SECURITY.md` updated).
+- **Authoritative workspace `cwd` telemetry for non-worktree threads & native subagents:** caches `ProjectStore` `{ title, workspaceRoot, fetchedAtMs }` in `SubagentActivityHub` so non-worktree threads push `thread.worktreePath ?? project.workspaceRoot` instead of `cwd: null`, refreshes on project `adopt-folder` / rename / TTL expiry, propagates updated `cwd` and `projectName` to owned provider-native subagents as urgent bridge pushes, and wires `provider-session.{attached,updated}` into `ingestDomainEvent` as a provisional fallback.
+
 ## [0.6.7] - 2026-12-31
 
 Hobotnica 0.6.7 introduces **Tri-Hue Executive Split** styling for incoming **Chief of Staff (CoS)** and inter-thread messages in the Cockpit Timeline and `QueueTray`, making Human, Global CoS, Project CoS, and generic agent messages immediately distinguishable while scrolling without adding any wire changes or entry CSS overhead.
@@ -1039,7 +1054,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.7...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/TokenBrice/hobotnica/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/TokenBrice/hobotnica/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/TokenBrice/hobotnica/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/TokenBrice/hobotnica/compare/v0.6.4...v0.6.5
