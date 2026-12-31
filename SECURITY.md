@@ -95,6 +95,14 @@ model selection, including a project default, cannot set an agent mode the calle
 The role grants no approval authority: approvals stay human-only, and a Chief of Staff can answer
 only pending questions. The role's instructions guide the agent and enforce none of these limits.
 
+A thread watch (`ThreadWatchStore.ts`, `ThreadWatchReactor.ts`) durably records that one thread wants to
+be woken when another's run settles or blocks. Any top-level thread can register one for a thread within
+its modes; delegated subagents cannot. The watcher owns the row: it survives the target's deletion and
+purge, and goes when the watcher is purged. Deleting or archiving the watcher stops its wakes. A wake is a
+queued server notification that runs in the watcher's own modes. Evaluating a new watch drops the
+registering call's `DispatchModeLimit` for that delivery only. A wake about an approval only reports it
+and never grants the right to answer.
+
 ### Managed worktree mutations
 
 `hobotnica_worktree_cleanup` requires a live local Full access / Default caller with the worktree capability and an app-owned child. Cleanup requires an exclusive managed checkout, an idle child, and clean, unlocked Git worktrees with verified administrative back-pointers. A paused or active task on the parent prevents cleanup of that child.
@@ -287,6 +295,7 @@ A real security finding crosses one of these boundaries:
 - **Loopback, Host, & Origin guard:** [`LoopbackGuard.ts`](apps/server/src/security/LoopbackGuard.ts)
 - **Zero phone-home gate:** [`noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
 - **MCP auth, exposure & subagent policy:** in [`apps/server/src/mcp/`](apps/server/src/mcp): `McpHttpServer.ts`, `mcpAuthMiddleware.ts`, `mcpArgumentGuard.ts`, `McpSessionRegistry.ts`, `McpToolAccess.ts`, `McpInvocationContext.ts`, `McpToolExposure.ts`, `McpClientInput.ts`, `threadAccess.ts`, `threadLaunch.ts`, `linkOrigin.ts` ([authoring rules](docs/internals/08_mcp-tools.md))
+- **Thread watches:** in [`apps/server/src/orchestration-v2/`](apps/server/src/orchestration-v2): `ThreadWatchStore.ts`, `ThreadWatchReactor.ts`
 - **Worktree mutations:** [`TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`taskFolderCleanupMerged.ts`](apps/server/src/workspace/taskFolderCleanupMerged.ts), [`worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
 - **Secret requests:** [`SecretRequests.ts`](apps/server/src/secrets/SecretRequests.ts)
 - **Full-history search index:** [`extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)

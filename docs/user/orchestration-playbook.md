@@ -22,6 +22,29 @@ Tool contracts and patterns for running multi-agent tasks and waves through `orc
 - **Wave notices** are capped at 16,000 UTF-8 bytes. When space is tight, the notice lists verdict counts, puts blockers and failure reasons first, and explains how to fetch individual seats.
 - A failed task result carries `failure` with the provider's failure class, code, and whether it is retryable. It does not recommend a next step.
 
+## Chief of Staff and async thread watches
+
+A [Chief of Staff thread](./thread-sidebar.md#chief-of-staff-threads) starts and follows top-level threads, which appear in the Threads library and can be steered like any other. Work flows down in stages:
+
+1. The Global Chief of Staff sends a mission to a repo's Project Chief of Staff with `hobotnica_thread_send`.
+2. The Project Chief of Staff launches one top-level Orchestrator thread per implementation with `hobotnica_thread_launch`.
+3. Each Orchestrator runs its own subagents with `delegate_task` or `delegate_wave`.
+
+**Launching.** Among agents running in threads, only a Chief of Staff can call `hobotnica_thread_launch`.
+
+- A `project` Chief of Staff launches only in its own project. A `global` one launches in its own project or Scratch.
+- Each launch needs a message or attachments. It gets a new worktree by default, or the shared folder in Scratch or without a commit.
+- A Chief of Staff can have at most 12 active launched threads. Launched threads do not inherit the role.
+
+**Watching.** `watch: true` wakes the calling thread when the watched run settles or gets blocked. It is the default when a Chief of Staff launches a thread, and optional on `hobotnica_thread_send` for any top-level thread. Delegated subagents cannot watch threads. Wakes are queued behind the watcher's current turn, and watches survive a server restart.
+
+- **Settled** means the run, its subagents, and any watches it started have finished. It does not wait for a linked pull request to merge.
+- **Blocked** means the thread has a pending question or approval. The watcher may answer a question when your instructions make the answer clear. Approvals stay with you, in **Triage**.
+- **`wakeGroup`** combines the settlement wakes of several watches into one. Questions and approvals do not wait for the group.
+- As with subagents, end the turn instead of polling.
+
+**Finding threads.** `hobotnica_project_list` returns each project's `chiefOfStaffThreadId`. `hobotnica_thread_list` filters by `chiefOfStaffOnly` or `launchedByThreadId`; add `allProjects: true` to look beyond the current project.
+
 ## Reading results and acknowledging them
 
 | Call                                              | Returns                                                                  | Acknowledges the completion?                                                  |

@@ -42,6 +42,17 @@ The Threads library on the left (`Ctrl+B` to collapse/expand, `Alt+1` or pressin
   - **Settle / Unsettle**: Move finished work to the **Settled** section (remains searchable; sending a new message or unsettling reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.
   - **Fork**: Fork an existing thread from the latest stable run via the stream header or `/fork` in the composer.
 
+### Chief of Staff threads
+
+A **Chief of Staff** is a long-lived thread that hands work to other threads and reports back to you. Open the thread menu to give a thread the role or remove it. Only you can do this; agents cannot.
+
+- **Scope**: You can have one Global Chief of Staff, plus one Project Chief of Staff in each project. Giving the role to another thread takes it from the current holder of the same scope. Subagents, side chats, workflow steps, and archived threads cannot hold it.
+- **Pinned**: The thread stays at the top of its project and of the **All Projects** list, and cannot be reordered.
+- **Settling**: It never settles automatically. You can still settle it yourself. Giving the role to a settled thread unsettles it.
+- **Origin chip**: A thread launched by a Chief of Staff shows **From** and that thread's name. Click the chip to open the Chief of Staff.
+
+See [Chief of Staff and async thread watches](./orchestration-playbook.md#chief-of-staff-and-async-thread-watches) for how these threads delegate.
+
 ### Return to earlier messages
 
 Switching threads or pressing `Ctrl+Shift+S` brings back the thread’s draft and the row you were reading at the same offset. If a command finished and joined a group while you were away, the timeline returns to the group header. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
@@ -56,6 +67,8 @@ Configure automatic settlement in **Settings → General → Projects** (`Ctrl+S
 
 - **Auto-settle inactive threads after (days)**: Automatically settles idle threads after the configured number of days (leave blank to disable).
 - **Auto-settle thread on PR merge**: Moves a thread to **Settled** automatically once its linked GitHub pull request merges. Active work, pending approvals/questions, and watched PRs block auto-settlement.
+
+[Chief of Staff threads](#chief-of-staff-threads) are exempt from both.
 
 ## Loading long threads
 

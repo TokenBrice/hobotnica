@@ -64,6 +64,11 @@ declaration:
   every call. Building a handlers layer fails when a thread-bound tool would be
   offered to outside clients ("refuses to build a thread-bound tool that outside clients would be
   offered").
+- **A role-gated tool needs both checks.** `hiddenFromNonChiefOfStaffThreads` hides
+  `hobotnica_thread_launch` from threads without the role, using the role read for the request. The
+  handler reloads the caller and checks its role, target, and launch cap again just before the launch
+  commits, because the owner can remove the role mid-call. The limits are in
+  [Chief of Staff threads](../../SECURITY.md#chief-of-staff-threads).
 
 ## Refused commands
 
