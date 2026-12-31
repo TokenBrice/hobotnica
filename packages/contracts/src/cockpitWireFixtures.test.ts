@@ -372,6 +372,16 @@ function buildSubagentWireFixtures() {
             origin: "provider_native",
             childThreadId: null,
           },
+          {
+            ...telemetryEntry,
+            key: THREAD_ID,
+            subagentId: THREAD_ID,
+            parentThreadId: null,
+            childThreadId: null,
+            origin: "root",
+            chiefOfStaffScope: "global",
+            waveId: null,
+          },
         ],
       }),
     ),
@@ -517,6 +527,10 @@ function buildCockpitWireGoldenFixtures() {
   const activeThreadShell: OrchestrationV2ThreadShell = {
     chiefOfStaffScope: "project",
     launchedByThreadId: THREAD_SETTLED_ID,
+    activeThreadWatches: [
+      { watchId: "watch-1", targetThreadId: THREAD_SETTLED_ID, wakeGroup: "phase-1" },
+      { watchId: "watch-2", targetThreadId: THREAD_SUBAGENT_ID },
+    ],
     createdBy: "user",
     creationSource: "web",
     id: THREAD_ID,
@@ -1828,6 +1842,7 @@ function buildCockpitWireGoldenFixtures() {
       targetThreadId: THREAD_SETTLED_ID,
       eventKind: "settled",
       targetThreadIds: [THREAD_SETTLED_ID, THREAD_SUBAGENT_ID],
+      wakeGroup: "phase-1",
     },
     outcome: "completed",
     summary: "Watched threads settled",
@@ -3595,11 +3610,14 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     expect(frame.type).toBe("snapshot");
     if (frame.type !== "snapshot") throw new Error("Expected a telemetry snapshot");
     const page = decodeSubagentPage(goldenFixture.auxiliary.subagentPage);
+    expect(frame.entries).toHaveLength(3);
+    expect(page.entries).toHaveLength(2);
     for (const entries of [frame.entries, page.entries]) {
-      expect(entries).toHaveLength(2);
       expect(entries[0]?.lifecycle).toEqual({ phase: "working", atMs: 1_780_000_000_000 });
       expect(entries[1]).not.toHaveProperty("lifecycle");
     }
+    expect(frame.entries[0]).not.toHaveProperty("chiefOfStaffScope");
+    expect(frame.entries[2]?.chiefOfStaffScope).toBe("global");
 
     const focusCodec = Schema.toCodecJson(ClaudeVilleFocusResult);
     expect(

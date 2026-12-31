@@ -401,6 +401,17 @@
           {
             "chiefOfStaffScope": "project",
             "launchedByThreadId": "thread-settled-2",
+            "activeThreadWatches": [
+              {
+                "watchId": "watch-1",
+                "targetThreadId": "thread-settled-2",
+                "wakeGroup": "phase-1"
+              },
+              {
+                "watchId": "watch-2",
+                "targetThreadId": "thread-subagent-4"
+              }
+            ],
             "createdBy": "user",
             "creationSource": "web",
             "id": "thread-main-1",
@@ -848,6 +859,17 @@
       "thread": {
         "chiefOfStaffScope": "project",
         "launchedByThreadId": "thread-settled-2",
+        "activeThreadWatches": [
+          {
+            "watchId": "watch-1",
+            "targetThreadId": "thread-settled-2",
+            "wakeGroup": "phase-1"
+          },
+          {
+            "watchId": "watch-2",
+            "targetThreadId": "thread-subagent-4"
+          }
+        ],
         "createdBy": "user",
         "creationSource": "web",
         "id": "thread-main-1",
@@ -1043,6 +1065,17 @@
         {
           "chiefOfStaffScope": "project",
           "launchedByThreadId": "thread-settled-2",
+          "activeThreadWatches": [
+            {
+              "watchId": "watch-1",
+              "targetThreadId": "thread-settled-2",
+              "wakeGroup": "phase-1"
+            },
+            {
+              "watchId": "watch-2",
+              "targetThreadId": "thread-subagent-4"
+            }
+          ],
           "createdBy": "user",
           "creationSource": "web",
           "id": "thread-main-1",
@@ -5401,7 +5434,8 @@
               "watchId": "watch-1",
               "targetThreadId": "thread-settled-2",
               "eventKind": "settled",
-              "targetThreadIds": ["thread-settled-2", "thread-subagent-4"]
+              "targetThreadIds": ["thread-settled-2", "thread-subagent-4"],
+              "wakeGroup": "phase-1"
             },
             "outcome": "completed",
             "summary": "Watched threads settled"
@@ -7231,6 +7265,52 @@
           "startedAtMs": 1780000000000,
           "updatedAtMs": 1780000000000,
           "completedAtMs": null
+        },
+        {
+          "key": "thread-main-1",
+          "subagentId": "thread-main-1",
+          "owningThreadId": "thread-main-1",
+          "parentThreadId": null,
+          "childThreadId": null,
+          "origin": "root",
+          "chiefOfStaffScope": "global",
+          "waveId": null,
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
+          "role": "auditor",
+          "title": "Audit wire schemas",
+          "providerDriver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "model": "claude-opus-5-5",
+          "nativeSessionId": "native-sub-1",
+          "cwd": "/workspace/hobotnica-wt-wire",
+          "projectName": "hobotnica",
+          "phase": "tool_running",
+          "activeToolName": "file_change",
+          "currentActivityLabel": "Edit orchestrationV2.ts",
+          "latestSnippet": "Verified counters",
+          "workingSet": [
+            {
+              "path": "/workspace/hobotnica/packages/contracts/src/orchestrationV2.ts",
+              "op": "edit",
+              "at": 1780000000000,
+              "source": "push"
+            }
+          ],
+          "planProgress": {
+            "completed": 2,
+            "total": 4,
+            "currentStep": "Run tests"
+          },
+          "tokenUsage": {
+            "inputTokens": 1200,
+            "outputTokens": 300,
+            "totalTokens": 1500
+          },
+          "pendingActions": [],
+          "startedAtMs": 1780000000000,
+          "updatedAtMs": 1780000000000,
+          "completedAtMs": null
         }
       ],
       "serverTimeMs": 1780000000000
@@ -7490,6 +7570,17 @@
         {
           "chiefOfStaffScope": "project",
           "launchedByThreadId": "thread-settled-2",
+          "activeThreadWatches": [
+            {
+              "watchId": "watch-1",
+              "targetThreadId": "thread-settled-2",
+              "wakeGroup": "phase-1"
+            },
+            {
+              "watchId": "watch-2",
+              "targetThreadId": "thread-subagent-4"
+            }
+          ],
           "createdBy": "user",
           "creationSource": "web",
           "id": "thread-main-1",

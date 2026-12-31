@@ -127,6 +127,7 @@ import type {
   ChildWorkspaceArtifact,
   DelegatedStructuredResult,
   DelegatedVerdict,
+  OrchestrationV2ActiveThreadWatchSummary,
   OrchestrationV2Actor,
   OrchestrationV2AppThread,
   OrchestrationV2AppThreadLineage,
@@ -857,6 +858,9 @@ export type WireOrchestrationV2ProviderGoalStatus = JsonEmitted<
 export type WireOrchestrationV2ProviderGoal = JsonEmitted<typeof OrchestrationV2ProviderGoal>;
 export type WireWorktreeCleanupOutcome = JsonEmitted<typeof WorktreeCleanupOutcome>;
 export type WireWorktreeCleanupState = JsonEmitted<typeof WorktreeCleanupState>;
+export type WireOrchestrationV2ActiveThreadWatchSummary = JsonEmitted<
+  typeof OrchestrationV2ActiveThreadWatchSummary
+>;
 export type WireOrchestrationV2ThreadShell = JsonEmitted<typeof OrchestrationV2ThreadShell>;
 export type WireOrchestrationV2OlderSettledCount = JsonEmitted<
   typeof OrchestrationV2OlderSettledCount

@@ -1209,6 +1209,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       requestId: Schema.optional(RuntimeRequestId),
       requestKind: Schema.optional(RuntimeRequestKind),
       targetThreadIds: Schema.optional(Schema.Array(ThreadId)),
+      wakeGroup: Schema.optional(TrimmedNonEmptyString),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),

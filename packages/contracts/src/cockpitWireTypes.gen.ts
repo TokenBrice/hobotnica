@@ -1403,6 +1403,12 @@ export interface WireWorktreeCleanupState {
   readonly checkoutPathsToRemove?: ReadonlyArray<string>;
 }
 
+export interface WireOrchestrationV2ActiveThreadWatchSummary {
+  readonly watchId: string;
+  readonly targetThreadId: string;
+  readonly wakeGroup?: string;
+}
+
 export interface WireOrchestrationV2ThreadShell {
   readonly id: string;
   readonly providerInstanceId: string;
@@ -1471,6 +1477,7 @@ export interface WireOrchestrationV2ThreadShell {
   readonly opens?: WireOrchestrationV2ThreadOpens | null;
   readonly titleRegeneration?: WireThreadTitleRegeneration | null;
   readonly lastTitleRegeneration?: WireLastThreadTitleRegeneration | null;
+  readonly activeThreadWatches?: ReadonlyArray<WireOrchestrationV2ActiveThreadWatchSummary>;
   readonly latestRunRequestedAt?: string | null;
   readonly latestRunStartedAt?: string | null;
   readonly latestRunCompletedAt?: string | null;
@@ -2022,6 +2029,7 @@ export interface WireOrchestrationV2Subagent {
   readonly parentNodeId: string;
   readonly nativeTaskRef: WireOrchestrationV2ProviderRef | null;
   readonly result: string | null;
+  readonly wakeGroup?: string;
   readonly modelSelection?: WireModelSelection;
   readonly waveId?: string;
   readonly workspaceAccess?: "read_only";
@@ -2030,7 +2038,6 @@ export interface WireOrchestrationV2Subagent {
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
   readonly resultTruncated?: true;
-  readonly wakeGroup?: string;
   readonly workspace?: WireChildWorkspaceArtifact;
   readonly completionWake?: "always" | "group_barrier" | "settled_only" | "wave_barrier";
   readonly rosterName?: string;
@@ -2362,6 +2369,7 @@ export type WireOrchestrationV2NotificationSource =
       readonly requestId?: string;
       readonly requestKind?: WireOrchestrationV2RuntimeRequestKind;
       readonly targetThreadIds?: ReadonlyArray<string>;
+      readonly wakeGroup?: string;
     };
 
 export interface WireOrchestrationV2Notification {
@@ -3946,9 +3954,9 @@ export type WireOrchestrationV2DomainEvent =
       readonly type: "wake-group.updated";
       readonly id: string;
       readonly payload: {
+        readonly wakeGroup: string;
         readonly state: "disposed" | "settled_delivered" | "settled_notice_owed";
         readonly parentRunId: string;
-        readonly wakeGroup: string;
         readonly settledNoticeId?: string;
       };
       readonly threadId: string;
@@ -6375,6 +6383,7 @@ export interface WireSubagentTelemetryEntry {
   readonly pendingActions: ReadonlyArray<WireSubagentPendingAction>;
   readonly owningThreadId: string;
   readonly workingSet: ReadonlyArray<WireSubagentWorkingSetEntry>;
+  readonly chiefOfStaffScope?: WireOrchestrationV2ChiefOfStaffScope;
   readonly rosterName?: string;
   readonly seatIndex?: number;
   readonly effort?: string | null;

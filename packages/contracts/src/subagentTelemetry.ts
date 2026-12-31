@@ -8,6 +8,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { OrchestrationV2ChiefOfStaffScope } from "./orchestrationV2Core.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 
@@ -175,6 +176,7 @@ export const SubagentTelemetryEntry = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   childThreadId: Schema.NullOr(ThreadId),
   origin: SubagentActivityOrigin,
+  chiefOfStaffScope: Schema.optionalKey(OrchestrationV2ChiefOfStaffScope),
   waveId: Schema.NullOr(Schema.String),
   rosterName: Schema.optional(Schema.String),
   seatIndex: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

@@ -137,6 +137,15 @@ export type OrchestrationV2PendingRuntimeRequestSummary =
 
 export const SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS = 8;
 export const SHELL_PENDING_OPERATOR_ACTION_SUMMARY_MAX_CHARS = 160;
+export const SHELL_ACTIVE_THREAD_WATCHES_MAX_ITEMS = 32;
+
+export const OrchestrationV2ActiveThreadWatchSummary = Schema.Struct({
+  watchId: TrimmedNonEmptyString,
+  targetThreadId: ThreadId,
+  wakeGroup: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type OrchestrationV2ActiveThreadWatchSummary =
+  typeof OrchestrationV2ActiveThreadWatchSummary.Type;
 
 export const OrchestrationV2PendingOperatorAction = Schema.Struct({
   kind: Schema.Literals(["approval", "question", "secret", "paused_task"]),
@@ -159,6 +168,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   worktreeCleanupState: OrchestrationV2AppThread.fields.worktreeCleanupState,
   chiefOfStaffScope: Schema.optionalKey(OrchestrationV2ChiefOfStaffScope),
   launchedByThreadId: Schema.optionalKey(ThreadId),
+  activeThreadWatches: Schema.optionalKey(
+    Schema.Array(OrchestrationV2ActiveThreadWatchSummary).check(
+      Schema.isMaxLength(SHELL_ACTIVE_THREAD_WATCHES_MAX_ITEMS),
+    ),
+  ),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
