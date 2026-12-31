@@ -497,6 +497,10 @@ export interface ProjectionStoreV2Shape {
   readonly countActiveLaunchedByThreadId: (
     launcherThreadId: ThreadId,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
+  /** The same count for several launchers. A launcher with none has no entry. */
+  readonly countActiveLaunchedByThreadIds: (
+    launcherThreadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, number>, ProjectionStoreV2Error>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,

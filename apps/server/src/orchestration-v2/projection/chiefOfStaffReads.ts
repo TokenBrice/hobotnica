@@ -61,21 +61,24 @@ export const makeChiefOfStaffReads = ({
     );
   }, Effect.mapError(shellSnapshotReadError));
 
+  /** Threads these launched that still have work. Forces its index as the scope lookups do. */
+  const activeLaunchedBy = (launcherThreadIds: ReadonlyArray<ThreadId>) => sql`
+    orchestration_v2_projection_threads t INDEXED BY orchestration_v2_threads_launched_by_idx
+    WHERE t.deleted_at IS NULL AND json_valid(t.payload_json)
+      AND json_extract(t.payload_json, '$.launchedByThreadId') IS NOT NULL
+      AND json_extract(t.payload_json, '$.launchedByThreadId') IN ${sql.in(launcherThreadIds)}
+      AND t.archived_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs r
+        WHERE r.thread_id = t.thread_id AND r.status IN ${sql.in(LAUNCHED_RUN_STATUSES)}
+      )
+  `;
+
   const countActiveLaunchedByThreadId: ProjectionStoreV2Shape["countActiveLaunchedByThreadId"] =
     Effect.fn("ProjectionStore.countActiveLaunchedByThreadId")(
       function* (launcherThreadId) {
         const rows = yield* sql<{ readonly count: number }>`
-          SELECT COUNT(*) AS count
-          FROM orchestration_v2_projection_threads t
-            INDEXED BY orchestration_v2_threads_launched_by_idx
-          WHERE t.deleted_at IS NULL AND json_valid(t.payload_json)
-            AND json_extract(t.payload_json, '$.launchedByThreadId') IS NOT NULL
-            AND json_extract(t.payload_json, '$.launchedByThreadId') = ${launcherThreadId}
-            AND t.archived_at IS NULL
-            AND EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_runs r
-              WHERE r.thread_id = t.thread_id AND r.status IN ${sql.in(LAUNCHED_RUN_STATUSES)}
-            )
+          SELECT COUNT(*) AS count FROM ${activeLaunchedBy([launcherThreadId])}
         `;
         return rows[0]?.count ?? 0;
       },
@@ -83,10 +86,25 @@ export const makeChiefOfStaffReads = ({
         effect.pipe(Effect.mapError(controlReadError(launcherThreadId))),
     );
 
+  const countActiveLaunchedByThreadIds: ProjectionStoreV2Shape["countActiveLaunchedByThreadIds"] =
+    Effect.fn("ProjectionStore.countActiveLaunchedByThreadIds")(function* (launcherThreadIds) {
+      if (launcherThreadIds.length === 0) return new Map<ThreadId, number>();
+      const rows = yield* sql<{ readonly launcher_thread_id: string; readonly count: number }>`
+        SELECT json_extract(t.payload_json, '$.launchedByThreadId') AS launcher_thread_id,
+          COUNT(*) AS count
+        FROM ${activeLaunchedBy(launcherThreadIds)}
+        GROUP BY json_extract(t.payload_json, '$.launchedByThreadId')
+      `;
+      return new Map(
+        rows.map((row) => [ThreadId.make(row.launcher_thread_id), row.count] as const),
+      );
+    }, Effect.mapError(shellSnapshotReadError));
+
   return {
     findChiefOfStaffThreadId,
     listChiefOfStaffThreadIds,
     listChiefOfStaffByProject,
     countActiveLaunchedByThreadId,
+    countActiveLaunchedByThreadIds,
   };
 };

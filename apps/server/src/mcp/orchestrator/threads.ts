@@ -17,6 +17,7 @@ import {
 import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { derive } from "@hobotnica/provider-core/server/IdAllocator";
 import {
   delegatedTaskReportRuns,
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -58,6 +59,7 @@ import {
   DEFAULT_THREAD_LIST_LIMIT,
   DEFAULT_THREAD_READ_LIMIT,
   LIVE_LISTED_THREAD_STATUSES,
+  MAX_THREAD_ITEM_CHARS,
   isNewestThreadPage,
   jsonBytes,
   listItemFromShell,
@@ -211,6 +213,9 @@ const outputWaveId = (output: unknown): string | undefined => {
   return undefined;
 };
 
+const namesSiblingWork = ({ taskIds, threadIds, waveIds }: SiblingSeats, text: string) =>
+  [...waveIds, ...taskIds, ...threadIds].some((id) => text.includes(id));
+
 /**
  * The dispatcher's timeline copies its seats' briefs and results into task rows, wave notices, and
  * the tool calls that name them.
@@ -224,15 +229,15 @@ const holdsSiblingWork = (siblings: SiblingSeats, item: OrchestrationV2TurnItem)
       );
     case "user_message":
       return isSiblingWaveNotice(siblings, item.messageId);
+    case "notification":
+      return (
+        item.source.kind === "delegated_task" &&
+        (item.source.taskIds.some((id) => siblings.taskIds.has(id)) ||
+          (item.source.childThreadId !== undefined &&
+            siblings.threadIds.has(item.source.childThreadId)))
+      );
     case "dynamic_tool": {
-      const call = JSON.stringify([item.input, item.output]);
-      if (
-        [...siblings.waveIds, ...siblings.taskIds, ...siblings.threadIds].some((id) =>
-          call.includes(id),
-        )
-      ) {
-        return true;
-      }
+      if (namesSiblingWork(siblings, JSON.stringify([item.input, item.output]))) return true;
       if (!siblings.exist) return false;
       const tool = effectiveDynamicToolName(item);
       if (tool === "delegate_wave") {
@@ -249,6 +254,64 @@ const holdsSiblingWork = (siblings: SiblingSeats, item: OrchestrationV2TurnItem)
       return false;
   }
 };
+
+type Notice = Extract<OrchestrationV2TurnItem, { readonly type: "notification" }>;
+
+const noticeThreadIds = ({ source }: Notice): ReadonlyArray<ThreadId> => {
+  switch (source.kind) {
+    case "thread_watch":
+      return [source.targetThreadId, ...(source.targetThreadIds ?? [])];
+    case "delegated_task":
+    case "subagent":
+      return source.childThreadId === undefined ? [] : [source.childThreadId];
+    default:
+      return [];
+  }
+};
+
+/**
+ * The wake messages behind a page's notifications, whose rows keep only a summary. They are found
+ * through the notice's run; one without a run would need a scan of the thread, so it has none.
+ */
+const loadNoticeTexts = Effect.fnUntraced(function* (
+  threadManagement: ThreadReads,
+  rows: TimelinePage["items"],
+  /** Set when the reader may not see these seats' work. */
+  hidden: SiblingSeats | undefined,
+) {
+  const texts = new Map<OrchestrationV2TurnItem, string>();
+  const notices = rows.flatMap(({ item, sourceThreadId }) =>
+    item.type === "notification" && item.detail === undefined && item.runId !== null
+      ? [{ item, runId: item.runId, sourceThreadId }]
+      : [],
+  );
+  for (const threadId of new Set(notices.map((notice) => notice.sourceThreadId))) {
+    const threadNotices = notices.filter((notice) => notice.sourceThreadId === threadId);
+    const { messages } = yield* threadManagement
+      .getThreadRecords(threadId, ["messages"], {
+        messageRoles: ["user"],
+        messageRunIds: [...new Set(threadNotices.map(({ runId }) => runId))],
+      })
+      .pipe(Effect.mapError(threadManagementFailure));
+    const messagesByItemId = new Map(
+      messages.map((message) => [derive.userTurnItem({ messageId: message.id }), message]),
+    );
+    for (const { item } of threadNotices) {
+      const message = messagesByItemId.get(item.id);
+      if (message === undefined) continue;
+      // A wake group's notice names no task, and a watch can follow a sibling's fork.
+      if (
+        hidden !== undefined &&
+        (isSiblingWaveNotice(hidden, message.id) ||
+          namesSiblingWork(hidden, message.text) ||
+          (yield* Effect.filter(noticeThreadIds(item), hidden.isSiblingThreadId)).length > 0)
+      )
+        continue;
+      texts.set(item, message.text);
+    }
+  }
+  return texts;
+});
 
 const withoutSiblingWork = (
   { threadIds }: SiblingSeats,
@@ -579,11 +642,26 @@ export const makeThreads = (
       page = selected.flatMap(({ id }) => shellsById.get(id) ?? []);
     }
     const currentThreadId = parent?.thread.id ?? null;
+    const launchedCounts =
+      page.length === 0
+        ? undefined
+        : yield* threadManagement
+            .countActiveLaunchedByThreadIds(page.map(({ id }) => id))
+            .pipe(Effect.mapError(listFailure));
+    const watchCounts = new Map<ThreadId, number>();
+    if (threadWatches !== undefined && page.length > 0) {
+      const watches = yield* threadWatches.listActive().pipe(Effect.mapError(listFailure));
+      for (const { watcherThreadId } of watches)
+        watchCounts.set(watcherThreadId, (watchCounts.get(watcherThreadId) ?? 0) + 1);
+    }
     const rows = page.map((shell) =>
       threadListRowFor(
         scope,
         projectId,
-        listItemFromShell(scope, withoutSiblingWork(siblings, shell)),
+        listItemFromShell(scope, withoutSiblingWork(siblings, shell), {
+          activeWatchCount: watchCounts.get(shell.id),
+          activeLaunchedCount: launchedCounts?.get(shell.id),
+        }),
       ),
     );
     const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
@@ -616,7 +694,10 @@ export const makeThreads = (
     const hidesSiblings = siblings.exist && threadId !== parent?.thread.id;
     const view = input.view ?? "messages";
     const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
-    const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
+    const maxChars =
+      input.maxCharsPerItem ??
+      (input.itemId === undefined ? DEFAULT_THREAD_ITEM_MAX_CHARS : MAX_THREAD_ITEM_CHARS);
+    const continuesText = (input.textOffset ?? 0) > 0;
     const headerFor = (totalItems: number) => {
       if (input.omitHeader) return {};
       const newestPage = isNewestThreadPage(input, totalItems);
@@ -632,6 +713,8 @@ export const makeThreads = (
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, threadRunLimitFor(scope, input.runLimit, newestPage))
         .map((run) => threadRun(target, run));
+      // The read that found the text's first part already returned the ledgers.
+      if (continuesText) return { thread, recentRuns };
       const waveRunLedgers = Object.fromEntries(
         Object.entries(target.waveRunLedgers ?? {})
           .filter(([id]) => !hidesSiblings || !siblings.waveIds.has(id))
@@ -737,6 +820,11 @@ export const makeThreads = (
       { concurrency: 1 },
     );
     const messagesByThreadId = new Map(sourceMessages);
+    const noticeTexts = yield* loadNoticeTexts(
+      threadManagement,
+      timeline.items,
+      hidesSiblings ? siblings : undefined,
+    );
     const header = headerFor(timeline.totalItems);
     const maxTimelinePosition = timeline.items.reduce((max, row) => Math.max(max, row.position), 0);
     const budgetTimelinePosition = maxTimelinePosition > 9999 ? maxTimelinePosition : null;
@@ -752,6 +840,7 @@ export const makeThreads = (
         maxChars,
         messagesOnly: view === "messages",
         messagesByThreadId,
+        noticeText: noticeTexts.get(row.item),
         ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
       })),
       newestFirst,
@@ -776,7 +865,7 @@ export const makeThreads = (
             returnedRunIds,
           );
     // A read past the end of an item's text shows the agent nothing to acknowledge.
-    const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
+    const readPastEnd = continuesText && items.every((item) => !item.text);
     if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
       const { messages: monitors } = yield* threadManagement
         .getThreadRecords(threadId, ["messages"], {
@@ -933,9 +1022,13 @@ export const makeThreads = (
             },
             threadWatchReactor,
           );
+    // A Chief of Staff queues every mission, so one that starts at once is no mistake to correct.
+    const startedMission =
+      result.delivery !== "queued" && parent?.thread.chiefOfStaffScope !== undefined;
     // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
     const queueNext =
       mode === "queue" &&
+      !startedMission &&
       !input.freshContext &&
       input.outputSchema === undefined &&
       input.threadId !== parent?.thread.id

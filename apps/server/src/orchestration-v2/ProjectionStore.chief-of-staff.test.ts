@@ -236,6 +236,7 @@ it.effect("reports a failed Chief of Staff read as a projection store error", ()
       yield* store.listChiefOfStaffThreadIds({ scope: "global" }).pipe(Effect.flip),
       yield* store.listChiefOfStaffByProject().pipe(Effect.flip),
       yield* store.countActiveLaunchedByThreadId(launcher).pipe(Effect.flip),
+      yield* store.countActiveLaunchedByThreadIds([launcher]).pipe(Effect.flip),
     ]) {
       assert.equal(error._tag, "ProjectionStoreReadError");
     }
@@ -268,6 +269,10 @@ it.effect("counts the active threads a launcher still has working", () =>
     yield* damagePayload(damaged);
     assert.equal(yield* store.countActiveLaunchedByThreadId(launcher), 0);
     assert.equal(yield* store.countActiveLaunchedByThreadId(other), 1);
+    const launchers = [launcher, other, ThreadId.make("thread:launched-nothing")];
+    const countAll = store.countActiveLaunchedByThreadIds;
+    assert.deepEqual(yield* countAll(launchers), new Map([[other, 1]]));
+    assert.deepEqual(yield* countAll([]), new Map());
 
     let expected = 0;
     for (const status of ["queued", "preparing", "starting", "running", "waiting"] as const) {
@@ -278,6 +283,14 @@ it.effect("counts the active threads a launcher still has working", () =>
     // A thread counts once, however many of its runs are active.
     yield* createRun(ThreadId.make("thread:running"), "queued", 2);
     assert.equal(yield* store.countActiveLaunchedByThreadId(launcher), expected);
+    assert.deepEqual(
+      yield* countAll(launchers),
+      new Map([
+        [launcher, expected],
+        [other, 1],
+      ]),
+    );
+    assert.deepEqual(yield* countAll([launcher]), new Map([[launcher, expected]]));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -306,6 +319,13 @@ it.effect("Chief of Staff reads go through migration 020's partial indexes", () 
       [store.listChiefOfStaffByProject().pipe(Effect.asVoid), scopeIndex, ""],
       [
         store.countActiveLaunchedByThreadId(launcher).pipe(Effect.asVoid),
+        launchedIndex,
+        "<expr>=?",
+      ],
+      [
+        store
+          .countActiveLaunchedByThreadIds([launcher, ThreadId.make("thread:other-launcher")])
+          .pipe(Effect.asVoid),
         launchedIndex,
         "<expr>=?",
       ],

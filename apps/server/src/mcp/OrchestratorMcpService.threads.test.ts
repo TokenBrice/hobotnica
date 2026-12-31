@@ -8,7 +8,9 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT,
+  type OrchestrationV2NotificationSource,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -32,7 +34,10 @@ import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexI
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import {
+  type ProjectionRecordFilter,
+  ProjectionStoreV2,
+} from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -49,8 +54,14 @@ import {
   layerOrchestratorWithDefaultMocks,
   makeThreadProjection,
 } from "./OrchestratorMcpService.testkit.ts";
-import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
+import {
+  idleThreadProjection,
+  liveThreadShell,
+  waveFixture,
+  waveFixtureReads,
+} from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   commands as testCommands,
@@ -332,11 +343,15 @@ describe("OrchestratorMcpService thread lookup", () => {
       Effect.gen(function* () {
         const target = liveThreadShell(ThreadId.make("thread:queue-target"));
         const callerThread = liveThreadShell(ThreadId.make("thread:queue-caller"));
-        const scopeFor = (subagent: boolean): McpInvocationScope => ({
+        const chiefThread: OrchestrationV2ThreadShell = {
+          ...liveThreadShell(ThreadId.make("thread:queue-chief")),
+          chiefOfStaffScope: "project",
+        };
+        const scopeFor = (subagent: boolean, threadId = callerThread.id): McpInvocationScope => ({
           ...client,
           client: undefined,
           thread: {
-            threadId: callerThread.id,
+            threadId,
             providerSessionId: "session:queue-caller",
             providerInstanceId: callerThread.providerInstanceId,
             ...(subagent ? { subagent } : {}),
@@ -364,6 +379,16 @@ describe("OrchestratorMcpService thread lookup", () => {
           });
           const own = yield* next(scopeFor(false));
           const subagent = yield* next(scopeFor(true));
+          // A Chief of Staff is told to queue its missions, so only a held one needs guidance.
+          const mission = { watch: true, wakeGroup: "missions" };
+          const chief = yield* next(scopeFor(false, chiefThread.id), mission);
+          if (delivery === "queued") {
+            assert.include(chief, promote);
+            assert.isTrue(chief?.endsWith(ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT));
+          } else {
+            assert.equal(chief, ORCHESTRATOR_MCP_WATCHED_THREAD_NEXT);
+            assert.isUndefined(yield* next(scopeFor(false, chiefThread.id)));
+          }
           if (delivery === "queued") {
             assert.include(own, promote);
             // hobotnica_queue is hidden from subagents.
@@ -378,8 +403,11 @@ describe("OrchestratorMcpService thread lookup", () => {
           assert.isUndefined(yield* next(scopeFor(false), { threadId: callerThread.id }));
         }).pipe(
           Effect.provide(
-            service([target, callerThread], sent, {
-              getThreadRecords: () => Effect.succeed(idleThreadProjection(callerThread)),
+            service([target, callerThread, chiefThread], sent, {
+              getThreadRecords: (id) =>
+                Effect.succeed(
+                  idleThreadProjection(id === chiefThread.id ? chiefThread : callerThread),
+                ),
               getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
               sendToThread: () =>
                 Effect.succeed({
@@ -387,7 +415,11 @@ describe("OrchestratorMcpService thread lookup", () => {
                   delivery,
                   dispatch: { sequence: 1, storedEvents: [] },
                 } as never),
-            }),
+            }).pipe(
+              Layer.provideMerge(
+                ThreadWatchStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
+              ),
+            ),
           ),
         );
       }),
@@ -663,6 +695,270 @@ describe("OrchestratorMcpService thread lookup", () => {
   );
 });
 
+describe("OrchestratorMcpService thread read", () => {
+  const at = DateTime.makeUnsafe(0);
+  const client = makeScope({
+    environmentId: EnvironmentId.make("environment:thread-read"),
+    requestNamespace: "client:thread-read",
+    thread: undefined,
+    client: { sessionId: "thread-read", label: "Claude Code", access: "full-access" },
+  });
+  const itemBase = (threadId: ThreadId, id: TurnItemId, ordinal: number) => ({
+    id,
+    threadId,
+    nodeId: null,
+    ordinal,
+    status: "completed" as const,
+    startedAt: at,
+    completedAt: at,
+    updatedAt: at,
+  });
+  const timeline =
+    (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+    (_id: ThreadId, options?: { readonly itemId?: TurnItemId }) =>
+      Effect.succeed({
+        items: items.flatMap((item, position) =>
+          options?.itemId === undefined || options.itemId === item.id
+            ? [
+                {
+                  position,
+                  visibility: "local" as const,
+                  sourceThreadId: item.threadId,
+                  sourceItemId: item.id,
+                  item,
+                },
+              ]
+            : [],
+        ),
+        totalItems: items.length,
+        hasMore: false,
+        hasEarlier: false,
+      });
+
+  it.effect(
+    "gives one item its full allowance and sends the ledgers with its first part only",
+    () => {
+      const threadId = ThreadId.make("thread:long-item");
+      const itemId = TurnItemId.make("item:long");
+      const text = "0123456789".repeat(2_500);
+      const ledger = {
+        runs: 1,
+        wallMs: 1,
+        turnCount: 1,
+        inputTokens: 1,
+        cachedInputTokens: 0,
+        outputTokens: 1,
+        usageStatus: "complete" as const,
+        pausedCount: 0,
+        ackRuns: 0,
+      };
+      return Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const page = yield* mcp.readThread(client, { threadId });
+        assert.equal(page.items[0]?.text, text.slice(0, 2_500));
+
+        const first = yield* mcp.readThread(client, { threadId, itemId });
+        assert.equal(first.items[0]?.text, text.slice(0, 20_000));
+        assert.equal(first.items[0]?.nextTextOffset, 20_000);
+        for (const read of [page, first]) {
+          assert.deepEqual(read.runLedger, ledger);
+          assert.deepEqual(read.waveRunLedgers, { "wave:one": ledger });
+        }
+        const short = yield* mcp.readThread(client, { threadId, itemId, maxCharsPerItem: 100 });
+        assert.equal(short.items[0]?.text, text.slice(0, 100));
+
+        const rest = yield* mcp.readThread(client, { threadId, itemId, textOffset: 20_000 });
+        assert.equal(rest.items[0]?.text, text.slice(20_000));
+        assert.isNull(rest.items[0]?.nextTextOffset);
+        assert.equal(rest.thread?.threadId, threadId);
+        assert.notProperty(rest, "runLedger");
+        assert.notProperty(rest, "waveRunLedgers");
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorWithDefaultMocks({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            getProjectThreadRecords: () =>
+              Effect.succeed(
+                makeThreadProjection({
+                  thread: { id: threadId },
+                  runLedger: ledger,
+                  waveRunLedgers: { "wave:one": ledger },
+                }),
+              ),
+            getThreadRecords: () =>
+              Effect.succeed(makeThreadProjection({ thread: { id: threadId } })),
+            getRunCount: () => Effect.succeed(0),
+            getTimelinePage: timeline([
+              turnItemFixture({
+                ...itemBase(threadId, itemId, 1),
+                type: "assistant_message",
+                runId: null,
+                messageId: MessageId.make("message:long"),
+                text,
+                streaming: false,
+              }),
+            ]),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect("keeps sibling results out of the notifications a wave seat reads", () => {
+    const { caller, dispatcher, sibling, siblingFork, waveId } = waveFixture;
+    const task = (shell: OrchestrationV2ThreadShell) =>
+      shell.forkedFrom?.type === "node" ? shell.forkedFrom.nodeId : assert.fail("not a seat");
+    const watched = (targetThreadId: ThreadId) => ({
+      kind: "thread_watch" as const,
+      watchId: `watch:${targetThreadId}`,
+      targetThreadId,
+      eventKind: "settled" as const,
+    });
+    const notice = (
+      messageId: string,
+      source: OrchestrationV2NotificationSource,
+      seat: "body" | "summary" | "hidden",
+      options: {
+        readonly text?: string;
+        readonly runId?: RunId | null;
+        readonly detail?: string;
+      } = {},
+    ) => ({
+      messageId: MessageId.make(messageId),
+      itemId: IdAllocator.derive.userTurnItem({ messageId: MessageId.make(messageId) }),
+      source,
+      seat,
+      text: `BODY ${messageId}`,
+      runId: RunId.make(`run:${messageId}`),
+      ...options,
+    });
+    const delegated = (...taskIds: ReadonlyArray<NodeId>) => ({
+      kind: "delegated_task" as const,
+      taskIds,
+    });
+    const notices = [
+      notice("message:own-question", delegated(task(caller)), "body"),
+      notice("message:unrelated-watch", watched(ThreadId.make("thread:unrelated")), "body"),
+      notice("message:sibling-question", delegated(task(sibling)), "hidden"),
+      notice("message:both-seats", delegated(task(caller), task(sibling)), "hidden"),
+      notice(
+        "message:sibling-thread",
+        { ...delegated(NodeId.make("task:renamed")), childThreadId: sibling.id },
+        "hidden",
+      ),
+      // These name no sibling task on their row, so only the body has to stay back.
+      notice(`message:${waveId}:final`, delegated(), "summary", { text: "BODY Wave settled" }),
+      notice("message:wake-group:run:batch", delegated(), "summary", {
+        text: `BODY Wake group batch settled. ${task(sibling)}: done`,
+      }),
+      notice("message:fork-watch", watched(siblingFork.id), "summary"),
+    ];
+    // What every reader gets: no run leads to the message, a stored detail, a body that adds nothing.
+    const plain = [
+      notice("message:no-run", { kind: "system" }, "summary", { runId: null }),
+      notice("message:detailed", { kind: "system" }, "summary", { detail: "Stored detail" }),
+      notice("message:same", { kind: "system" }, "summary", { text: "Summary of message:same" }),
+    ];
+    const all = [...notices, ...plain];
+    const messageFilters: Array<ProjectionRecordFilter | undefined> = [];
+    return Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const scopeOf = (threadId: ThreadId): McpInvocationScope => ({
+        ...client,
+        client: undefined,
+        thread: {
+          threadId,
+          providerSessionId: `session:${threadId}`,
+          providerInstanceId: caller.providerInstanceId,
+        },
+      });
+      const expected = (row: (typeof all)[number], view: "body" | "summary") => {
+        const summary = `Summary of ${row.messageId}`;
+        return view === "body"
+          ? `${summary}\n${row.text}`
+          : row.detail === undefined
+            ? summary
+            : `${summary}\n${row.detail}`;
+      };
+      const read = (scope: McpInvocationScope, itemId?: TurnItemId) =>
+        mcp
+          .readThread(scope, {
+            threadId: dispatcher.id,
+            view: "activity",
+            limit: 50,
+            ...(itemId === undefined ? {} : { itemId }),
+          })
+          .pipe(Effect.map(({ items }) => items.map((item) => [item.itemId, item.text])));
+
+      for (const [scope, viewOf] of [
+        [scopeOf(caller.id), (row: (typeof all)[number]) => row.seat],
+        [
+          scopeOf(dispatcher.id),
+          (row: (typeof all)[number]) => (plain.includes(row) ? row.seat : "body"),
+        ],
+        [client, (row: (typeof all)[number]) => (plain.includes(row) ? row.seat : "body")],
+      ] as const) {
+        const shown = all.flatMap((row) => {
+          const view = viewOf(row);
+          return view === "hidden" ? [] : [[row.itemId, expected(row, view)]];
+        });
+        assert.deepEqual(yield* read(scope), shown);
+        for (const { itemId } of all)
+          assert.deepEqual(
+            yield* read(scope, itemId),
+            shown.filter(([id]) => id === itemId),
+            itemId,
+          );
+      }
+      // Never the whole thread's messages.
+      assert.isNotEmpty(messageFilters);
+      for (const filter of messageFilters) {
+        assert.deepEqual(filter?.messageRoles, ["user"]);
+        assert.isNotEmpty(filter?.messageRunIds);
+      }
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorWithDefaultMocks({
+          ...waveFixtureReads,
+          getThreadRecords: (threadId, fields, filter) => {
+            if (!fields?.some((field) => field === "messages"))
+              return Effect.succeed({
+                ...idleThreadProjection(threadId === caller.id ? caller : dispatcher),
+                subagents: (filter?.subagentIds ?? []).map((id) => ({ id, waveId })),
+              } as never);
+            messageFilters.push(filter);
+            return Effect.succeed(
+              makeThreadProjection({
+                thread: { id: threadId },
+                messages: all.flatMap(({ messageId: id, runId, text }) =>
+                  runId !== null && filter?.messageRunIds?.includes(runId)
+                    ? [{ id, runId, text }]
+                    : [],
+                ),
+              }),
+            );
+          },
+          getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(dispatcher)),
+          getRunCount: () => Effect.succeed(0),
+          getTimelinePage: timeline(
+            all.map(({ itemId, messageId, runId, source, detail }, ordinal) =>
+              turnItemFixture({
+                ...itemBase(dispatcher.id, itemId, ordinal),
+                type: "notification",
+                runId,
+                source,
+                outcome: "completed",
+                summary: `Summary of ${messageId}`,
+                ...(detail === undefined ? {} : { detail }),
+              }),
+            ),
+          ),
+        }),
+      ),
+    );
+  });
+});
+
 describe("OrchestratorMcpService thread list", () => {
   const client = makeScope({
     environmentId: EnvironmentId.make("environment:thread-list"),
@@ -714,6 +1010,7 @@ describe("OrchestratorMcpService thread list", () => {
     },
   ];
   const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
+  const launchedRequests: Array<ReadonlyArray<ThreadId>> = [];
   const service = layerOrchestratorService.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -740,6 +1037,14 @@ describe("OrchestratorMcpService thread list", () => {
             return Effect.succeed({
               threads: shells.filter((thread) => threadIds.includes(thread.id)),
             } as never);
+          },
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              idleThreadProjection(shells.find((thread) => thread.id === threadId) ?? shells[0]!),
+            ),
+          countActiveLaunchedByThreadIds: (threadIds) => {
+            launchedRequests.push(threadIds);
+            return Effect.succeed(new Map([[ThreadId.make("thread:a-first"), 3]]));
           },
         }),
         ServerSettings.layerTest(),
@@ -862,6 +1167,63 @@ describe("OrchestratorMcpService thread list", () => {
       );
       assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-first")]]);
     }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("counts the runs each listed thread watches and the launches it has working", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const watches = yield* ThreadWatchStore.ThreadWatchStore;
+      const watch = (watcher: string, target: string) =>
+        watches.create({
+          watchId: `watch:${watcher}:${target}`,
+          watcherThreadId: ThreadId.make(watcher),
+          targetThreadId: ThreadId.make(target),
+          targetRunId: RunId.make(`run:${target}`),
+          createdAt: "2026-10-18T00:00:00.000Z",
+        });
+      yield* watch("thread:a-first", "thread:b-waiting");
+      yield* watch("thread:a-first", "thread:c-settled");
+      yield* watch("thread:b-waiting", "thread:a-first");
+      const ended = yield* watch("thread:c-settled", "thread:a-first");
+      yield* watches.markSettledDelivered(ended.watchId, "2026-10-18T00:01:00.000Z");
+
+      const agent: McpInvocationScope = {
+        ...client,
+        client: undefined,
+        thread: {
+          threadId: ThreadId.make("thread:a-first"),
+          providerSessionId: "session:list-counts",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+      };
+      for (const scope of [client, agent]) {
+        launchedRequests.length = 0;
+        const { threads } = yield* mcp.listThreads(scope, { allProjects: true });
+        assert.deepEqual(launchedRequests, [threads.map((row) => row.threadId)]);
+        // Compares the keys, so a zero count must be absent rather than 0 or undefined.
+        const counts = Object.fromEntries(
+          threads.map((row) => [
+            row.threadId,
+            Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith("active"))),
+          ]),
+        );
+        const listed = (id: string) => counts[ThreadId.make(id)];
+        assert.deepEqual(listed("thread:a-first"), { activeWatchCount: 2, activeLaunchedCount: 3 });
+        assert.deepEqual(listed("thread:b-waiting"), { activeWatchCount: 1 });
+        assert.deepEqual(listed("thread:c-settled"), {});
+      }
+
+      launchedRequests.length = 0;
+      const empty = yield* mcp.listThreads(client, { allProjects: true, titleContains: "nothing" });
+      assert.deepEqual(empty.threads, []);
+      assert.deepEqual(launchedRequests, []);
+    }).pipe(
+      Effect.provide(
+        service.pipe(
+          Layer.provideMerge(ThreadWatchStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
+        ),
+      ),
+    ),
   );
 
   it.effect("points a caller outside any thread at allProjects when it omits projectId", () =>
@@ -1080,6 +1442,65 @@ describe("OrchestratorMcpService thread lifecycle", () => {
     }),
   );
 
+  it.effect("recovers a wake's whole message from the notification that summarizes it", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-notification-body");
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads.dispatch(
+          testCommands.threadCreate({
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId: ProjectId.make("project:notification"),
+            title: "Watcher",
+            modelSelection,
+          }),
+        );
+        const summary = 'Thread "Audit" completed';
+        const body = `Audit finished with these findings:\n${"finding ".repeat(1_000)}end`;
+        yield* threads.dispatch({
+          ...testCommands.messageDispatch({
+            commandId: CommandId.make("wake"),
+            threadId,
+            messageId: MessageId.make("message:thread-watch:settled:watch:audit"),
+            text: body,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: {
+              kind: "thread_watch",
+              watchId: "watch:audit",
+              targetThreadId: ThreadId.make("thread:audit"),
+              eventKind: "settled",
+            },
+            outcome: "completed",
+            summary,
+          },
+        });
+        const stored = (yield* threads.getThreadProjection(threadId)).turnItems.find(
+          (item) => item.type === "notification",
+        );
+        assert.isDefined(stored);
+        assert.notProperty(stored, "detail");
+        assert.notInclude(JSON.stringify(stored), "finding");
+
+        const page = yield* service.readThread(client, { threadId, view: "activity" });
+        const row = page.items.find((item) => item.itemId === stored.id);
+        assert.equal(row?.text, `${summary}\n${body}`.slice(0, 2_500));
+        assert.equal(row?.nextTextOffset, 2_500);
+
+        const whole = yield* service.readThread(client, { threadId, itemId: stored.id });
+        assert.deepEqual(
+          whole.items.map((item) => [item.type, item.text, item.textTruncated]),
+          [["notification", `${summary}\n${body}`, false]],
+        );
+      }).pipe(Effect.provide(threadLayer(cwd)));
+    }),
+  );
+
   it.effect("lists Chief of Staff threads and what they launched, filtered before paging", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-chief-of-staff");
@@ -1155,6 +1576,12 @@ describe("OrchestratorMcpService thread lifecycle", () => {
         assert.equal(everything.total, 4);
         const ordinary = everything.threads.find((row) => row.threadId === "thread:ordinary");
         assert.notProperty(ordinary, "launchedByThreadId");
+        assert.deepEqual(
+          everything.threads.flatMap((row) =>
+            row.activeLaunchedCount === undefined ? [] : [[row.threadId, row.activeLaunchedCount]],
+          ),
+          [[chief, 1]],
+        );
 
         const chiefRead = yield* service.readThread(client, { threadId: chief });
         assert.equal(chiefRead.thread?.chiefOfStaffScope, "project");
@@ -1163,7 +1590,15 @@ describe("OrchestratorMcpService thread lifecycle", () => {
         assert.equal(launchedRead.thread?.launchedByThreadId, chief);
 
         assert.deepEqual([...(yield* threads.listChiefOfStaffByProject())], [[projectId, chief]]);
+        assert.equal(
+          yield* threads.findChiefOfStaffThreadId({ scope: "project", projectId }),
+          chief,
+        );
         assert.equal(yield* threads.countActiveLaunchedByThreadId(chief), 1);
+        assert.deepEqual(
+          yield* threads.countActiveLaunchedByThreadIds([chief, ...launchedIds]),
+          new Map([[chief, 1]]),
+        );
       }).pipe(Effect.provide(threadLayer(cwd)));
     }),
   );

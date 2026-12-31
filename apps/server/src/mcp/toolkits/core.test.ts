@@ -160,6 +160,7 @@ const layerOrchestratorToolkitTest = layerOrchestratorToolkit.pipe(
           hasEarlier: false,
         }),
       listProjectThreads: () => Effect.succeed([unsettledThreadShell, settledThreadShell]),
+      countActiveLaunchedByThreadIds: () => Effect.succeed(new Map()),
       getShellSnapshot: () =>
         Effect.succeed({
           threads: [unsettledThreadShell, settledThreadShell],

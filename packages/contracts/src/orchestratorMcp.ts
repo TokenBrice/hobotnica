@@ -419,12 +419,12 @@ export const orchestratorMcpQueueSendNext = (
   promote: { readonly threadId: string; readonly queuedRunId: string } | undefined,
 ): string => {
   if (delivery !== "queued")
-    return "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
+    return "The thread was idle, so this started at once and `queue` had no effect. Keep `queue` for separate, later work. Omit `mode` on an addendum or correction: `queue` hides it from a running turn until that turn ends.";
   const urgent =
     promote === undefined
       ? ""
       : ` If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`hobotnica_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work.`;
-  return `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this.${urgent} Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`;
+  return `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this.${urgent} Keep \`queue\` for separate, later work. Omit \`mode\` on an addendum or correction, so the running turn sees it.`;
 };
 
 // Set only on results for still-running tasks whose completion will wake the parent.
@@ -815,6 +815,10 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   chiefOfStaffScope: Schema.optional(OrchestrationV2ChiefOfStaffScope),
   /** The Chief of Staff thread that launched this one. */
   launchedByThreadId: Schema.optional(ThreadId),
+  /** Runs this thread still watches. Absent when zero. */
+  activeWatchCount: Schema.optional(PositiveInt),
+  /** Threads it launched that still have a queued or active run. Absent when zero. */
+  activeLaunchedCount: Schema.optional(PositiveInt),
   itemCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,

@@ -38,6 +38,7 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { ProjectionStoreV2, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import type { ChiefOfStaffLookup } from "./projection/types.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
@@ -150,7 +151,14 @@ function receiptType(command: ReceiptCommand) {
     : command.type;
 }
 
+const shellProjectionError = (cause: unknown) =>
+  new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
+
 export interface OrchestratorV2Shape extends OrchestratorReads, ThreadQuotaCommands {
+  /** The active thread holding a Chief of Staff scope; the oldest wins a duplicate. */
+  readonly findChiefOfStaffThreadId: (
+    input: ChiefOfStaffLookup,
+  ) => Effect.Effect<ThreadId | null, OrchestratorV2Error>;
   /** Each project's active Chief of Staff thread. */
   readonly listChiefOfStaffByProject: () => Effect.Effect<
     ReadonlyMap<ProjectId, ThreadId>,
@@ -160,6 +168,10 @@ export interface OrchestratorV2Shape extends OrchestratorReads, ThreadQuotaComma
   readonly countActiveLaunchedByThreadId: (
     launcherThreadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
+  /** The same count for several launchers. A launcher with none has no entry. */
+  readonly countActiveLaunchedByThreadIds: (
+    launcherThreadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, number>, OrchestratorV2Error>;
   readonly getStoppingRestart: RunControl["getStoppingRestart"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -1225,21 +1237,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     ...reads,
+    findChiefOfStaffThreadId: Effect.fn("OrchestratorV2.findChiefOfStaffThreadId")(
+      function (input) {
+        return projectionStore
+          .findChiefOfStaffThreadId(input)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     listChiefOfStaffByProject: Effect.fn("OrchestratorV2.listChiefOfStaffByProject")(function () {
       return projectionStore
         .listChiefOfStaffByProject()
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause }),
-          ),
-        );
+        .pipe(Effect.mapError(shellProjectionError));
     }),
     countActiveLaunchedByThreadId: Effect.fn("OrchestratorV2.countActiveLaunchedByThreadId")(
       function (threadId) {
         return projectionStore
           .countActiveLaunchedByThreadId(threadId)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
+    countActiveLaunchedByThreadIds: Effect.fn("OrchestratorV2.countActiveLaunchedByThreadIds")(
+      function (threadIds) {
+        return projectionStore
+          .countActiveLaunchedByThreadIds(threadIds)
+          .pipe(Effect.mapError(shellProjectionError));
       },
     ),
     getStoppingRestart,

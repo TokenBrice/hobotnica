@@ -47,6 +47,8 @@ export const DEFAULT_THREAD_LIST_LIMIT = 10;
 export const DEFAULT_THREAD_READ_LIMIT = 10;
 const DEFAULT_THREAD_RUN_LIMIT = 10;
 export const DEFAULT_THREAD_ITEM_MAX_CHARS = 2_500;
+/** The most `maxCharsPerItem` allows, and what a read of one item gets without it. */
+export const MAX_THREAD_ITEM_CHARS = 20_000;
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Providers report whole shell commands here; uncut, one row can outgrow a list page.
 const BACKGROUND_TASK_DESCRIPTION_MAX_CHARS = 500;
@@ -143,6 +145,7 @@ const threadRole = ({
 export function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
+  counts: Pick<OrchestratorMcpThreadListItem, "activeWatchCount" | "activeLaunchedCount"> = {},
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -166,6 +169,7 @@ export function listItemFromShell(
     ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     ...threadRole(shell),
+    ...withoutUnset(counts),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
     updatedAt: DateTime.formatIso(shell.updatedAt),
@@ -474,10 +478,14 @@ function jsonText(value: unknown): string {
   }
 }
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+function turnItemText(item: OrchestrationV2TurnItem, noticeText?: string): string | null {
   switch (item.type) {
-    case "notification":
-      return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
+    case "notification": {
+      const wakeText = noticeText === item.summary ? undefined : noticeText || undefined;
+      return [item.summary, item.detail ?? wakeText]
+        .filter((part) => part !== undefined)
+        .join("\n");
+    }
     case "user_message":
     case "assistant_message":
     case "reasoning":
@@ -587,6 +595,8 @@ function timelineItem(
         readonly maxChars: number;
         readonly messagesOnly: boolean;
         readonly textOffset?: number;
+        /** The message behind a notification, whose row keeps only its summary. */
+        readonly noticeText?: string | undefined;
         readonly messagesByThreadId: ReadonlyMap<
           ThreadId,
           OrchestrationV2ThreadProjection["messages"]
@@ -612,7 +622,7 @@ function timelineItem(
   const item = input.row.item;
   const messageTool = input.messagesOnly && item.type === "dynamic_tool";
   const content = messageTool ? conversationToolContent(item) : undefined;
-  const text = messageTool ? (content?.text ?? null) : turnItemText(item);
+  const text = messageTool ? (content?.text ?? null) : turnItemText(item, input.noticeText);
   const offset = input.textOffset ?? 0;
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;

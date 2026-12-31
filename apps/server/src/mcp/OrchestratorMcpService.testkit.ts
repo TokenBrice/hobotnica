@@ -51,6 +51,7 @@ export const layerOrchestratorMcpDependencies = (
     NodeCrypto.layer,
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getUsageLimitObservations: () => Effect.succeed([]),
+      countActiveLaunchedByThreadIds: () => Effect.succeed(new Map()),
       ...threads,
     }),
     ServerSettings.layerTest(),
