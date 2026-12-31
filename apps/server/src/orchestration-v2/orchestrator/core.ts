@@ -579,19 +579,20 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
     }) {
-      const entries = yield* projectionStore
-        .listActiveThreads(input.scope === "project" ? input.projectId : undefined)
+      const holderId = yield* projectionStore
+        .findChiefOfStaffThreadId(
+          input.scope === "global"
+            ? { scope: "global" }
+            : { scope: "project", projectId: input.projectId },
+        )
         .pipe(
           Effect.mapError(
             (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
           ),
         );
-      for (const { id } of entries) {
-        if (id === input.threadId) continue;
-        const thread = yield* findThread(id);
-        if (thread?.chiefOfStaffScope === input.scope) return thread;
-      }
-      return null;
+      if (holderId === null || holderId === input.threadId) return null;
+      const thread = yield* findThread(holderId);
+      return thread?.chiefOfStaffScope === input.scope ? thread : null;
     },
   );
 
