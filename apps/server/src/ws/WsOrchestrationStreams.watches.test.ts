@@ -70,7 +70,7 @@ it.effect("delivers watch changes after the initial shell without advancing the 
   Effect.gen(function* () {
     const watches = yield* ThreadWatchStore.ThreadWatchStore;
     const sequence = yield* seedWatcher;
-    const stream = yield* subscribeOrchestrationV2Shell({});
+    const stream = yield* subscribeOrchestrationV2Shell({}, watches);
     // The snapshot was read, but the consumer has not pulled its first frame.
     yield* watches.create(watch("single"));
     const queue = yield* Stream.toQueue(stream, { capacity: 8 });
@@ -119,9 +119,11 @@ it.effect("delivers watch changes after the initial shell without advancing the 
 );
 
 const resume = (afterSequence: number) =>
-  Stream.unwrap(
-    subscribeOrchestrationV2Shell({ afterSequence, requestCompletionMarker: true }),
-  ).pipe(
+  ThreadWatchStore.ThreadWatchStore.pipe(
+    Effect.flatMap((watches) =>
+      subscribeOrchestrationV2Shell({ afterSequence, requestCompletionMarker: true }, watches),
+    ),
+    Stream.unwrap,
     Stream.takeUntil((item) => item.kind === "synchronized"),
     Stream.runCollect,
   );

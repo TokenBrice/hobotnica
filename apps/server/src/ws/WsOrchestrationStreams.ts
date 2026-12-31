@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Stream from "effect/Stream";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
+import type * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -607,7 +607,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 );
 
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
-  function* (input: OrchestrationV2SubscribeShellInput) {
+  function* (
+    input: OrchestrationV2SubscribeShellInput,
+    watches?: ThreadWatchStore.ThreadWatchStore["Service"],
+  ) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -619,9 +622,6 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
 
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
-    const watches = Option.getOrUndefined(
-      yield* Effect.serviceOption(ThreadWatchStore.ThreadWatchStore),
-    );
     // Acquire before the snapshot. A lazy subscription would miss changes until the first live pull.
     const watchBatches =
       watches === undefined

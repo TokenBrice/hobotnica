@@ -715,9 +715,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               removedProjectIds.add(item.projectId);
               pageChanges?.removedProjects.set(item.projectId, item.sequence);
             } else if (item.kind === "thread.removed" || item.kind === "thread.updated") {
+              const threadId = item.kind === "thread.removed" ? item.threadId : item.thread.id;
+              // Sequence 0 is a watch refresh: unordered against the page's snapshot, so it wins.
               pageChanges?.threads.set(
-                item.kind === "thread.removed" ? item.threadId : item.thread.id,
-                item.sequence,
+                threadId,
+                Math.max(pageChanges.threads.get(threadId) ?? -1, item.sequence || Infinity),
               );
             }
             const cursorBefore = shell.cursor;

@@ -205,6 +205,37 @@ it.effect("coalesces a slow shell subscriber by identity and location in sequenc
   }),
 );
 
+it.effect("delivers a watch refresh queued behind the same thread's pending event", () =>
+  Effect.gen(function* () {
+    const input = yield* Queue.unbounded<
+      Extract<OrchestrationV2ShellStreamItem, { readonly kind: "thread.updated" }>,
+      Cause.Done
+    >();
+    const drained = yield* Deferred.make<void>();
+    const updated = (sequence: number, overrides: Partial<OrchestrationV2ThreadShell>) => ({
+      kind: "thread.updated" as const,
+      sequence,
+      location: "active" as const,
+      thread: shellFixture({ id: ThreadId.make("watcher"), ...overrides }),
+    });
+    const activeThreadWatches = [{ watchId: "watch", targetThreadId: ThreadId.make("target") }];
+    const pull = yield* Stream.toPull(
+      bufferShellLiveStream(
+        Stream.fromQueue(input).pipe(Stream.ensuring(Deferred.succeed(drained, undefined))),
+      ),
+    );
+    yield* Queue.offer(input, updated(41, { title: "Before" }));
+    yield* pull;
+    yield* Queue.offerAll(input, [
+      updated(42, { title: "After" }),
+      updated(0, { title: "After", activeThreadWatches }),
+    ]);
+    yield* Queue.end(input);
+    yield* Deferred.await(drained);
+    expect(yield* pull).toEqual([updated(42, { title: "After", activeThreadWatches })]);
+  }),
+);
+
 function shellFixture(overrides: Partial<OrchestrationV2ThreadShell>): OrchestrationV2ThreadShell {
   return { id: "thread-a", archivedAt: null, ...overrides } as OrchestrationV2ThreadShell;
 }

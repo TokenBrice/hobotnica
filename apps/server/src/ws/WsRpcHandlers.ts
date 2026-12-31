@@ -15,6 +15,7 @@ import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -158,6 +159,7 @@ export const resolveWsOptionalServices = Effect.all({
   drain: optionalService(DrainService.DrainService),
   subagentActivityHub: optionalService(SubagentActivityHub.SubagentActivityHub),
   projectionStore: optionalService(ProjectionStore.ProjectionStoreV2),
+  threadWatchStore: optionalService(ThreadWatchStore.ThreadWatchStore),
   claudeVilleBridge: optionalService(ClaudeVilleBridge.ClaudeVilleBridge),
   themeSync: optionalService(ThemeSyncService.ThemeSyncService),
   dashboardUsage: optionalService(DashboardUsageCache.DashboardUsageCache),
@@ -185,6 +187,7 @@ export const makeLayerWsRpc = (
         drain,
         subagentActivityHub,
         projectionStore,
+        threadWatchStore,
         claudeVilleBridge,
         themeSync,
         dashboardUsage,
@@ -535,7 +538,7 @@ export const makeLayerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
-          Stream.unwrap(subscribeOrchestrationV2Shell(input)),
+          Stream.unwrap(subscribeOrchestrationV2Shell(input, threadWatchStore)),
         [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
           Stream.unwrap(
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

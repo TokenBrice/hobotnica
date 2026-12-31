@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -82,6 +83,55 @@ describe("bufferLatestLiveStream", () => {
         expect(result._tag).toBe("Failure");
         if (result._tag === "Failure") expect(result.failure._tag).toBe("LiveStreamBufferError");
       }),
+  );
+});
+
+describe("bufferLatestLiveStream refreshes outside the event log", () => {
+  const at = (sequence: number, text: string) => ({ sequence, text });
+  it.effect.each([
+    {
+      name: "a refresh replaces a queued event and keeps its sequence",
+      queued: [at(42, "event"), at(0, "refresh")],
+      delivered: at(42, "refresh"),
+    },
+    {
+      name: "a newer refresh replaces a queued refresh",
+      queued: [at(0, "first"), at(0, "second")],
+      delivered: at(0, "second"),
+    },
+    {
+      name: "repeated refreshes never lose the queued event's sequence",
+      queued: [at(42, "event"), at(0, "first"), at(0, "second")],
+      delivered: at(42, "second"),
+    },
+    {
+      name: "a newer event replaces a queued refresh",
+      queued: [at(42, "event"), at(0, "refresh"), at(43, "newer")],
+      delivered: at(43, "newer"),
+    },
+    {
+      name: "an event already covered by the refreshed state is dropped",
+      queued: [at(42, "event"), at(0, "refresh"), at(42, "event")],
+      delivered: at(42, "refresh"),
+    },
+  ])("$name", ({ queued, delivered }) =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<Event, Cause.Done>();
+      const drained = yield* Deferred.make<void>();
+      const pull = yield* Stream.toPull(
+        bufferLatestLiveStream(
+          Stream.fromQueue(input).pipe(Stream.ensuring(Deferred.succeed(drained, undefined))),
+          () => "same-thread",
+          { maxItems: 2 },
+        ),
+      );
+      yield* Queue.offer(input, at(1, "unacknowledged"));
+      expect(yield* pull).toEqual([at(1, "unacknowledged")]);
+      yield* Queue.offerAll(input, queued);
+      yield* Queue.end(input);
+      yield* Deferred.await(drained);
+      expect(yield* pull).toEqual([delivered]);
+    }),
   );
 });
 

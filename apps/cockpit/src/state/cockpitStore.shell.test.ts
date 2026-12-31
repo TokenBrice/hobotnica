@@ -161,6 +161,76 @@ describe("cockpitStore shell, settled pagination, attention links, and UI comman
     store.getState().reset();
   });
 
+  it("keeps a watch refresh ahead of an older-settled page without moving the cursor", async () => {
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const receive = (...values: ReadonlyArray<Record<string, unknown>>) =>
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: ws.findRequests("orchestration.subscribeShell")[0]!.id,
+        values,
+      });
+    const updated = (sequence: number, id: string, title: string) => ({
+      kind: "thread.updated",
+      location: "active",
+      sequence,
+      thread: makeThreadShell(id, { title }),
+    });
+    receive({
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 100,
+        projects: [],
+        threads: [],
+        archivedThreads: [],
+        olderSettled: {
+          before: T0,
+          asOfSequence: 100,
+          counts: [{ projectId: "proj-1", count: 4 }],
+        },
+      },
+    });
+    const load = store.getState().loadOlderSettledThreads();
+    receive(
+      updated(0, "refreshed", "refresh"),
+      updated(101, "event-then-refresh", "event"),
+      updated(0, "event-then-refresh", "refresh"),
+      updated(0, "refresh-then-event", "refresh"),
+      updated(102, "refresh-then-event", "event"),
+      { kind: "thread.removed", location: "active", sequence: 0, threadId: "gone" },
+    );
+    expect(store.getState().shell.cursor).toBe(102);
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: ws.findRequests("orchestration.getOlderSettledThreads")[0]!.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          snapshotSequence: 105,
+          threads: ["refreshed", "event-then-refresh", "refresh-then-event", "gone", "paged"].map(
+            (id) => makeThreadShell(id, { title: "stale", settledOverride: "settled" }),
+          ),
+          counts: [],
+          nextCursor: null,
+        },
+      },
+    });
+    await load;
+    const { threadsById, cursor } = store.getState().shell;
+    expect(
+      Object.fromEntries(Object.values(threadsById).map((thread) => [thread.id, thread.title])),
+    ).toEqual({
+      refreshed: "refresh",
+      "event-then-refresh": "refresh",
+      "refresh-then-event": "event",
+      paged: "stale",
+    });
+    expect(cursor).toBe(102);
+    store.getState().reset();
+  });
+
   it.each([false, true])(
     "dispatches a single manual continuation without a follow-up queue.resume (reset: %s)",
     async (reset) => {

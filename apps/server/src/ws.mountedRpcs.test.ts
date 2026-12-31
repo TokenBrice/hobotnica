@@ -33,6 +33,7 @@ import { Headers } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMessage from "effect/rpc/RpcMessage";
@@ -58,6 +59,7 @@ import * as ThreadManagementService from "./orchestration-v2/ThreadManagementSer
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import * as ThreadWatchStore from "./orchestration-v2/ThreadWatchStore.ts";
 import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts";
 import {
   events,
@@ -648,6 +650,46 @@ describe("server.refreshProviders", () => {
         expect(skipCleanup._tag).toBe("EnvironmentAuthorizationError");
         expect(testEndpoint._tag).toBe("EnvironmentAuthorizationError");
       }),
+  );
+
+  it.effect("subscribes the mounted shell stream to thread watch changes", () =>
+    Effect.gen(function* () {
+      const subscribed = yield* Deferred.make<void>();
+      const services = Layer.mergeAll(
+        makeUnusedWsServices({
+          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+        }),
+        Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
+          subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded<never>()),
+        }),
+        Layer.mock(ThreadWatchStore.ThreadWatchStore)({
+          subscribeChanges: Deferred.succeed(subscribed, undefined).pipe(
+            Effect.andThen(Effect.never),
+          ),
+        }),
+      );
+      const client = yield* RpcTest.makeClient(
+        RpcGroup.make(WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.subscribeShell)!),
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("shell-watches"),
+              subject: "local-owner",
+              method: "browser-session-cookie",
+            },
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+      const shell = yield* Stream.runDrain(
+        client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}),
+      ).pipe(Effect.forkScoped);
+      // Without the store the subscription reads its snapshot and exits instead of parking here.
+      yield* Deferred.await(subscribed).pipe(Effect.raceFirst(Fiber.join(shell)));
+      expect(yield* Deferred.isDone(subscribed)).toBe(true);
+    }).pipe(Effect.scoped),
   );
 
   it.effect(

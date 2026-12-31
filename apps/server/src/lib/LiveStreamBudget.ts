@@ -243,7 +243,11 @@ const retainLiveStream = Effect.fn("LiveStreamBudget.retainLiveStream")(function
   return Stream.fromQueue(queue);
 });
 
-/** Coalesce queued full states; delivered states stay charged until the next pull ACKs them. */
+/**
+ * Coalesce queued full states; delivered states stay charged until the next pull ACKs them.
+ * Sequence 0 marks a refresh from outside the event log: it is newer than whatever is queued for
+ * its key, and takes over that state's sequence so the client's cursor still reaches it.
+ */
 export const bufferLatestLiveStream = <A extends { readonly sequence: number }, E, R>(
   source: Stream.Stream<A, E, R>,
   key: (value: A) => string,
@@ -280,9 +284,12 @@ export const bufferLatestLiveStream = <A extends { readonly sequence: number }, 
               if (closed) return;
               const identity = key(value);
               const previous = pending.get(identity);
-              if (previous && previous.value.sequence >= value.sequence) return;
+              const queuedSequence = previous?.value.sequence ?? 0;
+              if (value.sequence !== 0 && queuedSequence >= value.sequence) return;
+              const next =
+                queuedSequence > value.sequence ? { ...value, sequence: queuedSequence } : value;
               const wasEmpty = pending.size === 0;
-              const [item] = yield* budget.replace(previous ? [previous] : [], [value]);
+              const [item] = yield* budget.replace(previous ? [previous] : [], [next]);
               pending.set(identity, item!);
               // Only the empty-to-nonempty transition needs a wakeup; replacements
               // must not leave another token after this batch has drained.

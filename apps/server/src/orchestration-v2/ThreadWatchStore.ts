@@ -8,7 +8,6 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
-import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 
 export class ThreadWatchStoreError extends Schema.TaggedError<ThreadWatchStoreError>()(
@@ -52,7 +51,6 @@ export interface CreateThreadWatchInput extends Pick<
 export class ThreadWatchStore extends Context.Service<
   ThreadWatchStore,
   {
-    readonly changes: Stream.Stream<ThreadId>;
     readonly subscribeChanges: Effect.Effect<PubSub.Subscription<ThreadId>, never, Scope.Scope>;
     readonly listWatcherThreadIds: (
       afterSequence: number,
@@ -174,7 +172,6 @@ export const layer = Layer.effect(
       );
 
     return ThreadWatchStore.of({
-      changes: Stream.fromPubSub(changes),
       subscribeChanges: PubSub.subscribe(changes),
       // A later event on the watcher itself refreshes its shell. Other threads can advance
       // the cursor without clearing a disconnected client's last watch. Refresh on ties or pruning.
