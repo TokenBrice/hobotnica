@@ -91,6 +91,100 @@
   max-width: 160px;
 }
 
+/* Chief of Staff identity and its missions pill. Unlike the origin chip they stay in narrow slots. */
+.hud-stamp.hud-tag[data-cos-badge="global"] {
+  --hud-cos-cut: linear-gradient(var(--syn-cyan), var(--syn-cyan)) no-repeat;
+  --hud-cos-cut-end: linear-gradient(var(--accent-brand), var(--accent-brand)) no-repeat;
+  background:
+    var(--hud-cos-cut) 0 0 / 1px 100%,
+    var(--hud-cos-cut) 0 0 / 3px 1px,
+    var(--hud-cos-cut) 0 100% / 3px 1px,
+    var(--hud-cos-cut-end) 100% 0 / 1px 100%,
+    var(--hud-cos-cut-end) 100% 0 / 3px 1px,
+    var(--hud-cos-cut-end) 100% 100% / 3px 1px,
+    linear-gradient(90deg, var(--syn-cyan-surface), var(--syn-brand-surface));
+  color: var(--ink-primary);
+}
+
+.hud-stamp.hud-cos-pill {
+  gap: 0;
+  min-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-stamp.hud-cos-pill[aria-expanded="true"] {
+  --hud-tag-fill: color-mix(in oklab, var(--hud-tag-c) 20%, transparent);
+}
+
+.hud-stamp.hud-cos-pill:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.hud-cos-segment {
+  white-space: pre;
+}
+
+.hud-cos-segment[data-segment-tone="cyan"] {
+  color: var(--syn-cyan);
+}
+
+.hud-cos-segment[data-segment-tone="warn"] {
+  color: var(--status-needs-you);
+}
+
+.hud-cos-segment[data-segment-tone="fail"] {
+  color: var(--status-failed);
+}
+
+.hud-cos-separator {
+  color: var(--ink-muted);
+}
+
+.hud-cos-chevron {
+  width: 10px;
+  height: 10px;
+  margin-left: 3px;
+  flex-shrink: 0;
+}
+
+/* A tighter header keeps only the count that set the pill's tone. */
+@container header (width < 760px) {
+  .hud-cos-segment[data-secondary="true"],
+  .hud-cos-separator {
+    display: none;
+  }
+}
+
+/* A narrow slot shortens both stamps; the title and the pill's accessible name still spell them out. */
+@container header (width < 520px) {
+  .hud-stamp.hud-tag:is([data-cos-badge], .hud-cos-pill) {
+    padding-inline: 4px;
+    letter-spacing: 0.02em;
+  }
+
+  .hud-cos-chevron {
+    display: none;
+  }
+
+  .hud-stamp[data-cos-badge],
+  .hud-cos-segment {
+    font-size: 0;
+  }
+
+  .hud-cos-segment {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+  }
+
+  .hud-stamp[data-cos-badge]::before,
+  .hud-cos-segment::before {
+    content: attr(data-short);
+    font-size: 10px;
+  }
+}
+
 @container header (width < 560px) {
   .hud-hdr-origin {
     display: none;

@@ -160,4 +160,21 @@ export default {
   "Clear missions filter": "Уклони филтер мисија",
   "Missions from {title}": "Мисије нити {title}",
   "Launched by {title}": "Покренула нит {title}",
+  Missions: "Мисије",
+  "Global Missions": "Глобалне мисије",
+  "Missions: {summary}": "Мисије: {summary}",
+  "{count} mission": "{count} мисија",
+  "{count} missions": {
+    one: "{count} мисија",
+    few: "{count} мисије",
+    other: "{count} мисија",
+  },
+  "Show the missions this Chief of Staff launched":
+    "Прикажи мисије које је покренуо овај шеф кабинета",
+  "Hide the missions this Chief of Staff launched":
+    "Сакриј мисије које је покренуо овај шеф кабинета",
+  "Missions this Chief of Staff launched": "Мисије које је покренуо овај шеф кабинета",
+  "Expand missions": "Прошири мисије",
+  "Collapse missions": "Скупи мисије",
+  Review: "Прегледај",
 } satisfies Messages;

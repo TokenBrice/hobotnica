@@ -1,5 +1,6 @@
 import type {
   WireChatAttachment,
+  WireOrchestrationV2Notification,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -15,6 +16,7 @@ import {
   makeActiveRun,
   makeProjection,
   makeRunningTurn,
+  makeThreadShell,
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
@@ -258,16 +260,103 @@ describe("QueueTray", () => {
     act(() => findButtonByText(container, "Show 2 more queued")!.click());
 
     const links = Array.from(container.querySelectorAll<HTMLButtonElement>("li button")).filter(
-      (button) => button.title.startsWith("Open thread"),
+      (button) => (button.ariaLabel ?? button.title).startsWith("Open thread"),
     );
     expect(links.map((link) => [link.textContent, link.title])).toEqual([
       ["from Release lead", "Open thread Release lead"],
-      ["Open thread", "Open thread Audit"],
+      ["Open thread", "Click to open Audit, Shift+click to open it beside this thread"],
     ]);
     act(() => links.forEach((link) => link.click()));
     expect(selectThread.mock.calls).toEqual([["sender"], ["child"]]);
     // Another environment's thread is named, but this cockpit cannot open it.
     expect(container.querySelectorAll("li")[3]!.textContent).toContain("from Far thread");
+  });
+
+  it("tags queued thread watch wakes and links every thread of a wake group", () => {
+    const wake = (
+      eventKind: "blocked" | "settled",
+      summary: string,
+      extra: Partial<Extract<WireOrchestrationV2Notification["source"], { kind: "thread_watch" }>>,
+      outcome: WireOrchestrationV2Notification["outcome"] = "completed",
+    ): WireOrchestrationV2Notification => ({
+      source: {
+        kind: "thread_watch",
+        watchId: "watch",
+        targetThreadId: "alpha",
+        eventKind,
+        ...extra,
+      },
+      outcome,
+      summary,
+    });
+    const wakes = [
+      wake("blocked", 'Thread "Alpha" has a question', { requestKind: "user_input" }, "updated"),
+      wake("blocked", 'Thread "Alpha" needs approval', { requestKind: "command" }, "updated"),
+      wake("blocked", 'Thread "Alpha" needs sign-in', { requestKind: "auth_refresh" }, "updated"),
+      wake("settled", 'Thread "Alpha" failed', {}, "failed"),
+      wake("settled", 'Thread "Alpha" settled', {}),
+      wake(
+        "settled",
+        "3 watched threads settled",
+        { targetThreadIds: ["alpha", "thread:unloaded-1234abcd", "thread-1"] },
+        "failed",
+      ),
+    ];
+    const queue = makeQueue(wakes.map((_, index) => `wake-${index}`));
+    const projection = {
+      ...queue,
+      messages: queue.messages.map((message, index) => ({
+        ...message,
+        createdBy: "agent" as const,
+        notification: wakes[index]!,
+      })),
+    };
+    const selectThread = vi.fn();
+    const openThreadBeside = vi.fn();
+    useCockpitStore.setState((state) => ({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      shell: {
+        ...state.shell,
+        threadsById: { alpha: makeThreadShell("alpha", { title: "Alpha" }) },
+      },
+      selectThread,
+      openThreadBeside,
+    }));
+    act(() => root.render(<QueueTray threadId="thread-1" />));
+    act(() => findButtonByText(container, "Show 4 more queued")!.click());
+
+    const rows = Array.from(container.querySelectorAll(".hud-queue-row"));
+    const tags = rows.map((row) =>
+      Array.from(row.querySelectorAll<HTMLElement>("[data-hud-tag]"), (tag) => [
+        tag.textContent,
+        tag.dataset.tone,
+      ]),
+    );
+    expect(tags).toEqual([
+      [["Question", "input"]],
+      [["Human approval", "warn"]],
+      [["Sign-in", "warn"]],
+      [["Failed", "fail"]],
+      [["Settled", "success"]],
+      [
+        ["Wake group", "cyan"],
+        ["Failed", "fail"],
+      ],
+    ]);
+
+    const single = rows[0]!.querySelector<HTMLButtonElement>('[aria-label="Open thread Alpha"]')!;
+    expect(single.textContent).toBe("Open thread");
+    act(
+      () => void single.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
+    );
+    expect(openThreadBeside.mock.calls).toEqual([["alpha"]]);
+
+    // The queue's own thread is not a destination, and an unloaded thread shows its id's end.
+    const chips = Array.from(rows[5]!.querySelectorAll<HTMLButtonElement>("[data-thread-jump]"));
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Alpha", "…1234abcd"]);
+    act(() => chips.forEach((chip) => chip.click()));
+    expect(selectThread.mock.calls).toEqual([["alpha"], ["thread:unloaded-1234abcd"]]);
   });
 
   it("does not send a queued message that left the live queue before the click", async () => {

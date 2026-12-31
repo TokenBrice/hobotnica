@@ -205,10 +205,64 @@ function threadWatchNotice(summary: string, { eventKind }: ThreadWatchSource, t:
   }
 }
 
+/** Every thread a notice is about, first one first. A wake group names all of its threads. */
+export function noticeThreadIds({
+  source,
+}: Pick<WireOrchestrationV2Notification, "source">): ReadonlyArray<string> {
+  const threadIds =
+    source.kind === "thread_watch"
+      ? [source.targetThreadId, ...(source.targetThreadIds ?? [])]
+      : "childThreadId" in source
+        ? [source.childThreadId ?? ""]
+        : [];
+  return [...new Set(threadIds)].filter((threadId) => threadId !== "");
+}
+
 /** The thread a notice is about, when its source names one. A wake group links its first thread. */
-export function noticeThreadId({ source }: Pick<WireOrchestrationV2Notification, "source">) {
-  if (source.kind === "thread_watch") return source.targetThreadId;
-  return "childThreadId" in source ? (source.childThreadId ?? null) : null;
+export function noticeThreadId(item: Pick<WireOrchestrationV2Notification, "source">) {
+  return noticeThreadIds(item)[0] ?? null;
+}
+
+export type ThreadWatchKind =
+  | "question"
+  | "approval"
+  | "sign_in"
+  | "completed"
+  | "settled"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "group";
+
+/** What a thread watch wake reports, or `null` for any other notice. */
+export function threadWatchKind(
+  item: Pick<WireOrchestrationV2Notification, "source" | "summary" | "outcome">,
+): ThreadWatchKind | null {
+  const { source, summary, outcome } = item;
+  if (source.kind !== "thread_watch") return null;
+  if (source.eventKind === "blocked") {
+    if (source.requestKind === "user_input" || summary.endsWith("has a question")) {
+      return "question";
+    }
+    return source.requestKind === "auth_refresh" || summary.endsWith("needs sign-in")
+      ? "sign_in"
+      : "approval";
+  }
+  if (noticeThreadIds(item).length > 1 || /^(?!1 )\d+ watched threads settled$/u.test(summary)) {
+    return "group";
+  }
+  switch (/(completed|failed|interrupted|cancelled)$/u.exec(summary)?.[1]) {
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+      return "interrupted";
+    case "cancelled":
+      return "cancelled";
+  }
+  // Runs of one thread that ended differently share the word "settled"; the outcome tells them apart.
+  return outcome === "failed" || outcome === "cancelled" ? outcome : "settled";
 }
 
 export function displayWorkNotice(item: WireOrchestrationV2Notification, t: Translator) {

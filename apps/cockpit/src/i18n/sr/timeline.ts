@@ -749,4 +749,12 @@ export default {
   "Close find bar": "Затвори траку за претрагу",
   "Conversation turns": "Потези разговора",
   "(empty prompt)": "(празан упит)",
+  "Threads in this wake group": "Нити у овој групи за буђење",
+  Question: "Питање",
+  "Human approval": "Одобрење човека",
+  "Sign-in": "Пријава",
+  Cancelled: "Отказано",
+  Interrupted: "Прекинуто",
+  "Wake group": "Група за буђење",
+  Review: "Прегледај",
 } satisfies Messages;

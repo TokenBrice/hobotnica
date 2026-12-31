@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
+  ChevronDown,
+  ChevronRight,
   Columns2,
   MoreHorizontal,
   OctagonX,
@@ -24,6 +26,7 @@ import {
   useState,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -55,6 +58,13 @@ import { readViewportWidth, resolveEffectiveFleetOpen } from "../state/workspace
 import { PaneHeading } from "./synaptic/PaneHeading.tsx";
 import "../styles/hud-header.css";
 import "../styles/hud-workspace.css";
+import {
+  missionsPanelId,
+  NO_MISSION_SUMMARY,
+  selectChiefOfStaffMissions,
+  summarizeMissions,
+  type ChiefOfStaffMissionSummary,
+} from "./chiefOfStaffMissions.ts";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
@@ -92,6 +102,10 @@ export interface StreamHeaderProps {
    * `null` waits for the slot to mount, and `undefined` renders the standalone header row.
    */
   readonly topbarSlot?: HTMLElement | null | undefined;
+  /** Whether the missions strip under this header is open. Without it the header tracks its own. */
+  readonly missionsExpanded?: boolean | undefined;
+  readonly onToggleMissions?: (() => void) | undefined;
+  readonly missionsPillRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
 const FLEET_TONE_DOT_COLOR: Readonly<Record<FleetSummaryCounts["worstTone"], string>> = {
@@ -131,6 +145,77 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage, t: Transla
   return parts.join(" | ");
 }
 
+function MissionsPill({
+  threadId,
+  summary,
+  expanded,
+  onToggle,
+  buttonRef,
+}: {
+  readonly threadId: string;
+  readonly summary: ChiefOfStaffMissionSummary;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly buttonRef: RefObject<HTMLButtonElement | null> | undefined;
+}) {
+  const t = useT("navigation");
+  const { blockedCount, failedCount, liveCount, totalCount } = summary;
+  const tone =
+    blockedCount > 0 ? "warn" : failedCount > 0 ? "fail" : liveCount > 0 ? "cyan" : "muted";
+  const segments = [
+    { tone: "cyan", count: liveCount, label: t("{count} LIVE", { count: liveCount }) },
+    { tone: "warn", count: blockedCount, label: t("{count} BLOCKED", { count: blockedCount }) },
+    { tone: "fail", count: failedCount, label: t("{count} FAILED", { count: failedCount }) },
+  ].filter(({ count }) => count > 0);
+  if (segments.length === 0) {
+    segments.push({
+      tone: "muted",
+      count: totalCount,
+      label: t(totalCount === 1 ? "{count} mission" : "{count} missions", { count: totalCount }),
+    });
+  }
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      data-cos-missions-pill="true"
+      data-tone={tone}
+      aria-expanded={expanded}
+      aria-controls={missionsPanelId(threadId)}
+      aria-label={t("Missions: {summary}", {
+        summary: segments.map(({ label }) => label).join(" · "),
+      })}
+      title={
+        expanded
+          ? t("Hide the missions this Chief of Staff launched")
+          : t("Show the missions this Chief of Staff launched")
+      }
+      onClick={onToggle}
+      className="hud-stamp hud-tag hud-cos-pill"
+    >
+      {segments.map((segment, index) => (
+        <span
+          key={segment.tone}
+          data-segment-tone={segment.tone}
+          data-short={segment.count}
+          // Narrow headers keep only the segment that set the pill's tone.
+          data-secondary={segment.tone === tone ? undefined : "true"}
+          className="hud-cos-segment"
+        >
+          {index > 0 ? (
+            <span aria-hidden="true" className="hud-cos-separator">
+              {" · "}
+            </span>
+          ) : null}
+          {segment.label}
+        </span>
+      ))}
+      <Chevron aria-hidden="true" className="hud-cos-chevron" />
+    </button>
+  );
+}
+
 export const StreamHeader = memo(function StreamHeader({
   threadId,
   paneSlot,
@@ -144,6 +229,9 @@ export const StreamHeader = memo(function StreamHeader({
   isSidebarCollapsed = false,
   onOpenNav,
   topbarSlot,
+  missionsExpanded,
+  onToggleMissions,
+  missionsPillRef,
 }: StreamHeaderProps = {}) {
   const t = useT("navigation");
   const tCommon = useT("common");
@@ -183,6 +271,14 @@ export const StreamHeader = memo(function StreamHeader({
     const launcher = launchedByThreadId ? state.shell.threadsById[launchedByThreadId] : undefined;
     return launcher?.deletedAt != null ? null : (launcher?.title ?? "");
   });
+  const chiefThreadId = thread !== null && thread.chiefOfStaffScope !== null ? thread.id : null;
+  const missions = useCockpitStore(
+    useShallow((state) =>
+      chiefThreadId === null
+        ? NO_MISSION_SUMMARY
+        : summarizeMissions(selectChiefOfStaffMissions(state.shell, chiefThreadId)),
+    ),
+  );
   const activeRunId = useCockpitStore(
     (state) => selectActiveRun(rootSession(state, activeThreadId).projection)?.id ?? null,
   );
@@ -224,6 +320,7 @@ export const StreamHeader = memo(function StreamHeader({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [contextPopoverThreadId, setContextPopoverThreadId] = useState<string | null>(null);
+  const [ownMissionsThreadId, setOwnMissionsThreadId] = useState<string | null>(null);
   const [observedCheckout, setObservedCheckout] = useState<{
     readonly cwd: string;
     readonly branch: string | null;
@@ -293,6 +390,7 @@ export const StreamHeader = memo(function StreamHeader({
     return () => {
       cancelled = true;
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a run that starts or ends can move the checkout
   }, [showPullRequest, cwd, activeRunId, connectionState, listVcsRefs]);
 
   const fleetSummary = useMemo(
@@ -555,16 +653,30 @@ export const StreamHeader = memo(function StreamHeader({
       {chiefOfStaffScope !== null ? (
         <span
           data-cos-badge={chiefOfStaffScope}
+          data-short={tCommon("CoS")}
           data-tone="brand"
           title={
             chiefOfStaffScope === "global"
               ? tCommon("Global Chief of Staff")
               : tCommon("Project Chief of Staff")
           }
-          className="hud-stamp hud-tag hud-hdr-tight"
+          className="hud-stamp hud-tag"
         >
           {chiefOfStaffScope === "global" ? tCommon("Global CoS") : tCommon("CoS")}
         </span>
+      ) : null}
+
+      {missions.totalCount > 0 ? (
+        <MissionsPill
+          threadId={thread.id}
+          summary={missions}
+          expanded={missionsExpanded ?? ownMissionsThreadId === thread.id}
+          onToggle={
+            onToggleMissions ??
+            (() => setOwnMissionsThreadId((open) => (open === thread.id ? null : thread.id)))
+          }
+          buttonRef={missionsPillRef}
+        />
       ) : null}
 
       {launchedByThreadId !== null ? (

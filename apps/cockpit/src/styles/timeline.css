@@ -124,6 +124,132 @@
   }
 }
 
+/* Thread watch wakes: the signal color says whether a watched thread needs someone or is done. */
+.timeline-watch-row {
+  --hud-signal-c: var(--ink-muted);
+  display: flex;
+  min-height: 26px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: var(--radius-control);
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--hud-signal-c) 10%, transparent),
+    transparent 62%
+  );
+  color: var(--ink-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+}
+
+.timeline-watch-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-watch-row[data-thread-watch="question"] {
+  --hud-signal-c: var(--status-input);
+}
+
+.timeline-watch-row:is([data-thread-watch="approval"], [data-thread-watch="sign_in"]) {
+  --hud-signal-c: var(--status-needs-you);
+}
+
+.timeline-watch-row:is([data-thread-watch="approval"], [data-thread-watch="sign_in"])::before {
+  width: 3px;
+  background: repeating-linear-gradient(-45deg, var(--hud-signal-c) 0 3px, transparent 3px 5px);
+}
+
+.timeline-watch-row:is([data-thread-watch="completed"], [data-thread-watch="settled"]) {
+  --hud-signal-c: var(--status-success);
+}
+
+.timeline-watch-row[data-thread-watch="failed"] {
+  --hud-signal-c: var(--status-failed);
+}
+
+.timeline-watch-row[data-thread-watch="group"] {
+  --hud-signal-c: var(--syn-cyan);
+}
+
+.timeline-watch-row:is([data-thread-watch="cancelled"], [data-thread-watch="interrupted"]) {
+  background: none;
+  color: var(--ink-muted);
+}
+
+.timeline-watch-review {
+  flex-shrink: 0;
+  padding: 0 8px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 52%, transparent);
+  border-radius: var(--radius-chip);
+  background: var(--status-needs-you-surface);
+  color: var(--status-needs-you);
+  font: 500 11px/18px var(--font-mono);
+  cursor: pointer;
+}
+
+.timeline-watch-review:hover {
+  background: color-mix(in oklab, var(--status-needs-you) 24%, transparent);
+}
+
+/* In a narrow pane the tag and Review drop below the text, so a mission keeps its name. */
+@container stream (width < 480px) {
+  .timeline-watch-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .timeline-watch-text {
+    flex-basis: calc(100% - 22px);
+  }
+
+  .timeline-watch-text + .hud-tag {
+    margin-left: 22px;
+  }
+}
+
+.thread-jump-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 4px;
+  padding: 0 6px 0 28px;
+  list-style: none;
+}
+
+.thread-jump-item {
+  display: flex;
+  min-width: 0;
+  max-width: 16rem;
+}
+
+.thread-jump-chip {
+  display: inline-flex;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--syn-cyan-border);
+  border-radius: var(--radius-chip);
+  background: var(--surface-code);
+  color: var(--ink-secondary);
+  font: 11px/18px var(--font-mono);
+  cursor: pointer;
+}
+
+.thread-jump-chip:hover {
+  background: color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-code));
+  color: var(--ink-primary);
+}
+
+.thread-jump-chip:focus-visible,
+.timeline-watch-review:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: -1px;
+}
+
 .timeline-item {
   content-visibility: auto;
   contain-intrinsic-size: auto 32px;

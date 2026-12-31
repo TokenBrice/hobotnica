@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationV2AssistantMessageTurnItem,
   WireOrchestrationV2DynamicToolTurnItem,
+  WireOrchestrationV2Notification,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2ThreadProjection,
@@ -30,6 +31,7 @@ import {
   flushMicrotasks,
   makeProjection,
   makeProvider,
+  makeThreadShell,
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
@@ -551,7 +553,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     ]);
     expect(container.textContent).toContain("2 watched threads settled");
     act(() => links().forEach((link) => link.click()));
-    expect(selectThread.mock.calls).toEqual([["watched"]]);
+    expect(selectThread.mock.calls).toEqual([["watched"], ["other"]]);
 
     // Opening the row swaps the compact output for the provider's own envelope.
     const envelope = { content: [{ type: "text", text: '{"threadId":"launched"}' }] };
@@ -562,6 +564,131 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       row("failed", 3, launch({ isError: true, threadId: "launched" })),
     ]);
     expect(links()).toHaveLength(0);
+  });
+
+  it("colors thread watch wakes by what they ask for and reviews a request that still waits", () => {
+    const threadId = "thread-chief";
+    const base = makeUserRow(threadId, "base", 0, "");
+    type Watch = Extract<WireOrchestrationV2Notification["source"], { kind: "thread_watch" }>;
+    const wake = (
+      id: string,
+      ordinal: number,
+      source: Partial<Watch>,
+      summary: string,
+      outcome: WireOrchestrationV2Notification["outcome"],
+    ) =>
+      ({
+        ...base,
+        sourceItemId: id,
+        item: {
+          ...base.item,
+          id,
+          ordinal,
+          type: "notification",
+          source: {
+            kind: "thread_watch",
+            watchId: id,
+            targetThreadId: "mission",
+            eventKind: "settled",
+            ...source,
+          },
+          outcome,
+          summary,
+        },
+      }) as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const blocked = (requestId: string, requestKind: Watch["requestKind"]): Partial<Watch> => ({
+      eventKind: "blocked",
+      requestId,
+      ...(requestKind === undefined ? {} : { requestKind }),
+    });
+    const title = 'Thread "Mission"';
+    const rows = [
+      wake("question", 1, blocked("q", "user_input"), `${title} has a question`, "updated"),
+      wake("answered", 2, blocked("old", "command"), `${title} needs approval`, "updated"),
+      wake("approval", 3, blocked("open", "command"), `${title} needs approval`, "updated"),
+      wake("sign-in", 4, blocked("auth", "auth_refresh"), `${title} needs sign-in`, "updated"),
+      wake("completed", 5, {}, `${title} completed`, "completed"),
+      wake("failed", 6, {}, `${title} failed`, "failed"),
+      wake("interrupted", 7, {}, `${title} interrupted`, "cancelled"),
+      wake(
+        "group",
+        8,
+        { targetThreadIds: ["mission", "second", threadId] },
+        "3 watched threads settled",
+        "completed",
+      ),
+    ];
+    const mission = (requestId: string | null) =>
+      makeThreadShell("mission", {
+        title: "Mission",
+        pendingRuntimeRequest:
+          requestId === null ? null : { id: requestId, kind: "command", createdAt: FIXTURE_T0 },
+      });
+    const jumpToAttention = vi.fn();
+    const openThreadBeside = vi.fn();
+    const seedMission = (requestId: string | null) =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            mission: mission(requestId),
+            second: makeThreadShell("second", { title: "Second" }),
+          },
+        },
+      }));
+    seedMission("open");
+    useCockpitStore.setState({
+      toolGroupingMode: "off",
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+      jumpToAttention,
+      openThreadBeside,
+    });
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+
+    const watchRow = (id: string) =>
+      container.querySelector(`[data-scroll-anchor="${threadId}:${id}"]`)!;
+    const signal = (id: string) => {
+      const row = watchRow(id).querySelector<HTMLElement>("[data-thread-watch]")!;
+      const tag = row.querySelector<HTMLElement>("[data-hud-tag]")!;
+      return [row.dataset.threadWatch, tag.textContent, tag.dataset.tone];
+    };
+    expect(rows.map(({ sourceItemId }) => signal(sourceItemId))).toEqual([
+      ["question", "Question", "input"],
+      ["approval", "Human approval", "warn"],
+      ["approval", "Human approval", "warn"],
+      ["sign_in", "Sign-in", "warn"],
+      ["completed", "Completed", "success"],
+      ["failed", "Failed", "fail"],
+      ["interrupted", "Interrupted", "muted"],
+      ["group", "Wake group", "cyan"],
+    ]);
+
+    // Only the request that still waits offers a review.
+    const reviews = () => container.querySelectorAll<HTMLButtonElement>("[data-watch-review]");
+    expect(reviews()).toHaveLength(1);
+    expect(watchRow("approval").contains(reviews()[0]!)).toBe(true);
+    act(() => reviews()[0]!.click());
+    expect(jumpToAttention).toHaveBeenCalledExactlyOnceWith(
+      "mission",
+      expect.objectContaining({ requestId: "open" }),
+    );
+    act(() => void seedMission(null));
+    expect(reviews()).toHaveLength(0);
+
+    const chips = Array.from(
+      watchRow("group").querySelectorAll<HTMLButtonElement>("[data-thread-jump]"),
+    );
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Mission", "Second"]);
+    act(
+      () =>
+        void chips[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
+    );
+    expect(openThreadBeside.mock.calls).toEqual([["second"]]);
   });
 
   it("offers to show one earlier item in a 601-row timeline", () => {

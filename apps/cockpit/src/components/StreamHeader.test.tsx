@@ -1503,7 +1503,6 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
         </>,
       ),
     );
-    expect(badge()?.className).toContain("hud-hdr-tight");
     const css = NodeFS.readFileSync(
       NodePath.resolve(import.meta.dirname, "../styles/hud-header.css"),
       "utf8",
@@ -1530,6 +1529,147 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
       act(() => launcherItem()!.click());
       expect(selectThread).toHaveBeenCalledWith(launcherId);
     } finally {
+      narrowSlot.remove();
+    }
+  });
+
+  function seedMissions(
+    missions: ReadonlyArray<Partial<WireOrchestrationV2ThreadShell>>,
+    chief: Partial<WireOrchestrationV2ThreadShell> = { chiefOfStaffScope: "project" },
+  ) {
+    seed(chief);
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          ...state.shell.threadsById,
+          ...Object.fromEntries(
+            missions.map((mission, index) => [
+              `mission-${index}`,
+              makeHeaderThread(`mission-${index}`, { launchedByThreadId: threadId, ...mission }),
+            ]),
+          ),
+        },
+      },
+    }));
+  }
+  const pill = () => container.querySelector<HTMLButtonElement>("[data-cos-missions-pill]");
+  const blockedMission: Partial<WireOrchestrationV2ThreadShell> = {
+    status: "running",
+    pendingRuntimeRequest: { id: "request-1", kind: "command", createdAt: T0 },
+  };
+
+  it("counts a Chief of Staff's launched missions once each and tones the pill by urgency", () => {
+    const failed: Partial<WireOrchestrationV2ThreadShell> = { status: "failed" };
+    seedMissions([
+      { status: "running" },
+      { activeSubagentCount: 2 },
+      blockedMission,
+      failed,
+      { status: "failed", settledOverride: "settled" },
+      {},
+      { ...blockedMission, deletedAt: T0 },
+      { ...blockedMission, archivedAt: T0 },
+      { ...blockedMission, launchedByThreadId: "another-chief" },
+    ]);
+    act(() => root.render(<StreamHeader />));
+    expect(pill()?.textContent).toBe("2 LIVE · 1 BLOCKED · 1 FAILED");
+    expect(pill()?.getAttribute("aria-label")).toBe("Missions: 2 LIVE · 1 BLOCKED · 1 FAILED");
+    expect(pill()?.dataset.tone).toBe("warn");
+    expect(badge()?.nextElementSibling).toBe(pill());
+
+    act(() => seedMissions([{ status: "running" }, failed]));
+    expect(pill()?.textContent).toBe("1 LIVE · 1 FAILED");
+    expect(pill()?.dataset.tone).toBe("fail");
+
+    act(() => seedMissions([{ status: "preparing" }]));
+    expect(pill()?.textContent).toBe("1 LIVE");
+    expect(pill()?.dataset.tone).toBe("cyan");
+
+    act(() => seedMissions([{}, { settledOverride: "settled" }]));
+    expect(pill()?.textContent).toBe("2 missions");
+    expect(pill()?.dataset.tone).toBe("muted");
+
+    act(() => seedMissions([{}]));
+    expect(pill()?.textContent).toBe("1 mission");
+
+    act(() => seedMissions([]));
+    expect(pill()).toBeNull();
+    // A thread without the role keeps no pill for threads it once launched.
+    act(() => seedMissions([blockedMission], {}));
+    expect(pill()).toBeNull();
+  });
+
+  it("counts a mission as blocked when only its subagent waits for the operator", () => {
+    seedMissions([{ status: "running" }]);
+    const subagent = makeHeaderThread("subagent", {
+      ...blockedMission,
+      lineage: {
+        parentThreadId: "mission-0",
+        relationshipToParent: "subagent",
+        rootThreadId: "mission-0",
+      },
+    });
+    useCockpitStore.setState((state) => ({
+      shell: { ...state.shell, threadsById: { ...state.shell.threadsById, subagent } },
+    }));
+    act(() => root.render(<StreamHeader />));
+    expect(pill()?.textContent).toBe("1 BLOCKED");
+  });
+
+  it("toggles its own state standalone and defers to an owner that tracks it", () => {
+    seedMissions([{ status: "running" }]);
+    act(() => root.render(<StreamHeader />));
+    expect(pill()?.getAttribute("aria-expanded")).toBe("false");
+    expect(pill()?.getAttribute("aria-controls")).toBe(`cos-missions-${threadId}`);
+    act(() => pill()!.click());
+    expect(pill()?.getAttribute("aria-expanded")).toBe("true");
+
+    const onToggleMissions = vi.fn();
+    act(() =>
+      root.render(<StreamHeader missionsExpanded={false} onToggleMissions={onToggleMissions} />),
+    );
+    expect(pill()?.getAttribute("aria-expanded")).toBe("false");
+    act(() => pill()!.click());
+    expect(onToggleMissions).toHaveBeenCalledOnce();
+    expect(pill()?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the badge and the most urgent count in the narrowest slots", () => {
+    seedMissions([{ status: "running" }, blockedMission]);
+    act(() => root.render(<StreamHeader />));
+    const css = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../styles/hud-header.css"),
+      "utf8",
+    );
+    const panes = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../styles/night-panes.css"),
+      "utf8",
+    );
+    // jsdom has no container queries, so apply every narrow slot's rules directly.
+    const narrowSlot = document.createElement("style");
+    narrowSlot.textContent = [
+      ...["760px", "560px", "520px", "480px", "360px"].map((width) =>
+        containerBlock(css, `(width < ${width})`),
+      ),
+      containerBlock(panes, "(width < 520px)"),
+    ].join("\n");
+    document.head.append(narrowSlot);
+    container.dataset.split = "";
+    try {
+      const shown = (element: Element) => getComputedStyle(element).display !== "none";
+      expect(shown(container.querySelector('[data-header-project-detail="favicon"]')!)).toBe(false);
+      expect(shown(badge()!)).toBe(true);
+      expect(shown(pill()!)).toBe(true);
+      const segments = Array.from(pill()!.querySelectorAll<HTMLElement>(".hud-cos-segment"));
+      expect(segments.map((segment) => [segment.dataset.short, shown(segment)])).toEqual([
+        ["1", false],
+        ["1", true],
+      ]);
+      expect(segments[1]!.dataset.segmentTone).toBe("warn");
+      expect(badge()!.dataset.short).toBe("CoS");
+    } finally {
+      delete container.dataset.split;
       narrowSlot.remove();
     }
   });

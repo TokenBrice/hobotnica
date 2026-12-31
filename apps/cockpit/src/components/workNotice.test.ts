@@ -2,7 +2,12 @@ import type { WireOrchestrationV2Notification } from "@hobotnica/contracts/cockp
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { getT, resetI18nForTest, setLanguage } from "../i18n/index.ts";
-import { displayWorkNotice, noticeThreadId } from "./workNotice.ts";
+import {
+  displayWorkNotice,
+  noticeThreadId,
+  noticeThreadIds,
+  threadWatchKind,
+} from "./workNotice.ts";
 
 type WatchSource = Extract<
   WireOrchestrationV2Notification["source"],
@@ -29,6 +34,57 @@ describe("thread_watch notices", () => {
       noticeThreadId({ source: { ...settled, targetThreadIds: ["target-1", "target-2"] } }),
     ).toBe("target-1");
     expect(noticeThreadId({ source: { kind: "system" } })).toBeNull();
+  });
+
+  it("lists every thread a notice names once", () => {
+    const ids = (source: WireOrchestrationV2Notification["source"]) => noticeThreadIds({ source });
+    expect(ids(settled)).toEqual(["target-1"]);
+    expect(
+      ids({ ...settled, targetThreadIds: ["target-1", "target-2", "", "target-3", "target-2"] }),
+    ).toEqual(["target-1", "target-2", "target-3"]);
+    expect(ids({ kind: "subagent", childThreadId: "child-1" })).toEqual(["child-1"]);
+    expect(ids({ kind: "subagent" })).toEqual([]);
+    expect(ids({ kind: "system" })).toEqual([]);
+  });
+
+  it("names what each wake reports", () => {
+    const kind = (
+      source: WireOrchestrationV2Notification["source"],
+      summary: string,
+      outcome: WireOrchestrationV2Notification["outcome"] = "completed",
+    ) => threadWatchKind({ source, summary, outcome });
+    expect(
+      kind({ ...blocked, requestKind: "user_input" }, 'Thread "A" has a question', "updated"),
+    ).toBe("question");
+    expect(kind({ ...blocked, requestKind: "command" }, 'Thread "A" needs approval')).toBe(
+      "approval",
+    );
+    expect(kind({ ...blocked, requestKind: "auth_refresh" }, 'Thread "A" needs sign-in')).toBe(
+      "sign_in",
+    );
+    // A wake stored without its request kind still says it in the summary.
+    expect(kind(blocked, 'Thread "A" has a question')).toBe("question");
+    expect(kind(blocked, 'Thread "A" needs sign-in')).toBe("sign_in");
+
+    expect(kind(settled, 'Thread "It failed" completed')).toBe("completed");
+    expect(kind(settled, 'Thread "A" failed', "failed")).toBe("failed");
+    expect(kind(settled, 'Thread "A" interrupted', "cancelled")).toBe("interrupted");
+    expect(kind(settled, 'Thread "A" cancelled', "cancelled")).toBe("cancelled");
+    // Several runs of one thread share "settled", so only the outcome shows a failure.
+    expect(kind(settled, 'Thread "A" settled')).toBe("settled");
+    expect(kind(settled, 'Thread "A" settled', "failed")).toBe("failed");
+    expect(kind(settled, 'Thread "A" settled', "cancelled")).toBe("cancelled");
+
+    expect(
+      kind(
+        { ...settled, targetThreadIds: ["target-1", "target-2"] },
+        "2 watched threads settled",
+        "failed",
+      ),
+    ).toBe("group");
+    expect(kind(settled, "3 watched threads settled")).toBe("group");
+    expect(kind(settled, "1 watched threads settled")).toBe("settled");
+    expect(kind({ kind: "subagent" }, 'Subagent "A" failed', "failed")).toBeNull();
   });
 
   it("shows the server's summary in English", () => {

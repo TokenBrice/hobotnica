@@ -1,0 +1,286 @@
+import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
+import { act, Profiler, useRef, useState } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { setLanguage } from "../i18n/index.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { createInitialShellState } from "../state/shellReducer.ts";
+import { makeProject, makeThreadShell, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import { ChiefOfStaffMissionsStrip } from "./ChiefOfStaffMissionsStrip.tsx";
+
+const CHIEF = "chief";
+const T0 = "2026-11-27T10:00:00.000Z";
+const T1 = "2026-11-27T11:00:00.000Z";
+
+type Mission = Partial<WireOrchestrationV2ThreadShell>;
+
+function pending(kind: "command" | "user_input"): Mission {
+  return {
+    status: "running",
+    pendingRuntimeRequest: { id: `request-${kind}`, kind, createdAt: T0 },
+  };
+}
+
+function Harness({ scope = "project" }: { readonly scope?: "global" | "project" }) {
+  const [expanded, setExpanded] = useState(false);
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const toggle = () => setExpanded((open) => !open);
+  return (
+    <>
+      <button ref={pillRef} type="button" data-pill="" onClick={toggle} />
+      <ChiefOfStaffMissionsStrip
+        threadId={CHIEF}
+        scope={scope}
+        expanded={expanded}
+        onToggle={toggle}
+        pillRef={pillRef}
+      />
+    </>
+  );
+}
+
+describe("ChiefOfStaffMissionsStrip", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view));
+  afterEach(async () => act(async () => setLanguage("en")));
+
+  function seed(missions: Readonly<Record<string, Mission>>) {
+    const actions = {
+      selectThread: vi.fn(),
+      openThreadBeside: vi.fn(),
+      jumpToAttention: vi.fn(),
+    };
+    useCockpitStore.setState({
+      ...actions,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: {
+          home: makeProject({ id: "home", title: "Home" }),
+          pharos: makeProject({ id: "pharos", title: "Pharos" }),
+        },
+        threadsById: Object.fromEntries([
+          [CHIEF, makeThreadShell(CHIEF, { projectId: "home", chiefOfStaffScope: "project" })],
+          ...Object.entries(missions).map(([id, mission]) => [
+            id,
+            makeThreadShell(id, {
+              title: `Mission ${id}`,
+              projectId: "home",
+              launchedByThreadId: CHIEF,
+              ...mission,
+            }),
+          ]),
+        ]),
+      },
+    });
+    return actions;
+  }
+
+  const strip = () => container.querySelector<HTMLElement>("[data-cos-missions-strip]");
+  const toggle = () => container.querySelector<HTMLButtonElement>("[data-missions-toggle]")!;
+  const pill = () => container.querySelector<HTMLButtonElement>("[data-pill]")!;
+  const row = (id: string) => container.querySelector<HTMLElement>(`[data-mission="${id}"]`)!;
+  const escape = (target: Element, init: KeyboardEventInit = {}) =>
+    act(
+      () =>
+        void target.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }),
+        ),
+    );
+
+  it("stays out of the layout until a mission is active or the pill opens it", () => {
+    seed({});
+    act(() => root.render(<Harness />));
+    act(() => pill().click());
+    expect(strip()).toBeNull();
+    act(() => pill().click());
+
+    act(() => void seed({ quiet: {}, old: { settledOverride: "settled" } }));
+    expect(strip()).toBeNull();
+    act(() => pill().click());
+    expect(Array.from(container.querySelectorAll("li"), (item) => item.dataset.mission)).toEqual([
+      "quiet",
+      "old",
+    ]);
+
+    act(() => pill().click());
+    act(() => void seed({ quiet: {}, busy: { status: "running" } }));
+    expect(strip()?.dataset.expanded).toBe("false");
+    expect(strip()?.dataset.tone).toBe("live");
+  });
+
+  it("summarizes the counts and previews the most urgent mission", () => {
+    seed({
+      live: { status: "running" },
+      agents: { activeSubagentCount: 2 },
+      failed: { status: "failed" },
+      stuck: pending("command"),
+    });
+    act(() => root.render(<Harness />));
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(
+      Array.from(container.querySelectorAll("[data-count]"), (count) => count.textContent),
+    ).toEqual(["2 LIVE", "1 BLOCKED", "1 FAILED"]);
+    expect(container.querySelector("[data-missions-lead]")?.textContent).toBe("Mission stuck");
+    expect(strip()?.dataset.tone).toBe("blocked");
+    expect(container.querySelector("ol")).toBeNull();
+  });
+
+  it("orders the roster by urgency and labels each state", () => {
+    seed({
+      settled: { status: "failed", settledOverride: "settled" },
+      idle: {},
+      done: { latestRunCompletedAt: T1, lastVisitedAt: T0 },
+      older: { status: "running", createdAt: T0 },
+      newer: { status: "running", createdAt: T1, activeSubagentCount: 3 },
+      limited: { status: "failed", lastErrorClass: "usage_limit" },
+      failed: { status: "failed" },
+      approval: { ...pending("command"), createdAt: T1 },
+      question: { ...pending("user_input"), createdAt: T0 },
+    });
+    act(() => root.render(<Harness />));
+    act(() => toggle().click());
+
+    const list = container.querySelector("ol")!;
+    expect(toggle().getAttribute("aria-controls")).toBe(list.id);
+    const states = Array.from(list.querySelectorAll("li"), (item) => [
+      item.dataset.mission,
+      item.querySelector("[data-mission-state]")?.textContent,
+    ]);
+    expect(states.slice(0, 6)).toEqual([
+      ["approval", "Approval"],
+      ["question", "Input"],
+      ["failed", "Failed"],
+      ["limited", "Limited"],
+      ["newer", "Working"],
+      ["older", "Working"],
+    ]);
+    expect(states.slice(6, 8).toSorted()).toEqual([
+      ["done", "Done"],
+      ["idle", "Idle"],
+    ]);
+    expect(states[8]).toEqual(["settled", "Settled"]);
+
+    expect(row("newer").querySelector("[data-mission-agents]")?.textContent).toBe("Agents 3");
+    expect(row("older").querySelector("[data-mission-agents]")).toBeNull();
+    // A later visit in this window clears the unseen result before the shell row catches up.
+    act(() => useCockpitStore.setState({ lastVisitedAtByThreadId: { done: T1 } }));
+    expect(row("done").dataset.state).toBe("idle");
+  });
+
+  it("does not render again when an unrelated thread changes", () => {
+    seed({ live: { status: "running" } });
+    let renders = 0;
+    act(() =>
+      root.render(
+        <Profiler id="strip" onRender={() => (renders += 1)}>
+          <Harness />
+        </Profiler>,
+      ),
+    );
+    const before = renders;
+    const put = (id: string, thread: Mission) =>
+      act(() =>
+        useCockpitStore.setState(({ shell }) => ({
+          shell: {
+            ...shell,
+            threadsById: { ...shell.threadsById, [id]: makeThreadShell(id, thread) },
+          },
+        })),
+      );
+    put("elsewhere", { status: "running" });
+    expect(renders).toBe(before);
+    put("live", { launchedByThreadId: CHIEF, status: "failed" });
+    expect(renders).toBeGreaterThan(before);
+  });
+
+  it("opens a mission here, or beside this thread", () => {
+    const { selectThread, openThreadBeside } = seed({ live: { status: "running" } });
+    act(() => root.render(<Harness />));
+    act(() => toggle().click());
+    const open = row("live").querySelector<HTMLButtonElement>("[data-mission-open]")!;
+    act(() => open.click());
+    expect(selectThread.mock.calls).toEqual([["live"]]);
+    act(() => void open.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })));
+    act(() => row("live").querySelector<HTMLButtonElement>("[data-mission-beside]")!.click());
+    expect(openThreadBeside.mock.calls).toEqual([["live"], ["live"]]);
+    expect(selectThread).toHaveBeenCalledOnce();
+  });
+
+  it("jumps from Review to the request that blocks a mission or its subagent", () => {
+    const { jumpToAttention } = seed({
+      own: pending("command"),
+      parent: { status: "running" },
+      child: {
+        ...pending("user_input"),
+        pendingOperatorActions: [
+          { kind: "approval", id: "child-approval", summary: "Run tests", createdAt: T1 },
+        ],
+        lineage: {
+          parentThreadId: "parent",
+          relationshipToParent: "subagent",
+          rootThreadId: "parent",
+        },
+      },
+      live: { status: "running" },
+    });
+    act(() => root.render(<Harness />));
+    act(() => toggle().click());
+    const review = (id: string) =>
+      row(id).querySelector<HTMLButtonElement>("[data-mission-review]");
+    expect(review("live")).toBeNull();
+    act(() => review("own")!.click());
+    act(() => review("parent")!.click());
+    expect(jumpToAttention.mock.calls).toEqual([
+      ["own", expect.objectContaining({ requestId: "request-command" })],
+      ["parent", expect.objectContaining({ requestId: "child-approval", childKey: "child" })],
+    ]);
+  });
+
+  it("names the project of a mission that runs outside the global Chief of Staff's own", () => {
+    seed({
+      near: { status: "running" },
+      far: { status: "running", projectId: "pharos" },
+    });
+    act(() => root.render(<Harness scope="global" />));
+    act(() => toggle().click());
+    expect(strip()?.getAttribute("aria-label")).toBe("Global Missions");
+    expect(row("far").querySelector("[data-mission-project]")?.textContent).toBe("Pharos");
+    expect(row("near").querySelector("[data-mission-project]")).toBeNull();
+  });
+
+  it("closes on Escape and returns focus to a control that remains", () => {
+    seed({ live: { status: "running" } });
+    act(() => root.render(<Harness />));
+    act(() => toggle().click());
+    const open = () => row("live").querySelector<HTMLButtonElement>("[data-mission-open]")!;
+    open().focus();
+    escape(open(), { shiftKey: true });
+    expect(strip()?.dataset.expanded).toBe("true");
+    escape(open());
+    expect(strip()?.dataset.expanded).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+
+    // With every mission quiet the strip leaves, so focus goes back to the header pill.
+    act(() => void seed({ live: {} }));
+    act(() => pill().click());
+    open().focus();
+    escape(open());
+    expect(strip()).toBeNull();
+    expect(document.activeElement).toBe(pill());
+  });
+
+  it("translates its labels but not mission titles", async () => {
+    seed({ live: { status: "running" }, stuck: pending("command") });
+    act(() => root.render(<Harness />));
+    act(() => toggle().click());
+    await act(async () => setLanguage("sr-Cyrl"));
+    expect(strip()?.getAttribute("aria-label")).toBe("Мисије");
+    expect(
+      Array.from(container.querySelectorAll("[data-count]"), (count) => count.textContent),
+    ).toEqual(["1 АКТИВНА", "1 БЛОКИРАНА"]);
+    expect(row("stuck").textContent).toContain("Mission stuck");
+    expect(row("stuck").querySelector("[data-mission-review]")?.textContent).toBe("Прегледај");
+  });
+});

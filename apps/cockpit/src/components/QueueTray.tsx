@@ -30,8 +30,13 @@ import {
 import { beginDraftSubmission, endDraftSubmission } from "../state/boardFeedbackContext.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
-import { MessageSenderLink, OpenThreadLink } from "./TimelineSourceThread.tsx";
-import { displayWorkNotice, noticeThreadId } from "./workNotice.ts";
+import {
+  MessageSenderLink,
+  OpenThreadLink,
+  ThreadJumpChips,
+  ThreadWatchTag,
+} from "./TimelineSourceThread.tsx";
+import { displayWorkNotice, noticeThreadId, noticeThreadIds } from "./workNotice.ts";
 
 const COLLAPSED_VISIBLE_QUEUE_COUNT = 2;
 
@@ -302,7 +307,9 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             const noticeLabel = queued.notification
               ? displayWorkNotice(queued.notification, tTimeline)
               : null;
-            const noticeThread = queued.notification ? noticeThreadId(queued.notification) : null;
+            const noticeThreads = queued.notification
+              ? noticeThreadIds(queued.notification).filter((id) => id !== threadId)
+              : [];
             const message =
               projection.messages.find((entry) => entry.id === run.userMessageId) ??
               projection.turnItems.find(
@@ -310,8 +317,9 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                   entry.type === "user_message" && entry.messageId === run.userMessageId,
               );
             const fromOtherThread =
-              message?.linkedSender !== undefined ||
-              (message?.senderThreadId !== undefined && message.senderThreadId !== threadId);
+              (!queued.notification || noticeThreadId(queued.notification) === null) &&
+              (message?.linkedSender !== undefined ||
+                (message?.senderThreadId !== undefined && message.senderThreadId !== threadId));
             const isBlankText = noticeLabel === null && trimmedText.length === 0;
             const displayText =
               noticeLabel ??
@@ -388,6 +396,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           {attachmentCount}
                         </span>
                       ) : null}
+                      {queued.notification ? <ThreadWatchTag item={queued.notification} /> : null}
                       <span
                         title={
                           noticeLabel !== null && trimmedText.length > 0 ? queued.text : undefined
@@ -400,8 +409,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       >
                         {displayText}
                       </span>
-                      {noticeThread !== null ? (
-                        <OpenThreadLink threadId={noticeThread} />
+                      {noticeThreads.length === 1 ? (
+                        <OpenThreadLink threadId={noticeThreads[0]!} />
                       ) : message && fromOtherThread ? (
                         <span className="flex max-w-[40%] shrink-0">
                           <MessageSenderLink message={message} />
@@ -480,6 +489,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                     </div>
                   </div>
                 )}
+                {noticeThreads.length > 1 ? <ThreadJumpChips threadIds={noticeThreads} /> : null}
               </li>
             );
           })}

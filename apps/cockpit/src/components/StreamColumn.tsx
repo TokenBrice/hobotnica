@@ -1,7 +1,16 @@
 import { useT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type { WireSubagentActivityPhase } from "@hobotnica/contracts/cockpitWireTypes";
-import { useEffect, useLayoutEffect, useMemo, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import "../styles/hud-header.css";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -29,12 +38,21 @@ const SynapticPlanStrip = mountLazy(() =>
   import("./synaptic/SynapticPlanStrip.tsx").then((mod) => ({ default: mod.SynapticPlanStrip })),
 );
 
+const ChiefOfStaffMissionsStrip = mountLazy(() =>
+  import("./ChiefOfStaffMissionsStrip.tsx").then((mod) => ({
+    default: mod.ChiefOfStaffMissionsStrip,
+  })),
+);
+
 export interface StreamColumnProps extends TimelineProps {
   readonly errorBanner: ReactNode;
   readonly hasNeedsYou: boolean;
   readonly fleetVisible: boolean;
   readonly pendingComposerFocusRef: RefObject<string | null>;
-  readonly header: Omit<StreamHeaderProps, "fleetVisible">;
+  readonly header: Omit<
+    StreamHeaderProps,
+    "fleetVisible" | "missionsExpanded" | "onToggleMissions" | "missionsPillRef"
+  >;
   readonly composer: Omit<ComposerProps, "draftKey" | "threadId">;
   /** Present when the Stage has no room inline and is closed; shows the compact live monitor. */
   readonly onOpenCompactStage?: (() => void) | undefined;
@@ -156,6 +174,18 @@ export function StreamColumn({
     const thread = state.shell.threadsById[threadId];
     return thread?.status === "failed" && thread.lastErrorClass === "usage_limit" ? thread : null;
   });
+  const chiefOfStaffScope = useCockpitStore(
+    (state) =>
+      (rootSession(state, threadId).projection?.thread ?? state.shell.threadsById[threadId])
+        ?.chiefOfStaffScope ?? null,
+  );
+  const [missionsOpenForThreadId, setMissionsOpenForThreadId] = useState<string | null>(null);
+  const missionsExpanded = missionsOpenForThreadId === threadId;
+  const toggleMissions = useCallback(
+    () => setMissionsOpenForThreadId((open) => (open === threadId ? null : threadId)),
+    [threadId],
+  );
+  const missionsPillRef = useRef<HTMLButtonElement | null>(null);
   const { textareaRef } = composer;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores requested composer focus once the lazy stream commits its textarea
@@ -169,7 +199,14 @@ export function StreamColumn({
 
   return (
     <>
-      <StreamHeader threadId={threadId} fleetVisible={fleetVisible} {...header} />
+      <StreamHeader
+        threadId={threadId}
+        fleetVisible={fleetVisible}
+        {...header}
+        missionsExpanded={missionsExpanded}
+        onToggleMissions={toggleMissions}
+        missionsPillRef={missionsPillRef}
+      />
       {errorBanner}
       {worktreeSetup && (limited === null || worktreeSetup.phase === "running") ? (
         <PanelErrorBoundary panelName={t("Worktree Setup")} inline={true}>
@@ -185,6 +222,17 @@ export function StreamColumn({
             key={limited.latestRunId}
             threadId={threadId}
             resetAt={limited.usageLimitResetAt}
+          />
+        </PanelErrorBoundary>
+      ) : null}
+      {chiefOfStaffScope !== null ? (
+        <PanelErrorBoundary panelName={t("Missions")} inline={true}>
+          <ChiefOfStaffMissionsStrip
+            threadId={threadId}
+            scope={chiefOfStaffScope}
+            expanded={missionsExpanded}
+            onToggle={toggleMissions}
+            pillRef={missionsPillRef}
           />
         </PanelErrorBoundary>
       ) : null}

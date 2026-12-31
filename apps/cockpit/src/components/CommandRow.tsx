@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationV2ErrorTurnItem,
+  WireOrchestrationV2NotificationTurnItem,
   WireOrchestrationV2ProposedPlanTurnItem,
   WireOrchestrationV2SecretRequestStatus,
   WireOrchestrationV2TurnItem,
@@ -7,8 +8,10 @@ import type {
 import {
   AlertCircle,
   AlertTriangle,
+  Ban,
   Brain,
   Check,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -19,9 +22,12 @@ import {
   FileDiff,
   Globe,
   Info,
+  MessageCircleQuestionMark,
+  OctagonX,
   Search,
   Terminal,
   Wrench,
+  type LucideIcon,
 } from "lucide-react";
 import { Suspense, memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
@@ -51,7 +57,14 @@ import {
   translateTurnItemStatus,
 } from "./commandRowShared.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
-import { displaySystemNotice, displayWorkNotice } from "./workNotice.ts";
+import { isWatchRequestPending, reviewThreadAttention } from "./chiefOfStaffMissions.ts";
+import { ThreadWatchTag } from "./TimelineSourceThread.tsx";
+import {
+  displaySystemNotice,
+  displayWorkNotice,
+  threadWatchKind,
+  type ThreadWatchKind,
+} from "./workNotice.ts";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -216,6 +229,57 @@ function FailTag({ children }: { readonly children?: ReactNode }) {
         </>
       )}
     </HudTag>
+  );
+}
+
+const THREAD_WATCH_ICONS: Readonly<Record<ThreadWatchKind, LucideIcon>> = {
+  question: MessageCircleQuestionMark,
+  approval: AlertTriangle,
+  sign_in: AlertTriangle,
+  completed: CheckCircle2,
+  settled: CheckCircle2,
+  failed: AlertCircle,
+  cancelled: Ban,
+  interrupted: OctagonX,
+  group: CheckCheck,
+};
+
+/** A wake from a watched thread. Its signal color, from timeline.css, says what the wake asks for. */
+function ThreadWatchRow({
+  item,
+  kind,
+}: {
+  readonly item: WireOrchestrationV2NotificationTurnItem;
+  readonly kind: ThreadWatchKind;
+}) {
+  const t = useT("timeline");
+  const humanWatch =
+    item.source.kind === "thread_watch" && (kind === "approval" || kind === "sign_in")
+      ? item.source
+      : null;
+  const canReview = useCockpitStore(
+    (state) => humanWatch !== null && isWatchRequestPending(state.shell.threadsById, humanWatch),
+  );
+  const Icon = THREAD_WATCH_ICONS[kind];
+  const text = displayWorkNotice(item, t);
+  return (
+    <div data-thread-watch={kind} className="hud-signal timeline-watch-row">
+      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span title={text} className="timeline-watch-text">
+        {text}
+      </span>
+      <ThreadWatchTag item={item} />
+      {canReview && humanWatch !== null ? (
+        <button
+          type="button"
+          data-watch-review={humanWatch.targetThreadId}
+          onClick={() => reviewThreadAttention(humanWatch.targetThreadId, "approval")}
+          className="timeline-watch-review"
+        >
+          {t("Review")}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -1069,6 +1133,11 @@ export const CommandRow = memo(function CommandRow({
         ) : null}
       </div>
     );
+  }
+
+  if (item.type === "notification") {
+    const watchKind = threadWatchKind(item);
+    if (watchKind !== null) return <ThreadWatchRow item={item} kind={watchKind} />;
   }
 
   const questionAttachments =

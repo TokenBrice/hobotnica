@@ -1,0 +1,315 @@
+/* Chief of Staff missions strip. Only ChiefOfStaffMissionsStrip imports it, so other threads never load it. */
+
+.cos-missions {
+  --cos-missions-c: var(--syn-cyan);
+  position: relative;
+  z-index: var(--z-sticky);
+  flex-shrink: 0;
+  width: min(var(--stream-measure), calc(100% - 1.5rem));
+  margin: 0.5rem auto 0;
+  border-color: color-mix(in oklab, var(--cos-missions-c) 38%, var(--hairline-subtle));
+  border-radius: var(--radius-shell);
+  container: cos-missions / inline-size;
+}
+
+.cos-missions[data-tone="blocked"] {
+  --cos-missions-c: var(--status-needs-you);
+}
+
+.cos-missions[data-tone="failed"] {
+  --cos-missions-c: var(--status-failed);
+}
+
+/* The global role spans projects, so its rim runs from cyan to violet. */
+.cos-missions[data-cos-missions-strip="global"][data-tone="live"] {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--surface-panel), var(--surface-panel)) padding-box,
+    linear-gradient(
+        100deg,
+        color-mix(in oklab, var(--syn-cyan) 46%, var(--hairline-subtle)),
+        color-mix(in oklab, var(--accent-brand) 52%, var(--hairline-subtle))
+      )
+      border-box;
+}
+
+.cos-missions-toggle {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.125rem;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0 0.625rem 0 0.75rem;
+  border-radius: calc(var(--radius-shell) - 1px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cos-missions[data-expanded="true"] .cos-missions-toggle {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.cos-missions-toggle:hover {
+  background-color: var(--surface-hover);
+}
+
+.cos-missions-eyebrow {
+  flex-shrink: 0;
+  color: color-mix(in oklab, var(--accent-brand) 58%, var(--ink-secondary));
+  font: 600 0.625rem / 1 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.cos-missions-counts {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.cos-missions-count {
+  --cos-count-c: var(--status-working);
+  padding: 0 0.375rem;
+  border: 1px solid color-mix(in oklab, var(--cos-count-c) 44%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--cos-count-c) 11%, transparent);
+  color: var(--cos-count-c);
+  font: 500 0.625rem / 1rem var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.cos-missions-count[data-count="blocked"] {
+  --cos-count-c: var(--status-needs-you);
+}
+
+.cos-missions-count[data-count="failed"] {
+  --cos-count-c: var(--status-failed);
+}
+
+.cos-missions-lead {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cos-missions-chevron {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--ink-secondary);
+}
+
+.cos-missions-toggle:hover .cos-missions-chevron,
+.cos-missions-toggle[aria-expanded="true"] .cos-missions-chevron {
+  color: var(--cos-missions-c);
+}
+
+.cos-missions-list {
+  max-height: min(40vh, 20rem);
+  margin: 0;
+  padding: 0.3125rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid color-mix(in oklab, var(--cos-missions-c) 28%, var(--hairline-subtle));
+  border-radius: 0 0 calc(var(--radius-shell) - 1px) calc(var(--radius-shell) - 1px);
+  background-color: color-mix(in oklab, var(--surface-code) 60%, var(--surface-panel));
+  list-style: none;
+}
+
+.cos-mission {
+  --cos-mission-c: var(--ink-muted);
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  border-radius: var(--radius-control);
+}
+
+.cos-mission:is([data-state="working"], [data-state="goal"], [data-state="preparing"]) {
+  --cos-mission-c: var(--status-working);
+}
+
+.cos-mission[data-state="waiting"] {
+  --cos-mission-c: color-mix(in oklab, var(--status-working) 58%, var(--ink-muted));
+}
+
+.cos-mission[data-state="input"] {
+  --cos-mission-c: var(--status-input);
+}
+
+.cos-mission:is([data-state="approval"], [data-state="paused"], [data-state="limited"]) {
+  --cos-mission-c: var(--status-needs-you);
+}
+
+.cos-mission[data-state="failed"] {
+  --cos-mission-c: var(--status-failed);
+}
+
+.cos-mission[data-state="done"] {
+  --cos-mission-c: var(--status-success);
+}
+
+.cos-mission:is([data-state="approval"], [data-state="input"], [data-state="paused"]) {
+  background-color: color-mix(in oklab, var(--cos-mission-c) 7%, transparent);
+}
+
+.cos-mission:hover {
+  background-color: var(--surface-hover);
+}
+
+.cos-mission-open {
+  display: flex;
+  min-width: 0;
+  min-height: 1.75rem;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.375rem 0 0.5rem;
+  border-radius: var(--radius-control);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cos-mission-led {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  background-color: var(--cos-mission-c);
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--cos-mission-c) 60%, transparent);
+}
+
+.cos-mission:is([data-state="idle"], [data-state="settled"]) .cos-mission-led {
+  border: 1px solid var(--cos-mission-c);
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.cos-mission-state {
+  width: 5.75rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--cos-mission-c);
+  font: 500 0.625rem / 1rem var(--font-mono);
+  letter-spacing: 0.08em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.cos-mission-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cos-mission:is([data-state="idle"], [data-state="settled"]) .cos-mission-title {
+  color: var(--ink-muted);
+}
+
+.cos-mission-project,
+.cos-mission-agents {
+  max-width: 9rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 0 0.3125rem;
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-chip);
+  color: var(--ink-secondary);
+  font: 500 0.625rem / 1rem var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cos-mission-agents {
+  color: var(--status-working);
+  font-variant-numeric: tabular-nums;
+}
+
+.cos-mission-review {
+  align-self: center;
+  flex-shrink: 0;
+  padding: 0 0.5rem;
+  border: 1px solid color-mix(in oklab, var(--cos-mission-c) 52%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--cos-mission-c) 13%, transparent);
+  color: var(--cos-mission-c);
+  font: 500 0.6875rem / 1.25rem var(--font-mono);
+  cursor: pointer;
+}
+
+.cos-mission-review:hover {
+  background-color: color-mix(in oklab, var(--cos-mission-c) 24%, transparent);
+}
+
+.cos-mission-beside {
+  display: inline-flex;
+  width: 1.625rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.cos-mission-beside:hover {
+  background-color: var(--surface-active);
+  color: var(--ink-primary);
+}
+
+.cos-missions-toggle:focus-visible,
+.cos-missions-list:focus-visible,
+.cos-mission > button:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: -2px;
+}
+
+@container cos-missions (width < 440px) {
+  .cos-missions-toggle {
+    gap: 0.4375rem;
+    padding-inline: 0.5rem;
+  }
+
+  /* Three counts leave no room for a readable title. */
+  .cos-missions-counts:has(:nth-child(3)) + .cos-missions-lead {
+    visibility: hidden;
+  }
+
+  .cos-mission-state {
+    width: auto;
+    max-width: 5.75rem;
+  }
+
+  .cos-mission-project {
+    max-width: 5rem;
+  }
+
+  .cos-mission-agents {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .cos-missions {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .cos-mission-led {
+    forced-color-adjust: none;
+  }
+}
