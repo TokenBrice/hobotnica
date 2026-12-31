@@ -73,6 +73,7 @@ import { makeQueuedRuns } from "./orchestrator/queuedRuns.ts";
 import { makeRunControl, type RunControl } from "./orchestrator/runControl.ts";
 import { makeMessageDispatch } from "./orchestrator/messageDispatch.ts";
 import { makeThreadCommands } from "./orchestrator/threadCommands.ts";
+import { isActiveChiefOfStaff } from "./orchestrator/threadLifecycleCommands.ts";
 import type { ThreadQuotaCommands } from "./orchestrator/threadMutationTypes.ts";
 import { makeOrchestratorReads, type OrchestratorReads } from "./orchestrator/reads.ts";
 import { makeDelegatedTasks } from "./orchestrator/delegatedTasks.ts";
@@ -972,7 +973,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (command.type === "thread.delete") {
       const thread = yield* findThread(command.threadId);
-      if (thread?.worktreeCleanupState?.status === "pending") {
+      if (
+        thread?.worktreeCleanupState?.status === "pending" &&
+        (limit !== undefined ||
+          thread.lineage.parentThreadId !== null ||
+          thread.launchedByThreadId === undefined ||
+          isActiveChiefOfStaff(yield* findThread(thread.launchedByThreadId)))
+      ) {
         return yield* reject(
           command,
           "busy",

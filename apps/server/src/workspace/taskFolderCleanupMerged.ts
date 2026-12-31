@@ -834,6 +834,7 @@ export const makeCleanupMerged = Effect.fnUntraced(function* ({
                 ? { ...recordedFolder, primary: intent }
                 : { ...recordedFolder, tracked: { ...recordedFolder.tracked, [source]: intent } };
             yield* store.put(recordedFolder);
+            yield* authorize;
             const deleted = yield* command(
               source,
               ["update-ref", "--no-deref", "-d", branchRef, oid],

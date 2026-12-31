@@ -31,11 +31,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitManager from "../git/GitManager.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
@@ -59,7 +62,10 @@ import {
   subagentFixture,
   threadFixture,
 } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadWatchReactor from "../orchestration-v2/ThreadWatchReactor.ts";
+import * as ThreadWatchStore from "../orchestration-v2/ThreadWatchStore.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
@@ -74,12 +80,13 @@ import {
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const encodeStatus = Schema.encodeEffect(WorktreeMcpStatusResult);
 const environmentId = EnvironmentId.make("environment-worktree-test");
-const threadId = ThreadId.make("thread-worktree-test");
+const threadId = ThreadId.make("thread:worktree-test");
 const projectId = ProjectId.make("project-worktree-test");
 const workspaceRoot = "/repo/project";
 
@@ -1334,7 +1341,7 @@ it.effect("rejects cleanup across caller and child ownership boundaries", () => 
 
 describe("cleanup of Chief of Staff launches", () => {
   const scope = makeScope(new Set(["worktree"]));
-  const targetId = ThreadId.make("thread:orchestrator");
+  const targetId = ThreadId.make("mcp:launch:worktree-test");
   const branch = "feature";
   const root = "/managed/feature";
   const lineage = {
@@ -1404,7 +1411,13 @@ describe("cleanup of Chief of Staff launches", () => {
       threadId,
       scope: null,
     });
-    return { cleanup, record, store, demote, now };
+    const promote = threads.dispatch({
+      type: "thread.chief-of-staff.set",
+      commandId: CommandId.make("promote"),
+      threadId: targetId,
+      scope: "project",
+    });
+    return { cleanup, record, store, demote, promote, now };
   });
 
   const checkout = Effect.fnUntraced(function* (state: TaskFoldersTestState) {
@@ -1429,6 +1442,149 @@ describe("cleanup of Chief of Staff launches", () => {
     });
     return { cwd, worktreePath, fs, path, git };
   });
+
+  it.effect("queues cleanup and promotion in the same lock order behind the launcher", () =>
+    Effect.gen(function* () {
+      const { record, promote, store } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { launchedByThreadId: threadId },
+      );
+      const executor = yield* ThreadCommandExecutor;
+      const { withLock } = executor;
+      const requests = yield* Queue.unbounded<ThreadId>();
+      const observe: typeof withLock = (id, effect) =>
+        Queue.offer(requests, id).pipe(Effect.andThen(withLock(id, effect)));
+      const spy = vi.spyOn(executor, "withLock").mockImplementation(observe);
+      const [cleanup, promotion] = yield* withLock(
+        threadId,
+        Effect.gen(function* () {
+          const cleanup = yield* Effect.forkChild(record);
+          // Catch an inverted first request before it can deadlock the two fibers.
+          expect(yield* Queue.take(requests)).toBe(targetId);
+          expect(yield* Queue.take(requests)).toBe(threadId);
+          const promotion = yield* Effect.forkChild(promote);
+          expect(yield* Queue.take(requests)).toBe(targetId);
+          return [cleanup, promotion] as const;
+        }),
+      ).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+      yield* Fiber.join(cleanup);
+      yield* Fiber.join(promotion);
+      expect((yield* store.getThread(threadId)).chiefOfStaffScope).toBeUndefined();
+      expect((yield* store.getThread(targetId)).chiefOfStaffScope).toBe("project");
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("refuses cleanup after the launched thread becomes a Chief of Staff", () =>
+    Effect.gen(function* () {
+      const { cleanup, record, promote, store } = yield* seed(
+        { chiefOfStaffScope: "global" },
+        { launchedByThreadId: threadId },
+      );
+      const raced = yield* cleanup(
+        makeCheck(scope).pipe(Effect.tap(() => promote.pipe(Effect.orDie))),
+      );
+      expect(raced.checkouts[0]?.reason).toContain("Chief of Staff");
+      expect((yield* cleanup().pipe(Effect.flip)).code).toBe("invalid_request");
+      expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "invalid" });
+      expect((yield* store.getThread(targetId)).worktreeCleanupState).toBeUndefined();
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("keeps an idle launched watcher unfenced so it can receive its wake", () =>
+    Effect.gen(function* () {
+      const { cleanup, record, store, now } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { launchedByThreadId: threadId },
+      );
+      const watches = yield* ThreadWatchStore.ThreadWatchStore;
+      const reactor = yield* ThreadWatchReactor.ThreadWatchReactor;
+      const run = runFixture({
+        id: RunId.make("run:watched"),
+        threadId,
+        modelSelection,
+        userMessageId: MessageId.make("message:watched"),
+        status: "running",
+        requestedAt: now,
+        startedAt: now,
+      });
+      yield* store.apply(
+        events.runCreated({ id: "watched", threadId, occurredAt: now, payload: run }),
+      );
+      const watch = {
+        watchId: "watch:outgoing",
+        watcherThreadId: targetId,
+        targetThreadId: threadId,
+        targetRunId: run.id,
+        createdAt: DateTime.formatIso(now),
+      };
+      const raced = yield* cleanup(
+        makeCheck(scope).pipe(Effect.tap(() => watches.create(watch).pipe(Effect.orDie))),
+      );
+      expect(raced.checkouts[0]?.reason).toContain("watching another thread");
+      expect(yield* cleanup().pipe(Effect.flip)).toMatchObject({ code: "operation_failed" });
+      expect(yield* record.pipe(Effect.flip)).toMatchObject({ reason: "busy" });
+      expect((yield* store.getThread(targetId)).worktreeCleanupState).toBeUndefined();
+      yield* store.apply(
+        events.runUpdated({
+          id: "settled",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        }),
+      );
+      yield* reactor.evaluateWatch(Option.getOrThrow(yield* watches.getById(watch.watchId)));
+      const { messages } = yield* store.getThreadRecords(targetId, ["messages"]);
+      expect(messages[0]?.notification?.source).toMatchObject({
+        kind: "thread_watch",
+        watchId: watch.watchId,
+        eventKind: "settled",
+      });
+    }).pipe(
+      Effect.provide(
+        ThreadWatchReactor.layer.pipe(
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(environmentId),
+            }),
+          ),
+          Layer.provideMerge(ThreadWatchStore.layer),
+          Layer.provideMerge(layer()),
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each(["demoted", "deleted"] as const)(
+    "only the local owner can delete a pending launch after its launcher is %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const { record, store, demote } = yield* seed(
+          { chiefOfStaffScope: "project" },
+          { launchedByThreadId: threadId },
+        );
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const remove = (id: ThreadId) =>
+          threads.dispatch({
+            type: "thread.delete",
+            threadId: id,
+            commandId: CommandId.make(`delete:${id}`),
+          });
+        yield* record;
+        expect(yield* remove(targetId).pipe(Effect.flip)).toMatchObject({ reason: "busy" });
+        if (scenario === "demoted") yield* demote;
+        else yield* remove(threadId);
+        const delegated = remove(targetId).pipe(
+          Effect.provideService(DispatchModeLimit, {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+        expect(yield* delegated.pipe(Effect.flip)).toMatchObject({ reason: "busy" });
+        yield* remove(targetId);
+        expect((yield* store.getThread(targetId)).deletedAt).not.toBeNull();
+      }).pipe(Effect.provide(layer())),
+  );
 
   it.effect.each(["project", "global", "subagent"] as const)(
     "requires an independent merge ref before removing the checkout and branch (%s)",
@@ -1500,14 +1656,65 @@ describe("cleanup of Chief of Staff launches", () => {
           ),
         );
         const result = yield* cleanup(check);
-        expect(result.reconciliationPending).toBe(true);
         expect((yield* store.getThread(threadId)).chiefOfStaffScope).toBeUndefined();
         expect(yield* fs.exists(worktreePath)).toBe(removal === "checkout");
         expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
-        if (removal === "branch") expect(result.branches[0]?.status).toBe("kept");
+        if (removal === "checkout") {
+          expect(result.reconciliationPending).toBe(true);
+        } else {
+          expect(result.branches[0]?.status).toBe("kept");
+          expect(result.reconciliationPending).toBeUndefined();
+          expect((yield* store.getThread(targetId)).worktreeCleanupState).toMatchObject({
+            status: "completed",
+            checkouts: [{ status: "removed" }],
+            branches: [{ status: "kept" }],
+          });
+        }
       }).pipe(Effect.provide(layer(state)));
     },
   );
+
+  it.effect("rechecks the launcher after saving branch deletion intent", () => {
+    const state: TaskFoldersTestState = { workspaceRoot, thread: null };
+    return Effect.gen(function* () {
+      const { cwd, worktreePath, git } = yield* checkout(state);
+      const { cleanup, store, demote } = yield* seed(
+        { chiefOfStaffScope: "project" },
+        { worktreePath, launchedByThreadId: threadId },
+      );
+      const folders = yield* TaskFolderStore;
+      const { put } = folders;
+      const saved = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const spy = vi
+        .spyOn(folders, "put")
+        .mockImplementation((folder) =>
+          put(folder).pipe(
+            Effect.andThen(Deferred.succeed(saved, undefined)),
+            Effect.andThen(Deferred.await(release)),
+          ),
+        );
+      const fiber = yield* Effect.forkChild(
+        cleanup().pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore()))),
+      );
+      yield* Effect.raceFirst(
+        Deferred.await(saved),
+        Fiber.join(fiber).pipe(
+          Effect.andThen(Effect.die("Cleanup skipped branch deletion intent.")),
+        ),
+      );
+      yield* demote;
+      yield* Deferred.succeed(release, undefined);
+      const result = yield* Fiber.join(fiber);
+      expect(result.checkouts[0]?.status).toBe("removed");
+      expect(result.branches[0]).toMatchObject({
+        status: "kept",
+        reason: expect.stringContaining("Chief of Staff"),
+      });
+      expect(yield* git.listLocalBranchNames(cwd)).toContain(branch);
+      expect((yield* store.getThread(targetId)).worktreeCleanupState?.status).toBe("completed");
+    }).pipe(Effect.provide(layer(state)));
+  });
 
   it.effect.each(["ordinary", "demoted", "foreign", "archived", "nested"] as const)(
     "enforces ownership in both MCP and the cleanup command (%s)",

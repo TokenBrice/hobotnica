@@ -672,7 +672,10 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       command.type === "thread.worktree-cleanup.record" &&
       command.parentThreadId !== command.threadId
     ) {
-      return yield* threadDispatch.withLock(command.parentThreadId, dispatch);
+      return yield* withOrderedLocks(
+        new Set([command.parentThreadId, command.threadId]),
+        dispatchWithReceiptEffect(command),
+      );
     }
     if (command.type === "thread.chief-of-staff.set") {
       const setChiefOfStaff = dispatchWithReceiptEffect(command);

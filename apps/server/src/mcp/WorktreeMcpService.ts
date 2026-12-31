@@ -803,6 +803,19 @@ const make = Effect.gen(function* () {
       detail: "cause" in error && typeof error.cause === "string" ? error.cause : error.message,
     });
 
+  const checkLaunchedTarget = Effect.fnUntraced(function* (id: ThreadId) {
+    const target = yield* threadManagement
+      .getThreadShell(id)
+      .pipe(asOperationFailed("Unable to check cleanup target"));
+    if (target === null || target.deletedAt !== null || target.chiefOfStaffScope !== undefined)
+      return yield* failure(
+        "invalid_request",
+        "Choose a live thread without a Chief of Staff role.",
+      );
+    if ((target.activeThreadWatches?.length ?? 0) > 0)
+      return yield* failure("operation_failed", "The thread is still watching another thread.");
+  });
+
   const runCleanup = Effect.fnUntraced(function* (
     scope: McpInvocationScope,
     callerId: ThreadId,
@@ -838,8 +851,11 @@ const make = Effect.gen(function* () {
           : "Choose a worktree of your app-owned child or a top-level thread you launched.",
       );
     }
-    if (launched) yield* requireWrite(scope, true);
     const { id, worktreePath, branch } = thread;
+    if (launched) {
+      yield* requireWrite(scope, true);
+      yield* checkLaunchedTarget(id);
+    }
     const completionCommandId =
       input.clientRequestId === undefined
         ? undefined
@@ -884,9 +900,10 @@ const make = Effect.gen(function* () {
         // Runs before each removal, after every wait: with or without a receipt key.
         authorize: Effect.gen(function* () {
           yield* check.pipe(Effect.mapError(asCheckFailure), Effect.provideContext(callerServices));
-          yield* requireWrite(scope, launched);
           if (yield* setupScriptRunner.isActive(id))
             return yield* failure("operation_failed", "A project script is still active.");
+          if (launched) yield* checkLaunchedTarget(id);
+          yield* requireWrite(scope, launched);
         }).pipe(Effect.mapError(taskError("remove"))),
         record: (state) =>
           threadManagement

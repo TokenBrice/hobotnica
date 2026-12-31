@@ -111,7 +111,9 @@ function chiefOfStaffProblem(thread: OrchestrationV2AppThread): string | null {
   return null;
 }
 
-export function isActiveChiefOfStaff(caller: OrchestrationV2ThreadShell | null): boolean {
+export function isActiveChiefOfStaff(
+  caller: Pick<OrchestrationV2ThreadShell, "deletedAt" | "archivedAt" | "chiefOfStaffScope"> | null,
+): boolean {
   return (
     caller !== null &&
     caller.deletedAt === null &&
@@ -833,17 +835,24 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
       .getThreadShell(command.threadId)
       .pipe(mapDispatchError(command));
     if (owner !== command.parentThreadId) {
-      const caller = yield* projectionStore
-        .getThreadShell(command.parentThreadId)
-        .pipe(mapDispatchError(command));
       if (
-        !isActiveChiefOfStaff(caller) ||
         shell === null ||
         shell.deletedAt !== null ||
         shell.launchedByThreadId !== command.parentThreadId ||
-        shell.lineage.relationshipToParent !== null
+        shell.lineage.relationshipToParent !== null ||
+        shell.chiefOfStaffScope !== undefined
       )
         return yield* reject(command, "invalid", "The caller does not own this worktree.");
+      // A demoted launcher can still record the outcome of removals already in flight.
+      if (
+        shell.worktreeCleanupState?.status !== "pending" &&
+        !isActiveChiefOfStaff(yield* findThread(command.parentThreadId))
+      )
+        return yield* reject(
+          command,
+          "invalid",
+          "Only an active Chief of Staff can start cleanup.",
+        );
     }
     if (
       shell === null ||
@@ -904,6 +913,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
       (shell.activityRunStatus ?? null) !== null ||
       (shell.pendingOperatorActionCount ?? 0) > 0 ||
       (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
+      (shell.activeThreadWatches?.length ?? 0) > 0 ||
       shell.pendingRuntimeRequest !== null ||
       hasWorkBlockingCleanup(records) ||
       (yield* effectOutbox.hasUnsettledWork(command.threadId).pipe(mapDispatchError(command))) ||
