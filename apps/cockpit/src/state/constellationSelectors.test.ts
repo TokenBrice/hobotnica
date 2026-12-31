@@ -203,6 +203,47 @@ describe("selectConstellationSystems", () => {
     });
   });
 
+  it("excludes archived projects from watch counts and rosters while keeping settled peers", () => {
+    const peer = { ...alphaIdle, settledAt: LATER, launchedByThreadId: alphaRunning.id };
+    const retained = { watchId: "1", targetThreadId: peer.id };
+    const source = buildSource(
+      [
+        {
+          ...alphaRunning,
+          launchedByThreadId: betaNeedsYou.id,
+          activeThreadWatches: [retained, { watchId: "2", targetThreadId: betaSettled.id }],
+        },
+        peer,
+        {
+          ...betaNeedsYou,
+          activeThreadWatches: [{ watchId: "3", targetThreadId: alphaRunning.id }],
+        },
+        { ...betaSettled, launchedByThreadId: alphaRunning.id },
+      ],
+      [],
+    );
+    const systems = selectConstellationSystems({
+      ...source,
+      shell: {
+        ...source.shell,
+        projectsById: {
+          ...source.shell.projectsById,
+          "proj-b": makeProject({ id: "proj-b", archivedAt: LATER }),
+        },
+      },
+    });
+    expect(systems).toMatchObject([
+      {
+        activeWatches: [retained],
+        watchTargets: [{ threadId: peer.id }],
+        watchedBy: [],
+        launchedThreadIds: [peer.id],
+        launchedByThreadId: null,
+        launcher: null,
+      },
+    ]);
+  });
+
   it("keeps loaded launch children across scopes, excluding delegates and archived threads", () => {
     const launcher = { ...alphaRunning, chiefOfStaffScope: "global" as const };
     const origin = { launchedByThreadId: launcher.id };

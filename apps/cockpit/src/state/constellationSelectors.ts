@@ -275,11 +275,12 @@ export function selectVisibleUnownedTasks(
 
 function indexThreadWatches(
   thread: WireOrchestrationV2ThreadShell,
+  activeWatches: ConstellationSystem["activeWatches"],
   threads: ConstellationSourceState["shell"]["threadsById"],
   incoming: Map<string, ConstellationWatchPeer[]>,
 ) {
   const groups = new Map<string, { count: number; names: Set<string> }>();
-  for (const { targetThreadId, wakeGroup } of thread.activeThreadWatches ?? []) {
+  for (const { targetThreadId, wakeGroup } of activeWatches) {
     if (targetThreadId === thread.id) continue;
     const group = groups.get(targetThreadId) ?? { count: 0, names: new Set<string>() };
     group.count++;
@@ -309,13 +310,22 @@ export function selectConstellationSystems(
   const index = selectFleetIndex(state);
   const scope = selectFleetScope(index, filter);
   const children = new Map<string, ConstellationThreadNode[]>();
-  const outgoing = new Map<string, ConstellationWatchPeer[]>();
+  const { projectsById, threadsById } = state.shell;
+  const visiblePeer = (id: string) =>
+    isProjectActive(projectsById, threadsById[id]?.projectId ?? null);
+  const outgoing = new Map<string, Pick<ConstellationSystem, "activeWatches" | "watchTargets">>();
   const incoming = new Map<string, ConstellationWatchPeer[]>();
   for (const root of index.roots) {
     const { launchedByThreadId, id, projectId, activeThreadWatches } = root.thread;
-    if (!isProjectActive(state.shell.projectsById, projectId)) continue;
+    if (!isProjectActive(projectsById, projectId)) continue;
     if (activeThreadWatches?.length) {
-      outgoing.set(id, indexThreadWatches(root.thread, state.shell.threadsById, incoming));
+      const activeWatches = activeThreadWatches.filter(({ targetThreadId }) =>
+        visiblePeer(targetThreadId),
+      );
+      outgoing.set(id, {
+        activeWatches,
+        watchTargets: indexThreadWatches(root.thread, activeWatches, threadsById, incoming),
+      });
     }
     if (launchedByThreadId == null || launchedByThreadId === id) continue;
     const group = children.get(launchedByThreadId) ?? [];
@@ -323,12 +333,14 @@ export function selectConstellationSystems(
     children.set(launchedByThreadId, group);
   }
   return scope.roots
-    .filter((root) => isProjectActive(state.shell.projectsById, root.thread.projectId))
+    .filter((root) => isProjectActive(projectsById, root.thread.projectId))
     .map((root): ConstellationSystem => {
       const thread = buildThreadNode(root);
       const agents = buildAgentNodes(root);
-      const project = state.shell.projectsById[root.thread.projectId] ?? null;
-      const launchedByThreadId = root.thread.launchedByThreadId ?? null;
+      const project = projectsById[root.thread.projectId] ?? null;
+      const origin = root.thread.launchedByThreadId;
+      const launchedByThreadId = origin != null && visiblePeer(origin) ? origin : null;
+      const watches = outgoing.get(root.thread.id);
       const launchedThreads = children.get(root.thread.id)?.sort(compareThreadNodes) ?? [];
       const watchedBy =
         incoming.get(root.thread.id)?.sort((a, b) => a.threadId.localeCompare(b.threadId)) ?? [];
@@ -336,14 +348,11 @@ export function selectConstellationSystems(
         thread,
         chiefOfStaffScope: root.thread.chiefOfStaffScope ?? null,
         launchedByThreadId,
-        launcher:
-          launchedByThreadId === null
-            ? null
-            : (state.shell.threadsById[launchedByThreadId] ?? null),
+        launcher: launchedByThreadId === null ? null : (threadsById[launchedByThreadId] ?? null),
         launchedThreadIds: launchedThreads.map((child) => child.thread.id),
         launchedThreads,
-        activeWatches: root.thread.activeThreadWatches ?? [],
-        watchTargets: outgoing.get(root.thread.id) ?? [],
+        activeWatches: watches?.activeWatches ?? [],
+        watchTargets: watches?.watchTargets ?? [],
         watchedBy,
         watchedByThreadIds: watchedBy.map((watcher) => watcher.threadId),
         projectId: root.thread.projectId,

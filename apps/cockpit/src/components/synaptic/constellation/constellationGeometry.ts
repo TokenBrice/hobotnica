@@ -311,109 +311,157 @@ function arcSteps({ start, control, end }: CommandArc, scale = 1) {
   return Math.max(8, Math.ceil(Math.sqrt((scale * curvature) / 4)));
 }
 
-function arcClear(arc: CommandArc, obstacles: ReadonlyArray<StarScreenRect>) {
+interface CommandObstacle extends StarScreenRect {
+  readonly center?: StarPoint;
+}
+
+interface CommandCorridor {
+  readonly left: number;
+  readonly right: number;
+  readonly blocker: (a: StarPoint, b: StarPoint, pad?: number) => CommandObstacle | null;
+}
+
+interface CommandRoutingStats {
+  obstacleChecks: number;
+}
+
+const DETOUR_PAD = 12;
+const MAX_LANE_SHIFTS = 8;
+const BOW_OFFSETS = [0, 60, 120, 200, 300, 440];
+
+// Query once per link. Quadratics stay inside the bounds of their endpoints and
+// control, and the detour search is confined to the same horizontal corridor.
+function indexCommandObstacles(
+  obstacles: ReadonlyArray<CommandObstacle>,
+  stats?: CommandRoutingStats,
+) {
+  const sorted = obstacles.toSorted((a, b) => a.x - b.x);
+  const maxWidth = sorted.reduce((w, r) => Math.max(w, r.w), 0);
+  return (from: StarPoint, to: StarPoint, reachX: number, reachY: number): CommandCorridor => {
+    const left = Math.min(from.x, to.x) - reachX;
+    const right = Math.max(from.x, to.x) + reachX;
+    const top = Math.min(from.y, to.y) - reachY - DETOUR_PAD;
+    const bottom = Math.max(from.y, to.y) + reachY + DETOUR_PAD;
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sorted[mid]!.x + maxWidth < left - DETOUR_PAD) lo = mid + 1;
+      else hi = mid;
+    }
+    const nearby: CommandObstacle[] = [];
+    for (let i = lo; i < sorted.length; i++) {
+      const r = sorted[i]!;
+      if (r.x > right + DETOUR_PAD) break;
+      if (r.x + r.w < left - DETOUR_PAD || r.y > bottom || r.y + r.h < top) continue;
+      if (r.center !== from && r.center !== to) nearby.push(r);
+    }
+    function blocker(a: StarPoint, b: StarPoint, pad = DETOUR_PAD) {
+      const minX = Math.min(a.x, b.x) - pad;
+      const maxX = Math.max(a.x, b.x) + pad;
+      for (const rect of nearby) {
+        if (rect.x >= maxX) break;
+        if (rect.x + rect.w <= minX) continue;
+        if (stats) stats.obstacleChecks++;
+        if (segmentIntersectsRect(a, b, rect, pad)) return rect;
+      }
+      return null;
+    }
+    return { left, right, blocker };
+  };
+}
+
+function arcClear(arc: CommandArc, { blocker }: CommandCorridor) {
   const steps = arcSteps(arc);
   let prev = arc.start;
   for (let i = 1; i <= steps; i++) {
     const point = arcPoint(arc, i / steps);
-    if (obstacles.some((rect) => segmentIntersectsRect(prev, point, rect, 8))) return false;
+    if (blocker(prev, point, 8)) return false;
     prev = point;
   }
   return true;
 }
 
-interface CommandObstacle extends StarScreenRect {
-  readonly center?: StarPoint;
-}
-
-// Staggered rows can block every single bow. A* searches visible corners, sharing the
-// visibility graph across links. The extra clearance leaves room for rounding bends.
-function commandDetours(obstacles: ReadonlyArray<CommandObstacle>) {
-  const pad = 12;
-  const corners: StarPoint[] = [];
-  for (const r of obstacles) {
-    for (const x of [r.x - pad, r.x + r.w + pad]) {
-      corners.push({ x, y: r.y - pad }, { x, y: r.y + r.h + pad });
+// Try the gaps between columns, shifting only past an actual blocking rectangle.
+// Approaching just above the lower star lets the last leg cross a staggered row.
+function commandDetour(
+  upper: StarSystemMark,
+  lower: StarSystemMark,
+  { left, right, blocker }: CommandCorridor,
+) {
+  const start = upper.center;
+  const end = lower.center;
+  if (!blocker(start, end)) return [start, end];
+  const approach = { x: end.x, y: end.y - lower.coronaRadius - 24 };
+  if (approach.y <= start.y) return null;
+  // Enter near the target unless an adjacent launcher blocks the horizontal leg.
+  const [origin, other] = blocker(start, { x: end.x, y: start.y }) ? [start, end] : [end, start];
+  const direction = origin.x < other.x ? 1 : -1;
+  for (const side of [direction, -direction]) {
+    let x = origin.x;
+    for (let i = 0; i < MAX_LANE_SHIFTS && x >= left && x <= right; i++) {
+      const entry = { x, y: start.y };
+      const exit = { x, y: approach.y };
+      const hit = blocker(entry, exit);
+      if (hit) {
+        x = side < 0 ? hit.x - DETOUR_PAD : hit.x + hit.w + DETOUR_PAD;
+        continue;
+      }
+      if (Math.abs(x - start.x) <= upper.coronaRadius + 7 || blocker(start, entry)) break;
+      if (!blocker(exit, end)) return [start, entry, exit, end];
+      if (!blocker(exit, approach) && !blocker(approach, end))
+        return [start, entry, exit, approach, end];
+      break;
     }
   }
-  const clear = (a: StarPoint, b: StarPoint) =>
-    !obstacles.some((r) => r.center !== a && r.center !== b && segmentIntersectsRect(a, b, r, pad));
-  const distance = (a: StarPoint, b: StarPoint) => Math.hypot(a.x - b.x, a.y - b.y);
-  const neighbors = new Map<StarPoint, StarPoint[]>();
-  return (start: StarPoint, end: StarPoint) => {
-    const parent = new Map<StarPoint, StarPoint>();
-    const cost = new Map([[start, 0]]);
-    const open = new Map([[start, distance(start, end)]]);
-    while (open.size > 0) {
-      let current = start;
-      let best = Infinity;
-      for (const [point, score] of open) {
-        if (score < best) {
-          best = score;
-          current = point;
-        }
-      }
-      if (clear(current, end)) {
-        const path = [end, current];
-        while (current !== start) {
-          current = parent.get(current)!;
-          path.push(current);
-        }
-        return path.reverse();
-      }
-      open.delete(current);
-      let visible = neighbors.get(current);
-      if (!visible) {
-        visible = corners.filter((point) => clear(current, point));
-        neighbors.set(current, visible);
-      }
-      for (const point of visible) {
-        const next = cost.get(current)! + distance(current, point);
-        if (next >= (cost.get(point) ?? Infinity)) continue;
-        cost.set(point, next);
-        parent.set(point, current);
-        open.set(point, next + distance(point, end));
-      }
-    }
-    return null;
-  };
+  return null;
 }
 
 function computeCommandSightlineArc(
   from: StarSystemMark,
   to: StarSystemMark,
-  obstacles: ReadonlyArray<StarScreenRect>,
-  detour: ReturnType<typeof commandDetours>,
+  corridor: ReturnType<typeof indexCommandObstacles>,
   oppositeControl?: StarPoint,
 ): CommandArc[] {
   const dx = to.center.x - from.center.x;
   const dy = to.center.y - from.center.y;
-  const upper = dy < 0 ? to.center : from.center;
+  const upper = dy < 0 ? to : from;
   const middle = midpoint(from.center, to.center);
   const sign = (dy < 0 ? -dx : dx) < 0 ? -1 : 1;
   const clipStart = (p: StarPoint) => toward(from.center, p, from.coronaRadius + 6);
   const clipEnd = (p: StarPoint) => toward(to.center, p, to.coronaRadius + 7);
   const bow = Math.max(STAR_PLATE_WIDTH * 1.24, Math.abs(dx) * 0.56);
+  const horizontal = Math.abs(dy) < 60;
+  const maxOffset = BOW_OFFSETS.at(-1)!;
+  const bounds = corridor(
+    from.center,
+    to.center,
+    horizontal ? STAR_PLATE_WIDTH : bow + maxOffset,
+    horizontal ? 36 + maxOffset : 0,
+  );
   let sharedArc: CommandArc | undefined;
-  for (const offset of [0, 60, 120, 200, 300, 440]) {
+  for (const offset of BOW_OFFSETS) {
     for (const side of [1, -1]) {
-      const control =
-        Math.abs(dy) < 60
-          ? { x: middle.x, y: middle.y - side * (36 + offset) }
-          : {
-              x: upper.x + sign * side * (bow + offset),
-              y: upper.y + Math.abs(dy) * 0.2,
-            };
+      const control = horizontal
+        ? { x: middle.x, y: middle.y - side * (36 + offset) }
+        : {
+            x: upper.center.x + sign * side * (bow + offset),
+            y: upper.center.y + Math.abs(dy) * 0.2,
+          };
       const arc = { start: clipStart(control), control, end: clipEnd(control) };
-      if (!arcClear(arc, obstacles)) continue;
+      if (!arcClear(arc, bounds)) continue;
       // Reciprocal watches should use separate bows when the surrounding plates allow it.
       if (oppositeControl?.x !== control.x || oppositeControl.y !== control.y) return [arc];
       sharedArc = arc;
     }
   }
 
-  const path = detour(from.center, to.center);
-  if (!path) return sharedArc ? [sharedArc] : [];
+  const lower = dy < 0 ? from : to;
+  const detour = commandDetour(upper, lower, bounds);
+  if (!detour && sharedArc) return [sharedArc];
+  // Even an overlapping measurement must leave a clipped, directed segment.
+  const path = detour ?? [upper.center, lower.center];
+  if (dy < 0) path.reverse();
   let start = clipStart(path[1]!);
   const end = clipEnd(path.at(-2)!);
   const arcs: CommandArc[] = [];
@@ -460,23 +508,25 @@ function commandTrajectory(arcs: ReadonlyArray<CommandArc>) {
 
 const commandCache = new WeakMap<
   ConstellationScene["commandLinks"],
-  {
+  Array<{
     camera: StarCamera;
     obstacles: ReadonlyArray<CommandObstacle>;
     plates: ReadonlyArray<StarScreenRect> | undefined;
     routes: CommandSightline[];
-  }
+  }>
 >();
 
-/** Route once per plate measurement or camera change, independent of orbit animation and hover. */
+/** Keep both the initial estimate and the measured cards across pans and proportional zooms. */
 export function commandSightlines(
   scene: ConstellationScene,
   camera: StarCamera,
   plates?: ReadonlyArray<StarScreenRect>,
+  stats?: CommandRoutingStats,
 ): ReadonlyArray<CommandSightline> {
   if (!scene.commandLinks.length) return [];
-  const cached = commandCache.get(scene.commandLinks);
-  if (cached?.camera === camera && cached.plates === plates) return cached.routes;
+  const entries = commandCache.get(scene.commandLinks) ?? [];
+  const exact = entries.find((entry) => entry.camera === camera && entry.plates === plates);
+  if (exact) return exact.routes;
   const obstacles: CommandObstacle[] = scene.systems.map((sys, i) => {
     const plate = plates?.[i] ?? computeStarPlatePlacement(sys, camera, scene.width, scene.height);
     const point = screenToWorld(plate, camera);
@@ -496,25 +546,22 @@ export function commandSightlines(
       h: 2 * r,
     });
   }
-  // Panning an entire band moves its DOM plates but leaves the world-space route unchanged.
-  if (cached && sameRects(cached.obstacles, obstacles)) {
+  const cached = entries.find((entry) => sameRects(entry.obstacles, obstacles));
+  if (cached) {
     cached.camera = camera;
     cached.plates = plates;
     return cached.routes;
   }
   const byId = new Map(scene.systems.map((sys) => [sys.threadId, sys]));
-  const detour = commandDetours(obstacles);
+  const corridor = indexCommandObstacles(obstacles, stats);
   const routes: CommandSightline[] = [];
   const controls = new Map<string, StarPoint>();
   for (const link of scene.commandLinks) {
     const from = byId.get(link.fromThreadId)!;
     const to = byId.get(link.toThreadId)!;
-    const blockers = obstacles.filter((r) => r.center !== from.center && r.center !== to.center);
     const opposite = controls.get(JSON.stringify([to.threadId, from.threadId]));
-    const arcs = computeCommandSightlineArc(from, to, blockers, detour, opposite);
-    const last = arcs.at(-1);
-    if (!last) continue;
-    const { end, control } = last;
+    const arcs = computeCommandSightlineArc(from, to, corridor, opposite);
+    const { end, control } = arcs.at(-1)!;
     if (arcs.length === 1) controls.set(JSON.stringify([from.threadId, to.threadId]), control);
     const base = toward(end, control, 10);
     const wing = (side: number) => ({
@@ -528,7 +575,9 @@ export function commandSightlines(
       pointAt: commandTrajectory(arcs),
     });
   }
-  commandCache.set(scene.commandLinks, { camera, plates, obstacles, routes });
+  entries.unshift({ camera, plates, obstacles, routes });
+  if (entries.length > 2) entries.pop();
+  commandCache.set(scene.commandLinks, entries);
   return routes;
 }
 
@@ -611,7 +660,7 @@ export function screenToWorld(point: StarPoint, camera: StarCamera): StarPoint {
 export function computeStarPlatePlacement(
   sys: Pick<
     StarSystemMark,
-    "center" | "shellRadii" | "envelopeRadius" | "coronaRadius" | "inCommandBand"
+    "center" | "shellRadii" | "envelopeRadius" | "coronaRadius" | "lockPlateToCell"
   >,
   camera: StarCamera,
   viewportWidth: number,
@@ -621,25 +670,26 @@ export function computeStarPlatePlacement(
   const scale = starPlateScale(camera.zoom);
   const width = STAR_PLATE_WIDTH * scale;
   const height = STAR_PLATE_ESTIMATED_HEIGHT * scale;
-  const orbitClearance =
+  const gap =
     sys.shellRadii.length > 0
-      ? Math.round(sys.envelopeRadius * camera.zoom + STAR_PLATE_ORBIT_GAP * scale)
-      : Math.round(sys.coronaRadius * camera.zoom + STAR_PLATE_CORONA_GAP * scale);
+      ? sys.envelopeRadius * camera.zoom + STAR_PLATE_ORBIT_GAP * scale
+      : sys.coronaRadius * camera.zoom + STAR_PLATE_CORONA_GAP * scale;
+  const orbitClearance = sys.lockPlateToCell ? gap : Math.round(gap);
 
   const centeredX = centerScreen.x - width / 2;
   const inHorizontalView =
     centerScreen.x >= -width / 2 && centerScreen.x <= viewportWidth + width / 2;
-  // Keep plates in their reserved cells when panning. Edge clamping or flipping into the
-  // previous band would stack several adjacent command cards on top of one another.
+  // Even ordinary roots can have watches. Clamping a linked scene's plates to the
+  // viewport moves them across other cores and changes the route on every pan.
   const x =
-    !sys.inCommandBand && inHorizontalView
+    !sys.lockPlateToCell && inHorizontalView
       ? Math.max(8, Math.min(viewportWidth - width - 8, centeredX))
       : centeredX;
 
   const belowY = centerScreen.y + orbitClearance;
   const aboveAnchorY = centerScreen.y - orbitClearance;
   const aboveY = aboveAnchorY - height;
-  const above = !sys.inCommandBand && belowY + height > viewportHeight - 10 && aboveY >= 10;
+  const above = !sys.lockPlateToCell && belowY + height > viewportHeight - 10 && aboveY >= 10;
 
   return {
     x,

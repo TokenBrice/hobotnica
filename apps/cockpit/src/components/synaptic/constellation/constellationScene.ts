@@ -287,6 +287,7 @@ export interface StarSystemMark {
   readonly activeWatches: ConstellationSystem["activeWatches"];
   readonly watchedByThreadIds: ReadonlyArray<string>;
   readonly inCommandBand: boolean;
+  readonly lockPlateToCell: boolean;
   readonly projectId: string;
   readonly projectTitle: string;
   readonly title: string;
@@ -1797,6 +1798,7 @@ function layoutConstellationScene(
       activeWatches: system.activeWatches,
       watchedByThreadIds: system.watchedByThreadIds,
       inCommandBand,
+      lockPlateToCell: inCommandBand || commandLinks.length > 0,
       projectId: system.projectId,
       projectTitle: system.projectTitle,
       title: system.thread.thread.title,

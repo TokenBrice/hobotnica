@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -45,6 +47,7 @@ import {
   computeFitCamera,
   evaluateOrbitalFrame,
 } from "./constellationScene.ts";
+import { ConstellationSvgLayer } from "./ConstellationSvgLayer.tsx";
 
 function makeMockCanvasContext() {
   const calls: string[] = [];
@@ -84,6 +87,82 @@ function makeMockCanvasContext() {
 }
 
 describe("constellationPainter", () => {
+  it("draws the same watch in Canvas and SVG when offscreen cards flank a narrow map", () => {
+    const threads = ["00", "01", "02", "03", "04"].map((id) =>
+      makeThreadShell(id, {
+        projectId: `p${id}`,
+        activeThreadWatches: id === "00" ? [{ watchId: "1", targetThreadId: "01" }] : [],
+      }),
+    );
+    const systems = selectConstellationSystems({
+      shell: {
+        ...createInitialShellState(),
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [],
+    });
+    const scene = buildConstellationScene(systems, { width: 440, height: 680 });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const camera = IDENTITY_CAMERA;
+    const plateRects = scene.systems.map((sys) => {
+      const p = computeStarPlatePlacement(sys, camera, 440, 680);
+      return { x: p.x, y: p.y, w: p.width, h: p.height };
+    });
+    const options = {
+      camera,
+      selectedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "edit",
+        needsYou: "needs you",
+        paused: "paused",
+        failed: "failed",
+        moreUrgent,
+      },
+      plateRects,
+      collisionPillLayout: computeCollisionPillLayout(frame, camera, 440, 680, "edit", plateRects),
+    };
+    const { ctx } = makeMockCanvasContext();
+    paintConstellationLive(ctx, 440, 680, scene, frame, {
+      ...options,
+      rich: false,
+      palette: createStarPalette(),
+      focusedId: null,
+      selectedThreadId: null,
+    });
+    const svg = renderToStaticMarkup(
+      createElement(ConstellationSvgLayer, {
+        ...options,
+        scene,
+        frame,
+        stageWidth: 440,
+        stageHeight: 680,
+        selectedThread: null,
+        focusedMarkId: null,
+        logoUrlsByProjectId: new Map(),
+        inspectorPortEdge: "top",
+      }),
+    );
+    const watch = new DOMParser()
+      .parseFromString(svg, "text/html")
+      .querySelector('.syn-star-svg-command[data-active-watch="true"]');
+    const path = watch?.querySelector(":scope > path")?.getAttribute("d");
+    expect(path).toContain("Q ");
+    const curves = vi.mocked(ctx.quadraticCurveTo).mock.calls;
+    expect(curves.length).toBeGreaterThan(0);
+    for (const curve of curves) expect(path).toContain(`Q ${curve.join(" ")}`);
+    const tip = watch!.querySelector(":scope > polyline")!.getAttribute("points")!.split(" ")[1]!;
+    expect(ctx.lineTo).toHaveBeenCalledWith(...tip.split(",").map(Number));
+    const source = scene.systems.find((sys) => sys.threadId === "00")!;
+    const offscreen = plateRects[scene.systems.findIndex((sys) => sys.threadId === "02")]!;
+    expect(offscreen.x + offscreen.w).toBeLessThan(source.center.x - source.coreRadius);
+  });
+
   it.each([1, 12])(
     "routes watches, tiers and %i Global launches clear of project chiefs, siblings and their plates",
     (count) => {

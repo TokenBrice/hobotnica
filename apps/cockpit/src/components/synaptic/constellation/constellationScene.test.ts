@@ -278,6 +278,67 @@ describe("constellationScene", () => {
     expect(cleared.repoLinks).toEqual(quiet.repoLinks);
   });
 
+  it("bounds bends for 99 Global launches and reuses routes across pan and proportional zoom", () => {
+    const systems = buildSystems([
+      makeThreadShell("head", { chiefOfStaffScope: "global" }),
+      ...Array.from({ length: 99 }, (_, i) =>
+        makeThreadShell(`child-${i}`, { projectId: `p-${i}`, launchedByThreadId: "head" }),
+      ),
+    ]);
+    const scene = buildConstellationScene(systems, { width: 1280, height: 760 });
+    function route(camera: StarCamera, cached: boolean) {
+      const plates = scene.systems.map((sys) => {
+        const p = computeStarPlatePlacement(sys, camera, scene.width, scene.height);
+        return { x: p.x, y: p.y, w: p.width, h: 132 * p.scale };
+      });
+      const stats = { obstacleChecks: 0 };
+      const routes = commandSightlines(scene, camera, plates, stats);
+      if (cached) {
+        expect(stats.obstacleChecks).toBe(0);
+      } else {
+        // All bows and detours together should cost less than two full scans per link.
+        expect(stats.obstacleChecks).toBeGreaterThan(0);
+        expect(stats.obstacleChecks).toBeLessThan(
+          scene.commandLinks.length * scene.systems.length * 4,
+        );
+      }
+      expect(routes).toHaveLength(99);
+      expect(routes.map(({ link }) => link)).toEqual(scene.commandLinks);
+      expect(routes.every(({ arcs, arrow }) => arcs.length <= 7 && arrow !== null)).toBe(true);
+      return routes;
+    }
+    const fit = route({ zoom: 0.42, panX: 0, panY: 0 }, false);
+    const zoomed = { zoom: 0.85, panX: 80, panY: -225 };
+    // The field initially paints estimates before the DOM measures the taller cards.
+    expect(commandSightlines(scene, zoomed)).not.toBe(fit);
+    expect(route(zoomed, true)).toBe(fit);
+    const larger = route({ zoom: 1.2, panX: 0, panY: 0 }, false);
+    expect(larger).not.toBe(fit);
+    expect(route({ zoom: 1.2, panX: -900, panY: 1200 }, true)).toBe(larger);
+  });
+
+  it("keeps clipped launch and watch arrows when a measured card blocks every exit", () => {
+    const systems = buildSystems([
+      makeThreadShell("head", {
+        chiefOfStaffScope: "global",
+        activeThreadWatches: [{ watchId: "1", targetThreadId: "peer" }],
+      }),
+      makeThreadShell("peer"),
+      makeThreadShell("child", { launchedByThreadId: "head" }),
+    ]);
+    const scene = buildConstellationScene(systems, { width: 1280, height: 760 });
+    const routes = commandSightlines(scene, { zoom: 1, panX: 0, panY: 0 }, [
+      { x: -2000, y: -2000, w: 5000, h: 5000 },
+    ]);
+    expect(routes.map(({ link }) => link.kind)).toEqual(["launched", "watch"]);
+    for (const { link, arrow, pointAt } of routes) {
+      const target = scene.systems.find((sys) => sys.threadId === link.toThreadId)!;
+      expect(arrow?.[1]).toEqual(pointAt(1));
+      const tip = arrow![1];
+      expect(Math.hypot(tip.x - link.to.x, tip.y - link.to.y)).toBeGreaterThan(target.coreRadius);
+    }
+  });
+
   it("preserves both watch directions and explicit provenance between ordinary roots", () => {
     const a = makeThreadShell("a", {
       activeThreadWatches: [{ watchId: "1", targetThreadId: "b" }],
