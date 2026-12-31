@@ -28,6 +28,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -50,7 +51,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as ProjectHandlers from "./handlers.ts";
-import { ProjectToolkit } from "./tools.ts";
+import { type McpThreadLaunchWorkspaceStrategy, ProjectToolkit } from "./tools.ts";
 import { configTest, layerNodePlatform } from "../../../testUtils/layers.ts";
 
 const clientLaunchHarness = (input: {
@@ -988,13 +989,14 @@ it.effect("prefers hobotnica.json over t3.json for defaultThreadEnvMode", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("a defaulted worktree launch stays shared only when Git says HEAD has no commit", () =>
+it.effect("only an implicit worktree can fall back to a shared checkout without a base", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const commitArgs = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty"];
     for (const [checkout, expected] of [
       ["not a repository", "root"],
       ["no commit yet", "root"],
+      ["detached HEAD", "root"],
       ["branch tip object missing", "worktree"],
       ["git refuses the repository", "refused"],
     ] as const) {
@@ -1015,12 +1017,19 @@ it.effect("a defaulted worktree launch stays shared only when Git says HEAD has 
         });
       if (checkout === "branch tip object missing")
         yield* fileSystem.writeFileString(`${repo}/.git/refs/heads/main`, `${"1".repeat(40)}\n`);
-      if (checkout === "git refuses the repository") {
+      if (checkout === "git refuses the repository" || checkout === "detached HEAD")
         yield* git.execute({
           operation: "test.setupRepo",
           cwd: repo,
           args: [...commitArgs, "-m", "init"],
         });
+      if (checkout === "detached HEAD")
+        yield* git.execute({
+          operation: "test.setupRepo",
+          cwd: repo,
+          args: ["checkout", "--detach"],
+        });
+      if (checkout === "git refuses the repository") {
         // Git quotes the broken file's path in its refusal; that path must not read as "not a repository".
         yield* fileSystem.writeFileString(`${repo}/not a git repository`, "[core\n");
         yield* fileSystem.writeFileString(
@@ -1035,6 +1044,20 @@ it.effect("a defaulted worktree launch stays shared only when Git says HEAD has 
           ),
         ),
       );
+      if (expected === "root") {
+        const explicit = yield* toolkit
+          .handle("hobotnica_thread_launch", {
+            title: "Isolate",
+            projectId,
+            workspaceStrategy: { type: "worktree" },
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        expect(explicit.at(-1)?.result, checkout).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringMatching(/commit.*baseRef.*root/),
+        });
+        expect(launched, checkout).toHaveLength(0);
+      }
       const result = (yield* toolkit
         .handle("hobotnica_thread_launch", { title: "Fix", projectId })
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
@@ -1764,7 +1787,7 @@ const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
     readonly projectId?: ProjectId;
     readonly scratch?: boolean;
     readonly runtimeMode?: RuntimeMode;
-    readonly workspaceStrategy?: { readonly type: "root" };
+    readonly workspaceStrategy?: McpThreadLaunchWorkspaceStrategy & Schema.Json;
     readonly modelSelection?: ModelSelection;
     /** Null sends none. */
     readonly message?: string | null;
@@ -2050,6 +2073,30 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("an explicit worktree without baseRef uses the current branch and keeps overrides", () =>
+  Effect.gen(function* () {
+    const { launch, launched, runGit } = yield* threadLaunchHarness({
+      chiefOfStaffScope: "project",
+    });
+    yield* runGit("checkout", "-b", "topic");
+    const baseCommitSha = yield* runGit("rev-parse", "HEAD");
+    const request = {
+      workspaceStrategy: { type: "worktree" },
+      clientRequestId: "isolate",
+    } as const;
+    const first = yield* launch(request);
+    yield* launch({
+      workspaceStrategy: { type: "worktree", branch: "fix", baseCommitSha, startFromOrigin: false },
+    });
+    expect(launched.map((input) => input.workspaceStrategy)).toEqual([
+      { type: "worktree", baseRef: "topic", startFromOrigin: true },
+      { type: "worktree", baseRef: "topic", branch: "fix", baseCommitSha, startFromOrigin: false },
+    ]);
+    yield* runGit("symbolic-ref", "HEAD", "refs/heads/unborn");
+    expect(yield* launch(request)).toEqual(first);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a Chief of Staff launch branches a detached checkout from its commit", () =>
   Effect.gen(function* () {
     const { launch, launched, runGit } = yield* threadLaunchHarness({
@@ -2058,11 +2105,15 @@ it.effect("a Chief of Staff launch branches a detached checkout from its commit"
     yield* runGit("checkout", "--detach");
     const commit = yield* runGit("rev-parse", "HEAD");
     yield* launch({});
+    yield* launch({ workspaceStrategy: { type: "worktree" } });
+    yield* launch({ workspaceStrategy: { type: "worktree", startFromOrigin: true } });
     // An unborn branch has no commit to branch from.
     yield* runGit("symbolic-ref", "HEAD", "refs/heads/unborn");
     yield* launch({});
     expect(launched.map((input) => input.workspaceStrategy)).toEqual([
       { type: "worktree", baseRef: commit, startFromOrigin: false },
+      { type: "worktree", baseRef: commit, startFromOrigin: false },
+      { type: "worktree", baseRef: commit, startFromOrigin: true },
       { type: "root" },
     ]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

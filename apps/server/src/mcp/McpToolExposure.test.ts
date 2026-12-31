@@ -1,12 +1,12 @@
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@hobotnica/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import type { McpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import * as Effect from "effect/Effect";
 import { Tool } from "effect/ai";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.testkit.ts";
 import { McpInvocationContext } from "./McpInvocationContext.ts";
-import { DIRECT_TOOLS, isListed, make } from "./McpToolExposure.ts";
+import { activate, DIRECT_TOOLS, isListed, make } from "./McpToolExposure.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
@@ -178,3 +178,39 @@ it("keeps a proxying client's list fixed, with output submission in it", () => {
   }
   expect(isListed("tool_call", "deferred", new Set())).toBe(false);
 });
+
+it.effect("lists launch up front only for Chiefs of Staff and skips its proxy search schema", () =>
+  Effect.gen(function* () {
+    const name = "hobotnica_thread_launch";
+    expect(activate({ activated: new Set(), revoked: false }, [name])).toBe(false);
+    for (const mode of ["deferred", "deferred-proxy"] as const) {
+      expect(isListed(name, mode, new Set())).toBe(false);
+      expect(isListed(name, mode, new Set([name]))).toBe(false);
+      expect(isListed(name, mode, new Set(), true)).toBe(true);
+    }
+    const { tools } = yield* make(() => serverTools)
+      .search(name)
+      .pipe(
+        Effect.provideService(McpInvocationContext, {
+          environmentId: EnvironmentId.make("test"),
+          requestNamespace: "chief",
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 0,
+          thread: {
+            threadId: ThreadId.make("chief"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerSessionId: "chief",
+          },
+          client: undefined,
+          discoveryThread: {
+            chiefOfStaffScope: "global",
+            runtimeMode: "auto",
+            interactionMode: "default",
+          },
+          deferredTools: "deferred-proxy",
+        }),
+      );
+    expect(tools.map((tool) => tool.name)).toEqual([name]);
+    expect(tools[0]).not.toHaveProperty("inputSchema");
+  }),
+);

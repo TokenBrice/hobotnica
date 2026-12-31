@@ -371,6 +371,15 @@ describe("AgentInstructionsSmoke", () => {
         .map(([, name]) => name!)
         .filter((name) => name !== "user_input");
       expect(names).toContain("hobotnica_thread_launch");
+      expect(names).not.toContain("tool_search");
+      expect(section).toContain('`mode: "queue"` for new missions');
+      expect(section).toContain("Omit `mode`");
+      if (chiefOfStaffScope === "global") {
+        expect(section).toContain("{ allProjects: true, chiefOfStaffOnly: true }");
+        expect(names).toContain("hobotnica_thread_read");
+      } else {
+        expect(section).toContain("Omit `workspaceStrategy`");
+      }
       for (const name of names) expect(registered.has(name), name).toBe(true);
       for (const forbidden of FORBIDDEN_LEGACY_TOKENS) expect(section).not.toContain(forbidden);
     }

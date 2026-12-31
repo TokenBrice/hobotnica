@@ -46,6 +46,7 @@ import {
 } from "./delegatedTaskModes.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import type { StartedModes } from "./McpToolAccess.ts";
+import type { McpThreadLaunchWorkspaceStrategy } from "./toolkits/project/tools.ts";
 import { requireAdvertisedModel, validateModelOptions } from "./orchestrator/targets.ts";
 import { requestedWatchStore, watchRun } from "./orchestrator/threads.ts";
 import {
@@ -66,7 +67,7 @@ export interface ThreadLaunchInput {
   readonly modelSelection?: ModelSelection | undefined;
   readonly runtimeMode?: RuntimeMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
-  readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+  readonly workspaceStrategy?: McpThreadLaunchWorkspaceStrategy | undefined;
   readonly message?: string | undefined;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
@@ -131,14 +132,14 @@ const NON_REPOSITORY_FATAL =
   /^fatal: (?:not a git repository|gitfile does not point to a valid repository)/im;
 
 /**
- * Branches from the checkout's current branch, as the composer does. A checkout with no commit stays
- * shared, and so does a detached HEAD unless `allowDetachedHeadCommit` branches from its commit.
+ * Branches from the checkout's current branch, as the composer does. Only an implicit worktree
+ * can fall back to the shared checkout when there is no suitable base.
  */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
   options: { readonly allowDetachedHeadCommit: boolean },
 ): Effect.fn.Return<
-  OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
+  Extract<OrchestrationV2ThreadLaunchWorkspaceStrategy, { type: "worktree" }> | undefined,
   OrchestratorMcpFailure,
   GitVcsDriver.GitVcsDriver
 > {
@@ -158,7 +159,7 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
       timeoutMs: 5_000,
     })
     .pipe(Effect.orElseSucceed(() => null));
-  // Only Git saying "no commit yet" (exit 1) or "not a repository" keeps the launch shared.
+  // Only Git saying "no commit yet" (exit 1) or "not a repository" means there is no commit.
   if (commit?.exitCode === 1 || (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr)))
     return undefined;
   if (commit?.exitCode !== 0) return yield* unreadable;
@@ -435,29 +436,42 @@ export const launchThread = Effect.fnUntraced(function* (
     workspaceStrategy === undefined &&
     input.scratch !== true &&
     !(yield* (yield* ManagedProjectFolders.ManagedProjectFolders).isScratchProject(projectId));
-  const requestedStrategy =
+  const worktreeByDefault =
     workspaceStrategy === undefined &&
-    project !== undefined &&
     projectSettings !== undefined &&
     (isolatesByDefault ||
       (projectSettings.defaultThreadEnvMode ??
         resolveProjectFileBackedSetting("defaultThreadEnvMode", null, projectFile).value) ===
-        "worktree")
-      ? yield* defaultWorktreeStrategy(project.workspaceRoot, {
-          allowDetachedHeadCommit: caller !== undefined,
-        })
-      : workspaceStrategy;
-  // An omitted startFromOrigin follows the new-worktree setting, as the composer and
-  // hobotnica_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
-  const strategy =
-    projectSettings !== undefined &&
-    requestedStrategy?.type === "worktree" &&
-    requestedStrategy.startFromOrigin === undefined
-      ? {
-          ...requestedStrategy,
-          startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
-        }
-      : requestedStrategy;
+        "worktree");
+  let strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+  if (workspaceStrategy?.type === "worktree" || worktreeByDefault) {
+    const defaults =
+      workspaceStrategy?.baseRef === undefined && project !== undefined
+        ? yield* defaultWorktreeStrategy(project.workspaceRoot, {
+            allowDetachedHeadCommit: caller !== undefined,
+          })
+        : undefined;
+    // On replay the accepted run supplies its original workspace preparation. Do not resolve HEAD again.
+    const baseRef =
+      workspaceStrategy?.baseRef ?? defaults?.baseRef ?? (replaying ? "HEAD" : undefined);
+    if (baseRef === undefined && workspaceStrategy !== undefined)
+      return yield* invalidLaunch(
+        'A worktree needs a Git repository with a commit. Check out a branch, pass baseRef, or use workspaceStrategy: { type: "root" }.',
+      );
+    if (baseRef !== undefined) {
+      strategy = {
+        ...workspaceStrategy,
+        type: "worktree",
+        baseRef,
+        startFromOrigin:
+          workspaceStrategy?.startFromOrigin ??
+          defaults?.startFromOrigin ??
+          projectSettings?.newWorktreesStartFromOrigin,
+      };
+    }
+  } else {
+    strategy = workspaceStrategy;
+  }
   // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
   if (!replaying && strategy?.type === "worktree")
     yield* ThreadLaunch.ThreadLaunchService.pipe(

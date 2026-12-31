@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.testkit.ts";
-import { DIRECT_TOOLS } from "./McpToolExposure.ts";
+import { CHIEF_OF_STAFF_DIRECT_TOOLS, DIRECT_TOOLS } from "./McpToolExposure.ts";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");
 const DOCS_DIR = NodePath.join(REPO_ROOT, "docs");
@@ -35,12 +35,14 @@ const REGISTERED_MCP_TOOLS = new Set(
 );
 
 describe("MCP docs parity", () => {
-  it("documents the exact DIRECT_TOOLS set in docs/internals/08_mcp-tools.md", () => {
+  it("documents both direct tool sets in docs/internals/08_mcp-tools.md", () => {
     const markdown = NodeFS.readFileSync(MCP_DOC, "utf8");
-    const match = /`DIRECT_TOOLS`\s*\(([^)]+)\)/.exec(markdown);
-    expect(match, "DIRECT_TOOLS parenthetical list in 08_mcp-tools.md").not.toBeNull();
-    const documented = [...match![1]!.matchAll(/`([a-z0-9_]+)`/g)].map(([, name]) => name!);
-    expect(documented.toSorted()).toEqual([...DIRECT_TOOLS].toSorted());
+    for (const [key, tools] of Object.entries({ DIRECT_TOOLS, CHIEF_OF_STAFF_DIRECT_TOOLS })) {
+      const match = new RegExp("`" + key + "`\\s*\\(([^)]+)\\)").exec(markdown);
+      expect(match, `${key} parenthetical list in 08_mcp-tools.md`).not.toBeNull();
+      const documented = [...match![1]!.matchAll(/`([a-z0-9_]+)`/g)].map(([, name]) => name!);
+      expect(documented.toSorted()).toEqual([...tools].toSorted());
+    }
   });
 
   it("references only registered SERVER_MCP_TOOLKITS tool names across docs, root guides and skills", () => {

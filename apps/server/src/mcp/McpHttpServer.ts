@@ -579,7 +579,7 @@ const withClientInput = Effect.fn("McpHttpServer.withClientInput")(function* <A,
 /**
  * `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one, and no
  * `outputSchema`: no client reads it, and it was three quarters of the `tools/list` body.
- * `DIRECT_TOOLS` also carry `anthropic/alwaysLoad` and `antigravity/alwaysLoad`, so Claude Code
+ * Direct tools, including role-specific ones, carry both alwaysLoad flags, so Claude Code
  * and Antigravity load them up front instead of behind ToolSearch or lazy `call_mcp_tool`.
  */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
@@ -595,6 +595,9 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const tool = tools[options.tool.name];
       const { outputSchema: _outputSchema, ...advertised } = options.tool;
+      const alwaysLoad =
+        McpToolExposure.DIRECT_TOOLS.has(advertised.name) ||
+        McpToolExposure.CHIEF_OF_STAFF_DIRECT_TOOLS.has(advertised.name);
       return server.addTool(
         tool === undefined
           ? options
@@ -603,7 +606,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...advertised,
                 inputSchema: advertisedJsonSchema(tool),
-                ...(McpToolExposure.DIRECT_TOOLS.has(tool.name)
+                ...(alwaysLoad
                   ? {
                       _meta: {
                         ...options.tool._meta,
@@ -802,7 +805,12 @@ const layerToolListing = McpServer.visibility(
       if (exposure?.revoked === true) return false;
       return scope?.deferredTools === undefined || exposure === undefined
         ? target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL
-        : McpToolExposure.isListed(target, scope.deferredTools, exposure.activated);
+        : McpToolExposure.isListed(
+            target,
+            scope.deferredTools,
+            exposure.activated,
+            McpToolExposure.isChiefOfStaff(scope),
+          );
     }),
   ),
   { global: true },

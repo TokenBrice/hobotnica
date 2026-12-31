@@ -86,6 +86,7 @@ const ProjectListTool = Tool.make("hobotnica_project_list", {
   success: Schema.Struct({
     projects: Schema.Array(ProjectListRow),
     nextCursor: Schema.NullOr(NonNegativeInt),
+    globalChiefOfStaffThreadId: Schema.optional(ThreadId),
   }),
 })
   .annotate(Tool.Readonly, true)
@@ -153,6 +154,18 @@ const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
+
+// MCP resolves an omitted base before dispatch. Commands and events always carry a concrete ref.
+const McpThreadLaunchWorkspaceStrategy = Schema.Union([
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members[0],
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members[1],
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members[2].mapFields((fields) => ({
+    ...fields,
+    baseRef: Schema.optional(fields.baseRef),
+  })),
+]);
+export type McpThreadLaunchWorkspaceStrategy = typeof McpThreadLaunchWorkspaceStrategy.Type;
+
 const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
   ...shared,
   description: "Launch a top-level thread by `projectId` or `scratch`. Cite `link`.",
@@ -165,9 +178,9 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
-      OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
+      McpThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "CoS default: new worktree from project HEAD; root (shared) if no commit; own folder in Scratch. Others: project settings.",
+          "Omit for CoS default (worktree from HEAD, shared root if no commit, own Scratch folder) or project settings. Explicit worktree needs a commit.",
       }),
     ),
     message: Schema.optional(

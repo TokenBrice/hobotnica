@@ -71,6 +71,11 @@ declaration:
   the role mid-call. A role removed after that check does not stop the launch. The limits are in
   [Chief of Staff threads](../../SECURITY.md#chief-of-staff-threads).
 
+For `hobotnica_thread_launch`, omitting `workspaceStrategy` allows a shared checkout when Git
+has no suitable base. An explicit `{ type: "worktree" }` requires isolation. MCP resolves the
+omitted `baseRef` from the current branch (or a detached commit for a Chief of Staff) before
+dispatch and refuses the launch if it cannot. The command and event schemas still require a ref.
+
 ## Refused commands
 
 A decision that refuses a command fails with `reject(command, reason, cause)` from
@@ -101,18 +106,21 @@ for that credential. Activation is cleared when the credential is revoked.
 
 `hobotnica-tool-exposure: deferred-proxy` serves agents that never relist. Their list is fixed:
 `DIRECT_TOOLS`, `tool_call`, and `hobotnica_submit_output`, which output requests name directly.
-`tool_search` returns each match's `inputSchema` (within a byte cap after the first match), and
+`tool_search` returns each unlisted match's `inputSchema` (within a byte cap after the first match), and
 `tool_call` runs the match by name.
+
+Both modes add `CHIEF_OF_STAFF_DIRECT_TOOLS` (`hobotnica_thread_launch`) for eligible Chief of Staff
+threads. Listing uses the role on the current request. Searching for launch neither activates it
+for later requests nor repeats its schema for proxy clients.
 
 - **`tool_call` must dispatch through `McpServer.callTool`.** The nested call then passes the
   target's visibility, decoding, `McpToolAccess` declaration, span and result capture. Never call a
   target's handler directly ([`McpToolAccess.test.ts`](../../apps/server/src/mcp/McpToolAccess.test.ts)
   runs the access matrix both ways).
-- **`anthropic/alwaysLoad` and `antigravity/alwaysLoad` derive from `DIRECT_TOOLS`.**
-  [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) sets
-  `_meta: { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true }` on every tool in
-  `DIRECT_TOOLS` and nowhere else, so Claude Code and Antigravity load that exact set up front
-  instead of hiding it behind ToolSearch or lazy `call_mcp_tool`
+- **Both direct sets carry `anthropic/alwaysLoad` and `antigravity/alwaysLoad`.**
+  [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) marks these tools at registration.
+  Claude Code and Antigravity load only the visible subset up front. The launch tool's visibility
+  check keeps its schema out of ordinary and subagent sessions
   ([`AgentContextBudget.test.ts`](../../apps/server/src/provider/AgentContextBudget.test.ts)).
 - Keep a tool out of `DIRECT_TOOLS` unless almost every session needs it before searching; each
   direct tool costs every deferring session context.

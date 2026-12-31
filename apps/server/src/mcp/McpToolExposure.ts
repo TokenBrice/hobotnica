@@ -26,8 +26,15 @@ export const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   TOOL_SEARCH,
 ]);
 
+export const CHIEF_OF_STAFF_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+  "hobotnica_thread_launch",
+]);
+
+export const isChiefOfStaff = (scope: McpInvocationContext.McpInvocationScope) =>
+  scope.thread?.subagent !== true && scope.discoveryThread?.chiefOfStaffScope != null;
+
 /**
- * All a proxying client ever lists. Output requests name `hobotnica_submit_output`, and an agent
+ * A proxying client's base list. Output requests name `hobotnica_submit_output`, and an agent
  * with a tool search of its own only finds listed tools.
  */
 const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([
@@ -154,22 +161,34 @@ const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
   return total;
 };
 
-const withSchemas = (tools: ReadonlyArray<SearchableTool>): ReadonlyArray<FoundTool> => {
+const isProxyDirect = (name: string, chiefOfStaff: boolean) =>
+  PROXY_DIRECT_TOOLS.has(name) || (chiefOfStaff && CHIEF_OF_STAFF_DIRECT_TOOLS.has(name));
+
+const withSchemas = (
+  tools: ReadonlyArray<SearchableTool>,
+  chiefOfStaff: boolean,
+): ReadonlyArray<FoundTool> => {
   const found: Array<FoundTool> = [];
   for (const { name, description, inputSchema } of tools) {
     const full = { name, description, inputSchema };
     const fits =
       found.length === 0 ||
       Buffer.byteLength(JSON.stringify([...found, full]), "utf8") <= MAX_PROXY_RESULT_BYTES;
-    found.push(!PROXY_DIRECT_TOOLS.has(name) && fits ? full : { name, description });
+    found.push(!isProxyDirect(name, chiefOfStaff) && fits ? full : { name, description });
   }
   return found;
 };
 
-export const isListed = (tool: string, mode: McpToolExposureMode, activated: ReadonlySet<string>) =>
-  mode === "deferred-proxy"
-    ? PROXY_DIRECT_TOOLS.has(tool)
-    : DIRECT_TOOLS.has(tool) || activated.has(tool);
+export const isListed = (
+  tool: string,
+  mode: McpToolExposureMode,
+  activated: ReadonlySet<string>,
+  chiefOfStaff = false,
+) => {
+  if (mode === "deferred-proxy") return isProxyDirect(tool, chiefOfStaff);
+  if (CHIEF_OF_STAFF_DIRECT_TOOLS.has(tool)) return chiefOfStaff;
+  return DIRECT_TOOLS.has(tool) || activated.has(tool);
+};
 
 export const activate = (
   exposure: NonNullable<McpInvocationContext.McpInvocationScope["toolExposure"]>,
@@ -178,7 +197,8 @@ export const activate = (
   if (exposure.revoked) return false;
   const sizeBefore = exposure.activated.size;
   for (const name of names) {
-    if (!DIRECT_TOOLS.has(name)) exposure.activated.add(name);
+    if (!DIRECT_TOOLS.has(name) && !CHIEF_OF_STAFF_DIRECT_TOOLS.has(name))
+      exposure.activated.add(name);
   }
   return exposure.activated.size > sizeBefore;
 };
@@ -222,7 +242,7 @@ export const make = (
       const best = matches.slice(0, MAX_RESULTS);
       const found =
         scope.deferredTools === "deferred-proxy"
-          ? withSchemas(best)
+          ? withSchemas(best, isChiefOfStaff(scope))
           : best.map(({ name, description }) => ({ name, description }));
 
       scope.stageToolActivation?.(found.map(({ name }) => name));

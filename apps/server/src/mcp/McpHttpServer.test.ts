@@ -902,23 +902,22 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 
-it.effect("accepts a nested key the merged advertised schema shows", () => {
+it.effect("accepts advertised workspace fields and a worktree with no explicit base", () => {
   const calls: Array<unknown> = [];
   return Effect.gen(function* () {
-    yield* Effect.exit(
-      callTool(
-        "hobotnica_thread_launch",
-        {
-          title: "Root",
-          projectId: "project-1",
-          message: "say hi",
-          workspaceStrategy: { type: "root", baseRef: "main" },
-        },
-        outsideClientInvocation,
-      ),
-    );
-
-    expect(calls).toHaveLength(1);
+    for (const workspaceStrategy of [{ type: "root", baseRef: "main" }, { type: "worktree" }]) {
+      yield* Effect.exit(
+        callTool(
+          "hobotnica_thread_launch",
+          { title: "Launch", projectId: "project-1", message: "say hi", workspaceStrategy },
+          outsideClientInvocation,
+        ),
+      );
+    }
+    expect(calls).toMatchObject([
+      { workspaceStrategy: { type: "root" } },
+      { workspaceStrategy: { type: "worktree" } },
+    ]);
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 

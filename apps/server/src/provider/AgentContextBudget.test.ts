@@ -1,4 +1,4 @@
-import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import { MCP_TOOL_EXPOSURE_HEADER, type McpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
 import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
 import { hobotnicaAcpPromptWithInstructions } from "@hobotnica/provider-core/server/orchestrationInstructions";
@@ -329,7 +329,9 @@ it.effect("asks Claude Code and Antigravity to load exactly the direct tools up 
     }
     expect(new Set(alwaysLoad.map(({ tool }) => tool.name))).toEqual(
       new Set(
-        [...McpToolExposure.DIRECT_TOOLS].filter((name) => name !== McpToolExposure.TOOL_SEARCH),
+        [...McpToolExposure.DIRECT_TOOLS, ...McpToolExposure.CHIEF_OF_STAFF_DIRECT_TOOLS].filter(
+          (name) => name !== McpToolExposure.TOOL_SEARCH,
+        ),
       ),
     );
   }).pipe(Effect.provide(layerAdvertisedTools)),
@@ -729,7 +731,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     const version = "2026-07-28";
     const request = (
       scope: McpInvocationScope,
-      deferred: boolean | "deferred-proxy",
+      deferred: false | McpToolExposureMode,
       method: "tools/list" | "tools/call",
       params: Readonly<Record<string, unknown>> = {},
     ) =>
@@ -747,9 +749,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
                 ...(method === "tools/call" && typeof params.name === "string"
                   ? { "mcp-name": params.name }
                   : {}),
-                ...(deferred === false
-                  ? {}
-                  : { [MCP_TOOL_EXPOSURE_HEADER]: deferred === true ? "deferred" : deferred }),
+                ...(deferred === false ? {} : { [MCP_TOOL_EXPOSURE_HEADER]: deferred }),
                 "mcp-protocol-version": version,
               },
               body: JSON.stringify({
@@ -773,11 +773,19 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         ),
       );
 
+    const deferredList = (scope: McpInvocationScope, mode: McpToolExposureMode) =>
+      request(scope, mode, "tools/list").pipe(
+        Effect.flatMap((response) =>
+          Effect.promise(() => HttpServerResponse.toWeb(response).json()),
+        ),
+        Effect.flatMap(decodeList),
+        Effect.map(({ result }) => result.tools),
+      );
     const callerBudgetChecks: Array<readonly [string, number, number]> = [];
     let ordinaryTools: typeof McpSchema.ListToolsResult.Type.tools = [];
     for (const scope of scopes) {
       const deferred = scope === budgetScopes.deferredFirstList;
-      const response = yield* request(scope, deferred, "tools/list");
+      const response = yield* request(scope, deferred ? "deferred" : false, "tools/list");
       expect(response.status, scope.requestNamespace).toBe(200);
       const wireBody = yield* Effect.promise(() => HttpServerResponse.toWeb(response).text());
       const { result } = yield* decodeList(JSON.parse(wireBody));
@@ -801,16 +809,30 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         }
       }
       if (scope === chiefOfStaff) {
-        // Its list is an ordinary thread's plus one tool, which only it pays for.
-        expect(
-          result.tools.filter(({ name }) => name !== "hobotnica_thread_launch"),
-          "the rest of a Chief of Staff's tools",
-        ).toEqual(ordinaryTools);
-        callerBudgetChecks.push([
-          "Chief of Staff tool list",
-          toolListBytes(result.tools),
-          toolListBytes(ordinaryTools) + CHIEF_OF_STAFF_MAX_EXTRA_TOOL_BYTES,
-        ]);
+        for (const mode of ["full", "deferred", "deferred-proxy"] as const) {
+          const ordinary =
+            mode === "full" ? ordinaryTools : yield* deferredList(budgetScopes.topLevelFull, mode);
+          const chief = mode === "full" ? result.tools : yield* deferredList(scope, mode);
+          const label = `Chief of Staff ${mode} tool list`;
+          expect(
+            ordinary.some(({ name }) => name === "hobotnica_thread_launch"),
+            mode,
+          ).toBe(false);
+          const launch = chief.find(({ name }) => name === "hobotnica_thread_launch");
+          expect(launch?._meta, label).toEqual({
+            "anthropic/alwaysLoad": true,
+            "antigravity/alwaysLoad": true,
+          });
+          expect(
+            chief.filter((tool) => tool !== launch),
+            label,
+          ).toEqual(ordinary);
+          callerBudgetChecks.push([
+            label,
+            toolListBytes(chief) - toolListBytes(ordinary),
+            CHIEF_OF_STAFF_MAX_EXTRA_TOOL_BYTES,
+          ]);
+        }
       }
       expect(listed.has("hobotnica_thread_launch")).toBe(
         scope === chiefOfStaff || scope === outside,
@@ -827,17 +849,14 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           "task_status",
           "tool_search",
         ]);
-        const proxied = yield* request(scope, "deferred-proxy", "tools/list");
-        const proxyList = yield* Effect.promise(() =>
-          HttpServerResponse.toWeb(proxied).json(),
-        ).pipe(Effect.flatMap(decodeList));
-        expect(proxyList.result.tools.map(({ name }) => name).sort()).toEqual(
+        const proxyList = yield* deferredList(scope, "deferred-proxy");
+        expect(proxyList.map(({ name }) => name).sort()).toEqual(
           [...listed, "hobotnica_submit_output", "tool_call"].sort(),
         );
         // Two tools more than the relisting list, and never relisted: under a quarter of eager.
         callerBudgetChecks.push([
           "proxy tool list",
-          toolListBytes(proxyList.result.tools),
+          toolListBytes(proxyList),
           Math.floor(budget.callerToolListJsonBytes.topLevelFull / 4),
         ]);
         continue;
@@ -870,11 +889,8 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         ]) {
           expect(listed.has(name), name).toBe(true);
         }
-        const first = yield* request(scope, true, "tools/list");
-        const page = yield* Effect.promise(() => HttpServerResponse.toWeb(first).json()).pipe(
-          Effect.flatMap(decodeList),
-        );
-        expect(page.result.tools.map(({ name }) => name).sort()).toEqual([
+        const page = yield* deferredList(scope, "deferred");
+        expect(page.map(({ name }) => name).sort()).toEqual([
           ...(scope === claudeReviewer ? ["hobotnica_background_wait"] : []),
           "hobotnica_thread_wait",
           "orchestrator_capabilities",
