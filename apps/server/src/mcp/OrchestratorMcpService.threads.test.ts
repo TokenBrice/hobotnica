@@ -913,6 +913,94 @@ describe("OrchestratorMcpService thread lifecycle", () => {
     }),
   );
 
+  it.effect("lists Chief of Staff threads and what they launched, filtered before paging", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-chief-of-staff");
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const projectId = ProjectId.make("project:chief");
+        const chief = ThreadId.make("thread:chief");
+        const launchedIds = ["one", "two"].map((name) => ThreadId.make(`thread:launched-${name}`));
+        const create = (id: ThreadId, launchedByThreadId?: ThreadId) =>
+          threads.dispatch({
+            ...testCommands.threadCreate({
+              commandId: CommandId.make(`create:${id}`),
+              threadId: id,
+              projectId,
+              title: id,
+              modelSelection,
+            }),
+            ...(launchedByThreadId === undefined ? {} : { launchedByThreadId }),
+          });
+        yield* create(chief);
+        yield* threads.dispatch({
+          type: "thread.chief-of-staff.set",
+          commandId: CommandId.make("chief"),
+          threadId: chief,
+          scope: "project",
+        });
+        for (const id of launchedIds) yield* create(id, chief);
+        // Listed first, so filtering after paging would leave the first page empty.
+        yield* create(ThreadId.make("thread:ordinary"));
+        yield* threads.dispatch(
+          testCommands.messageDispatch({
+            commandId: CommandId.make("send"),
+            threadId: launchedIds[0]!,
+            messageId: MessageId.make("message:send"),
+            text: "work",
+            dispatchMode: { type: "start_immediately" },
+          }),
+        );
+
+        const chiefs = yield* service.listThreads(client, {
+          allProjects: true,
+          chiefOfStaffOnly: true,
+          limit: 1,
+        });
+        assert.deepEqual(
+          chiefs.threads.map((row) => [row.threadId, row.chiefOfStaffScope]),
+          [[chief, "project"]],
+        );
+        assert.deepEqual([chiefs.total, chiefs.nextCursor], [1, null]);
+
+        const seen: Array<ThreadId> = [];
+        for (const cursor of [0, 1]) {
+          const page = yield* service.listThreads(client, {
+            allProjects: true,
+            launchedByThreadId: chief,
+            limit: 1,
+            cursor,
+          });
+          assert.deepEqual([page.total, page.nextCursor], [2, cursor === 0 ? 1 : null]);
+          for (const row of page.threads) {
+            assert.equal(row.launchedByThreadId, chief);
+            assert.notProperty(row, "chiefOfStaffScope");
+            seen.push(row.threadId);
+          }
+        }
+        assert.sameMembers(seen, launchedIds);
+
+        const everything = yield* service.listThreads(client, {
+          allProjects: true,
+          chiefOfStaffOnly: false,
+        });
+        assert.equal(everything.total, 4);
+        const ordinary = everything.threads.find((row) => row.threadId === "thread:ordinary");
+        assert.notProperty(ordinary, "launchedByThreadId");
+
+        const chiefRead = yield* service.readThread(client, { threadId: chief });
+        assert.equal(chiefRead.thread?.chiefOfStaffScope, "project");
+        assert.notProperty(chiefRead.thread, "launchedByThreadId");
+        const launchedRead = yield* service.readThread(client, { threadId: launchedIds[0]! });
+        assert.equal(launchedRead.thread?.launchedByThreadId, chief);
+
+        assert.deepEqual([...(yield* threads.listChiefOfStaffByProject())], [[projectId, chief]]);
+        assert.equal(yield* threads.countActiveLaunchedByThreadId(chief), 1);
+      }).pipe(Effect.provide(threadLayer(cwd)));
+    }),
+  );
+
   it.effect.each([
     {
       name: "a running turn",

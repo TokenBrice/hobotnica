@@ -85,14 +85,25 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   hobotnica_thread_launch: McpToolAccess.startsThreads((input) => input, launchThread),
   hobotnica_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const projects = yield* access;
+      const { threads } = yield* readCaller();
+      const projects = yield* Project.ProjectService;
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
         .pipe(Effect.mapError(unavailable));
+      const chiefs = yield* threads.listChiefOfStaffByProject().pipe(Effect.mapError(unavailable));
       const { thread } = yield* McpInvocationContext.McpInvocationContext;
-      if (thread !== undefined) return { ...page, projects: page.projects.map(agentProjectRow) };
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+      const toRow = thread === undefined ? yield* withSavedProjectSettings : agentProjectRow;
+      return {
+        ...page,
+        projects: page.projects.map((project): ProjectListRow => {
+          const chiefOfStaffThreadId = chiefs.get(project.id);
+          return {
+            ...toRow(project),
+            ...(chiefOfStaffThreadId === undefined ? {} : { chiefOfStaffThreadId }),
+          };
+        }),
+      };
     }),
   ),
   hobotnica_project_read: McpToolAccess.reads((input) =>

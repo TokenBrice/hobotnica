@@ -72,6 +72,7 @@ const ProjectListRow = Schema.Struct({
     ]),
     Schema.optional,
   ),
+  chiefOfStaffThreadId: Schema.optional(ThreadId),
 });
 export type ProjectListRow = typeof ProjectListRow.Type;
 const ProjectListTool = Tool.make("hobotnica_project_list", {
@@ -90,7 +91,7 @@ const ProjectListTool = Tool.make("hobotnica_project_list", {
   .annotate(Tool.Destructive, false);
 const ProjectReadTool = Tool.make("hobotnica_project_read", {
   ...shared,
-  description: "Read project workspace and scripts. Defaults to this thread’s project.",
+  description: "Read project workspace and scripts. Defaults to this thread's.",
   parameters: Schema.Struct({
     projectId: Schema.optionalKey(ProjectId),
   }),
@@ -100,7 +101,7 @@ const ProjectReadTool = Tool.make("hobotnica_project_read", {
 const ProjectCreateTool = Tool.make("hobotnica_project_create", {
   ...shared,
   description:
-    "Register a folder once. Without workspaceRoot, initialize a repo from title. The project survives commitError.",
+    "Register a folder once. Without workspaceRoot, init a repo from title. The project survives commitError.",
   parameters: Schema.Struct({
     ...Struct.omit(ProjectCreatePayload.fields, ["defaultModelSelection"]),
     workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot),
@@ -123,7 +124,7 @@ const ProjectUpdateTool = Tool.make("hobotnica_project_update", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ProjectDeleteTool = Tool.make("hobotnica_project_delete", {
   ...shared,
-  description: "Delete a project, retaining its folder. Nonempty needs `force:true`.",
+  description: "Delete a project, keeping its folder. Nonempty needs `force:true`.",
   parameters: Schema.Struct({
     projectId: ProjectId,
     force: Schema.optionalKey(Schema.Boolean),
@@ -138,7 +139,7 @@ const ProjectDeleteTool = Tool.make("hobotnica_project_delete", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
   ...shared,
-  description: "Clone into a new or empty folder, then register it.",
+  description: "Clone into a new or empty folder and register it.",
   parameters: Schema.Struct({
     ...SourceControlCloneRepositoryInput.fields,
   }),
@@ -154,7 +155,7 @@ const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
 const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
   ...shared,
   description:
-    "Launch a top-level thread (CLI/external only). Use `projectId` or `scratch`. Retry by `clientRequestId`. Cite `link`.",
+    "Launch a top-level thread. Use `projectId` or `scratch`. Retry by `clientRequestId`. Cite `link`.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
@@ -210,7 +211,7 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonChiefOfStaffThreads);
 
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,

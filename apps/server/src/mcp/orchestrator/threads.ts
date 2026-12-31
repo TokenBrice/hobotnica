@@ -433,6 +433,12 @@ export const makeThreads = (
       .filter(
         (thread) =>
           titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains),
+      )
+      .filter(
+        (thread) =>
+          (input.chiefOfStaffOnly !== true || thread.chiefOfStaffScope !== undefined) &&
+          (input.launchedByThreadId === undefined ||
+            thread.launchedByThreadId === input.launchedByThreadId),
       );
     // Shells are the costly part, so build them only for the threads the page needs.
     const shellsOf = (threads: ReadonlyArray<{ readonly id: ThreadId }>) =>

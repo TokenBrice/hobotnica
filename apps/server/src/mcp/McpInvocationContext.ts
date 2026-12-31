@@ -75,7 +75,7 @@ export interface McpInvocationScope {
   /** Snapshot for discovery only. Handlers reload the live caller before writing. */
   readonly discoveryThread?: Pick<
     OrchestrationV2ThreadShell,
-    "runtimeMode" | "interactionMode" | "linkOrigin"
+    "runtimeMode" | "interactionMode" | "linkOrigin" | "chiefOfStaffScope"
   >;
 }
 
@@ -133,6 +133,15 @@ export const hiddenWithoutPreview = needsThreadCapability("preview");
 export const hiddenFromThreads = () => {
   const scope = currentScope();
   return scope !== undefined && scope.thread === undefined;
+};
+/** Outside clients keep the tool, so this must stay out of `threadOnlyPredicate`. */
+export const hiddenFromNonChiefOfStaffThreads = () => {
+  const scope = currentScope();
+  return (
+    scope !== undefined &&
+    (scope.thread === undefined ||
+      (scope.thread.subagent !== true && scope.discoveryThread?.chiefOfStaffScope != null))
+  );
 };
 export const hiddenWithoutForge = () => {
   const scope = currentScope();

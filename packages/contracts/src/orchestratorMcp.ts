@@ -40,6 +40,7 @@ import {
   MaxAutoContinuations,
   RunLedgerRollup,
   OrchestrationV2Actor,
+  OrchestrationV2ChiefOfStaffScope,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2ProviderFailureClass,
@@ -750,6 +751,8 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   titleContains: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   settled: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  chiefOfStaffOnly: Schema.optional(Schema.Boolean),
+  launchedByThreadId: Schema.optional(ThreadId),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -807,6 +810,9 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   readOnly: Schema.optional(Schema.Literal(true)),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  chiefOfStaffScope: Schema.optional(OrchestrationV2ChiefOfStaffScope),
+  /** The Chief of Staff thread that launched this one. */
+  launchedByThreadId: Schema.optional(ThreadId),
   itemCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -894,6 +900,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   readOnly: Schema.optional(Schema.Literal(true)),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  chiefOfStaffScope: Schema.optional(OrchestrationV2ChiefOfStaffScope),
+  /** The Chief of Staff thread that launched this one. */
+  launchedByThreadId: Schema.optional(ThreadId),
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,

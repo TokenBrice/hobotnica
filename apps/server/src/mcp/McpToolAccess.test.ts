@@ -609,12 +609,41 @@ it("fails ambient visibility predicates closed when no McpInvocationContext is b
   expect(McpInvocationContext.hiddenFromSubagents()).toBe(false);
   expect(McpInvocationContext.hiddenFromOutsideClients(mcpClient.initializePayload)).toBe(false);
   expect(McpInvocationContext.hiddenFromThreads()).toBe(false);
+  expect(McpInvocationContext.hiddenFromNonChiefOfStaffThreads()).toBe(false);
   expect(McpInvocationContext.hiddenWithoutForge()).toBe(false);
   expect(McpInvocationContext.hiddenWithoutWorktree(mcpClient.initializePayload)).toBe(false);
   expect(McpInvocationContext.hiddenWithoutBackgroundWait(mcpClient.initializePayload)).toBe(false);
   expect(McpInvocationContext.hiddenWithoutPreview(mcpClient.initializePayload)).toBe(false);
   expect(McpInvocationContext.submitOutputVisible(mcpClient.initializePayload)).toBe(false);
 });
+
+it.effect("offers thread launch to outside clients and Chief of Staff threads only", () =>
+  Effect.gen(function* () {
+    const chief = {
+      ...fullAccess,
+      discoveryThread: {
+        ...liveThreadShell(fullAccessThreadId),
+        chiefOfStaffScope: "project" as const,
+      },
+    };
+    const offered = (scope: McpInvocationContext.McpInvocationScope) =>
+      Effect.sync(McpInvocationContext.hiddenFromNonChiefOfStaffThreads).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+      );
+
+    expect(yield* offered(fullAccessClient)).toBe(true);
+    expect(yield* offered(chief)).toBe(true);
+    expect(yield* offered({ ...chief, thread: { ...chief.thread!, subagent: true } })).toBe(false);
+    expect(yield* offered(discovering(fullAccess))).toBe(false);
+    // Without its shell the thread's role is unknown.
+    expect(yield* offered(fullAccess)).toBe(false);
+    expect(
+      McpInvocationContext.isThreadOnlyPredicate(
+        McpInvocationContext.hiddenFromNonChiefOfStaffThreads,
+      ),
+    ).toBe(false);
+  }),
+);
 
 it.effect(
   "refuses hobotnica_background_wait directly when background-wait capability is absent",

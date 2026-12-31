@@ -57,7 +57,7 @@ import {
   ThreadLaunchNotRepositoryError,
   type PreparationInput,
   type ThreadLaunchInitialMessage,
-  type ThreadLaunchInput,
+  type ThreadLaunchInput as ProvisionedLaunchInput,
   type ThreadLaunchPreparationInput,
   type ThreadLaunchResult,
   type ThreadLaunchWorkspaceStrategy,
@@ -70,11 +70,15 @@ export {
   ThreadLaunchError,
   ThreadLaunchNotRepositoryError,
   type ThreadLaunchInitialMessage,
-  type ThreadLaunchInput,
   type ThreadLaunchPreparationInput,
   type ThreadLaunchResult,
   type ThreadLaunchWorkspaceStrategy,
 };
+
+export interface ThreadLaunchInput extends ProvisionedLaunchInput {
+  /** The Chief of Staff thread that asked for this launch. */
+  readonly launchedByThreadId?: ThreadId;
+}
 
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
@@ -727,6 +731,9 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+                ...(input.launchedByThreadId === undefined
+                  ? {}
+                  : { launchedByThreadId: input.launchedByThreadId }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined

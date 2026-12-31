@@ -454,6 +454,9 @@ const makeMcpAuthMiddleware = Effect.fnUntraced(function* (maxBodyBytes: number)
               runtimeMode: shell.runtimeMode,
               interactionMode: shell.interactionMode,
               ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
+              ...(shell.chiefOfStaffScope === undefined
+                ? {}
+                : { chiefOfStaffScope: shell.chiefOfStaffScope }),
             },
           }),
       origin,

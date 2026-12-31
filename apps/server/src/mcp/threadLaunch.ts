@@ -12,6 +12,8 @@ import {
   type ChatAttachment,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type OrchestrationV2ThreadShell,
+  isDelegatedAppThread,
 } from "@hobotnica/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -19,6 +21,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
@@ -170,20 +173,57 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
-/** Starts a top-level thread for a caller outside any thread. */
+const MAX_ACTIVE_COS_LAUNCHED_THREADS = 12;
+
+// Parallel tool calls would otherwise all read the count before any of their launches commits.
+const chiefOfStaffLaunches = Semaphore.makeUnsafe(1);
+
+const invalidLaunch = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/** Runs before `ensureScratchProject`, which creates the project it returns. */
+const assertChiefOfStaffTarget = Effect.fn("mcp.assertChiefOfStaffTarget")(function* (
+  caller: Pick<OrchestrationV2ThreadShell, "projectId" | "chiefOfStaffScope">,
+  input: Pick<ThreadLaunchInput, "projectId" | "scratch">,
+) {
+  const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+  if (caller.chiefOfStaffScope === "global") {
+    if (
+      input.projectId !== undefined &&
+      input.projectId !== caller.projectId &&
+      !(yield* folders.isScratchProject(input.projectId))
+    )
+      return yield* invalidLaunch(
+        "Global Chief of Staff can launch top-level threads only in its own project or Scratch; message a repo Chief of Staff with hobotnica_thread_send instead.",
+      );
+    return;
+  }
+  if (
+    (input.projectId !== undefined && input.projectId !== caller.projectId) ||
+    (input.scratch === true && !(yield* folders.isScratchProject(caller.projectId)))
+  )
+    return yield* invalidLaunch(
+      "A project Chief of Staff can launch top-level threads only in its own project.",
+    );
+});
+
+/** Starts a top-level thread for a caller outside any thread, or for a Chief of Staff thread. */
 export const launchThread = Effect.fnUntraced(function* (
   input: ThreadLaunchInput,
   { runtimeMode, interactionMode, linkOrigin }: StartedModes,
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  if (scope.thread !== undefined) {
-    return yield* new OrchestratorMcpFailure({
-      code: "invalid_request",
-      message:
-        "Agents inside a thread cannot create top-level threads; use delegate_task to spawn a child agent instead.",
-    });
-  }
   const context = yield* readCaller();
+  const { caller } = context;
+  if (
+    scope.thread !== undefined &&
+    (scope.thread.subagent === true ||
+      caller?.chiefOfStaffScope === undefined ||
+      isDelegatedAppThread(caller))
+  )
+    return yield* invalidLaunch(
+      "Agents inside a thread cannot create top-level threads; use delegate_task to spawn a child agent instead.",
+    );
   // A retry with the same key replays the first launch: the ids derive
   // from the caller and the key, and the launch service replays a
   // command it already accepted.
@@ -225,6 +265,7 @@ export const launchThread = Effect.fnUntraced(function* (
       message:
         "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
     });
+  if (caller !== undefined) yield* assertChiefOfStaffTarget(caller, input);
   const projectId =
     input.scratch === true
       ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
@@ -337,10 +378,8 @@ export const launchThread = Effect.fnUntraced(function* (
           Effect.mapError(unavailable),
           Effect.map((settings) => resolveProjectSettings(settings, projectId, project).settings),
         );
-  // An outside caller that names no workspace follows the new-threads-in-a-worktree
-  // default, as the composer does.
-  // The composer falls back to the project's hobotnica.json (or t3.json) when no setting
-  // picks the mode.
+  // Omitted workspaces follow the composer's new-thread default: the setting, else the
+  // project's hobotnica.json or t3.json. A Chief of Staff's parallel launches get worktrees.
   const projectFile =
     projectSettings === undefined || project === undefined
       ? null
@@ -348,13 +387,19 @@ export const launchThread = Effect.fnUntraced(function* (
           Effect.flatMap((files) => files.load(project.workspaceRoot)),
           Effect.map(Option.getOrNull),
         );
+  const isolatesByDefault =
+    caller !== undefined &&
+    workspaceStrategy === undefined &&
+    input.scratch !== true &&
+    !(yield* (yield* ManagedProjectFolders.ManagedProjectFolders).isScratchProject(projectId));
   const requestedStrategy =
     workspaceStrategy === undefined &&
     project !== undefined &&
     projectSettings !== undefined &&
-    (projectSettings.defaultThreadEnvMode ??
-      resolveProjectFileBackedSetting("defaultThreadEnvMode", null, projectFile).value) ===
-      "worktree"
+    (isolatesByDefault ||
+      (projectSettings.defaultThreadEnvMode ??
+        resolveProjectFileBackedSetting("defaultThreadEnvMode", null, projectFile).value) ===
+        "worktree")
       ? yield* defaultWorktreeStrategy(project.workspaceRoot)
       : workspaceStrategy;
   // An omitted startFromOrigin follows the new-worktree setting, as the composer and
@@ -384,9 +429,12 @@ export const launchThread = Effect.fnUntraced(function* (
     );
   // A caller outside a thread has nothing to inherit, so it starts with the
   // project's effective defaults, as the composer does. Its mode stays
-  // within the ceiling it was approved with.
+  // within the ceiling it was approved with. A Chief of Staff falls back to its own model.
   const modelSelection =
-    validatedModelSelection ?? launchedModel ?? projectSettings?.defaultModelSelection ?? undefined;
+    validatedModelSelection ??
+    launchedModel ??
+    projectSettings?.defaultModelSelection ??
+    caller?.modelSelection;
   if (modelSelection === undefined)
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
@@ -418,7 +466,7 @@ export const launchThread = Effect.fnUntraced(function* (
     input.interactionMode === undefined && preferredInteractionMode === "plan"
       ? "plan"
       : interactionMode;
-  const result = yield* ThreadMessageIntake.launchThread({
+  const launch = ThreadMessageIntake.launchThread({
     commandId,
     threadId,
     projectId,
@@ -443,6 +491,7 @@ export const launchThread = Effect.fnUntraced(function* (
     createdBy: "agent",
     creationSource: "mcp",
     ...(linkOrigin === undefined ? {} : { linkOrigin }),
+    ...(caller === undefined ? {} : { launchedByThreadId: caller.id }),
   }).pipe(
     Effect.mapError((error) => {
       if (error._tag === "AttachmentClaimError") {
@@ -460,6 +509,20 @@ export const launchThread = Effect.fnUntraced(function* (
       return unavailable();
     }),
   );
+  const result = yield* caller === undefined || replaying
+    ? launch
+    : context.threads.countActiveLaunchedByThreadId(caller.id).pipe(
+        Effect.mapError(unavailable),
+        Effect.filterOrFail(
+          (active) => active < MAX_ACTIVE_COS_LAUNCHED_THREADS,
+          () =>
+            invalidLaunch(
+              `This Chief of Staff already has ${MAX_ACTIVE_COS_LAUNCHED_THREADS} active launched threads, the most allowed. No thread was created. Wait for one to finish, or message one with hobotnica_thread_send.`,
+            ),
+        ),
+        Effect.andThen(launch),
+        chiefOfStaffLaunches.withPermits(1),
+      );
   const thread = result.projection.thread;
   const run = result.projection.runs.find((run) => run.userMessageId === messageId);
   return {

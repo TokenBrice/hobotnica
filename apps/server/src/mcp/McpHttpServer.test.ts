@@ -3187,7 +3187,7 @@ it.effect("runs unlisted tools for a proxying client under the target tool's own
 );
 
 it.effect(
-  "hides hobotnica_thread_launch and create_threads from in-thread callers while keeping hobotnica_thread_launch for outside clients",
+  "offers hobotnica_thread_launch to outside clients and Chief of Staff threads, and create_threads to no one",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -3205,6 +3205,23 @@ it.effect(
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
+        const chiefThreadId = ThreadId.make("thread:chief");
+        const chiefScope = {
+          ...threadScope,
+          requestNamespace: "provider-session-chief",
+          thread: { ...threadScope.thread, threadId: chiefThreadId },
+        };
+        const scopes = new Map<string, McpInvocationContext.McpThreadInvocationScope>([
+          ["threadToken", threadScope],
+          ["chiefToken", chiefScope],
+          ["subagentToken", { ...chiefScope, thread: { ...chiefScope.thread, subagent: true } }],
+        ]);
+        const getThreadShell = (id: ThreadId) =>
+          Effect.succeed({
+            ...McpToolAccessTestkit.liveThreadShell(id),
+            projectId,
+            ...(id === chiefThreadId ? { chiefOfStaffScope: "project" as const } : {}),
+          });
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.mergeAll(
             McpHttpServer.layerOrchestratorToolkit.pipe(
@@ -3216,7 +3233,13 @@ it.effect(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-              resolve: (token) => Effect.succeed(token === "threadToken" ? threadScope : undefined),
+              resolve: (token) => Effect.succeed(scopes.get(token)),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell,
+              getRun: () => Effect.succeed({ ordinal: 1 } as never),
             }),
           ),
           Layer.provide(
@@ -3231,7 +3254,10 @@ it.effect(
           ),
           Layer.provide(
             Layer.mergeAll(
-              McpToolAccessTestkit.liveThreadsLayer,
+              Layer.mock(ThreadManagement.ThreadManagementService)({
+                getThreadShell,
+                countActiveLaunchedByThreadId: () => Effect.succeed(0),
+              }),
               Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
                 list: () => Effect.succeed([]),
               }),
@@ -3363,6 +3389,26 @@ it.effect(
         expect(blockedCreate.error?.message).toBe("Tool 'create_threads' not found");
         expect(launched).toHaveLength(0);
 
+        const subagent = yield* session("subagentToken");
+        expect(yield* subagent.listed).not.toContain("hobotnica_thread_launch");
+        const blockedSubagent = yield* subagent.call("hobotnica_thread_launch", {
+          projectId,
+          title: "Blocked",
+        });
+        expect(blockedSubagent.error?.message).toContain("hobotnica_thread_launch");
+        expect(launched).toHaveLength(0);
+
+        const chief = yield* session("chiefToken");
+        expect(yield* chief.listed).toContain("hobotnica_thread_launch");
+        const chiefLaunch = yield* chief.call("hobotnica_thread_launch", {
+          title: "Chief thread",
+          workspaceStrategy: { type: "root" },
+        });
+        expect(chiefLaunch.result?.structuredContent).toMatchObject({ projectId });
+        expect(launched.splice(0)).toMatchObject([
+          { projectId, launchedByThreadId: chiefThreadId },
+        ]);
+
         const outsideTools = yield* outside.listed;
         expect(outsideTools).toContain("hobotnica_thread_launch");
         expect(outsideTools).not.toContain("create_threads");
@@ -3381,6 +3427,7 @@ it.effect(
         expect(outsideLaunch.result?.isError).toBe(false);
         expect(outsideLaunch.result?.structuredContent).toMatchObject({ projectId });
         expect(launched).toHaveLength(1);
+        expect(launched[0]).not.toHaveProperty("launchedByThreadId");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

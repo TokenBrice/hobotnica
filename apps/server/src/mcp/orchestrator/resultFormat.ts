@@ -132,6 +132,14 @@ export function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
   return threadStatus(shell.activityRunStatus, shell.status, shell.pendingBackgroundTasks);
 }
 
+const threadRole = ({
+  chiefOfStaffScope,
+  launchedByThreadId,
+}: Pick<OrchestrationV2ThreadShell, "chiefOfStaffScope" | "launchedByThreadId">) => ({
+  ...(chiefOfStaffScope === undefined ? {} : { chiefOfStaffScope }),
+  ...(launchedByThreadId === undefined ? {} : { launchedByThreadId }),
+});
+
 export function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
@@ -157,6 +165,7 @@ export function listItemFromShell(
     relationshipToParent: shell.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
+    ...threadRole(shell),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
     updatedAt: DateTime.formatIso(shell.updatedAt),
@@ -416,6 +425,7 @@ export function threadDetail(
     ...(projection.thread.delegatedFrom == null
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
+    ...threadRole(projection.thread),
     runCount,
     itemCount,
     pendingRequestCount: projection.runtimeRequests.filter(

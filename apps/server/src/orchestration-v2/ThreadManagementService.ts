@@ -396,6 +396,8 @@ const orchestratorReads = [
   "getThreadSnapshotWindow",
   "listActiveSubagentThreadIds",
   "listActiveShellIndex",
+  "listChiefOfStaffByProject",
+  "countActiveLaunchedByThreadId",
   "listOlderSettledThreads",
   "getThreadShell",
   "getWave",

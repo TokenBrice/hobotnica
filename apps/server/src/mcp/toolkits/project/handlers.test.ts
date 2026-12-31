@@ -1546,16 +1546,22 @@ it.effect("lists a thread's agent only what identifies each project", () =>
       deletedAt: null,
     };
     const threadId = ThreadId.make("caller");
-    const client = Layer.merge(
+    const chiefOfStaffThreadId = ThreadId.make("thread:chief");
+    const unledProject = { ...project, id: ProjectId.make("project:unled") };
+    const listChiefOfStaffByProject = () =>
+      Effect.succeed(new Map([[harness.projectId, chiefOfStaffThreadId]]));
+    const client = Layer.mergeAll(
       harness.dependencies,
+      Layer.mock(ThreadManagement.ThreadManagementService)({ listChiefOfStaffByProject }),
       Layer.mock(Project.ProjectService)({
-        listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
+        listPage: () => Effect.succeed({ projects: [project, unledProject], nextCursor: null }),
       }),
     );
     const agent = Layer.mergeAll(
       client,
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
+        listChiefOfStaffByProject,
       }),
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId: EnvironmentId.make("environment"),
@@ -1583,11 +1589,24 @@ it.effect("lists a thread's agent only what identifies each project", () =>
         Effect.provide(dependencies),
       );
 
-    expect(yield* list(client)).toMatchObject({ projects: [project] });
+    const listedToClient = yield* list(client);
+    expect(listedToClient).toMatchObject({
+      projects: [{ ...project, chiefOfStaffThreadId }, unledProject],
+    });
+    expect(
+      (listedToClient as { readonly projects: ReadonlyArray<object> }).projects[1],
+    ).not.toHaveProperty("chiefOfStaffThreadId");
     expect(yield* list(agent)).toEqual({
       projects: [
         {
           id: harness.projectId,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+          repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+          chiefOfStaffThreadId,
+        },
+        {
+          id: unledProject.id,
           title: project.title,
           workspaceRoot: project.workspaceRoot,
           repositoryIdentity: { canonicalKey: "github.com/acme/app" },
@@ -1596,4 +1615,258 @@ it.effect("lists a thread's agent only what identifies each project", () =>
       nextCursor: null,
     });
   }),
+);
+
+const scratchProjectId = ProjectId.make("project:scratch");
+const foreignProjectId = ProjectId.make("project:foreign");
+const chiefThreadId = ThreadId.make("thread:chief");
+
+/** Launches from inside a thread, against a committed checkout whose Settings keep threads shared. */
+const threadLaunchHarness = Effect.fn("test.threadLaunchHarness")(function* (
+  shell: Partial<OrchestrationV2ThreadShell>,
+  options: {
+    readonly subagent?: true;
+    /** How many launched threads are already working; `launched` counts on top. */
+    readonly alreadyActive?: number;
+  } = {},
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "chief-launch-" });
+  const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+  const harness = clientLaunchHarness({
+    runtimeModeCeiling: "full-access",
+    launched,
+    workspaceRoot,
+    defaultThreadEnvMode: "local",
+  });
+  const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(harness.dependencies));
+  for (const args of [
+    ["init", "-b", "main"],
+    ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+  ]) {
+    yield* git.execute({ operation: "test.setupRepo", cwd: workspaceRoot, args });
+  }
+  const caller: OrchestrationV2ThreadShell = {
+    ...McpToolAccessTestkit.liveThreadShell(chiefThreadId),
+    projectId: harness.projectId,
+    ...shell,
+  };
+  const scratchProjects = { ensured: 0 };
+  const dependencies = Layer.mergeAll(
+    harness.dependencies,
+    Layer.succeed(McpInvocationContext.McpInvocationContext, {
+      environmentId: EnvironmentId.make("environment"),
+      requestNamespace: "chief",
+      thread: {
+        threadId: caller.id,
+        providerSessionId: "chief",
+        providerInstanceId: caller.providerInstanceId,
+        ...(options.subagent === undefined ? {} : { subagent: options.subagent }),
+      },
+      client: undefined,
+      issuedAt: 0,
+      capabilities: new Set(["orchestration" as const]),
+    }),
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (threadId) => {
+        if (threadId === caller.id) return Effect.succeed(caller);
+        const launch = launched.find((candidate) => candidate.threadId === threadId);
+        return Effect.succeed(
+          launch === undefined
+            ? null
+            : {
+                ...McpToolAccessTestkit.liveThreadShell(threadId),
+                projectId: launch.projectId,
+                modelSelection: launch.modelSelection,
+              },
+        );
+      },
+      countActiveLaunchedByThreadId: (launcher) =>
+        Effect.sync(
+          () =>
+            (options.alreadyActive ?? 0) +
+            launched.filter((launch) => launch.launchedByThreadId === launcher).length,
+        ),
+    }),
+    Layer.mock(Project.ProjectService)({
+      getById: (id) =>
+        Effect.succeedSome({
+          id,
+          workspaceRoot,
+          defaultModelSelection: harness.projectDefaults.model,
+        } as unknown as ProjectRecord),
+      workspaceScanDirectory: Effect.succeed,
+    }),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: "/projects",
+      isScratchProject: (id) => Effect.succeed(id === scratchProjectId),
+      ensureScratchProject: Effect.sync(() => {
+        scratchProjects.ensured += 1;
+        return { projectId: scratchProjectId };
+      }),
+    }),
+  );
+  const toolkit = yield* ProjectToolkit.pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+    ),
+  );
+  const launch = (input: {
+    readonly projectId?: ProjectId;
+    readonly scratch?: boolean;
+    readonly runtimeMode?: RuntimeMode;
+    readonly workspaceStrategy?: { readonly type: "root" };
+    readonly clientRequestId?: string;
+  }) =>
+    toolkit.handle("hobotnica_thread_launch", { title: "Fix", message: "Fix it", ...input }).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.map((results) => results.at(-1)?.result),
+      Effect.provide(dependencies),
+    );
+  return { ...harness, caller, launch, launched, scratchProjects };
+});
+
+it.effect("a project Chief of Staff launches worktree threads in its own project only", () =>
+  Effect.gen(function* () {
+    const { projectId, launch, launched, scratchProjects } = yield* threadLaunchHarness({
+      chiefOfStaffScope: "project",
+    });
+
+    expect(yield* launch({})).toMatchObject({ projectId });
+    expect(yield* launch({ projectId })).toMatchObject({ projectId });
+    yield* launch({ workspaceStrategy: { type: "root" } });
+    expect(launched.map((input) => input.workspaceStrategy)).toMatchObject([
+      { type: "worktree", baseRef: "main" },
+      { type: "worktree", baseRef: "main" },
+      { type: "root" },
+    ]);
+    for (const input of launched) {
+      expect(input).toMatchObject({ projectId, launchedByThreadId: chiefThreadId });
+      expect(input).not.toHaveProperty("chiefOfStaffScope");
+    }
+
+    for (const target of [
+      { projectId: foreignProjectId },
+      { projectId: scratchProjectId },
+      { scratch: true },
+    ]) {
+      expect(yield* launch(target), JSON.stringify(target)).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("only in its own project"),
+      });
+    }
+    expect(launched).toHaveLength(3);
+    expect(scratchProjects.ensured).toBe(0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a project Chief of Staff of Scratch may launch there", () =>
+  Effect.gen(function* () {
+    const { launch, launched } = yield* threadLaunchHarness({
+      projectId: scratchProjectId,
+      chiefOfStaffScope: "project",
+    });
+
+    yield* launch({ scratch: true });
+    yield* launch({});
+    expect(launched).toMatchObject([
+      { projectId: scratchProjectId, workspaceStrategy: { type: "root" } },
+      { projectId: scratchProjectId, workspaceStrategy: { type: "root" } },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a global Chief of Staff launches in its own project and Scratch, never a repo's", () =>
+  Effect.gen(function* () {
+    const { projectId, launch, launched } = yield* threadLaunchHarness({
+      chiefOfStaffScope: "global",
+    });
+
+    yield* launch({});
+    yield* launch({ projectId });
+    yield* launch({ scratch: true });
+    yield* launch({ projectId: scratchProjectId });
+    expect(launched).toMatchObject([
+      { projectId, workspaceStrategy: { type: "worktree" } },
+      { projectId, workspaceStrategy: { type: "worktree" } },
+      { projectId: scratchProjectId, workspaceStrategy: { type: "root" } },
+      { projectId: scratchProjectId, workspaceStrategy: { type: "root" } },
+    ]);
+    expect(launched.every((input) => input.launchedByThreadId === chiefThreadId)).toBe(true);
+
+    expect(yield* launch({ projectId: foreignProjectId })).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("hobotnica_thread_send"),
+    });
+    expect(launched).toHaveLength(4);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a Chief of Staff at its active launch cap can only replay a launch", () =>
+  Effect.gen(function* () {
+    const { launch, launched } = yield* threadLaunchHarness(
+      { chiefOfStaffScope: "project" },
+      { alreadyActive: 10 },
+    );
+
+    const first = yield* launch({ clientRequestId: "fix-1" });
+    // Parallel tool calls may not all pass the cap before the first of them commits.
+    const results = yield* Effect.all([launch({}), launch({}), launch({})], {
+      concurrency: "unbounded",
+    });
+    expect(launched).toHaveLength(2);
+    expect(results.filter((result) => result !== undefined && "code" in result)).toMatchObject([
+      { code: "invalid_request", message: expect.stringContaining("12 active launched threads") },
+      { code: "invalid_request", message: expect.stringContaining("12 active launched threads") },
+    ]);
+
+    expect(yield* launch({ clientRequestId: "fix-1" })).toEqual(first);
+    expect(launched.at(-1)?.commandId).toBe(launched[0]?.commandId);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a Chief of Staff launch stays within its modes and falls back to its model", () =>
+  Effect.gen(function* () {
+    const { caller, launch, launched, projectDefaults, modelSelection } =
+      yield* threadLaunchHarness({
+        chiefOfStaffScope: "project",
+        runtimeMode: "auto-accept-edits",
+      });
+
+    expect(yield* launch({ runtimeMode: "full-access" })).toMatchObject({
+      code: "runtime_mode_escalation_denied",
+    });
+    expect(launched).toHaveLength(0);
+
+    yield* launch({});
+    projectDefaults.model = null;
+    yield* launch({});
+    expect(launched).toMatchObject([
+      { runtimeMode: "auto-accept-edits", modelSelection },
+      { runtimeMode: "auto-accept-edits", modelSelection: caller.modelSelection },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses a launch from ordinary, delegated and subagent threads", () =>
+  Effect.gen(function* () {
+    const lineage = {
+      rootThreadId: ThreadId.make("thread:parent"),
+      parentThreadId: ThreadId.make("thread:parent"),
+      relationshipToParent: "subagent" as const,
+    };
+    for (const [shell, options] of [
+      [{}, {}],
+      [{ chiefOfStaffScope: "project", lineage }, {}],
+      [{ chiefOfStaffScope: "project" }, { subagent: true }],
+    ] as const) {
+      const { launch, launched } = yield* threadLaunchHarness(shell, options);
+      expect(yield* launch({})).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("delegate_task"),
+      });
+      expect(launched).toHaveLength(0);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

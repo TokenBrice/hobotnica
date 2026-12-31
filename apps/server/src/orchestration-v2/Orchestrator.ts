@@ -11,6 +11,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
+  type ProjectId,
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
@@ -150,6 +151,15 @@ function receiptType(command: ReceiptCommand) {
 }
 
 export interface OrchestratorV2Shape extends OrchestratorReads, ThreadQuotaCommands {
+  /** Each project's active Chief of Staff thread. */
+  readonly listChiefOfStaffByProject: () => Effect.Effect<
+    ReadonlyMap<ProjectId, ThreadId>,
+    OrchestratorV2Error
+  >;
+  /** How many active threads a thread launched still have a queued or active run. */
+  readonly countActiveLaunchedByThreadId: (
+    launcherThreadId: ThreadId,
+  ) => Effect.Effect<number, OrchestratorV2Error>;
   readonly getStoppingRestart: RunControl["getStoppingRestart"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -1214,6 +1224,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     ...reads,
+    listChiefOfStaffByProject: Effect.fn("OrchestratorV2.listChiefOfStaffByProject")(function () {
+      return projectionStore
+        .listChiefOfStaffByProject()
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause }),
+          ),
+        );
+    }),
+    countActiveLaunchedByThreadId: Effect.fn("OrchestratorV2.countActiveLaunchedByThreadId")(
+      function (threadId) {
+        return projectionStore
+          .countActiveLaunchedByThreadId(threadId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
     getStoppingRestart,
     resumeQueuedRun,
     resumeQueuedRuns,
