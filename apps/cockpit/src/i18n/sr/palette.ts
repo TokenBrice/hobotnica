@@ -172,6 +172,8 @@ export default {
     "Заменити нит {title} на месту шефа кабинета пројекта?",
   "Replace {title} as Global Chief of Staff?":
     "Заменити нит {title} на месту глобалног шефа кабинета?",
+  "Could not update Chief of Staff role: {error}":
+    "Није могуће ажурирати улогу шефа кабинета: {error}",
   "Remove Chief of Staff": "Уклони улогу шефа кабинета",
   "Open workspace in editor": "Отвори радни простор у уређивачу",
   "Actions for {title}": "Радње за {title}",

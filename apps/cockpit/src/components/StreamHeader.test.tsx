@@ -1435,15 +1435,26 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
     expect(chip()?.textContent).toBe("From Renamed CoS");
   });
 
-  it("keeps an inert chip when the launcher is missing or deleted", () => {
-    seed({ launchedByThreadId: launcherId });
+  it("still opens a launcher this client has not loaded", () => {
+    const { selectThread, openThreadBeside } = seed({ launchedByThreadId: launcherId });
+    act(() => root.render(<StreamHeader />));
+    const button = chip()!.querySelector("button")!;
+    expect(button.textContent).toBe("From Chief of Staff");
+
+    act(() => button.click());
+    expect(selectThread.mock.calls).toEqual([[launcherId]]);
+    act(
+      () => void button.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
+    );
+    expect(openThreadBeside.mock.calls).toEqual([[launcherId]]);
+  });
+
+  it("keeps an inert muted chip when the launcher was deleted", () => {
+    seed({ launchedByThreadId: launcherId }, { deletedAt: T0 });
     act(() => root.render(<StreamHeader />));
     expect(chip()?.textContent).toBe("From Chief of Staff");
     expect(chip()?.querySelector("button")).toBeNull();
-
-    act(() => void seed({ launchedByThreadId: launcherId }, { deletedAt: T0 }));
-    expect(chip()?.textContent).toBe("From Chief of Staff");
-    expect(chip()?.querySelector("button")).toBeNull();
+    expect(chip()?.querySelector<HTMLElement>(".hud-tag")?.dataset.tone).toBe("muted");
   });
 
   it("reads both fields from the live projection and shows them in split and fused headers", async () => {

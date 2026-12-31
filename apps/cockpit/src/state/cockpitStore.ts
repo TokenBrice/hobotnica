@@ -30,6 +30,7 @@ import {
   notifyVoiceDisconnect,
   remoteVoiceDraftKey,
 } from "./voiceBridge.ts";
+import { getT } from "../i18n/index.ts";
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
@@ -1932,7 +1933,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           });
         } catch (error) {
           if (epoch !== runtime.epoch) return;
-          set({ lastError: `Could not update Chief of Staff. ${errorMessageOf(error)}` });
+          set({
+            lastError: getT("palette")("Could not update Chief of Staff role: {error}", {
+              error: errorMessageOf(error),
+            }),
+          });
         }
       },
 

@@ -1791,7 +1791,7 @@ describe("shellReducer", () => {
     expect(Object.keys(update("old").archivedThreadsById)).toEqual(["kept"]);
   });
 
-  it("pins Chief of Staff threads transitively without lifting a project's own above other projects", () => {
+  it("pins the global, then every project Chief of Staff above all other threads", () => {
     const rows = [
       makeThread("a-new", "proj-a", { createdAt: "2026-11-27T12:00:00.000Z" }),
       makeThread("a-lead", "proj-a", { activeOrderKey: "0a" }),
@@ -1819,11 +1819,11 @@ describe("shellReducer", () => {
       for (const input of [rotated, rotated.toReversed()]) {
         expect(order(input, null)).toEqual([
           "b-global",
+          "b-chief",
+          "a-chief",
           "a-lead",
           "a-new",
           "b-keyed",
-          "b-chief",
-          "a-chief",
         ]);
         expect(order(input, "proj-a")).toEqual(["a-chief", "a-lead", "a-new"]);
         expect(order(input, "proj-b")).toEqual(["b-global", "b-chief", "b-keyed"]);

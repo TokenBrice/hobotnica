@@ -281,8 +281,10 @@ function buildThreadMenu(
       label: string,
       replaceLabel: (title: string) => string,
     ): ContextMenuItem => {
-      const findHolder = () =>
-        findOtherChiefOfStaff(useCockpitStore.getState().shell.threadsById, thread, scope);
+      const findHolder = () => {
+        const { threadsById } = useCockpitStore.getState().shell;
+        return findOtherChiefOfStaff(threadsById, threadsById[threadId] ?? thread, scope);
+      };
       const id = `chief-of-staff-${scope}`;
       const set = () => void state.setThreadChiefOfStaff(threadId, scope);
       const requestReplace = options.onRequestChiefOfStaffReplace;
@@ -296,7 +298,12 @@ function buildThreadMenu(
       }
       // Without a row to confirm in, naming the current holder in a submenu is the confirmation.
       const holder = findHolder();
-      if (holder === null) return { kind: "action", id, label, onSelect: set };
+      // The slot can change hands while the menu is open; never replace a holder it did not name.
+      const setIfConfirmed = () => {
+        const liveHolder = findHolder();
+        if (liveHolder === null || liveHolder.id === holder?.id) set();
+      };
+      if (holder === null) return { kind: "action", id, label, onSelect: setIfConfirmed };
       return {
         kind: "submenu",
         id,
@@ -306,7 +313,7 @@ function buildThreadMenu(
             kind: "action",
             id: `${id}-replace`,
             label: replaceLabel(holder.title || t("Untitled thread")),
-            onSelect: set,
+            onSelect: setIfConfirmed,
           },
         ],
       };

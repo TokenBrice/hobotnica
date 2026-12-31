@@ -77,6 +77,14 @@ describe("thread_watch notices", () => {
     expect(group(21)).toBe("21 праћена нит је окончала рад");
   });
 
+  it("reads a group of one in either number the server may have written", async () => {
+    expect(notice(settled, "1 watched thread settled")).toBe("1 watched thread settled");
+    await setLanguage("sr-Cyrl");
+    for (const summary of ["1 watched thread settled", "1 watched threads settled"]) {
+      expect(notice(settled, summary)).toBe("1 праћена нит је окончала рад");
+    }
+  });
+
   it("leaves a summary that does not fit the event as the server wrote it", async () => {
     await setLanguage("sr-Cyrl");
     expect(notice(blocked, 'Thread "Audit" completed')).toBe('Thread "Audit" completed');

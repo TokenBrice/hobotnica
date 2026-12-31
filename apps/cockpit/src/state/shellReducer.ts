@@ -1217,14 +1217,11 @@ export function selectFlatNavThreads(
     }
   }
 
-  // Across projects only the global role is pinned: project sectors follow first appearance here,
-  // so lifting a project's own Chief of Staff would reorder them.
-  const pinRank = ({ thread }: FlatNavThreadSummary) =>
-    projectFilterId === null && thread.chiefOfStaffScope === "project"
-      ? 2
-      : chiefOfStaffRank(thread);
+  // Pinned rows have no place in the manual order, so none may sit between reorderable threads.
   const sortedActive = active.toSorted(
-    (left, right) => pinRank(left) - pinRank(right) || compareActiveFlatThreads(left, right),
+    (left, right) =>
+      chiefOfStaffRank(left.thread) - chiefOfStaffRank(right.thread) ||
+      compareActiveFlatThreads(left, right),
   );
   const sortedSettled = settled.toSorted(compareSettledFlatThreads);
 

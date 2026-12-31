@@ -178,10 +178,10 @@ export const StreamHeader = memo(function StreamHeader({
     thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
   );
   const launchedByThreadId = thread?.launchedByThreadId ?? null;
-  // `null` when the launcher was deleted or never reached this client.
+  // `null` only for a deleted launcher. One this client has not loaded has no title but still opens.
   const launcherTitle = useCockpitStore((state) => {
     const launcher = launchedByThreadId ? state.shell.threadsById[launchedByThreadId] : undefined;
-    return launcher && launcher.deletedAt === null ? launcher.title : null;
+    return launcher?.deletedAt != null ? null : (launcher?.title ?? "");
   });
   const activeRunId = useCockpitStore(
     (state) => selectActiveRun(rootSession(state, activeThreadId).projection)?.id ?? null,

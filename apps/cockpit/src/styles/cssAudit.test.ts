@@ -691,6 +691,7 @@ describe("cockpit CSS and rendering discipline audit", () => {
     for (const selector of [".hud-hdr-fold", ".hud-hdr-stop-label"]) {
       expect(containerBlock(css, "(width < 480px)")).toContain(selector);
     }
+    expect(containerBlock(css, "(width < 560px)")).toContain(".hud-hdr-origin");
     expect(containerBlock(css, "(width < 360px)")).toContain(".hud-hdr-tight");
   });
 });

@@ -319,6 +319,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
           type="button"
           role={item.checked === undefined ? "menuitem" : "menuitemradio"}
           aria-checked={item.checked}
+          title={item.label}
           disabled={item.disabled}
           onMouseEnter={() => {
             if (!isSubmenu && openSubmenu !== null) {

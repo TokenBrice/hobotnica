@@ -34,10 +34,12 @@ import {
 } from "../testUtils/cockpitFixtures.ts";
 
 function NavRailWithContextMenu({
+  collapsed,
   searchInputRef,
   onStartDraft,
   onOpenBeside,
 }: {
+  readonly collapsed?: boolean;
   readonly searchInputRef: React.RefObject<HTMLInputElement | null>;
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly onOpenBeside?: (threadId: string) => void;
@@ -46,6 +48,7 @@ function NavRailWithContextMenu({
   return (
     <>
       <NavRail
+        collapsed={collapsed}
         searchInputRef={searchInputRef}
         onStartDraft={onStartDraft}
         onOpenBeside={onOpenBeside}
@@ -2676,13 +2679,39 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const render = (collapsed = false) =>
       act(() => {
         root.render(
-          collapsed ? (
-            <NavRail collapsed searchInputRef={createRef()} onStartDraft={vi.fn()} />
-          ) : (
-            <NavRailWithContextMenu searchInputRef={createRef()} onStartDraft={vi.fn()} />
-          ),
+          <NavRailWithContextMenu
+            collapsed={collapsed}
+            searchInputRef={createRef()}
+            onStartDraft={vi.fn()}
+          />,
         );
       });
+    const seedThreads = (...threads: ReadonlyArray<ReturnType<typeof makeNavThread>>) =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+        },
+      }));
+    const groupByProject = () =>
+      click(container.querySelector<HTMLElement>('[data-nav-group-toggle="true"]')!);
+    const sectors = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-project-sector]")).map((el) => [
+        el.dataset.projectSector,
+        cardIds(el),
+      ]);
+    /** Drags `id` onto the upper half of `targetId`. */
+    const dragAbove = async (id: string, targetId: string) => {
+      const cards = mockActiveCardRects(container, 200);
+      const middle = (cardId: string) => 230 + cards.indexOf(card(cardId)) * 60;
+      const [from, to] = [middle(id), middle(targetId) - 20];
+      await act(async () => {
+        card(id).dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: from }));
+        window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: to }));
+        window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: to }));
+        await Promise.resolve();
+      });
+    };
     const openMenu = (id: string) =>
       act(() => {
         closeContextMenu();
@@ -2724,15 +2753,119 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     it("pins the row inside its project without reordering project sectors", () => {
       render();
-      expect(cardIds()).toEqual(["a-1", "b-1", "a-2", "b-chief"]);
-      click(container.querySelector<HTMLElement>('[data-nav-group-toggle="true"]')!);
-      const sectors = Array.from(container.querySelectorAll<HTMLElement>("[data-project-sector]"));
-      expect(sectors.map((el) => [el.dataset.projectSector, cardIds(el)])).toEqual([
+      expect(cardIds()).toEqual(["b-chief", "a-1", "b-1", "a-2"]);
+      groupByProject();
+      expect(sectors()).toEqual([
         ["proj-a", ["a-1", "a-2"]],
         ["proj-b", ["b-chief", "b-1"]],
       ]);
       act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-b"));
       expect(cardIds()).toEqual(["b-chief", "b-1"]);
+    });
+
+    it.each([
+      ["unkeyed", [undefined, undefined, undefined]],
+      ["keyed", ["eb", "hb", "mb"]],
+    ])("keeps All Projects pins in place when %s threads are reordered", async (_, keys) => {
+      const [first, second, third] = keys.map((key) => (key ? { activeOrderKey: key } : {}));
+      seedThreads(
+        makeNavThread("global", "proj-b", { createdAt: T0, chiefOfStaffScope: "global" }),
+        makeNavThread("a-chief", "proj-a", { createdAt: T2, chiefOfStaffScope: "project" }),
+        makeNavThread("b-chief", "proj-b", { activeOrderKey: "jb", chiefOfStaffScope: "project" }),
+        makeNavThread("one", "proj-a", { createdAt: T3, ...first }),
+        makeNavThread("two", "proj-b", { createdAt: T2, ...second }),
+        makeNavThread("three", "proj-a", { createdAt: T1, ...third }),
+      );
+      render();
+      const pinned = ["global", "a-chief", "b-chief"];
+      expect(cardIds()).toEqual([...pinned, "one", "two", "three"]);
+
+      await dragAbove("three", "two");
+      expect(cardIds()).toEqual([...pinned, "one", "three", "two"]);
+      // The drop swallows the next click unless a new press comes first.
+      window.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 0, button: 2 }));
+      openMenu("two");
+      await act(async () => button(container, "Move to top").click());
+      expect(cardIds()).toEqual([...pinned, "two", "one", "three"]);
+      const moved = dispatchCommand.mock.calls.map(([command]) => command.threadId);
+      expect(moved.filter((id) => pinned.includes(id))).toEqual([]);
+    });
+
+    it("keeps sector order when a reorder keys threads around an unkeyed project role", async () => {
+      seedThreads(
+        makeNavThread("b1", "proj-b", { createdAt: T3 }),
+        makeNavThread("b2", "proj-b", { createdAt: T2 }),
+        makeNavThread("cosA", "proj-a", { createdAt: T1, chiefOfStaffScope: "project" }),
+        makeNavThread("a1", "proj-a", { createdAt: T0 }),
+      );
+      render();
+      groupByProject();
+      expect(sectors()).toEqual([
+        ["proj-b", ["b1", "b2"]],
+        ["proj-a", ["cosA", "a1"]],
+      ]);
+      await dragAbove("b2", "b1");
+      expect(dispatchCommand).toHaveBeenCalled();
+      expect(sectors()).toEqual([
+        ["proj-b", ["b2", "b1"]],
+        ["proj-a", ["cosA", "a1"]],
+      ]);
+    });
+
+    it("puts the global role's sector first and role-only sectors last by project title", () => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          projectsById: {
+            ...state.shell.projectsById,
+            "proj-c": makeNamedProject("proj-c", "Aardvark"),
+            "proj-d": makeNamedProject("proj-d", "Delta"),
+          },
+        },
+      }));
+      seedThreads(
+        makeNavThread("b-chief", "proj-b", { createdAt: T3, chiefOfStaffScope: "project" }),
+        makeNavThread("c-chief", "proj-c", { createdAt: T1, chiefOfStaffScope: "project" }),
+        makeNavThread("a1", "proj-a", { createdAt: T2 }),
+        makeNavThread("d-chief", "proj-d", { createdAt: T3, chiefOfStaffScope: "project" }),
+        makeNavThread("d-global", "proj-d", { createdAt: T0, chiefOfStaffScope: "global" }),
+      );
+      render();
+      groupByProject();
+      expect(sectors()).toEqual([
+        ["proj-d", ["d-global", "d-chief"]],
+        ["proj-a", ["a1"]],
+        ["proj-c", ["c-chief"]],
+        ["proj-b", ["b-chief"]],
+      ]);
+    });
+
+    it("keeps a project role on the spine when other threads overflow it", () => {
+      seedThreads(
+        ...Array.from({ length: 13 }, (_, index) =>
+          makeNavThread(`t-${index}`, "proj-a", { activeOrderKey: `0${"bcdefghijklmn"[index]}` }),
+        ),
+        makeNavThread("b-chief", "proj-b", { createdAt: T0, chiefOfStaffScope: "project" }),
+      );
+      render(true);
+      expect(container.querySelector('[data-nav-spine-item="b-chief"]')).not.toBeNull();
+      expect(container.querySelector('[data-nav-spine-item="t-12"]')).toBeNull();
+    });
+
+    it("expands a collapsed sector to confirm a replacement asked for on the spine", () => {
+      render();
+      groupByProject();
+      click(container.querySelector<HTMLElement>('[data-project-sector="proj-b"] button')!);
+      expect(card("b-1")).toBeNull();
+
+      render(true);
+      openMenu("b-1");
+      click(button(container, "Set as Project Chief of Staff"));
+      render();
+      expect(
+        card("b-1").querySelector('[data-chief-of-staff-confirm="project"]')?.textContent,
+      ).toContain("Replace Beta Chief as Project Chief of Staff?");
+      expect(dispatchCommand).not.toHaveBeenCalled();
     });
 
     it("labels cards, settled rows and spine reticles in text", () => {

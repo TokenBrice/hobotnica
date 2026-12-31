@@ -1291,7 +1291,19 @@ export const NavRail = memo(function NavRail({
         aggregateTone: SectorPipTone | null;
       }
     >();
-    for (const summary of flatThreads.active) {
+    // Sectors follow the first thread that is not a Project Chief of Staff: a reorder never gives
+    // that row a key, so counting it would move its sector past the ones just reordered.
+    const isProjectChief = ({ thread }: FlatNavThreadSummary) =>
+      thread.chiefOfStaffScope === "project";
+    const sectorOrder = [
+      ...flatThreads.active.filter((summary) => !isProjectChief(summary)),
+      ...flatThreads.active
+        .filter(isProjectChief)
+        .toSorted((left, right) =>
+          (left.project?.title ?? "").localeCompare(right.project?.title ?? ""),
+        ),
+    ];
+    for (const summary of sectorOrder) {
       const key = summary.project?.id ?? "__no_project__";
       let sector = byKey.get(key);
       if (sector === undefined) {
@@ -1316,7 +1328,6 @@ export const NavRail = memo(function NavRail({
         sector.aggregateTone = pipTone;
       }
     }
-    // Pin within each sector after grouping, so sector order still follows first appearance.
     for (const sector of byKey.values()) {
       sector.items.sort(
         (left, right) => chiefOfStaffRank(left.thread) - chiefOfStaffRank(right.thread),
@@ -1841,6 +1852,14 @@ export const NavRail = memo(function NavRail({
     commitActiveReorder(threadId, targetId, move === "down" ? "after" : "before");
   };
 
+  const revealThreadRow = (threadId: string) => {
+    if (isSpine) setSidebarCollapsed(false);
+    const sector = latestNavRef.current.projectSectors.find((group) =>
+      group.items.some((entry) => entry.thread.id === threadId),
+    );
+    if (sector !== undefined) setCollapsedSectors((prev) => ({ ...prev, [sector.key]: false }));
+  };
+
   const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     if (prefersNativeContextMenu(event) || isNativeEditableContextTarget(event.target)) return;
     const rowEl =
@@ -1868,19 +1887,19 @@ export const NavRail = memo(function NavRail({
       onStartDraft: handleStartDraftFromNav,
       onSelect: handleSelectThread,
       onRename: (id) => {
-        if (isSpine) setSidebarCollapsed(false);
+        revealThreadRow(id);
         setConfirmDeleteThreadId(null);
         setChiefConfirm(null);
         setRenamingThreadId(id);
       },
       onRequestDelete: (id) => {
-        if (isSpine) setSidebarCollapsed(false);
+        revealThreadRow(id);
         setRenamingThreadId(null);
         setChiefConfirm(null);
         setConfirmDeleteThreadId(id);
       },
       onRequestChiefOfStaffReplace: (id, scope) => {
-        if (isSpine) setSidebarCollapsed(false);
+        revealThreadRow(id);
         setRenamingThreadId(null);
         setConfirmDeleteThreadId(null);
         setChiefConfirm({ threadId: id, scope });

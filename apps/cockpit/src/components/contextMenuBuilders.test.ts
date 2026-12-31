@@ -246,12 +246,50 @@ describe("unified thread context menu builder", () => {
       );
     });
 
-    it("reports a rejected change through lastError", async () => {
+    it("never replaces a holder that took the role while the header menu was open", () => {
+      const openHeaderMenu = () => {
+        const { items } = resolveContextMenuContent({ kind: "thread", threadId: "plain" });
+        return items.find((item) => item.id === "chief-of-staff-project")!;
+      };
+      const holder = (id: string, title: string) =>
+        makeMenuThread(id, { title, chiefOfStaffScope: "project" });
+      const plain = makeMenuThread("plain");
+
+      setThreads(holder("old", "Old Chief"), plain);
+      const submenu = openHeaderMenu();
+      if (submenu.kind !== "submenu") throw new Error("missing replacement submenu");
+      setThreads(holder("next", "New Chief"), plain);
+      selectItem(submenu.items, "Replace Old Chief as Project Chief of Staff?");
+      expect(dispatchCommand).not.toHaveBeenCalled();
+
+      setThreads(plain);
+      const free = openHeaderMenu();
+      setThreads(holder("next", "New Chief"), plain);
+      selectItem([free], "Set as Project Chief of Staff");
+      expect(dispatchCommand).not.toHaveBeenCalled();
+
+      // The named holder stepping down displaces nobody.
+      setThreads(plain);
+      selectItem(submenu.items, "Replace Old Chief as Project Chief of Staff?");
+      expect(dispatchCommand).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a rejected change through lastError in the chosen language", async () => {
       dispatchCommand.mockRejectedValue(new Error("Thread is archived."));
-      await useCockpitStore.getState().setThreadChiefOfStaff("active", "global");
+      const setRole = () => useCockpitStore.getState().setThreadChiefOfStaff("active", "global");
+      await setRole();
       expect(useCockpitStore.getState().lastError).toBe(
-        "Could not update Chief of Staff. Thread is archived.",
+        "Could not update Chief of Staff role: Thread is archived.",
       );
+      await setLanguage("sr-Cyrl");
+      try {
+        await setRole();
+        expect(useCockpitStore.getState().lastError).toBe(
+          "Није могуће ажурирати улогу шефа кабинета: Thread is archived.",
+        );
+      } finally {
+        await setLanguage("en");
+      }
     });
   });
 

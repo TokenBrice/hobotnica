@@ -175,8 +175,8 @@ type ThreadWatchSource = Extract<
 
 function threadWatchNotice(summary: string, { eventKind }: ThreadWatchSource, t: Translator) {
   if (eventKind === "settled") {
-    const group = /^(\d+) watched threads settled$/u.exec(summary);
-    if (group) return t("{count} watched threads settled", { count: group[1]! });
+    const count = /^(\d+) watched threads? settled$/u.exec(summary)?.[1];
+    if (count) return t("{count} watched threads settled", { count });
   }
   const match = (
     eventKind === "blocked"

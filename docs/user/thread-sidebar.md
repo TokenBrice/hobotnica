@@ -47,7 +47,7 @@ The Threads library on the left (`Ctrl+B` to collapse/expand, `Alt+1` or pressin
 A **Chief of Staff** is a long-lived thread that hands work to other threads and reports back to you. Open the thread menu to give a thread the role or remove it. Only you can do this; agents cannot.
 
 - **Scope**: You can have one Global Chief of Staff, plus one Project Chief of Staff in each project. Giving the role to another thread takes it from the current holder of the same scope. Subagents, side chats, workflow steps, and archived threads cannot hold it.
-- **Pinned**: The thread stays at the top of its project and of the **All Projects** list, and cannot be reordered.
+- **Pinned**: The Global Chief of Staff stays at the top of **All Projects** and of its own project. Each Project Chief of Staff stays right below it in **All Projects**, and at the top of its own project when you filter to that project or group by project. If one project has both, the global one comes first. You cannot reorder Chief of Staff threads.
 - **Settling**: It never settles automatically. You can still settle it yourself. Giving the role to a settled thread unsettles it.
 - **Origin chip**: A thread launched by a Chief of Staff shows **From** and that thread's name. Click the chip to open the Chief of Staff.
 
