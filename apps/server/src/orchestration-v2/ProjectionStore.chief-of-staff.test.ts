@@ -116,6 +116,42 @@ it.effect("shells and active listings carry the Chief of Staff role and launch p
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "the shell index names Chief of Staff threads, and older settled pages leave them out",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const settled = { settledOverride: "settled", settledAt: at } as const;
+      const plain = yield* createThread("plain", settled);
+      const project = yield* createThread("project", { ...settled, chiefOfStaffScope: "project" });
+      const global = yield* createThread("global", { ...settled, chiefOfStaffScope: "global" });
+      const damaged = yield* createThread("damaged", { chiefOfStaffScope: "project" });
+      yield* damagePayload(damaged);
+
+      const index = yield* store.listActiveShellIndex();
+      assert.deepEqual(
+        new Map(index.map((entry) => [entry.id, entry.chiefOfStaffScope])),
+        new Map([
+          [plain, undefined],
+          [project, "project"],
+          [global, "global"],
+        ]),
+      );
+      assert.notProperty(
+        index.find((entry) => entry.id === plain)!,
+        "chiefOfStaffScope",
+      );
+
+      const before = { settledAt: DateTime.formatIso(DateTime.add(at, { minutes: 1 })) };
+      assert.deepEqual((yield* store.listOlderSettledThreads({ before, limit: 25 })).threadIds, [
+        plain,
+      ]);
+      assert.deepEqual((yield* store.listOlderSettledThreads({ before, limit: 0 })).counts, [
+        { projectId: projectA, count: 1 },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("finds the active thread holding each Chief of Staff scope", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

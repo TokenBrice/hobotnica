@@ -9,18 +9,22 @@ import type { ChiefOfStaffLookup, ProjectionStoreV2Shape } from "./types.ts";
 /** A launched thread whose first run is still queued already takes up its launcher's capacity. */
 const LAUNCHED_RUN_STATUSES = ["queued", ...ACTIVE_RUN_STATUSES];
 
+/**
+ * The active Chief of Staff threads. The WHERE terms repeat migration 020's partial index. Forcing
+ * the index keeps damaged payloads out of json_extract, which fails the whole read on malformed JSON.
+ */
+export const ACTIVE_CHIEF_OF_STAFF_THREADS_SQL = `
+    orchestration_v2_projection_threads INDEXED BY orchestration_v2_threads_cos_scope_idx
+    WHERE deleted_at IS NULL AND json_valid(payload_json)
+      AND json_extract(payload_json, '$.chiefOfStaffScope') IS NOT NULL
+      AND archived_at IS NULL`;
+
 /** Lookups of Chief of Staff threads and of the threads an agent launched. */
 export const makeChiefOfStaffReads = ({
   controlReadError,
   sql,
 }: ProjectionServices & Pick<ProjectionReads, "controlReadError">) => {
-  // The WHERE terms repeat migration 020's partial indexes. Forcing the index keeps damaged
-  // payloads out of json_extract, which fails the whole read on malformed JSON.
-  const chiefOfStaffThreads = sql.literal(`
-    orchestration_v2_projection_threads INDEXED BY orchestration_v2_threads_cos_scope_idx
-    WHERE deleted_at IS NULL AND json_valid(payload_json)
-      AND json_extract(payload_json, '$.chiefOfStaffScope') IS NOT NULL
-      AND archived_at IS NULL`);
+  const chiefOfStaffThreads = sql.literal(ACTIVE_CHIEF_OF_STAFF_THREADS_SQL);
 
   const selectHolders = (input: ChiefOfStaffLookup) => sql<{ readonly thread_id: string }>`
     SELECT thread_id FROM ${chiefOfStaffThreads}

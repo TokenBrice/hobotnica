@@ -83,6 +83,14 @@ export class ThreadWatchStore extends Context.Service<
       watchId: string,
       updatedAt: string,
     ) => Effect.Effect<boolean, ThreadWatchStoreError>;
+    /**
+     * Settles the watches one wake reported, all or none: that wake's id names every one of them,
+     * so a crash that left only some active would send another. Returns how many left `active`.
+     */
+    readonly markManyDelivered: (
+      watchIds: ReadonlyArray<string>,
+      deliveredAt: string,
+    ) => Effect.Effect<number, ThreadWatchStoreError>;
     /** Returns how many of the given watches moved out of `active`. */
     readonly markGroupSettledDelivered: (
       watcherThreadId: ThreadId,
@@ -229,6 +237,16 @@ export const layer = Layer.effect(
       ) {
         return (yield* leaveActive("settled_delivered", sql`watch_id = ${watchId}`, updatedAt)) > 0;
       }, mapError("markSettledDelivered")),
+      markManyDelivered: Effect.fn("ThreadWatchStore.markManyDelivered")(function* (
+        watchIds,
+        deliveredAt,
+      ) {
+        return yield* leaveActive(
+          "settled_delivered",
+          sql`${sql.in("watch_id", watchIds)}`,
+          deliveredAt,
+        );
+      }, mapError("markManyDelivered")),
       markGroupSettledDelivered: Effect.fn("ThreadWatchStore.markGroupSettledDelivered")(function* (
         watcherThreadId,
         wakeGroup,

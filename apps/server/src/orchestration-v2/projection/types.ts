@@ -281,7 +281,7 @@ export interface ShellSnapshotOptions {
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
 export interface ActiveShellIndexEntry extends Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
+  "id" | "projectId" | "lineage" | "chiefOfStaffScope" | "settledOverride" | "settledAt"
 > {
   /** Whether the thread carries a non-null `delegatedFrom` origin, read from the active-shell index. */
   readonly hasDelegatedFrom?: boolean | undefined;

@@ -17,6 +17,7 @@ import {
   decodeThreadPayload,
   shellIndexLineage,
 } from "./helpers.ts";
+import { ACTIVE_CHIEF_OF_STAFF_THREADS_SQL } from "./chiefOfStaffReads.ts";
 import type { ProjectionServices } from "./context.ts";
 import type { ProjectionReads } from "./ProjectionReads.ts";
 import type { ProjectionTimeline } from "./ProjectionTimeline.ts";
@@ -139,6 +140,7 @@ export const makeShellListings = (ctx: Deps) => {
   const PENDING_ITEMS_INDEX = sql.literal(
     "INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx",
   );
+  const chiefOfStaffThreads = sql.literal(ACTIVE_CHIEF_OF_STAFF_THREADS_SQL);
   const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
     const rows = yield* sql<{
       readonly thread_id: string;
@@ -151,6 +153,7 @@ export const makeShellListings = (ctx: Deps) => {
       readonly delegated_from_type: string | null;
       readonly settled_override: string | null;
       readonly settled_at: string | null;
+      readonly chief_of_staff_scope: "global" | "project" | null;
       readonly may_be_live: number;
       readonly has_remote_tasks: number;
     }>`
@@ -165,6 +168,17 @@ export const makeShellListings = (ctx: Deps) => {
           ${indexedField("$.delegatedFrom", "json_type")} AS delegated_from_type,
           ${indexedField("$.settledOverride")} AS settled_override,
           ${indexedField("$.settledAt")} AS settled_at,
+          -- Few threads hold a role, so its own partial index answers this without their payloads.
+          CASE
+            WHEN t.rowid IN (
+              SELECT rowid FROM ${chiefOfStaffThreads}
+                AND json_extract(payload_json, '$.chiefOfStaffScope') = 'global'
+            ) THEN 'global'
+            WHEN t.rowid IN (
+              SELECT rowid FROM ${chiefOfStaffThreads}
+                AND json_extract(payload_json, '$.chiefOfStaffScope') = 'project'
+            ) THEN 'project'
+          END AS chief_of_staff_scope,
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
@@ -232,6 +246,9 @@ export const makeShellListings = (ctx: Deps) => {
             lineage: yield* shellIndexLineage(row),
             hasDelegatedFrom:
               row.delegated_from_type !== null && row.delegated_from_type !== "null",
+            ...(row.chief_of_staff_scope === null
+              ? {}
+              : { chiefOfStaffScope: row.chief_of_staff_scope }),
             settledOverride:
               row.settled_override === "settled" || row.settled_override === "active"
                 ? row.settled_override
@@ -353,6 +370,8 @@ export const makeShellListings = (ctx: Deps) => {
           AND ${displayJsonField("t.payload_json", "$.lineage.workflowStep")} IS NOT 1
           AND ${displayJsonField("t.payload_json", "$.delegatedFrom")} IS NULL
           AND ${displayJsonField("t.payload_json", "$.settledOverride")} = 'settled'
+          -- Shell snapshots always send a Chief of Staff thread, so it is never an older one to load.
+          AND t.rowid NOT IN (SELECT rowid FROM ${chiefOfStaffThreads})
           AND typeof(${displayJsonField("t.payload_json", "$.settledAt")}) = 'text'
           AND julianday(${displayJsonField("t.payload_json", "$.settledAt")}) IS NOT NULL${
             projectIds === undefined ? sql`` : sql` AND t.project_id IN ${sql.in(projectIds)}`

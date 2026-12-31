@@ -85,8 +85,9 @@ A thread without the role cannot use `hobotnica_thread_launch`. `hobotnica_threa
 is separate: it needs no role and grants none. A `project` Chief of Staff can launch threads only in
 its own project, and a `global` one only in its own project or Scratch. Each launch needs an initial
 message or attachments, so it starts a run that counts toward the cap: a Chief of Staff can have at
-most 12 active launched threads (queued or running, not archived). Its launches run one at a time, and
-each rechecks the caller, its role, project, and modes before it commits.
+most 12 active launched threads (queued or running, not archived). A semaphore runs Chief of Staff
+launches one at a time, and each rechecks the caller, its role, project, modes, and cap just before it
+dispatches. The commit does not check again, so removing the role during a dispatch does not stop it.
 
 `McpToolAccess.startsThreads` caps the runtime and interaction modes of every launch at the caller's
 own, so a Chief of Staff in plan mode launches only plan-mode threads. Below Full access, the resolved

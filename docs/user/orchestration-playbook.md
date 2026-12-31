@@ -33,7 +33,7 @@ A [Chief of Staff thread](./thread-sidebar.md#chief-of-staff-threads) starts and
 **Launching.** Among agents running in threads, only a Chief of Staff can call `hobotnica_thread_launch`.
 
 - A `project` Chief of Staff launches only in its own project. A `global` one launches in its own project or Scratch.
-- Each launch needs a message or attachments. It gets a new worktree by default, or the shared folder in Scratch or without a commit.
+- Each launch needs a message or attachments. It gets a new worktree by default, its own folder in Scratch, or the shared checkout when the project has no commit.
 - A Chief of Staff can have at most 12 active launched threads. Launched threads do not inherit the role.
 
 **Watching.** `watch: true` wakes the calling thread when the watched run settles or gets blocked. It is the default when a Chief of Staff launches a thread, and optional on `hobotnica_thread_send` for any top-level thread. Delegated subagents cannot watch threads. Wakes are queued behind the watcher's current turn, and watches survive a server restart.

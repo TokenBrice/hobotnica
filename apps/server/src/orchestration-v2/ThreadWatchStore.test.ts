@@ -3,6 +3,7 @@ import { RunId, ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ThreadWatchStore from "./ThreadWatchStore.ts";
@@ -158,6 +159,34 @@ it.effect("settles only the given active members of the watcher's group", () =>
     assert.deepEqual(yield* stateOf("b"), ["settled_delivered", t2]);
     assert.deepEqual(yield* stateOf("cancelled"), ["cancelled", t1]);
     assert.deepEqual(ids(yield* store.listActive()), ["foreign", "other-group", "unlisted"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("settles every given active watch in one step, and none when the write fails", () =>
+  Effect.gen(function* () {
+    const store = yield* ThreadWatchStore.ThreadWatchStore;
+    const sql = yield* SqlClient.SqlClient;
+    for (const id of ["a", "b", "c", "cancelled", "unlisted"]) yield* store.create(watch(id));
+    yield* store.cancel("cancelled", t1);
+    const given = ["a", "b", "c", "cancelled", "missing"];
+
+    yield* sql`CREATE TRIGGER fail_last BEFORE UPDATE ON orchestration_v2_thread_watches
+      WHEN NEW.watch_id = 'c' BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+    const failure = yield* Effect.flip(store.markManyDelivered(given, t1));
+    assert.equal(failure.operation, "markManyDelivered");
+    assert.deepEqual(ids(yield* store.listActive()), ["a", "b", "c", "unlisted"]);
+    yield* sql`DROP TRIGGER fail_last`;
+
+    assert.equal(yield* store.markManyDelivered([], t1), 0);
+    // A watch that already left `active` keeps its first delivery.
+    assert.equal(yield* store.markManyDelivered(["a"], t1), 1);
+    assert.equal(yield* store.markManyDelivered(given, t2), 2);
+    assert.equal(yield* store.markManyDelivered(given, t2), 0);
+    assert.deepEqual(yield* stateOf("a"), ["settled_delivered", t1]);
+    assert.deepEqual(yield* stateOf("b"), ["settled_delivered", t2]);
+    assert.deepEqual(yield* stateOf("c"), ["settled_delivered", t2]);
+    assert.deepEqual(yield* stateOf("cancelled"), ["cancelled", t1]);
+    assert.deepEqual(ids(yield* store.listActive()), ["unlisted"]);
   }).pipe(Effect.provide(layerTest)),
 );
 

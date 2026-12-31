@@ -26,8 +26,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { nextTurnSelectionHarness } from "./SteeringCompletion.testkit.ts";
 import {
   commands,
   events,
@@ -39,11 +41,13 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadWatchReactor from "./ThreadWatchReactor.ts";
 import * as ThreadWatchStore from "./ThreadWatchStore.ts";
 import {
+  database,
   deliver,
   finish as finishRun,
   layerTest as layerWave,
   lifecycleOracle,
   modelSelection,
+  request,
   seed,
 } from "./WaveCoordinator.testkit.ts";
 
@@ -390,7 +394,204 @@ const layerGated = (gate: {
     ),
   );
 
+/** Queues a message behind the target's active run, as an agent's watched send does. */
+const sendQueued = Effect.fnUntraced(function* (sender: Seeded, threadId: ThreadId, name: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`command:${threadId}:${name}`),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}:${name}`),
+      text: name,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: sender.threadId,
+      explicitQueue: true,
+    }),
+  );
+  const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+  assert.equal(run.status, "queued");
+  return run;
+});
+
 it.layer(layerTest)("thread watches", (it) => {
+  it.effect("do not pass on an earlier run's blockers to the watcher of a queued one", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("queued-chief");
+      const other = yield* seed("queued-other");
+      const target = yield* seed("queued-target");
+      const before = yield* block(target.threadId, "user_input", { name: "before" });
+      const child = yield* delegate(target, "earlier work");
+      const queued = yield* sendQueued(chief, target.threadId, "next mission");
+      const row = yield* watch(chief, target, { targetRunId: queued.id });
+      yield* evaluate(row);
+      yield* handle(before.event);
+      yield* block(child, "command");
+      assert.lengthOf(yield* wakes(chief.threadId), 0);
+      assert.equal(yield* stateOf(row), "active");
+
+      // The same events do reach a watcher of the run they belong to.
+      yield* watch(other, target);
+      yield* handle(before.event);
+      assert.deepEqual(kinds(yield* wakes(other.threadId)), [["blocked", "queued"]]);
+    }),
+  );
+
+  it.effect("leave the wake about one mission's blocker alone when another's is evaluated", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("both-chief");
+      const target = yield* seed("both-target");
+      yield* watch(chief, target, { watchId: "watch:both:active" });
+      const { requestId } = yield* block(target.threadId, "command");
+      const queued = yield* sendQueued(chief, target.threadId, "next mission");
+      const row = yield* watch(chief, target, {
+        watchId: "watch:both:queued",
+        targetRunId: queued.id,
+      });
+      yield* evaluate(row);
+      const [wake, ...others] = yield* wakes(chief.threadId);
+      assert.lengthOf(others, 0);
+      assert.equal(wake!.source.requestId, requestId);
+      assert.equal(wake!.run?.status, "queued");
+    }),
+  );
+
+  it.effect("settle a finished mission while an unrelated fresh one runs", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("fresh-chief");
+      const target = yield* seed("fresh-target");
+      const worker = yield* seed("fresh-worker");
+      const row = yield* watch(chief, target);
+      yield* say(target.threadId, "Mission done.");
+      yield* finishRun(target.threadId);
+      yield* TestClock.adjust("1 minute");
+      yield* send(target.threadId, "unrelated", { freshContext: true });
+      yield* say(target.threadId, "Unrelated answer.");
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const fresh = (yield* orchestrator.getThreadRecords(target.threadId, ["runs"])).runs.at(-1)!;
+      // Everything the later mission waits for stays its own.
+      const later = { threadId: target.threadId, runId: fresh.id, rootNodeId: fresh.rootNodeId! };
+      yield* delegate(later, "unrelated subtask");
+      yield* orchestrator.dispatch(request(later, "unrelated-wave", "all_settled", 1));
+      yield* TestClock.adjust("1 second");
+      yield* watch(target, worker, { createdAt: yield* now });
+      yield* block(target.threadId, "user_input");
+
+      yield* evaluate(row);
+      const [wake, ...others] = yield* wakes(chief.threadId);
+      assert.lengthOf(others, 0);
+      assert.equal(wake!.source.eventKind, "settled");
+      assert.equal(wake!.outcome, "completed");
+      assert.include(wake!.text, "Final message: Mission done.");
+      assert.equal(yield* stateOf(row), "settled_delivered");
+    }),
+  );
+
+  it.effect("keep waiting for a mission's own subagent and watch across a fresh one", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("held-chief");
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const holds of ["subagent", "watch", "wave"] as const) {
+        const target = yield* seed(`held-by-${holds}`);
+        const row = yield* watch(chief, target);
+        yield* say(target.threadId, "Started it.");
+        yield* TestClock.adjust("1 second");
+        if (holds === "subagent") yield* delegate(target, "own subtask");
+        // No seat has launched, so only the wave itself shows there is work left.
+        else if (holds === "wave")
+          yield* orchestrator.dispatch(request(target, "own-wave", "all_settled", 1));
+        else yield* watch(target, yield* seed("held-worker"), { createdAt: yield* now });
+        yield* TestClock.adjust("1 second");
+        yield* finishRun(target.threadId);
+        yield* TestClock.adjust("1 second");
+        yield* send(target.threadId, "unrelated", { freshContext: true });
+        yield* say(target.threadId, "Unrelated answer.");
+        yield* evaluate(row);
+        assert.equal(yield* stateOf(row), "active", holds);
+      }
+      assert.lengthOf(yield* wakes(chief.threadId), 0);
+    }),
+  );
+
+  it.effect("send one wake when a crash comes between it and settling its watches", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("crash-chief");
+      const target = yield* seed("crash-target");
+      const rows = [
+        yield* watch(chief, target, { watchId: "watch:crash:launch" }),
+        yield* watch(chief, target, { watchId: "watch:crash:steer" }),
+      ];
+      yield* finishRun(target.threadId);
+      const marked: Array<ReadonlyArray<string>> = [];
+      const layerCrashing = Layer.fresh(ThreadWatchReactor.layer).pipe(
+        Layer.provide(
+          Layer.effect(
+            ThreadWatchStore.ThreadWatchStore,
+            Effect.map(ThreadWatchStore.ThreadWatchStore, (store) => ({
+              ...store,
+              markManyDelivered: (watchIds: ReadonlyArray<string>) => {
+                marked.push(watchIds);
+                return Effect.die("the server stopped");
+              },
+            })),
+          ),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+      );
+      yield* evaluate(rows[0]!).pipe(Effect.provide(layerCrashing));
+      assert.deepEqual(
+        marked.map((watchIds) => watchIds.toSorted()),
+        [["watch:crash:launch", "watch:crash:steer"]],
+      );
+      assert.lengthOf(yield* wakes(chief.threadId), 1);
+      assert.deepEqual(yield* Effect.forEach(rows, stateOf), ["active", "active"]);
+
+      // Recovery may start from either watch.
+      yield* evaluate(rows[1]!);
+      yield* evaluate(rows[0]!);
+      assert.lengthOf(yield* wakes(chief.threadId), 1);
+      assert.deepEqual(yield* Effect.forEach(rows, stateOf), [
+        "settled_delivered",
+        "settled_delivered",
+      ]);
+    }),
+  );
+
+  it.effect("name one thread, not a count, when a group watched only its runs", () =>
+    Effect.gen(function* () {
+      const chief = yield* seed("single-chief");
+      const target = yield* seed("single-target");
+      const wakeGroup = "single";
+      yield* watch(chief, target, { watchId: "watch:single:1", wakeGroup });
+      yield* finish(target.threadId, "failed");
+      const second = yield* send(target.threadId, "again");
+      yield* watch(chief, target, {
+        watchId: "watch:single:2",
+        targetRunId: second.id,
+        wakeGroup,
+      });
+      yield* say(target.threadId, "Done.");
+      yield* finish(target.threadId);
+      yield* finish(chief.threadId);
+      const [wake, ...others] = yield* wakes(chief.threadId);
+      assert.lengthOf(others, 0);
+      assert.equal(wake!.summary, 'Thread "Wave parent" settled');
+      assert.include(
+        wake!.text,
+        `Watched thread ${linkTo(target.threadId)} in wake group "single" settled.`,
+      );
+      assert.notInclude(wake!.text, "watched threads");
+      assert.include(wake!.text, `Run ${target.runId}: failed.`);
+      assert.include(wake!.text, `Run ${second.id}: completed. Final message: Done.`);
+      assert.deepEqual(wake!.source.targetThreadIds, [target.threadId]);
+    }),
+  );
+
   it.effect("send no group wake to a watcher deleted during its delivery", () =>
     Effect.gen(function* () {
       const gate = {
@@ -1399,3 +1600,69 @@ it.layer(layerTest)("thread watches", (it) => {
     }).pipe(Effect.scoped),
   );
 });
+
+it.effect("follow a watched queued message into the run it is steered into", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, startFirstTurn } =
+      yield* nextTurnSelectionHarness("watch-promotion");
+    const layerPromotion = ThreadWatchReactor.layer.pipe(
+      Layer.provideMerge(ThreadWatchStore.layer),
+      Layer.provide(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+      Layer.provideMerge(Layer.merge(layer, database)),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const activeRunId = started[0]!.runId;
+      const chief = yield* seed("promotion-chief");
+      const blocker = yield* block(threadId, "command");
+      const queued = yield* sendQueued(chief, threadId, "queued");
+      const row = yield* watch(chief, {
+        threadId,
+        runId: queued.id,
+        rootNodeId: queued.rootNodeId!,
+      });
+      yield* evaluate(row);
+      assert.lengthOf(yield* wakes(chief.threadId), 0);
+
+      const { storedEvents } = yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("command:promote"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId: activeRunId,
+      });
+      yield* worker.drain();
+      assert.isTrue(steered[0]?.endsWith("queued"));
+      const { runs, messages } = yield* orchestrator.getThreadRecords(threadId, [
+        "runs",
+        "messages",
+      ]);
+      assert.equal(runs.find((run) => run.id === queued.id)?.status, "cancelled");
+      assert.equal(
+        messages.find((message) => message.id === queued.userMessageId)?.runId,
+        activeRunId,
+      );
+      for (const { event } of storedEvents) yield* handle(event);
+      // The message now waits behind the run's open blocker, so its watcher hears of that.
+      const [blocked, ...early] = yield* wakes(chief.threadId);
+      assert.lengthOf(early, 0);
+      assert.equal(blocked!.source.requestId, blocker.requestId);
+      assert.equal(yield* stateOf(row), "active");
+
+      yield* endTurns(threadId);
+      const settled = (yield* wakes(chief.threadId)).filter(
+        ({ source }) => source.eventKind === "settled",
+      );
+      assert.lengthOf(settled, 1);
+      assert.equal(settled[0]!.outcome, "completed");
+      assert.include(settled[0]!.text, "status completed");
+      assert.equal(yield* stateOf(row), "settled_delivered");
+    }).pipe(Effect.provide(layerPromotion));
+  }),
+);

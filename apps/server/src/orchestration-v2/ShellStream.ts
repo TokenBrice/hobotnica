@@ -180,7 +180,7 @@ function buildActiveShellSnapshot(input: {
 
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
+  "id" | "projectId" | "lineage" | "chiefOfStaffScope" | "settledOverride" | "settledAt"
 > & {
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"] | null;
   readonly hasDelegatedFrom?: boolean | undefined;
@@ -191,12 +191,22 @@ const isDelegatedShellRow = (
   row: Pick<ShellTrimRow, "delegatedFrom" | "hasDelegatedFrom">,
 ): boolean => row.hasDelegatedFrom === true || row.delegatedFrom != null;
 
+/** The sidebar pins a Chief of Staff thread however old it is, so no trim drops or counts one. */
+const isOlderSettledShell = (row: ShellTrimRow, beforeMs: number): boolean =>
+  row.chiefOfStaffScope === undefined && isOlderSettledThreadShell(row, beforeMs);
+
 const isHiddenSettledRootShell = (
   row: Pick<
     ShellTrimRow,
-    "lineage" | "delegatedFrom" | "hasDelegatedFrom" | "settledOverride" | "settledAt"
+    | "lineage"
+    | "chiefOfStaffScope"
+    | "delegatedFrom"
+    | "hasDelegatedFrom"
+    | "settledOverride"
+    | "settledAt"
   >,
 ): boolean =>
+  row.chiefOfStaffScope === undefined &&
   row.lineage.relationshipToParent !== "subagent" &&
   row.lineage.sideChat !== true &&
   (isDelegatedShellRow(row) || row.lineage.workflowStep === true) &&
@@ -232,6 +242,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     } else if (
       isListedThreadLineage(row.lineage) &&
       !isDelegatedShellRow(row) &&
+      row.chiefOfStaffScope === undefined &&
       row.settledOverride === "settled" &&
       row.settledAt !== null
     ) {
@@ -244,7 +255,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const counts = new Map<ProjectId, number>();
   if (olderSettledBeforeMs !== undefined) {
     for (const row of rows) {
-      if (isOlderSettledThreadShell(row, olderSettledBeforeMs)) {
+      if (isOlderSettledShell(row, olderSettledBeforeMs)) {
         counts.set(row.projectId, (counts.get(row.projectId) ?? 0) + 1);
       }
     }
@@ -304,7 +315,7 @@ function trimOlderSettledShells(
   const ancestorIds = hiddenChildAncestorIds(input.threads);
   const threads = input.threads.filter((thread) => {
     const isHiddenSettled = isHiddenSettledRootShell(thread);
-    if (!isOlderSettledThreadShell(thread, beforeMs) && !isHiddenSettled) return true;
+    if (!isOlderSettledShell(thread, beforeMs) && !isHiddenSettled) return true;
     return (
       isLiveSubagentShell(thread) ||
       ancestorIds.has(thread.id) ||
@@ -371,7 +382,7 @@ function shellSubscriberThreadIds(
       return keptSubagentIds.has(entry.id) ? [entry.id] : [];
     }
     if (!options.omitOlderSettled) return [entry.id];
-    const isOlderSettled = beforeMs !== undefined && isOlderSettledThreadShell(entry, beforeMs);
+    const isOlderSettled = beforeMs !== undefined && isOlderSettledShell(entry, beforeMs);
     const isHiddenSettled = isHiddenSettledRootShell(entry);
     if (!isOlderSettled && !isHiddenSettled) return [entry.id];
     return entry.mayBeLive ||

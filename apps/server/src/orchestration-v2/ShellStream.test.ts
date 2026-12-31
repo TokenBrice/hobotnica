@@ -172,6 +172,9 @@ const loadShellFixtures = Effect.fnUntraced(function* (
         lineage: thread.lineage,
         settledOverride: thread.settledOverride,
         settledAt: thread.settledAt,
+        ...(thread.chiefOfStaffScope === undefined
+          ? {}
+          : { chiefOfStaffScope: thread.chiefOfStaffScope }),
         hasDelegatedFrom: thread.delegatedFrom != null,
         mayBeLive: isLiveSubagentShell(thread),
         hasRemoteTasks: false,
@@ -337,6 +340,26 @@ describe("subscribers that omit older settled threads", () => {
           { projectId: "project-a", count: 1 },
           { projectId: "project-b", count: 1 },
         ],
+      });
+    }),
+  );
+
+  it.effect("keeps settled Chief of Staff threads however old, without counting them", () =>
+    Effect.gen(function* () {
+      const chiefs = [
+        row("old-chief", 30, { chiefOfStaffScope: "project" }),
+        row("b-old-global-chief", 40, { chiefOfStaffScope: "global" }),
+        // A recent one takes none of the 25 places.
+        row("recent-chief", 0, { chiefOfStaffScope: "project" }),
+      ];
+      const result = yield* loadOlderSettled([...newest, ...chiefs, row("old", 30)], true);
+      expect(result.threads.map((thread) => thread.id)).toEqual(
+        [...newest, ...chiefs].map((thread) => thread.id),
+      );
+      expect(result.olderSettled).toEqual({
+        before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
+        asOfSequence: 7,
+        counts: [{ projectId: "project-a", count: 1 }],
       });
     }),
   );

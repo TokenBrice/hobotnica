@@ -78,7 +78,7 @@ export const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   const trimmed = (
     row: Pick<
       ProjectionStore.ActiveShellIndexEntry,
-      "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
+      "id" | "projectId" | "lineage" | "chiefOfStaffScope" | "settledOverride" | "settledAt"
     > & {
       readonly hasDelegatedFrom?: boolean | undefined;
       readonly delegatedFrom?: unknown;
@@ -89,6 +89,7 @@ export const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
     lineage: row.lineage,
     hasDelegatedFrom:
       row.hasDelegatedFrom !== undefined ? row.hasDelegatedFrom : row.delegatedFrom != null,
+    chiefOfStaffScope: row.chiefOfStaffScope,
     settledOverride: row.settledOverride,
     settledAt: iso(row.settledAt),
   });

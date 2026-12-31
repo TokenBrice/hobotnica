@@ -167,7 +167,7 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "CoS default: new worktree from project HEAD; root (shared checkout) in Scratch or without a commit. Others: project settings.",
+          "CoS default: new worktree from project HEAD; root (shared) if no commit; own folder in Scratch. Others: project settings.",
       }),
     ),
     message: Schema.optional(
