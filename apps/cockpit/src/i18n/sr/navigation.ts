@@ -143,6 +143,8 @@ export default {
   "Replace {title} as Global Chief of Staff?":
     "Заменити нит {title} на месту глобалног шефа кабинета?",
   "GLOBAL CoS": "ГЛОБАЛНИ ШК",
+  Global: "Глобални",
+  Sessions: "Сесије",
   G: "Г",
   "G CoS": "Г ШК",
   "{count} LIVE": { one: "{count} АКТИВНА", few: "{count} АКТИВНЕ", other: "{count} АКТИВНИХ" },

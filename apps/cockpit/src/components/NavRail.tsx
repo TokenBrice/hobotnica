@@ -27,6 +27,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -236,6 +237,7 @@ interface RemoteNavSearchRow {
   readonly title: string;
   readonly snippet: string | null;
   readonly timestamp: string | null;
+  readonly chiefOfStaffScope: WireOrchestrationV2ChiefOfStaffScope | undefined;
 }
 
 function formatSpineStatusLabel(status: ThreadCardStatus, t: Translator): string | null {
@@ -716,6 +718,7 @@ const ThreadCard = memo(function ThreadCard({
   showPortrait,
   providerDriverByInstanceId,
   hideProjectLabel,
+  chiefBadgeMode,
   hasGitHobotnicaDraft,
   isSelected,
   isRenaming,
@@ -746,6 +749,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly showPortrait: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly hideProjectLabel: boolean;
+  readonly chiefBadgeMode: "badge" | "section";
   readonly hasGitHobotnicaDraft: boolean;
   readonly isSelected: boolean;
   readonly isRenaming: boolean;
@@ -837,6 +841,7 @@ const ThreadCard = memo(function ThreadCard({
       showPaneLocator={paneCount > 0}
       showPaneSpacer={true}
       hideProjectLabel={hideProjectLabel}
+      chiefBadgeMode={chiefBadgeMode}
       activeChildCount={effectiveActiveChildCount}
       agentTone={agentTone}
       primaryPullRequest={primaryPullRequest}
@@ -1243,6 +1248,8 @@ export const NavRail = memo(function NavRail({
   >({});
 
   const navRef = useRef<HTMLElement | null>(null);
+  const chiefSectionHeadingId = useId();
+  const sessionsSectionHeadingId = useId();
   const spineExpandRef = useRef<HTMLButtonElement | null>(null);
   const railCollapseRef = useRef<HTMLButtonElement | null>(null);
   const pendingToggleFocusRef = useRef<"expand" | "collapse" | null>(null);
@@ -2253,6 +2260,7 @@ export const NavRail = memo(function NavRail({
         timestamp: isSettled
           ? (knownThread.settledAt ?? knownThread.updatedAt ?? fallbackTimestamp)
           : (knownThread.updatedAt ?? fallbackTimestamp),
+        chiefOfStaffScope: knownThread.chiefOfStaffScope,
       };
       if (isSettled) {
         settledRemoteRows.push(row);
@@ -2310,16 +2318,44 @@ export const NavRail = memo(function NavRail({
         flatThreads.unloadedSettledCount > 0),
   );
 
+  const isRemoteInCommandTier = (row: RemoteNavSearchRow) =>
+    showProjectSectors ? row.chiefOfStaffScope === "global" : row.chiefOfStaffScope !== undefined;
+  const remoteCommandTierRows = remoteActiveSearchRows.filter(isRemoteInCommandTier);
+  const remoteRegularActiveRows = remoteActiveSearchRows.filter(
+    (row) => !isRemoteInCommandTier(row),
+  );
+  const commandTierEntries = [
+    ...commandTierRows.map((summary) => ({
+      kind: "local" as const,
+      rank: chiefOfStaffRank(summary.thread),
+      summary,
+    })),
+    ...remoteCommandTierRows.map((row) => ({
+      kind: "remote" as const,
+      rank: row.chiefOfStaffScope === "global" ? 0 : 1,
+      row,
+    })),
+  ].toSorted((left, right) => left.rank - right.rank);
+
+  const firstCommandTierThreadId =
+    commandTierEntries[0] === undefined
+      ? null
+      : commandTierEntries[0].kind === "local"
+        ? commandTierEntries[0].summary.thread.id
+        : commandTierEntries[0].row.threadId;
+
   const firstVisibleActiveThreadId = showProjectSectors
-    ? ((
-        commandTierRows[0] ??
-        projectSectors.find((sector) => collapsedSectors[sector.key] !== true)?.items[0]
-      )?.thread.id ?? null)
-    : (flatThreads.active[0]?.thread.id ?? null);
+    ? (firstCommandTierThreadId ??
+      projectSectors.find((sector) => collapsedSectors[sector.key] !== true)?.items[0]?.thread.id ??
+      remoteRegularActiveRows[0]?.threadId ??
+      null)
+    : (firstCommandTierThreadId ??
+      regularRows[0]?.thread.id ??
+      remoteRegularActiveRows[0]?.threadId ??
+      null);
 
   const firstVisibleThreadId =
     firstVisibleActiveThreadId ??
-    remoteActiveSearchRows[0]?.threadId ??
     visibleSettledRows[0]?.thread.id ??
     remoteSettledSearchRows[0]?.threadId ??
     null;
@@ -2350,8 +2386,13 @@ export const NavRail = memo(function NavRail({
     }
   };
 
-  const renderRemoteSearchRow = (row: RemoteNavSearchRow, section: "active" | "settled") => {
+  const renderRemoteSearchRow = (
+    row: RemoteNavSearchRow,
+    section: "active" | "settled",
+    inCommandTier = false,
+  ) => {
     const isSelected = row.threadId === activeThreadId;
+    const remoteChiefLabel = formatChiefLabel(row.chiefOfStaffScope, t);
     return (
       <button
         key={row.threadId}
@@ -2361,6 +2402,7 @@ export const NavRail = memo(function NavRail({
         data-remote-settled-row={section === "settled" ? row.threadId : undefined}
         data-remote-title={row.title}
         data-remote-project={row.project?.id}
+        data-chief-scope={section === "active" ? row.chiefOfStaffScope : undefined}
         aria-current={isSelected ? "page" : undefined}
         onClick={() => handleSelectThread(row.threadId)}
         className={`flex w-full cursor-pointer items-start gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors ${
@@ -2376,12 +2418,32 @@ export const NavRail = memo(function NavRail({
           className={section === "settled" ? "mt-0.5 opacity-65" : "mt-0.5"}
         />
         <span className="min-w-0 flex-1">
-          <span
-            className={`block truncate text-xs ${
-              isSelected ? "font-medium text-[var(--ink-primary)]" : "text-[var(--ink-secondary)]"
-            }`}
-          >
-            {row.title}
+          {inCommandTier && remoteChiefLabel !== null ? (
+            <span className="sr-only">{remoteChiefLabel} </span>
+          ) : null}
+          {inCommandTier && row.chiefOfStaffScope === "global" ? (
+            <span className="nav-global-cue-row">
+              <span
+                aria-hidden="true"
+                data-chief-of-staff-badge="global"
+                title={t("Global Chief of Staff")}
+                className="nav-global-cue"
+              >
+                {t("Global")}
+              </span>
+            </span>
+          ) : null}
+          <span className="flex items-center gap-1.5">
+            {!inCommandTier && row.chiefOfStaffScope !== undefined ? (
+              <ChiefOfStaffBadge scope={row.chiefOfStaffScope} />
+            ) : null}
+            <span
+              className={`block min-w-0 flex-1 truncate text-xs ${
+                isSelected ? "font-medium text-[var(--ink-primary)]" : "text-[var(--ink-secondary)]"
+              }`}
+            >
+              {row.title}
+            </span>
           </span>
           {row.snippet ? (
             <span className="block truncate text-2xs text-[var(--ink-muted)]">{row.snippet}</span>
@@ -2408,6 +2470,7 @@ export const NavRail = memo(function NavRail({
     summary: FlatNavThreadSummary,
     // The pinned global role may belong to another project than the scoped one.
     hideProject = scopedProject !== null && summary.thread.projectId === scopedProject.id,
+    chiefBadgeMode: "badge" | "section" = "section",
   ) => {
     const launcherId = summary.thread.launchedByThreadId;
     const launcher =
@@ -2439,6 +2502,7 @@ export const NavRail = memo(function NavRail({
         showPortrait={portraitsEnabledAndAvailable}
         providerDriverByInstanceId={providerDriverByInstanceId}
         hideProjectLabel={hideProject}
+        chiefBadgeMode={chiefBadgeMode}
         hasGitHobotnicaDraft={gitHobotnicaDraftThreadIds.has(summary.thread.id)}
         isSelected={summary.thread.id === activeThreadId}
         isRenaming={renamingThreadId === summary.thread.id}
@@ -2480,7 +2544,9 @@ export const NavRail = memo(function NavRail({
     }
   }, [isSpine]);
 
-  const renderSectorCard = (summary: FlatNavThreadSummary) => renderThreadCard(summary, true);
+  // Inside a project sector, Project CoS sits next to regular threads and hides the project name, so keep its inline CoS badge.
+  const renderSectorCard = (summary: FlatNavThreadSummary) =>
+    renderThreadCard(summary, true, "badge");
 
   const renderSpineReticle = (summary: FlatNavThreadSummary) => (
     <NavSpineReticle
@@ -2600,6 +2666,10 @@ export const NavRail = memo(function NavRail({
     normalizedQuery.length === 0 &&
     activeMissionId === null &&
     flatThreads.active.every(({ thread }) => thread.projectId !== scopedProject.id);
+
+  const regularActiveCount = regularRows.length + remoteRegularActiveRows.length;
+  const showSessionsSection =
+    !showProjectSectors && commandTierEntries.length > 0 && regularActiveCount > 0;
 
   const railContent = (
     <aside
@@ -2849,25 +2919,56 @@ export const NavRail = memo(function NavRail({
           <div>
             {flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="active">
-                {commandTierRows.length > 0 ? (
-                  <div
-                    className="nav-command-tier"
-                    data-command-tier={showProjectSectors ? "global" : "pinned"}
-                  >
-                    {commandTierRows.map((summary) => renderThreadCard(summary))}
-                  </div>
+                {commandTierEntries.length > 0 ? (
+                  <>
+                    <div
+                      id={chiefSectionHeadingId}
+                      data-nav-section-header="chief-of-staff"
+                      className="nav-section-head nav-section-chief"
+                    >
+                      <span>{t("Chief of Staff")}</span>
+                      {!showProjectSectors ? (
+                        <span aria-hidden="true" className="nav-section-count">
+                          {commandTierEntries.length}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div
+                      role="group"
+                      aria-labelledby={chiefSectionHeadingId}
+                      className="nav-command-tier"
+                      data-command-tier={showProjectSectors ? "global" : "pinned"}
+                    >
+                      {commandTierEntries.map((entry) =>
+                        entry.kind === "local"
+                          ? renderThreadCard(entry.summary)
+                          : renderRemoteSearchRow(entry.row, "active", true),
+                      )}
+                    </div>
+                  </>
                 ) : null}
-                {!showProjectSectors &&
-                commandTierRows.length > 0 &&
-                regularRows.length + remoteActiveSearchRows.length > 0 ? (
-                  <div
-                    role="separator"
-                    data-command-divider="rail"
-                    className="nav-command-divider"
-                  />
+                {showSessionsSection ? (
+                  <>
+                    <div
+                      role="separator"
+                      data-command-divider="rail"
+                      className="nav-command-divider"
+                    />
+                    <div
+                      id={sessionsSectionHeadingId}
+                      data-nav-section-header="sessions"
+                      className="nav-section-head"
+                    >
+                      <span>{t("Sessions")}</span>
+                      <span aria-hidden="true" className="nav-section-count">
+                        {regularActiveCount}
+                      </span>
+                    </div>
+                  </>
                 ) : null}
-                {showProjectSectors
-                  ? projectSectors.map((sector) => {
+                {showProjectSectors ? (
+                  <>
+                    {projectSectors.map((sector) => {
                       const isSectorCollapsed = collapsedSectors[sector.key] === true;
                       return (
                         <div
@@ -2922,9 +3023,25 @@ export const NavRail = memo(function NavRail({
                           ) : null}
                         </div>
                       );
-                    })
-                  : regularRows.map((summary) => renderThreadCard(summary))}
-                {remoteActiveSearchRows.map((row) => renderRemoteSearchRow(row, "active"))}
+                    })}
+                    {remoteRegularActiveRows.map((row) => renderRemoteSearchRow(row, "active"))}
+                  </>
+                ) : showSessionsSection ? (
+                  <div
+                    role="group"
+                    aria-labelledby={sessionsSectionHeadingId}
+                    data-sessions-group="true"
+                    className="space-y-0.5"
+                  >
+                    {regularRows.map((summary) => renderThreadCard(summary))}
+                    {remoteRegularActiveRows.map((row) => renderRemoteSearchRow(row, "active"))}
+                  </div>
+                ) : (
+                  <>
+                    {regularRows.map((summary) => renderThreadCard(summary))}
+                    {remoteRegularActiveRows.map((row) => renderRemoteSearchRow(row, "active"))}
+                  </>
+                )}
               </div>
             ) : null}
             {isScopedProjectIdle || hasMissionsOnlyElsewhere ? emptyProjectHint : null}

@@ -53,11 +53,26 @@ describe("Navigation Serbian Cyrillic localization", () => {
         chiefOfStaffScope: "global",
         activeThreadWatches: [{ watchId: "watch-1", targetThreadId: "manual" }],
       }),
+      makeThreadShell("project-chief", {
+        projectId: project.id,
+        title: "Acme lead",
+        chiefOfStaffScope: "project",
+      }),
+      makeThreadShell("settled-chief", {
+        projectId: project.id,
+        title: "Retired command",
+        chiefOfStaffScope: "global",
+        settledAt: T0,
+      }),
       makeThreadShell("manual", { projectId: project.id }),
       mission("m-1"),
       mission("m-2"),
     ];
     useCockpitStore.setState({
+      uiPrefs: {
+        ...useCockpitStore.getState().uiPrefs,
+        settledShelfExpanded: true,
+      },
       shell: {
         ...createInitialShellState(),
         synchronized: true,
@@ -75,7 +90,35 @@ describe("Navigation Serbian Cyrillic localization", () => {
         );
       });
     await renderRail(false);
-    expect(container.querySelector("[data-chief-of-staff-badge]")?.textContent).toBe("ГЛОБАЛНИ ШК");
+    expect(
+      container.querySelector('[data-nav-section-header="chief-of-staff"] > span')?.textContent,
+    ).toBe("Шеф кабинета");
+    expect(
+      container.querySelector('[data-nav-section-header="sessions"] > span')?.textContent,
+    ).toBe("Сесије");
+    expect(
+      container.querySelector('[data-thread-card="chief"] [data-chief-of-staff-badge]')
+        ?.textContent,
+    ).toBe("Глобални");
+    expect(
+      container.querySelector('[data-thread-card="project-chief"] [data-chief-of-staff-badge]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-settled-thread-row="settled-chief"] [data-chief-of-staff-badge]',
+      )?.textContent,
+    ).toBe("ГЛОБАЛНИ ШК");
+    // Grouping by project restores the inline Serbian "ШК" badge on Project CoS inside its sector.
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-nav-group-toggle="true"]')!.click(),
+    );
+    expect(
+      container.querySelector('[data-thread-card="project-chief"] [data-chief-of-staff-badge]')
+        ?.textContent,
+    ).toBe("ШК");
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-nav-group-toggle="true"]')!.click(),
+    );
     const pill = container.querySelector<HTMLButtonElement>("[data-mission-pill]")!;
     expect(pill.textContent).toBe("2 АКТИВНЕ · 1 ПРАЋЕНА");
     const origin = (link: string) =>

@@ -512,6 +512,8 @@ export interface ThreadCardBodyProps {
   readonly watcherTitle?: string | null | undefined;
   /** Mission readout that leads the meta row of a Chief of Staff card. */
   readonly missionReadout?: ReactNode | undefined;
+  /** `"section"` relies on the sidebar's Chief of Staff header so row 1 keeps full width for the project name. */
+  readonly chiefBadgeMode?: "badge" | "section" | undefined;
 }
 
 export function ThreadCardBody({
@@ -541,6 +543,7 @@ export function ThreadCardBody({
   launcherTitle = null,
   watcherTitle = null,
   missionReadout,
+  chiefBadgeMode = "badge",
 }: ThreadCardBodyProps) {
   const t = useT("navigation");
   const isEmphasizedTitle = isSelected || isEmphasizedThreadStatus(status);
@@ -569,17 +572,36 @@ export function ThreadCardBody({
 
   const displayTitle = thread.title || t("Untitled thread");
   const projectLabel = project?.title ?? projectTitleFallback ?? t("No project");
+  const showInlineChiefBadge = chiefBadgeMode === "badge" && thread.chiefOfStaffScope !== undefined;
+  const showGlobalMicroCue = chiefBadgeMode === "section" && thread.chiefOfStaffScope === "global";
+  const srOnlyChiefLabel =
+    chiefBadgeMode === "section" && thread.chiefOfStaffScope !== undefined
+      ? thread.chiefOfStaffScope === "global"
+        ? t("Global Chief of Staff")
+        : t("Project Chief of Staff")
+      : null;
 
   const cardLines = (
     <>
+      {srOnlyChiefLabel !== null ? <span className="sr-only">{srOnlyChiefLabel} </span> : null}
+      {showGlobalMicroCue ? (
+        <div className="nav-global-cue-row">
+          <span
+            aria-hidden="true"
+            data-chief-of-staff-badge="global"
+            title={t("Global Chief of Staff")}
+            className="nav-global-cue"
+          >
+            {t("Global")}
+          </span>
+        </div>
+      ) : null}
       <div className="flex h-5 items-center gap-1.5">
         {hideProjectLabel ? null : (
           <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
         )}
         {showPaneLocator ? <PaneLocator slot={paneNumber} showSpacer={showPaneSpacer} /> : null}
-        {thread.chiefOfStaffScope !== undefined ? (
-          <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} />
-        ) : null}
+        {showInlineChiefBadge ? <ChiefOfStaffBadge scope={thread.chiefOfStaffScope} /> : null}
         {hideProjectLabel ? null : (
           <span data-thread-project="true" className="nav-thread-project min-w-0 flex-1 truncate">
             {projectLabel}

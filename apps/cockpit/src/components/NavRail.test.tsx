@@ -2924,30 +2924,95 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
 
     it("separates the command tier from other threads only when both exist", () => {
+      const sectionHeaders = () =>
+        Array.from(container.querySelectorAll<HTMLElement>("[data-nav-section-header]")).map(
+          (el) => el.dataset.navSectionHeader,
+        );
+      const sectionCount = (name: "chief-of-staff" | "sessions") =>
+        container.querySelector<HTMLElement>(
+          `[data-nav-section-header="${name}"] .nav-section-count`,
+        )?.textContent ?? null;
       render();
       expect(cardIds(tier("pinned"))).toEqual(["b-chief"]);
+      expect(sectionHeaders()).toEqual(["chief-of-staff", "sessions"]);
+      expect(sectionCount("chief-of-staff")).toBe("1");
+      expect(sectionCount("sessions")).toBe("3");
+      expect(
+        container.querySelector('[data-nav-section-header="chief-of-staff"]')?.textContent,
+      ).toContain("Chief of Staff");
+      expect(
+        container.querySelector('[data-nav-section-header="sessions"]')?.textContent,
+      ).toContain("Sessions");
+      const chiefHeaderId = container.querySelector(
+        '[data-nav-section-header="chief-of-staff"]',
+      )?.id;
+      const sessionsHeaderId = container.querySelector('[data-nav-section-header="sessions"]')?.id;
+      expect(tier("pinned").getAttribute("role")).toBe("group");
+      expect(tier("pinned").getAttribute("aria-labelledby")).toBe(chiefHeaderId);
+      const sessionsGroup = container.querySelector<HTMLElement>('[data-sessions-group="true"]')!;
+      expect(sessionsGroup.getAttribute("role")).toBe("group");
+      expect(sessionsGroup.getAttribute("aria-labelledby")).toBe(sessionsHeaderId);
+      expect(cardIds(sessionsGroup)).toEqual(["a-1", "b-1", "a-2"]);
       expect(dividers()).toEqual(["rail"]);
 
       groupByProject();
       expect(tier("global")).toBeNull();
+      expect(sectionHeaders()).toEqual([]);
+      expect(container.querySelector('[data-sessions-group="true"]')).toBeNull();
       expect(dividers()).toEqual(["sector"]);
 
+      // Global CoS in grouped mode gets the Chief of Staff header above sectors, with no Sessions header or count.
+      act(() =>
+        seedThreads(
+          makeChief("global", "proj-b", "global"),
+          makeChief("b-chief", "proj-b", "project"),
+          makeNavThread("a-1", "proj-a"),
+        ),
+      );
+      expect(cardIds(tier("global"))).toEqual(["global"]);
+      expect(sectionHeaders()).toEqual(["chief-of-staff"]);
+      expect(sectionCount("chief-of-staff")).toBeNull();
+      expect(dividers()).toEqual([]);
+
       act(() => seedThreads(makeChief("b-chief", "proj-b", "project")));
+      expect(sectionHeaders()).toEqual([]);
       expect(dividers()).toEqual([]);
       groupByProject();
       expect(cardIds(tier("pinned"))).toEqual(["b-chief"]);
+      expect(sectionHeaders()).toEqual(["chief-of-staff"]);
+      expect(sectionCount("chief-of-staff")).toBe("1");
       expect(dividers()).toEqual([]);
 
+      // Zero CoS threads: zero extra section chrome.
       act(() => seedThreads(makeNavThread("a-1", "proj-a")));
       expect(tier("pinned")).toBeNull();
+      expect(sectionHeaders()).toEqual([]);
+      expect(container.querySelector('[data-sessions-group="true"]')).toBeNull();
       expect(dividers()).toEqual([]);
     });
 
     it("keeps a foreign Global Chief of Staff pinned under a project filter with its own project named", () => {
-      seedThreads(makeChief("global", "proj-b", "global"), makeNavThread("a-1", "proj-a"));
+      const sectionHeaders = () =>
+        Array.from(container.querySelectorAll<HTMLElement>("[data-nav-section-header]")).map(
+          (el) => el.dataset.navSectionHeader,
+        );
+      seedThreads(
+        makeChief("global", "proj-b", "global"),
+        makeChief("a-chief", "proj-a", "project"),
+        makeNavThread("a-1", "proj-a"),
+      );
       act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-a"));
       render();
-      expect(cardIds()).toEqual(["global", "a-1"]);
+      expect(cardIds()).toEqual(["global", "a-chief", "a-1"]);
+      expect(sectionHeaders()).toEqual(["chief-of-staff", "sessions"]);
+      expect(
+        container.querySelector('[data-nav-section-header="chief-of-staff"] .nav-section-count')
+          ?.textContent,
+      ).toBe("2");
+      expect(
+        container.querySelector('[data-nav-section-header="sessions"] .nav-section-count')
+          ?.textContent,
+      ).toBe("1");
       const projectOf = (id: string) =>
         card(id).querySelector("[data-thread-project]")?.textContent;
       expect(projectOf("global")).toBe("Beta");
@@ -2956,7 +3021,141 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
       act(() => seedThreads(makeChief("global", "proj-b", "global")));
       expect(cardIds()).toEqual(["global"]);
+      expect(sectionHeaders()).toEqual(["chief-of-staff"]);
       expect(container.textContent).toContain("No active threads in Alpha");
+    });
+
+    it("hides section headers when a search query matches only regular threads", () => {
+      render();
+      const input = container.querySelector<HTMLInputElement>("input")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "Alpha One",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(cardIds()).toEqual(["a-1"]);
+      expect(container.querySelectorAll("[data-nav-section-header]")).toHaveLength(0);
+      expect(dividers()).toEqual([]);
+    });
+
+    it("routes remote active Chief of Staff search hits into the Chief of Staff tier above Sessions", async () => {
+      vi.useFakeTimers();
+      try {
+        const selectThread = vi.fn();
+        const remoteGlobal = makeChief("remote-global", "proj-b", "global", {
+          title: "Headquarters",
+        });
+        const localProjectChief = makeChief("b-chief", "proj-b", "project", {
+          title: "Needle Project Lead",
+        });
+        const remoteRegular = makeNavThread("remote-reg", "proj-a", {
+          title: "Regular Session",
+        });
+        const searchThreads = vi
+          .fn()
+          .mockResolvedValueOnce({
+            matches: [
+              {
+                threadId: remoteGlobal.id,
+                snippet: "found needle in global message body",
+                messageCreatedAt: T3,
+              },
+            ],
+            threads: [],
+            incomplete: false,
+            nextCursor: null,
+          })
+          .mockResolvedValueOnce({
+            matches: [
+              {
+                threadId: remoteGlobal.id,
+                snippet: "only remote global hit",
+                messageCreatedAt: T3,
+              },
+              {
+                threadId: remoteRegular.id,
+                snippet: "remote regular hit",
+                messageCreatedAt: T2,
+              },
+            ],
+            threads: [],
+            incomplete: false,
+            nextCursor: null,
+          });
+        useCockpitStore.setState((state) => ({
+          shell: {
+            ...state.shell,
+            threadsById: {
+              [remoteGlobal.id]: remoteGlobal,
+              [localProjectChief.id]: localProjectChief,
+              [remoteRegular.id]: remoteRegular,
+            },
+          },
+          searchThreads: searchThreads as never,
+          selectThread: selectThread as never,
+        }));
+        render();
+
+        const input = container.querySelector<HTMLInputElement>("input")!;
+        const search = async (value: string) => {
+          act(() => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+              input,
+              value,
+            );
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await act(async () => {
+            vi.advanceTimersByTime(220);
+            await Promise.resolve();
+            await Promise.resolve();
+          });
+        };
+
+        await search("Needle");
+        // Remote Global CoS + local Project CoS both sit inside Chief of Staff (Global first), with no Sessions header.
+        const tierOrder = Array.from(
+          tier("pinned").querySelectorAll<HTMLElement>(
+            "[data-thread-card],[data-remote-active-row]",
+          ),
+        ).map((el) => el.dataset.threadCard ?? el.dataset.remoteActiveRow);
+        expect(tierOrder).toEqual(["remote-global", "b-chief"]);
+        expect(
+          container.querySelector('[data-nav-section-header="chief-of-staff"] .nav-section-count')
+            ?.textContent,
+        ).toBe("2");
+        expect(container.querySelector('[data-nav-section-header="sessions"]')).toBeNull();
+        expect(dividers()).toEqual([]);
+
+        act(() => {
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        });
+        expect(selectThread).toHaveBeenLastCalledWith("remote-global");
+
+        // Remote-only matches split cleanly into Chief of Staff (1) + Sessions (1).
+        await search("OnlyRemote");
+        expect(
+          tier("pinned").querySelector('[data-remote-active-row="remote-global"]'),
+        ).not.toBeNull();
+        expect(
+          container.querySelector(
+            '[data-sessions-group="true"] [data-remote-active-row="remote-reg"]',
+          ),
+        ).not.toBeNull();
+        expect(
+          container.querySelector('[data-nav-section-header="chief-of-staff"] .nav-section-count')
+            ?.textContent,
+        ).toBe("1");
+        expect(
+          container.querySelector('[data-nav-section-header="sessions"] .nav-section-count')
+            ?.textContent,
+        ).toBe("1");
+        expect(dividers()).toEqual(["rail"]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("keeps a project role on the spine when other threads overflow it", () => {
@@ -3038,7 +3237,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       expect(dispatchCommand).not.toHaveBeenCalled();
     });
 
-    it("labels cards, settled rows and spine reticles in text", () => {
+    it("reclaims project-name space in flat Chief of Staff rows while keeping Global cues, grouped sector badges, settled badges, and spine reticles", () => {
       const shell = useCockpitStore.getState().shell;
       useCockpitStore.setState((state) => ({
         uiPrefs: { ...state.uiPrefs, settledShelfExpanded: true },
@@ -3046,6 +3245,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           ...shell,
           threadsById: {
             ...shell.threadsById,
+            global: makeNavThread("global", "proj-a", {
+              title: "Command Global",
+              chiefOfStaffScope: "global",
+            }),
             old: makeNavThread("old", "proj-a", { settledAt: T1, chiefOfStaffScope: "global" }),
           },
         },
@@ -3053,20 +3256,48 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       render();
       const badge = (el: Element) =>
         el.querySelector("[data-chief-of-staff-badge]")?.textContent ?? null;
-      expect(badge(card("b-chief"))).toBe("CoS");
+      // Expanded flat rail: section header owns "Chief of Staff", so Project CoS omits the inline pill
+      // and Global CoS renders a dedicated micro-cue outside the project-name row, while preserving
+      // full screen-reader role names on non-layered select buttons.
+      expect(badge(card("b-chief"))).toBeNull();
+      expect(badge(card("global"))).toBe("Global");
+      const globalCue = card("global").querySelector(
+        ".nav-global-cue-row [data-chief-of-staff-badge='global']",
+      )!;
+      expect(globalCue).not.toBeNull();
+      expect(globalCue.getAttribute("aria-hidden")).toBe("true");
+      expect(card("b-chief").querySelector(":scope > button")?.textContent).toContain(
+        "Project Chief of Staff",
+      );
+      expect(card("global").querySelector(":scope > button")?.textContent).toContain(
+        "Global Chief of Staff",
+      );
       expect(badge(card("a-1"))).toBeNull();
       expect(badge(container.querySelector('[data-settled-thread-row="old"]')!)).toBe("GLOBAL CoS");
-      // The role is part of a card's identity row, not of its meta row.
       expect(card("b-chief").dataset.chiefScope).toBe("project");
+      expect(card("global").dataset.chiefScope).toBe("global");
       expect(card("a-1").dataset.chiefScope).toBeUndefined();
       expect(
-        card("b-chief").querySelector(".nav-thread-meta [data-chief-of-staff-badge]"),
+        card("global").querySelector(".nav-thread-meta [data-chief-of-staff-badge]"),
       ).toBeNull();
 
+      // Grouped by project: Project CoS sits inside its sector (which hides the project name) so it keeps "CoS".
+      groupByProject();
+      expect(badge(card("b-chief"))).toBe("CoS");
+      expect(badge(card("global"))).toBe("Global");
+      expect(card("b-chief").querySelector("[data-thread-project]")).toBeNull();
+      groupByProject();
+
+      // Collapsed 44px spine: no section headers, G/CoS reticles intact.
       render(true);
+      expect(container.querySelectorAll("[data-nav-section-header]")).toHaveLength(0);
       const reticle = container.querySelector('[data-nav-spine-item="b-chief"]')!;
       expect(reticle.getAttribute("aria-label")).toContain("Project Chief of Staff");
       expect(reticle.querySelector("[data-spine-chief-pip]")?.textContent).toBe("CoS");
+      expect(
+        container.querySelector('[data-nav-spine-item="global"] [data-spine-chief-pip]')
+          ?.textContent,
+      ).toBe("G");
       expect(
         container.querySelector('[data-nav-spine-item="a-1"] [data-spine-chief-pip]'),
       ).toBeNull();
@@ -3281,13 +3512,31 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       act(() => useCockpitStore.getState().setSelectedProjectFilterId("proj-a"));
       render();
       expect(button(container, "Show all projects")).toBeUndefined();
+      expect(
+        container.querySelector('[data-nav-section-header="chief-of-staff"] .nav-section-count')
+          ?.textContent,
+      ).toBe("1");
+      expect(
+        container.querySelector('[data-nav-section-header="sessions"] .nav-section-count')
+          ?.textContent,
+      ).toBe("1");
       click(pill("global")!);
       expect(cardIds()).toEqual(["global"]);
+      expect(
+        container.querySelector('[data-nav-section-header="chief-of-staff"] .nav-section-count')
+          ?.textContent,
+      ).toBe("1");
+      expect(container.querySelector('[data-nav-section-header="sessions"]')).toBeNull();
+      expect(dividers()).toEqual([]);
       expect(container.textContent).toContain("No missions in Alpha");
       expect(container.textContent).not.toContain("No active threads in Alpha");
 
       click(button(container, "Show all projects"));
       expect(cardIds()).toEqual(["global", "m-wait"]);
+      expect(
+        container.querySelector('[data-nav-section-header="sessions"] .nav-section-count')
+          ?.textContent,
+      ).toBe("1");
       expect(missionChip()).not.toBeNull();
       expect(container.textContent).not.toContain("No missions in");
     });
