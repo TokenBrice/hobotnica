@@ -5,6 +5,8 @@ import {
   SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
   SUBAGENT_LATEST_SNIPPET_MAX_CHARS,
   SUBAGENT_WORKING_SET_MAX_ENTRIES,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -71,6 +73,7 @@ export interface CachedThreadMetadata {
   readonly isSubagent: boolean;
   readonly parentThreadId: ThreadId | null;
   readonly origin: SubagentActivityOrigin;
+  readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope;
   readonly updatedAtMs: number;
 }
 
@@ -210,6 +213,43 @@ export function withoutSupersedes(entry: SubagentTelemetryEntry): SubagentTeleme
   if (entry.supersedes === undefined) return entry;
   const { supersedes: _supersedes, ...rest } = entry;
   return rest;
+}
+
+/** Sets the role, or drops the key when the thread holds none. */
+export function withChiefOfStaffScope<
+  T extends { readonly chiefOfStaffScope?: OrchestrationV2ChiefOfStaffScope },
+>(value: T, scope: OrchestrationV2ChiefOfStaffScope | undefined) {
+  const { chiefOfStaffScope: _previous, ...rest } = value;
+  return { ...rest, ...(scope === undefined ? {} : { chiefOfStaffScope: scope }) };
+}
+
+export function threadMetadataFrom(
+  thread: OrchestrationV2AppThread,
+  previous: CachedThreadMetadata | undefined,
+  projectName: string | null,
+): CachedThreadMetadata {
+  const isSubagent = thread.lineage.relationshipToParent === "subagent";
+  return {
+    threadId: thread.id,
+    projectId: thread.projectId,
+    title: thread.title,
+    providerInstanceId: thread.providerInstanceId,
+    model: thread.modelSelection.model,
+    effort: extractEffortFromModelSelection(thread.modelSelection),
+    cwd: thread.worktreePath ?? previous?.cwd ?? null,
+    projectName,
+    isSubagent,
+    parentThreadId: isSubagent ? thread.lineage.parentThreadId : null,
+    origin: isSubagent
+      ? thread.creationSource === "provider"
+        ? "provider_native"
+        : "app_owned"
+      : "root",
+    ...(thread.chiefOfStaffScope === undefined
+      ? {}
+      : { chiefOfStaffScope: thread.chiefOfStaffScope }),
+    updatedAtMs: DateTime.toEpochMillis(thread.updatedAt),
+  };
 }
 
 export const truncateText = truncateBoundedText;
@@ -657,6 +697,9 @@ function makeDefaultEntry(input: {
     parentThreadId: input.parentThreadId,
     childThreadId: input.childThreadId,
     origin: input.origin,
+    ...(input.meta?.chiefOfStaffScope === undefined
+      ? {}
+      : { chiefOfStaffScope: input.meta.chiefOfStaffScope }),
     waveId: null,
     role: null,
     title: input.meta?.title ?? null,
@@ -763,6 +806,7 @@ export function commitTelemetryEntry(
   const nextPaused = isDelegatedTaskObservationPaused(next);
   const enteredStart = previous?.phase !== "starting" && next.phase === "starting" && !nextPaused;
   const resumed = isDelegatedTaskObservationPaused(previous) && !nextPaused;
+  const chiefOfStaffChanged = previous?.chiefOfStaffScope !== next.chiefOfStaffScope;
   const urgentBridge =
     isNew ||
     nativeIdChanged ||
@@ -770,6 +814,7 @@ export function commitTelemetryEntry(
     enteredTerminal ||
     enteredStart ||
     resumed ||
+    chiefOfStaffChanged ||
     extraRemoved.length > 0;
 
   return { next, removed, urgentBridge };

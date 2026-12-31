@@ -15,6 +15,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2Subagent,
   type OrchestrationV2SubagentTelemetryFrame,
 } from "@hobotnica/contracts";
@@ -4138,6 +4139,284 @@ describe("SubagentActivityHub domain event stream", () => {
           payload: { ...run3, status: "cancelled", completedAt: t4 },
         });
         assert.isUndefined((yield* hub.getSnapshot()).find((entry) => entry.key === threadId));
+      }).pipe(Effect.scoped),
+  );
+});
+
+describe("SubagentActivityHub Chief of Staff role", () => {
+  const now = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+  const projectId = ProjectId.make("project-chief");
+
+  const thread = (
+    id: ThreadId,
+    scope?: OrchestrationV2ChiefOfStaffScope,
+    overrides: Partial<Parameters<typeof threadFixture>[0]> = {},
+  ) =>
+    threadFixture({
+      id,
+      projectId,
+      title: `Title of ${id}`,
+      modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+      createdAt: now,
+      ...(scope === undefined ? {} : { chiefOfStaffScope: scope }),
+      ...overrides,
+    });
+  const threadEvent = (
+    type: "thread.created" | "thread.metadata-updated" | "thread.chief-of-staff-updated",
+    payload: ReturnType<typeof thread>,
+  ) => ({
+    id: EventId.make(`evt-${type}-${payload.id}-${payload.chiefOfStaffScope ?? "none"}`),
+    type,
+    threadId: payload.id,
+    occurredAt: now,
+    payload,
+  });
+  const runEvent = (threadId: ThreadId, model = "gpt-5.4") => {
+    const run = runFixture({
+      id: RunId.make(`run-${threadId}`),
+      threadId,
+      userMessageId: MessageId.make(`msg-${threadId}`),
+      modelSelection: { instanceId: CODEX_INSTANCE, model },
+      status: "running",
+      requestedAt: now,
+      startedAt: now,
+    });
+    return {
+      id: EventId.make(`evt-${run.id}`),
+      type: "run.updated" as const,
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: run,
+    };
+  };
+
+  it.effect(
+    "flushes a promotion, scope switch, replacement and removal to the bridge at once",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const first = ThreadId.make("thread-chief-first");
+        const second = ThreadId.make("thread-chief-second");
+        for (const id of [first, second]) {
+          yield* hub.ingestDomainEvent(threadEvent("thread.created", thread(id)));
+          yield* hub.ingestDomainEvent(runEvent(id, "gpt-5.4-run-override"));
+        }
+
+        const frames = yield* Queue.unbounded<OrchestrationV2SubagentTelemetryFrame>();
+        yield* hub.subscribeBridge().pipe(
+          Stream.runForEach((frame) => Queue.offer(frames, frame)),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust(0);
+        yield* Queue.clear(frames);
+
+        // The clock never moves, so a throttled frame would still be waiting when the queue is read.
+        const pushedRoles = Effect.fnUntraced(function* (
+          type: "thread.metadata-updated" | "thread.chief-of-staff-updated",
+          ...changes: ReadonlyArray<ReturnType<typeof thread>>
+        ) {
+          for (const payload of changes) yield* hub.ingestDomainEvent(threadEvent(type, payload));
+          yield* TestClock.adjust(0);
+          const entries = (yield* Queue.clear(frames)).flatMap((frame) =>
+            frame.type === "upsert" ? frame.entries : [],
+          );
+          if (type === "thread.chief-of-staff-updated") {
+            for (const entry of entries) assert.equal(entry.model, "gpt-5.4-run-override");
+          }
+          return Object.fromEntries(
+            entries.map((entry) => [
+              entry.key,
+              "chiefOfStaffScope" in entry ? entry.chiefOfStaffScope : "absent",
+            ]),
+          );
+        });
+
+        const role = "thread.chief-of-staff-updated";
+        assert.deepEqual(yield* pushedRoles(role, thread(first, "project")), {
+          [first]: "project",
+        });
+        assert.deepEqual(yield* pushedRoles(role, thread(first, "global")), { [first]: "global" });
+        assert.deepEqual(yield* pushedRoles(role, thread(first), thread(second, "global")), {
+          [first]: "absent",
+          [second]: "global",
+        });
+        assert.deepEqual(yield* pushedRoles(role, thread(second)), { [second]: "absent" });
+        // A repeated event changes nothing, so it pushes nothing.
+        assert.deepEqual(yield* pushedRoles(role, thread(second)), {});
+
+        // Moving a project's Chief of Staff to another project drops the role in a metadata event.
+        yield* pushedRoles(role, thread(first, "project"));
+        assert.deepEqual(yield* pushedRoles("thread.metadata-updated", thread(first)), {
+          [first]: "absent",
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps the role of an idle untracked thread for its next activity", () =>
+    Effect.gen(function* () {
+      const hub = yield* SubagentActivityHub.make();
+      const uncached = ThreadId.make("thread-chief-uncached");
+      const promoted = ThreadId.make("thread-chief-promoted");
+      const demoted = ThreadId.make("thread-chief-demoted");
+      yield* hub.ingestDomainEvent(threadEvent("thread.created", thread(promoted)));
+      yield* hub.ingestDomainEvent(threadEvent("thread.created", thread(demoted, "global")));
+      for (const payload of [
+        thread(uncached, "project"),
+        thread(demoted),
+        thread(promoted, "global"),
+      ]) {
+        yield* hub.ingestDomainEvent(threadEvent("thread.chief-of-staff-updated", payload));
+      }
+      assert.deepEqual(yield* hub.getSnapshot(), []);
+
+      for (const id of [uncached, promoted, demoted]) {
+        yield* hub.ingestDomainEvent(runEvent(id));
+      }
+      const entries = new Map((yield* hub.getSnapshot()).map((entry) => [entry.key, entry]));
+      assert.equal(entries.size, 3);
+      assert.equal(entries.get(uncached)?.chiefOfStaffScope, "project");
+      assert.equal(entries.get(uncached)?.title, `Title of ${uncached}`);
+      assert.equal(entries.get(promoted)?.chiefOfStaffScope, "global");
+      assert.notProperty(entries.get(demoted), "chiefOfStaffScope");
+    }).pipe(Effect.scoped),
+  );
+
+  const providerThreadEvent = (threadId: ThreadId) => ({
+    providerSessionId: SESSION_1,
+    providerInstanceId: CODEX_INSTANCE,
+    threadId,
+    event: {
+      type: "provider_thread.updated" as const,
+      driver: CODEX_DRIVER,
+      providerThread: providerThreadFixture({
+        id: ProviderThreadId.make(`pt-${threadId}`),
+        driver: CODEX_DRIVER,
+        providerInstanceId: CODEX_INSTANCE,
+        providerSessionId: SESSION_1,
+        appThreadId: threadId,
+        nativeThreadRef: { driver: CODEX_DRIVER, nativeId: "native-chief", strength: "strong" },
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        contextUsage: null,
+        createdAt: now,
+      }),
+    },
+  });
+  const project = {
+    id: projectId,
+    title: "Chief Project",
+    workspaceRoot: "/workspace/chief",
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: DateTime.formatIso(now),
+    updatedAt: DateTime.formatIso(now),
+  };
+
+  it.effect("hydrates a thread created before the hub started from the projection", () => {
+    const chief = ThreadId.make("thread-chief-stored");
+    const unknown = ThreadId.make("thread-chief-unknown");
+    const reads: Array<ThreadId> = [];
+    return Effect.gen(function* () {
+      const hub = yield* SubagentActivityHub.make();
+      yield* hub.ingestProviderEvent(providerThreadEvent(chief));
+      yield* hub.ingestDomainEvent(runEvent(chief));
+      yield* hub.ingestProviderEvent(providerThreadEvent(unknown));
+
+      const entries = new Map((yield* hub.getSnapshot()).map((entry) => [entry.key, entry]));
+      assert.deepInclude(entries.get(chief), {
+        origin: "root",
+        chiefOfStaffScope: "global",
+        title: `Title of ${chief}`,
+        projectName: "Chief Project",
+        cwd: "/workspace/chief-worktree",
+        model: "gpt-5.4",
+        effort: "high",
+        nativeSessionId: "native-chief",
+      });
+      assert.isNull(entries.get(unknown)?.title);
+      assert.notProperty(entries.get(unknown), "chiefOfStaffScope");
+      assert.deepEqual(reads, [chief, unknown]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            findThread: (id) =>
+              Effect.sync(() => {
+                reads.push(id);
+                return id === chief
+                  ? thread(chief, "global", {
+                      worktreePath: "/workspace/chief-worktree",
+                      modelSelection: {
+                        instanceId: CODEX_INSTANCE,
+                        model: "gpt-5.4",
+                        options: [{ id: "reasoningEffort", value: "high" }],
+                      },
+                    })
+                  : null;
+              }),
+          }),
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            listShells: () => Effect.succeed([]),
+            getShell: () => Effect.succeedSome(project),
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect.each([
+    { heldLookup: "thread", tracked: false },
+    { heldLookup: "thread", tracked: true },
+    { heldLookup: "project", tracked: false },
+    { heldLookup: "project", tracked: true },
+  ] as const)(
+    "keeps a role change that lands during the $heldLookup lookup (tracked meanwhile: $tracked)",
+    ({ heldLookup, tracked }) =>
+      Effect.gen(function* () {
+        const chief = ThreadId.make(`thread-chief-race-${heldLookup}`);
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let holds = 0;
+        const hold = (lookup: typeof heldLookup) =>
+          Effect.suspend(() =>
+            lookup === heldLookup && ++holds === 1
+              ? Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          );
+        const hub = yield* SubagentActivityHub.make().pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                findThread: (id) => hold("thread").pipe(Effect.as(thread(id, "project"))),
+              }),
+              Layer.mock(ProjectStore.ProjectStoreV2)({
+                listShells: () => Effect.succeed([]),
+                getShell: () => hold("project").pipe(Effect.as(Option.some(project))),
+              }),
+            ),
+          ),
+        );
+
+        const slow = yield* hub
+          .ingestProviderEvent(providerThreadEvent(chief))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(held);
+        yield* hub.ingestDomainEvent(threadEvent("thread.chief-of-staff-updated", thread(chief)));
+        if (tracked) yield* hub.ingestDomainEvent(runEvent(chief));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(slow);
+
+        const [entry, ...rest] = yield* hub.getSnapshot();
+        assert.deepEqual(rest, []);
+        assert.notProperty(entry, "chiefOfStaffScope");
+        assert.deepInclude(entry, {
+          phase: tracked ? "thinking" : "starting",
+          nativeSessionId: "native-chief",
+          projectName: "Chief Project",
+        });
       }).pipe(Effect.scoped),
   );
 });

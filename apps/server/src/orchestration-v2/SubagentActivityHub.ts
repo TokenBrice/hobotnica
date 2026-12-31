@@ -3,6 +3,7 @@ import {
   SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
   SUBAGENT_FAILURE_CLASS_MAX_CHARS,
   SUBAGENT_FAILURE_SUMMARY_MAX_CHARS,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PlanArtifact,
@@ -16,7 +17,6 @@ import {
   type OrchestrationV2TurnItem,
   type ProjectId,
   type RunId,
-  type SubagentActivityOrigin,
   type SubagentActivityPhase,
   type SubagentPendingAction,
   type SubagentTelemetryEntry,
@@ -38,7 +38,7 @@ import * as Stream from "effect/Stream";
 import { withoutParentSpan } from "../serverActivation.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import type { HydratedDelegatedTask } from "./ProjectionStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type { ProviderEventIngestInput } from "./ProviderEventIngestor.ts";
 import {
@@ -75,9 +75,10 @@ import {
   runStatusRank,
   setBoundedLru,
   SUBAGENT_HUB_MAX_ENTRIES,
+  threadMetadataFrom,
   truncateText,
+  withChiefOfStaffScope,
   withoutSupersedes,
-  type CachedThreadMetadata,
   type IngestSource,
 } from "./subagentTelemetryReducer.ts";
 import {
@@ -148,6 +149,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
 
   const eventSink = yield* Effect.serviceOption(EventSink.EventSinkV2);
   const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const projectionStore = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const effectOutbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
 
   const state = createTelemetryState(maxEntries);
@@ -255,18 +257,42 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         setBoundedLru(state.checkedNonChildThreads, input.threadId, true, MAX_THREAD_META);
       }
     }
-    const cachedMeta = state.threadMeta.get(input.threadId);
-    const hydratedMeta =
-      cachedMeta !== undefined && cachedMeta.projectName === null
-        ? {
-            ...cachedMeta,
-            projectName: yield* resolveProjectName(cachedMeta.projectId, input.nowMs),
-          }
-        : cachedMeta;
-    if (hydratedMeta !== undefined && hydratedMeta !== cachedMeta) {
-      setBoundedLru(state.threadMeta, input.threadId, hydratedMeta, MAX_THREAD_META);
+    // Threads created before this server started, or evicted from the cache, are only in the store.
+    if (!state.threadMeta.has(input.threadId) && Option.isSome(projectionStore)) {
+      const stored = yield* projectionStore.value
+        .findThread(input.threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (stored !== null && !state.threadMeta.has(input.threadId)) {
+        setBoundedLru(
+          state.threadMeta,
+          input.threadId,
+          threadMetadataFrom(stored, undefined, null),
+          MAX_THREAD_META,
+        );
+      }
     }
-    const rootEntry = createDefaultThreadEntry(state, input.threadId, input.nowMs, hydratedMeta);
+    const unnamed = state.threadMeta.get(input.threadId);
+    if (unnamed !== undefined && unnamed.projectName === null) {
+      const projectName = yield* resolveProjectName(unnamed.projectId, input.nowMs);
+      // Read again: an event applied during the lookup may have changed the role or title.
+      const latest = state.threadMeta.get(input.threadId);
+      if (latest !== undefined) {
+        setBoundedLru(
+          state.threadMeta,
+          input.threadId,
+          { ...latest, projectName: latest.projectName ?? projectName },
+          MAX_THREAD_META,
+        );
+      }
+    }
+    const concurrent = lookupExistingEntry(state, input);
+    if (concurrent !== undefined) return { entry: concurrent, created: false };
+    const rootEntry = createDefaultThreadEntry(
+      state,
+      input.threadId,
+      input.nowMs,
+      state.threadMeta.get(input.threadId),
+    );
     return { entry: rootEntry, created: true };
   });
 
@@ -623,34 +649,14 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
 
   /** Caches thread metadata in a bounded LRU and updates any existing active entry without spawning phantom idle entries. */
   const handleThreadMetadata = Effect.fnUntraced(function* (
-    thread: Extract<OrchestrationV2DomainEvent, { readonly type: "thread.created" }>["payload"],
+    thread: OrchestrationV2AppThread,
     nowMs: number,
   ) {
-    const isSubagent = thread.lineage.relationshipToParent === "subagent";
-    const origin: SubagentActivityOrigin = isSubagent
-      ? thread.creationSource === "provider"
-        ? "provider_native"
-        : "app_owned"
-      : "root";
-    const updatedAtMs = DateTime.toEpochMillis(thread.updatedAt);
     const prevMeta = state.threadMeta.get(thread.id);
     const projectName =
       (yield* resolveProjectName(thread.projectId, nowMs)) ?? prevMeta?.projectName ?? null;
-    const effort = extractEffortFromModelSelection(thread.modelSelection);
-    const cached: CachedThreadMetadata = {
-      threadId: thread.id,
-      projectId: thread.projectId,
-      title: thread.title,
-      providerInstanceId: thread.providerInstanceId,
-      model: thread.modelSelection.model,
-      effort,
-      cwd: thread.worktreePath ?? prevMeta?.cwd ?? null,
-      projectName,
-      isSubagent,
-      parentThreadId: isSubagent ? thread.lineage.parentThreadId : null,
-      origin,
-      updatedAtMs,
-    };
+    const cached = threadMetadataFrom(thread, prevMeta, projectName);
+    const { isSubagent, origin, effort, updatedAtMs } = cached;
     setBoundedLru(state.threadMeta, thread.id, cached, MAX_THREAD_META);
     if (isSubagent) {
       state.checkedNonChildThreads.delete(thread.id);
@@ -663,7 +669,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     }
     const promotedFromRoot = isSubagent && existing.origin === "root";
     const next: SubagentTelemetryEntry = {
-      ...withoutSupersedes(existing),
+      ...withChiefOfStaffScope(withoutSupersedes(existing), thread.chiefOfStaffScope),
       owningThreadId: isSubagent
         ? promotedFromRoot
           ? (thread.lineage.parentThreadId ?? existing.owningThreadId)
@@ -686,8 +692,26 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     yield* commitEntry(existing, next);
   });
 
+  /** Applies only the role: a tracked entry keeps the model and title its current run reported. */
+  const handleChiefOfStaffUpdated = Effect.fnUntraced(function* (
+    thread: OrchestrationV2AppThread,
+    nowMs: number,
+  ) {
+    const scope = thread.chiefOfStaffScope;
+    // The event carries the whole thread, so an uncached one needs no store read.
+    const meta = state.threadMeta.get(thread.id) ?? threadMetadataFrom(thread, undefined, null);
+    setBoundedLru(state.threadMeta, thread.id, withChiefOfStaffScope(meta, scope), MAX_THREAD_META);
+
+    const existing = state.entries.get(state.byThreadId.get(thread.id) ?? thread.id);
+    if (existing === undefined || existing.chiefOfStaffScope === scope) return;
+    yield* commitEntry(existing, {
+      ...withChiefOfStaffScope(withoutSupersedes(existing), scope),
+      updatedAtMs: Math.max(nowMs, existing.updatedAtMs),
+    });
+  });
+
   const hydrateDelegatedTask = Effect.fnUntraced(function* (
-    hydrated: HydratedDelegatedTask,
+    hydrated: ProjectionStore.HydratedDelegatedTask,
   ): Effect.fn.Return<void> {
     yield* handleThreadMetadata(hydrated.childThread, hydrated.lastActivityAtMs);
     yield* handleSubagentUpdated(hydrated.subagent, hydrated.lastActivityAtMs, "sink", {
@@ -812,6 +836,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         case "thread.metadata-updated":
         case "thread.model-selection-updated":
           return handleThreadMetadata(event.payload, nowMs);
+        case "thread.chief-of-staff-updated":
+          return handleChiefOfStaffUpdated(event.payload, nowMs);
         case "thread.deleted": {
           setBoundedLru(state.deletedThreadIds, event.threadId, occurredAtMs, MAX_THREAD_META);
           state.threadRunOwners.delete(event.threadId);

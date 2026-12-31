@@ -1,6 +1,7 @@
 import {
   SUBAGENT_PLAN_STEPS_MAX_ENTRIES,
   SUBAGENT_PLAN_STEP_TEXT_MAX_CHARS,
+  type OrchestrationV2ChiefOfStaffScope,
   type SubagentPendingAction,
   type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
@@ -66,6 +67,8 @@ export interface ClaudeVilleAgentWirePayload {
   readonly parentThreadId: string | null;
   readonly childThreadId: string | null;
   readonly origin: SubagentTelemetryEntry["origin"];
+  /** Always sent: ClaudeVille merges deltas, so only an explicit null clears a previous role. */
+  readonly chiefOfStaffScope: OrchestrationV2ChiefOfStaffScope | null;
   readonly waveId: string | null;
   readonly teamName: string | null;
   readonly lastTurnActivityAtMs?: number;
@@ -370,6 +373,7 @@ export function toClaudeVilleAgentPayload(
     parentThreadId: boundNullableString(entry.parentThreadId, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
     childThreadId: boundNullableString(entry.childThreadId, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
     origin: entry.origin,
+    chiefOfStaffScope: entry.chiefOfStaffScope ?? null,
     waveId: boundNullableString(entry.waveId, CLAUDEVILLE_BRIDGE_ID_MAX_CHARS),
     teamName: sanitizeExternalText(entry.rosterName ?? "", 64).trim() || null,
     ...(entry.lastTurnActivityAtMs === undefined

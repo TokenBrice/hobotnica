@@ -7,6 +7,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it, vi } from "@effect/vitest";
 import {
+  EventId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderDriverKind,
@@ -18,6 +20,7 @@ import {
   ThreadId,
   type CockpitUiCommand,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2SubagentTelemetryFrame,
   type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
@@ -52,7 +55,11 @@ import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
 import * as ClaudeVilleProtocol from "./claudeVilleProtocol.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./HyprlandFocus.ts";
-import { subagentFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import {
+  runFixture,
+  subagentFixture,
+  threadFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { configTest } from "../testUtils/layers.ts";
 
 function makeEntry(
@@ -174,6 +181,38 @@ it("pins additive ClaudeVille v1 fields without deriving turn activity from meta
     ClaudeVilleProtocol.toClaudeVilleAgentPayload(makeEntry(2)).lastTurnActivityAtMs,
     undefined,
   );
+});
+
+it("carries the Chief of Staff scope in v1 snapshots and deltas, with an explicit null for others", () => {
+  const entries = [
+    makeEntry(1, "working", { origin: "root", chiefOfStaffScope: "project" }),
+    makeEntry(2, "working", { origin: "root", chiefOfStaffScope: "global" }),
+    makeEntry(3),
+  ];
+  const [snapshot] = ClaudeVilleProtocol.chunkTelemetrySnapshot({
+    snapshotId: "chief-of-staff",
+    serverTimeMs: 1_700_000_000_000,
+    entries,
+  });
+  const [delta] = ClaudeVilleProtocol.chunkTelemetryDelta({
+    instanceId: "local",
+    bootId: "boot",
+    mode: "dev",
+    startSeq: 2,
+    serverTimeMs: 1_700_000_000_000,
+    upserts: entries,
+    removes: [],
+  });
+  for (const [envelope, agents] of [
+    [snapshot, snapshot?.agents],
+    [delta, delta?.upserts],
+  ] as const) {
+    assert.equal(envelope?.protocol, "hobotnica-telemetry.v1");
+    assert.deepEqual(
+      agents?.map((agent) => agent.chiefOfStaffScope),
+      ["project", "global", null],
+    );
+  }
 });
 
 describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
@@ -2753,5 +2792,112 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("pushes a replaced Chief of Staff to ClaudeVille without a new turn", () =>
+    Effect.gen(function* () {
+      const ingested = yield* Queue.unbounded<{
+        readonly type: string;
+        readonly agents?: ReadonlyArray<ClaudeVilleProtocol.ClaudeVilleAgentWirePayload>;
+        readonly upserts?: ReadonlyArray<ClaudeVilleProtocol.ClaudeVilleAgentWirePayload>;
+      }>();
+      const client = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          if (request.body._tag !== "Uint8Array") return yield* Effect.die("Expected JSON bytes");
+          yield* Queue.offer(ingested, JSON.parse(new TextDecoder().decode(request.body.body)));
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ ok: true, claudevilleBootId: "boot-A", wsClients: 1 }),
+          );
+        }),
+      );
+      const hub = yield* SubagentActivityHub.make();
+      const holder = ThreadId.make("thread-chief-holder");
+      const successor = ThreadId.make("thread-chief-successor");
+      const now = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-4-5",
+      };
+      const setRole = (
+        type: "thread.created" | "thread.chief-of-staff-updated",
+        threadId: ThreadId,
+        scope: OrchestrationV2ChiefOfStaffScope | null,
+      ) =>
+        hub.ingestDomainEvent({
+          id: EventId.make(`evt-${type}-${threadId}-${scope}`),
+          type,
+          threadId,
+          occurredAt: now,
+          payload: threadFixture({
+            id: threadId,
+            projectId: ProjectId.make("project-chief"),
+            title: threadId,
+            modelSelection,
+            createdAt: now,
+            ...(scope === null ? {} : { chiefOfStaffScope: scope }),
+          }),
+        });
+      for (const [threadId, scope] of [
+        [holder, "project"],
+        [successor, null],
+      ] as const) {
+        yield* setRole("thread.created", threadId, scope);
+        const run = runFixture({
+          id: RunId.make(`run-${threadId}`),
+          threadId,
+          userMessageId: MessageId.make(`msg-${threadId}`),
+          modelSelection,
+          status: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make(`evt-${run.id}`),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: run,
+        });
+      }
+
+      yield* ClaudeVilleBridge.make({ pushEnabled: true }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(SubagentActivityHub.SubagentActivityHub, hub),
+      );
+      const roles = (
+        agents: ReadonlyArray<ClaudeVilleProtocol.ClaudeVilleAgentWirePayload> | undefined,
+      ) => agents?.map((agent) => [agent.key, agent.chiefOfStaffScope]);
+      const snapshot = yield* Queue.take(ingested);
+      assert.equal(snapshot.type, "snapshot");
+      assert.deepEqual(roles(snapshot.agents), [
+        [holder, "project"],
+        [successor, null],
+      ]);
+
+      // The clock never advances, so each delta arrives ahead of the bridge throttle and heartbeat.
+      for (const [threadId, scope] of [
+        [holder, null],
+        [successor, "project"],
+        [successor, "global"],
+        [successor, null],
+      ] as const) {
+        yield* setRole("thread.chief-of-staff-updated", threadId, scope);
+        const delta = yield* Queue.take(ingested);
+        assert.equal(delta.type, "delta");
+        assert.deepEqual(roles(delta.upserts), [[threadId, scope]]);
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          configTest("hobotnica-bridge-chief-").pipe(Layer.provide(NodeServices.layer)),
+        ),
+      ),
+    ),
   );
 });
