@@ -505,6 +505,13 @@ it.effect("a deleted thread keeps only its tombstone", () =>
         (timed_task_id, source_thread_id, blocker_kind, blocker_id)
       VALUES ('task', ${live.id}, 'auth_refresh', 'auth')
     `;
+    yield* sql`
+      INSERT INTO orchestration_v2_thread_watches
+        (watch_id, watcher_thread_id, target_thread_id, target_run_id, state, created_at, updated_at)
+      VALUES ('watcher-deleted', ${deleted.id}, ${live.id}, 'run', 'active', 'now', 'now'),
+        ('target-deleted', ${live.id}, ${deleted.id}, 'run', 'settled_delivered', 'now', 'now'),
+        ('unrelated', ${live.id}, 'thread:purge-other', 'run', 'active', 'now', 'now')
+    `;
 
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
@@ -515,6 +522,9 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     `,
       [],
     );
+    assert.deepEqual(yield* sql`SELECT watch_id FROM orchestration_v2_thread_watches`, [
+      { watch_id: "unrelated" },
+    ]);
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
     assert.deepEqual(yield* indexed, []);
@@ -545,6 +555,26 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     assert.equal(leaked[0]?.count, 0);
     assert.deepEqual(yield* projections.getThreadProjection(live.id), liveProjection);
     assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("purges a deleted thread before migration 020 adds thread watches", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const deleted = makeThread(ThreadId.make("thread:purge-unmigrated"), now);
+    yield* writeThread(deleted, now);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_wake_groups
+        (parent_thread_id, parent_run_id, wake_group, state, member_task_ids_json, created_at, updated_at)
+      VALUES (${deleted.id}, 'run', 'group', 'settled_delivered', '["task"]', 'now', 'now')
+    `;
+    yield* deleteThread(deleted, now);
+    yield* sql`DROP TABLE orchestration_v2_thread_watches`;
+
+    assert.isAbove((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+    assert.deepEqual(yield* sql`SELECT 1 FROM orchestration_v2_projection_wake_groups`, []);
   }).pipe(Effect.provide(layerTest)),
 );
 

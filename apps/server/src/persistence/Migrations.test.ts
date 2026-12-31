@@ -848,6 +848,84 @@ describe("runMigrations", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "adds thread watches and Chief of Staff indexes to a seeded migration 019 database",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 19 });
+        const now = "2026-01-01T00:00:00.000Z";
+        const chief = '{"chiefOfStaffScope":"project"}';
+        const launched = '{"launchedByThreadId":"chief"}';
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, created_at, updated_at, deleted_at, payload_json)
+        VALUES ('chief', 'project', 'Chief', ${now}, ${now}, NULL, ${chief}),
+               ('old-chief', 'project', 'Deleted chief', ${now}, ${now}, ${now}, ${chief}),
+               ('launched', 'project', 'Launched', ${now}, ${now}, NULL, ${launched}),
+               ('plain', 'project', 'Plain', ${now}, ${now}, NULL, '{}'),
+               ('unreadable', 'project', 'Damaged', ${now}, ${now}, NULL, '{broken')
+      `;
+        const schema = sql<{ readonly type: string; readonly name: string }>`
+        SELECT type, name FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name
+      `;
+        const before = new Set((yield* schema).map(({ name }) => name));
+
+        assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 20 }), [
+          [20, "ChiefOfStaffAndThreadWatches"],
+        ]);
+        assert.deepEqual(
+          (yield* schema).filter(({ name }) => !before.has(name)),
+          [
+            { type: "index", name: "orchestration_v2_thread_watches_target_state_idx" },
+            { type: "index", name: "orchestration_v2_thread_watches_watcher_group_idx" },
+            { type: "index", name: "orchestration_v2_thread_watches_watcher_state_idx" },
+            { type: "index", name: "orchestration_v2_threads_cos_scope_idx" },
+            { type: "index", name: "orchestration_v2_threads_launched_by_idx" },
+            { type: "table", name: "orchestration_v2_thread_watches" },
+          ],
+        );
+        assert.deepEqual(
+          yield* sql`
+          SELECT thread_id FROM orchestration_v2_projection_threads
+            INDEXED BY orchestration_v2_threads_cos_scope_idx
+          WHERE project_id = 'project' AND deleted_at IS NULL AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.chiefOfStaffScope') IS NOT NULL
+        `,
+          [{ thread_id: "chief" }],
+        );
+        assert.deepEqual(
+          yield* sql`
+          SELECT thread_id FROM orchestration_v2_projection_threads
+            INDEXED BY orchestration_v2_threads_launched_by_idx
+          WHERE deleted_at IS NULL AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.launchedByThreadId') = 'chief'
+        `,
+          [{ thread_id: "launched" }],
+        );
+        // A damaged payload written after the upgrade must stay outside the expression indexes too.
+        yield* sql`
+        UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
+        WHERE thread_id = 'launched'
+      `;
+
+        yield* sql`
+        INSERT INTO orchestration_v2_thread_watches
+          (watch_id, watcher_thread_id, target_thread_id, target_run_id, state, created_at, updated_at)
+        VALUES ('watch', 'chief', 'plain', 'run', 'active', ${now}, ${now})
+      `;
+        assert.deepEqual(
+          yield* sql`
+          SELECT wake_group, notify_on_blocked, notified_blocker_ids_json
+          FROM orchestration_v2_thread_watches
+        `,
+          [{ wake_group: null, notify_on_blocked: 1, notified_blocker_ids_json: "[]" }],
+        );
+        yield* sql`UPDATE orchestration_v2_thread_watches SET state = 'unknown'`.pipe(Effect.flip);
+        assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds a single inactive drain row to a migration 005 database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

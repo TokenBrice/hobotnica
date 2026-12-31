@@ -89,7 +89,7 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 // Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
 // the metadata that storage cleanup and usage history still read (provider sessions,
 // provider turns, run attempts, context transfers) stays with it.
-const BASE_DELETED_THREAD_CONTENT_TABLES = [
+export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
   "orchestration_v2_projection_messages",
@@ -102,13 +102,10 @@ const BASE_DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_projection_plans",
   "orchestration_v2_projection_waves",
   "orchestration_v2_projection_wave_members",
-] as const;
-
-export const DELETED_THREAD_CONTENT_TABLES = [
-  ...BASE_DELETED_THREAD_CONTENT_TABLES,
   "orchestration_v2_projection_wake_groups",
   "orchestration_v2_projection_task_timeout_blockers",
   "orchestration_v2_projection_task_timeouts",
+  "orchestration_v2_thread_watches",
 ] as const;
 
 export function deletedThreadContentPredicate(
@@ -128,6 +125,8 @@ export function deletedThreadContentPredicate(
         SELECT task_id FROM orchestration_v2_projection_task_timeouts
         WHERE parent_thread_id = ${thread} OR child_thread_id = ${thread}
       )`;
+    case "orchestration_v2_thread_watches":
+      return sql`watcher_thread_id = ${thread} OR target_thread_id = ${thread}`;
     default:
       return sql`thread_id = ${thread}`;
   }
@@ -722,9 +721,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     // a deleted thread keeps its content until every live thread that shows it is deleted too.
     const purgeableThreads = (
       deletedThreadId: ThreadId | undefined,
-      contentTables:
-        | typeof DELETED_THREAD_CONTENT_TABLES
-        | typeof BASE_DELETED_THREAD_CONTENT_TABLES,
+      contentTables: ReadonlyArray<(typeof DELETED_THREAD_CONTENT_TABLES)[number]>,
     ) =>
       sql<{
         readonly thread_id: string;
@@ -840,12 +837,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       deletedThreadId: ThreadId | undefined,
       betweenPages: Effect.Effect<void>,
     ) {
-      const tables = yield* sql`
-        SELECT 1 FROM sqlite_master WHERE type = 'table'
-          AND name = 'orchestration_v2_projection_wake_groups'
-      `.pipe(NodeSqliteClient.readOnly);
-      const contentTables =
-        tables.length === 0 ? BASE_DELETED_THREAD_CONTENT_TABLES : DELETED_THREAD_CONTENT_TABLES;
+      // Offline compaction runs before migrations, so a later migration's table may not exist yet.
+      const tables = new Set(
+        (yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_master WHERE type = 'table'
+        `.pipe(NodeSqliteClient.readOnly)).map((row) => row.name),
+      );
+      const contentTables = DELETED_THREAD_CONTENT_TABLES.filter((table) => tables.has(table));
       const threads = yield* purgeableThreads(deletedThreadId, contentTables);
       const unreadable = yield* sql<{ readonly thread_id: string }>`
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE NOT json_valid(payload_json)
