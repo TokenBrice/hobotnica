@@ -68,6 +68,7 @@ export interface CachedThreadMetadata {
   readonly providerInstanceId: string;
   readonly model: string;
   readonly effort: string | null;
+  readonly worktreePath: string | null;
   readonly cwd: string | null;
   readonly projectName: string | null;
   readonly isSubagent: boolean;
@@ -77,8 +78,12 @@ export interface CachedThreadMetadata {
   readonly updatedAtMs: number;
 }
 
-export interface CachedProjectName {
+export interface ProjectInfoSnapshot {
   readonly title: string;
+  readonly workspaceRoot: string;
+}
+
+export interface CachedProjectInfo extends ProjectInfoSnapshot {
   readonly fetchedAtMs: number;
 }
 
@@ -127,7 +132,7 @@ export interface SubagentTelemetryState {
   readonly threadMeta: Map<string, CachedThreadMetadata>;
   readonly checkedNonChildThreads: Map<string, true>;
   readonly requestSummaryHints: Map<string, string>;
-  readonly projectNames: Map<string, CachedProjectName>;
+  readonly projectInfo: Map<string, CachedProjectInfo>;
   readonly sessionMeta: Map<string, { readonly cwd: string | null; readonly model: string | null }>;
   readonly waveTrackers: Map<string, WaveTracker>;
   readonly waveTeams: Map<string, { readonly threadId: ThreadId; readonly name: string }>;
@@ -159,7 +164,7 @@ export function createTelemetryState(maxEntries: number): SubagentTelemetryState
     threadMeta: new Map(),
     checkedNonChildThreads: new Map(),
     requestSummaryHints: new Map(),
-    projectNames: new Map(),
+    projectInfo: new Map(),
     sessionMeta: new Map(),
     waveTrackers: new Map(),
     waveTeams: new Map(),
@@ -226,9 +231,12 @@ export function withChiefOfStaffScope<
 export function threadMetadataFrom(
   thread: OrchestrationV2AppThread,
   previous: CachedThreadMetadata | undefined,
-  projectName: string | null,
+  projectInfo: ProjectInfoSnapshot | null,
 ): CachedThreadMetadata {
   const isSubagent = thread.lineage.relationshipToParent === "subagent";
+  const projectChanged = previous !== undefined && previous.projectId !== thread.projectId;
+  const fallbackCwd = projectChanged ? null : (previous?.cwd ?? null);
+  const fallbackProjectName = projectChanged ? null : (previous?.projectName ?? null);
   return {
     threadId: thread.id,
     projectId: thread.projectId,
@@ -236,8 +244,9 @@ export function threadMetadataFrom(
     providerInstanceId: thread.providerInstanceId,
     model: thread.modelSelection.model,
     effort: extractEffortFromModelSelection(thread.modelSelection),
-    cwd: thread.worktreePath ?? previous?.cwd ?? null,
-    projectName,
+    worktreePath: thread.worktreePath,
+    cwd: thread.worktreePath ?? projectInfo?.workspaceRoot ?? fallbackCwd,
+    projectName: projectInfo?.title ?? fallbackProjectName,
     isSubagent,
     parentThreadId: isSubagent ? thread.lineage.parentThreadId : null,
     origin: isSubagent
@@ -807,6 +816,7 @@ export function commitTelemetryEntry(
   const enteredStart = previous?.phase !== "starting" && next.phase === "starting" && !nextPaused;
   const resumed = isDelegatedTaskObservationPaused(previous) && !nextPaused;
   const chiefOfStaffChanged = previous?.chiefOfStaffScope !== next.chiefOfStaffScope;
+  const cwdChanged = previous?.cwd !== next.cwd;
   const urgentBridge =
     isNew ||
     nativeIdChanged ||
@@ -815,6 +825,7 @@ export function commitTelemetryEntry(
     enteredStart ||
     resumed ||
     chiefOfStaffChanged ||
+    cwdChanged ||
     extraRemoved.length > 0;
 
   return { next, removed, urgentBridge };
@@ -967,14 +978,21 @@ export function prepareSubagentUpdate(
         : priorEntry.pendingActions
       : base.pendingActions;
   const parentEntry = state.entries.get(subagent.threadId);
-  const projectName =
-    base.projectName ??
-    childMeta?.projectName ??
-    parentEntry?.projectName ??
-    parentMeta?.projectName ??
-    null;
+  const isNativeSubagent = subagent.childThreadId === null && base.childThreadId === null;
+  const projectName = isNativeSubagent
+    ? (parentMeta?.projectName ?? parentEntry?.projectName ?? base.projectName ?? null)
+    : (childMeta?.projectName ??
+      base.projectName ??
+      parentMeta?.projectName ??
+      parentEntry?.projectName ??
+      null);
+  const existingCwd = isNativeSubagent
+    ? (parentMeta?.cwd ?? parentEntry?.cwd ?? base.cwd ?? null)
+    : (childMeta?.cwd ?? base.cwd ?? parentMeta?.cwd ?? parentEntry?.cwd ?? null);
   const projectIdToResolve =
-    projectName === null ? (childMeta?.projectId ?? parentMeta?.projectId) : undefined;
+    projectName === null || existingCwd === null
+      ? (childMeta?.projectId ?? parentMeta?.projectId)
+      : undefined;
 
   return {
     subagent,
@@ -1005,6 +1023,7 @@ export function finishSubagentUpdate(
     readonly toolCallCount: number;
     readonly tokenUsage: SubagentTokenUsage | null;
   },
+  projectWorkspaceRoot: string | null = null,
 ): {
   readonly previous: SubagentTelemetryEntry | undefined;
   readonly next: SubagentTelemetryEntry;
@@ -1134,7 +1153,15 @@ export function finishSubagentUpdate(
     providerInstanceId: subagent.providerInstanceId,
     model,
     effort,
-    cwd: base.cwd ?? childMeta?.cwd ?? parentEntry?.cwd ?? parentMeta?.cwd ?? null,
+    cwd:
+      (subagent.childThreadId ?? base.childThreadId) === null
+        ? (parentMeta?.cwd ?? parentEntry?.cwd ?? projectWorkspaceRoot ?? base.cwd ?? null)
+        : (childMeta?.cwd ??
+          base.cwd ??
+          parentMeta?.cwd ??
+          parentEntry?.cwd ??
+          projectWorkspaceRoot ??
+          null),
     projectName,
     phase: isPaused ? "interrupted" : phase,
     activeToolName: isTerminal || isPaused ? null : base.activeToolName,

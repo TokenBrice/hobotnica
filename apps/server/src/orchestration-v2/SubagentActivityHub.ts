@@ -80,6 +80,7 @@ import {
   withChiefOfStaffScope,
   withoutSupersedes,
   type IngestSource,
+  type ProjectInfoSnapshot,
 } from "./subagentTelemetryReducer.ts";
 import {
   createTelemetrySubscriberHub,
@@ -167,46 +168,60 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     return Queue.offer(admissionWake, undefined).pipe(Effect.asVoid);
   };
 
-  const resolveProjectName = Effect.fnUntraced(function* (
+  const shouldRefreshProjectInfo = (projectId: ProjectId, nowMs: number): boolean => {
+    const cached = state.projectInfo.get(projectId);
+    return cached === undefined || nowMs - cached.fetchedAtMs >= PROJECT_NAME_CACHE_TTL_MS;
+  };
+
+  const resolveProjectInfo = Effect.fnUntraced(function* (
     projectId: ProjectId,
     nowMs: number,
-  ): Effect.fn.Return<string | null> {
-    const cached = state.projectNames.get(projectId);
-    if (cached !== undefined && nowMs - cached.fetchedAtMs < PROJECT_NAME_CACHE_TTL_MS) {
-      return cached.title;
+    options?: { readonly force?: boolean },
+  ): Effect.fn.Return<ProjectInfoSnapshot | null> {
+    const cached = state.projectInfo.get(projectId);
+    if (
+      options?.force !== true &&
+      cached !== undefined &&
+      nowMs - cached.fetchedAtMs < PROJECT_NAME_CACHE_TTL_MS
+    ) {
+      return cached;
     }
     if (Option.isNone(projectStore)) {
-      return cached?.title ?? null;
+      return cached ?? null;
     }
     const fetched = yield* projectStore.value
       .getShell(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isSome(fetched)) {
-      setBoundedLru(
-        state.projectNames,
-        projectId,
-        { title: fetched.value.title, fetchedAtMs: nowMs },
-        MAX_PROJECT_NAMES,
-      );
-      return fetched.value.title;
+      const next = {
+        title: fetched.value.title,
+        workspaceRoot: fetched.value.workspaceRoot,
+        fetchedAtMs: nowMs,
+      };
+      setBoundedLru(state.projectInfo, projectId, next, MAX_PROJECT_NAMES);
+      return next;
     }
-    return cached?.title ?? null;
+    return cached ?? null;
   });
 
-  const refreshProjectNames = Effect.gen(function* () {
+  const refreshProjectInfo = Effect.gen(function* () {
     if (Option.isNone(projectStore)) return;
     const nowMs = yield* Clock.currentTimeMillis;
     const shells = yield* projectStore.value.listShells().pipe(Effect.orElseSucceed(() => []));
     for (const shell of shells) {
       setBoundedLru(
-        state.projectNames,
+        state.projectInfo,
         shell.id,
-        { title: shell.title, fetchedAtMs: nowMs },
+        {
+          title: shell.title,
+          workspaceRoot: shell.workspaceRoot,
+          fetchedAtMs: nowMs,
+        },
         MAX_PROJECT_NAMES,
       );
     }
   });
-  yield* refreshProjectNames;
+  yield* refreshProjectInfo;
 
   const commitEntry = Effect.fnUntraced(function* (
     previous: SubagentTelemetryEntry | undefined,
@@ -263,24 +278,39 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         .findThread(input.threadId)
         .pipe(Effect.orElseSucceed(() => null));
       if (stored !== null && !state.threadMeta.has(input.threadId)) {
+        const cachedProject = state.projectInfo.get(stored.projectId);
+        const freshProject =
+          cachedProject !== undefined &&
+          input.nowMs - cachedProject.fetchedAtMs < PROJECT_NAME_CACHE_TTL_MS
+            ? cachedProject
+            : null;
         setBoundedLru(
           state.threadMeta,
           input.threadId,
-          threadMetadataFrom(stored, undefined, null),
+          threadMetadataFrom(stored, undefined, freshProject),
           MAX_THREAD_META,
         );
       }
     }
-    const unnamed = state.threadMeta.get(input.threadId);
-    if (unnamed !== undefined && unnamed.projectName === null) {
-      const projectName = yield* resolveProjectName(unnamed.projectId, input.nowMs);
-      // Read again: an event applied during the lookup may have changed the role or title.
+    const meta = state.threadMeta.get(input.threadId);
+    if (
+      meta !== undefined &&
+      (meta.projectName === null ||
+        meta.cwd === null ||
+        shouldRefreshProjectInfo(meta.projectId, input.nowMs))
+    ) {
+      const projectInfo = yield* resolveProjectInfo(meta.projectId, input.nowMs);
+      // Read again: an event applied during the lookup may have changed the role, project, or title.
       const latest = state.threadMeta.get(input.threadId);
-      if (latest !== undefined) {
+      if (latest !== undefined && latest.projectId === meta.projectId && projectInfo !== null) {
         setBoundedLru(
           state.threadMeta,
           input.threadId,
-          { ...latest, projectName: latest.projectName ?? projectName },
+          {
+            ...latest,
+            projectName: projectInfo.title,
+            cwd: latest.worktreePath ?? projectInfo.workspaceRoot,
+          },
           MAX_THREAD_META,
         );
       }
@@ -307,11 +337,18 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   ) {
     const prepared = prepareSubagentUpdate(state, subagent, nowMs, source);
     if (prepared === null) return;
-    const projectName =
-      prepared.projectName === null && prepared.projectIdToResolve !== undefined
-        ? yield* resolveProjectName(prepared.projectIdToResolve, nowMs)
-        : prepared.projectName;
-    const result = finishSubagentUpdate(state, prepared, projectName, seed);
+    const resolvedProject =
+      prepared.projectIdToResolve !== undefined
+        ? yield* resolveProjectInfo(prepared.projectIdToResolve, nowMs)
+        : null;
+    const projectName = prepared.projectName ?? resolvedProject?.title ?? null;
+    const result = finishSubagentUpdate(
+      state,
+      prepared,
+      projectName,
+      seed,
+      resolvedProject?.workspaceRoot ?? null,
+    );
     yield* commitEntry(result.previous, result.next, result.removedKeys);
   });
 
@@ -647,15 +684,40 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     yield* commitEntry(created ? undefined : entry, next);
   });
 
+  const syncOwnedNativeSubagents = Effect.fnUntraced(function* (
+    owningThreadId: ThreadId,
+    cwd: string | null,
+    projectName: string | null,
+    nowMs: number,
+  ) {
+    const candidates = [...state.entries.values()].filter(
+      (candidate) =>
+        candidate.owningThreadId === owningThreadId &&
+        candidate.origin !== "root" &&
+        candidate.childThreadId === null &&
+        (candidate.cwd !== cwd || candidate.projectName !== projectName),
+    );
+    for (const candidate of candidates) {
+      yield* commitEntry(candidate, {
+        ...withoutSupersedes(candidate),
+        cwd,
+        projectName,
+        updatedAtMs: Math.max(nowMs, candidate.updatedAtMs),
+      });
+    }
+  });
+
   /** Caches thread metadata in a bounded LRU and updates any existing active entry without spawning phantom idle entries. */
   const handleThreadMetadata = Effect.fnUntraced(function* (
     thread: OrchestrationV2AppThread,
     nowMs: number,
   ) {
     const prevMeta = state.threadMeta.get(thread.id);
-    const projectName =
-      (yield* resolveProjectName(thread.projectId, nowMs)) ?? prevMeta?.projectName ?? null;
-    const cached = threadMetadataFrom(thread, prevMeta, projectName);
+    const projectChanged = prevMeta !== undefined && prevMeta.projectId !== thread.projectId;
+    const projectInfo = yield* resolveProjectInfo(thread.projectId, nowMs, {
+      force: projectChanged,
+    });
+    const cached = threadMetadataFrom(thread, prevMeta, projectInfo);
     const { isSubagent, origin, effort, updatedAtMs } = cached;
     setBoundedLru(state.threadMeta, thread.id, cached, MAX_THREAD_META);
     if (isSubagent) {
@@ -665,9 +727,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const existingKey = state.byThreadId.get(thread.id) ?? thread.id;
     const existing = state.entries.get(existingKey);
     if (existing === undefined) {
+      yield* syncOwnedNativeSubagents(thread.id, cached.cwd, cached.projectName, nowMs);
       return;
     }
     const promotedFromRoot = isSubagent && existing.origin === "root";
+    const nextCwd =
+      thread.worktreePath ?? projectInfo?.workspaceRoot ?? (projectChanged ? null : existing.cwd);
+    const nextProjectName = projectInfo?.title ?? (projectChanged ? null : existing.projectName);
     const next: SubagentTelemetryEntry = {
       ...withChiefOfStaffScope(withoutSupersedes(existing), thread.chiefOfStaffScope),
       owningThreadId: isSubagent
@@ -684,12 +750,15 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       providerInstanceId: thread.providerInstanceId,
       model: thread.modelSelection.model,
       effort,
-      cwd: thread.worktreePath ?? existing.cwd,
-      projectName: projectName ?? existing.projectName,
+      cwd: nextCwd,
+      projectName: nextProjectName,
       updatedAtMs: Math.max(nowMs, updatedAtMs),
     };
     state.byThreadId.set(thread.id, next.key);
     yield* commitEntry(existing, next);
+    if (nextCwd !== existing.cwd || nextProjectName !== existing.projectName) {
+      yield* syncOwnedNativeSubagents(thread.id, nextCwd, nextProjectName, nowMs);
+    }
   });
 
   /** Applies only the role: a tracked entry keeps the model and title its current run reported. */
@@ -699,7 +768,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   ) {
     const scope = thread.chiefOfStaffScope;
     // The event carries the whole thread, so an uncached one needs no store read.
-    const meta = state.threadMeta.get(thread.id) ?? threadMetadataFrom(thread, undefined, null);
+    const cachedProject = state.projectInfo.get(thread.projectId);
+    const freshProject =
+      cachedProject !== undefined && nowMs - cachedProject.fetchedAtMs < PROJECT_NAME_CACHE_TTL_MS
+        ? cachedProject
+        : null;
+    const meta =
+      state.threadMeta.get(thread.id) ?? threadMetadataFrom(thread, undefined, freshProject);
     setBoundedLru(state.threadMeta, thread.id, withChiefOfStaffScope(meta, scope), MAX_THREAD_META);
 
     const existing = state.entries.get(state.byThreadId.get(thread.id) ?? thread.id);
@@ -932,10 +1007,45 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               );
             }
 
+            // Refresh project metadata BEFORE reading the live entry so concurrent provider events
+            // arriving during the async ProjectStore.getShell lookup are never overwritten.
+            const preRunMeta = state.threadMeta.get(run.threadId);
+            if (preRunMeta !== undefined && shouldRefreshProjectInfo(preRunMeta.projectId, nowMs)) {
+              yield* resolveProjectInfo(preRunMeta.projectId, nowMs);
+            }
+
             const { entry, created } = yield* resolveOrCreateEntry({
               threadId: run.threadId,
               nowMs,
             });
+            // Always reconcile against the latest cached project info (even when another thread
+            // refreshed the project TTL first), preserving explicit worktree paths and overwriting
+            // any provisional session cwd once authoritative workspaceRoot is known.
+            let refreshedProjectName = entry.projectName;
+            let refreshedCwd = entry.cwd;
+            const latestMeta = state.threadMeta.get(run.threadId);
+            const cachedProject =
+              latestMeta !== undefined ? state.projectInfo.get(latestMeta.projectId) : undefined;
+            if (latestMeta !== undefined && cachedProject !== undefined) {
+              const authoritativeCwd = latestMeta.worktreePath ?? cachedProject.workspaceRoot;
+              refreshedProjectName = cachedProject.title;
+              refreshedCwd = authoritativeCwd;
+              if (
+                latestMeta.projectName !== cachedProject.title ||
+                latestMeta.cwd !== authoritativeCwd
+              ) {
+                setBoundedLru(
+                  state.threadMeta,
+                  run.threadId,
+                  {
+                    ...latestMeta,
+                    projectName: cachedProject.title,
+                    cwd: authoritativeCwd,
+                  },
+                  MAX_THREAD_META,
+                );
+              }
+            }
             if (run.status === "starting") {
               if (run.delegatedAdmissionLimit !== undefined) {
                 yield* pokeAdmissionRefresh(true);
@@ -970,6 +1080,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               providerInstanceId: run.providerInstanceId,
               model: run.modelSelection.model,
               effort: extractEffortFromModelSelection(run.modelSelection) ?? entry.effort ?? null,
+              cwd: refreshedCwd,
+              projectName: refreshedProjectName,
               phase,
               activeToolName: isTerminal ? null : entry.activeToolName,
               ...(clearFailure ? { failureSummary: null, failureClass: null } : {}),
@@ -995,6 +1107,14 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
                   : null,
             };
             yield* commitEntry(created ? undefined : entry, next);
+            if (refreshedCwd !== entry.cwd || refreshedProjectName !== entry.projectName) {
+              yield* syncOwnedNativeSubagents(
+                run.threadId,
+                refreshedCwd,
+                refreshedProjectName,
+                nowMs,
+              );
+            }
           });
         }
         case "run-attempt.created":
@@ -1026,6 +1146,76 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
             "sink",
             occurredAtMs,
           );
+        case "provider-session.attached":
+        case "provider-session.updated": {
+          return Effect.gen(function* () {
+            const session = event.payload;
+            setBoundedLru(
+              state.sessionMeta,
+              session.id,
+              {
+                cwd: session.cwd,
+                model: session.model,
+              },
+              MAX_SESSION_META,
+            );
+            const metaBefore = state.threadMeta.get(event.threadId);
+            if (
+              metaBefore !== undefined &&
+              metaBefore.worktreePath === null &&
+              shouldRefreshProjectInfo(metaBefore.projectId, nowMs)
+            ) {
+              yield* resolveProjectInfo(metaBefore.projectId, nowMs);
+            }
+            // Re-read entry after any async project lookup so concurrent events are preserved.
+            const existingKey = state.byThreadId.get(event.threadId) ?? event.threadId;
+            const existing = state.entries.get(existingKey);
+            if (existing === undefined) return;
+            const latestMeta = state.threadMeta.get(event.threadId);
+            const cachedProject =
+              latestMeta !== undefined ? state.projectInfo.get(latestMeta.projectId) : undefined;
+            const authoritativeCwd =
+              latestMeta?.worktreePath ?? cachedProject?.workspaceRoot ?? latestMeta?.cwd ?? null;
+            const nextCwd = authoritativeCwd ?? existing.cwd ?? session.cwd;
+            const nextProjectName = cachedProject?.title ?? existing.projectName;
+            const nextModel = existing.model ?? session.model;
+            if (latestMeta !== undefined && cachedProject !== undefined) {
+              const reconciledCwd = latestMeta.worktreePath ?? cachedProject.workspaceRoot;
+              if (
+                latestMeta.projectName !== cachedProject.title ||
+                latestMeta.cwd !== reconciledCwd
+              ) {
+                setBoundedLru(
+                  state.threadMeta,
+                  event.threadId,
+                  {
+                    ...latestMeta,
+                    projectName: cachedProject.title,
+                    cwd: reconciledCwd,
+                  },
+                  MAX_THREAD_META,
+                );
+              }
+            }
+            if (
+              nextCwd === existing.cwd &&
+              nextProjectName === existing.projectName &&
+              nextModel === existing.model
+            ) {
+              return;
+            }
+            yield* commitEntry(existing, {
+              ...withoutSupersedes(existing),
+              cwd: nextCwd,
+              projectName: nextProjectName,
+              model: nextModel,
+              updatedAtMs: Math.max(nowMs, existing.updatedAtMs),
+            });
+            if (nextCwd !== existing.cwd || nextProjectName !== existing.projectName) {
+              yield* syncOwnedNativeSubagents(event.threadId, nextCwd, nextProjectName, nowMs);
+            }
+          });
+        }
         case "provider-thread.updated":
           return handleProviderThreadUpdated(event.threadId, event.payload, nowMs);
         case "turn-item.updated":

@@ -34,6 +34,7 @@ import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import { LiveStreamBufferError } from "../lib/LiveStreamBudget.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { ProjectionStoreSetupError } from "./projection/errors.ts";
@@ -4418,5 +4419,461 @@ describe("SubagentActivityHub Chief of Staff role", () => {
           projectName: "Chief Project",
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "populates cwd from ProjectStore.workspaceRoot for non-worktree threads, refreshes on adopt-folder and TTL expiry, and backfills from provider-session domain events",
+    () => {
+      const hqProjectId = ProjectId.make("project-hq");
+      const cvProjectId = ProjectId.make("project-claudeville");
+      const rogerId = ThreadId.make("thread-roger");
+      const worktreeId = ThreadId.make("thread-wt");
+      const sessionFallbackId = ThreadId.make("thread-session-fallback");
+      const hqShell = {
+        id: hqProjectId,
+        title: "hq",
+        workspaceRoot: "/home/user/git/hq",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+      };
+      let currentHqRoot = hqShell.workspaceRoot;
+      let currentHqTitle = hqShell.title;
+      const cvShell = {
+        id: cvProjectId,
+        title: "claude-ville",
+        workspaceRoot: "/home/user/git/claude-ville",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+      };
+
+      return Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const bridgeQueue = yield* Queue.unbounded<OrchestrationV2SubagentTelemetryFrame>();
+        yield* hub.subscribeBridge().pipe(
+          Stream.runForEach((frame) => Queue.offer(bridgeQueue, frame)),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust(1);
+        const initialSnapshot = yield* Queue.take(bridgeQueue);
+        assert.equal(initialSnapshot.type, "snapshot");
+
+        // 1. Cold-start hydration of an idle non-worktree Global CoS (ROGER in hq) inherits workspaceRoot.
+        yield* hub.ingestProviderEvent(providerThreadEvent(rogerId));
+        yield* hub.ingestDomainEvent(runEvent(rogerId));
+
+        const afterStart = new Map((yield* hub.getSnapshot()).map((entry) => [entry.key, entry]));
+        assert.deepInclude(afterStart.get(rogerId), {
+          origin: "root",
+          chiefOfStaffScope: "global",
+          projectName: "hq",
+          cwd: "/home/user/git/hq",
+          nativeSessionId: "native-chief",
+        });
+
+        // 2. Worktree thread still prefers thread.worktreePath over project.workspaceRoot.
+        yield* hub.ingestDomainEvent(
+          threadEvent(
+            "thread.created",
+            thread(worktreeId, "project", {
+              projectId: hqProjectId,
+              worktreePath: "/home/user/.local/share/hobotnica/worktrees/hq/feat-1",
+            }),
+          ),
+        );
+        yield* hub.ingestDomainEvent(runEvent(worktreeId));
+        const afterWorktree = new Map(
+          (yield* hub.getSnapshot()).map((entry) => [entry.key, entry]),
+        );
+        assert.equal(
+          afterWorktree.get(worktreeId)?.cwd,
+          "/home/user/.local/share/hobotnica/worktrees/hq/feat-1",
+        );
+
+        // 3. adopt-folder moves the thread to claude-ville with worktreePath: null -> immediately replaces cwd & projectName.
+        yield* hub.ingestDomainEvent(
+          threadEvent(
+            "thread.metadata-updated",
+            thread(worktreeId, undefined, {
+              projectId: cvProjectId,
+              worktreePath: null,
+            }),
+          ),
+        );
+        const afterAdopt = new Map((yield* hub.getSnapshot()).map((entry) => [entry.key, entry]));
+        assert.deepInclude(afterAdopt.get(worktreeId), {
+          projectName: "claude-ville",
+          cwd: "/home/user/git/claude-ville",
+        });
+
+        // 4. Project workspaceRoot/title rename refreshes after PROJECT_NAME_CACHE_TTL_MS on next run.
+        currentHqRoot = "/home/user/git/hq-renamed";
+        currentHqTitle = "hq-renamed";
+        yield* TestClock.adjust("65 seconds");
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-run-roger-refresh"),
+          type: "run.updated",
+          threadId: rogerId,
+          runId: RunId.make("run-roger-refresh"),
+          occurredAt: DateTime.makeUnsafe("2026-12-30T00:02:00.000Z"),
+          payload: runFixture({
+            id: RunId.make("run-roger-refresh"),
+            threadId: rogerId,
+            ordinal: 2,
+            userMessageId: MessageId.make("msg-roger-refresh"),
+            modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+            status: "running",
+            requestedAt: DateTime.makeUnsafe("2026-12-30T00:02:00.000Z"),
+            startedAt: DateTime.makeUnsafe("2026-12-30T00:02:00.000Z"),
+          }),
+        });
+        const afterRefresh = new Map((yield* hub.getSnapshot()).map((entry) => [entry.key, entry]));
+        assert.deepInclude(afterRefresh.get(rogerId), {
+          projectName: "hq-renamed",
+          cwd: "/home/user/git/hq-renamed",
+        });
+
+        // 5. provider-session.attached / provider-session.updated domain events populate sessionMeta
+        // and backfill cwd when no project workspaceRoot exists, without overwriting existing cwd.
+        const attachedSession = {
+          id: ProviderSessionId.make("ps-domain-attached"),
+          driver: CODEX_DRIVER,
+          providerInstanceId: CODEX_INSTANCE,
+          status: "ready" as const,
+          cwd: "/workspace/from-provider-session",
+          model: "gpt-5.4",
+          capabilities: CodexProviderCapabilitiesV2,
+          extensionStatuses: [],
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        };
+        yield* hub.ingestDomainEvent(runEvent(sessionFallbackId));
+        assert.isNull(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === sessionFallbackId)?.cwd,
+        );
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-ps-attached-fallback"),
+          type: "provider-session.attached",
+          threadId: sessionFallbackId,
+          providerInstanceId: CODEX_INSTANCE,
+          occurredAt: now,
+          payload: attachedSession,
+        });
+        assert.equal(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === sessionFallbackId)?.cwd,
+          "/workspace/from-provider-session",
+        );
+        // Must NOT overwrite ROGER's authoritative workspaceRoot with a pooled/neutral session cwd.
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-ps-updated-roger"),
+          type: "provider-session.updated",
+          threadId: rogerId,
+          providerInstanceId: CODEX_INSTANCE,
+          occurredAt: now,
+          payload: { ...attachedSession, cwd: "/tmp/neutral-pool-dir" },
+        });
+        assert.equal(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === rogerId)?.cwd,
+          "/home/user/git/hq-renamed",
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.merge(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              findThread: (id) =>
+                Effect.succeed(
+                  id === rogerId
+                    ? thread(rogerId, "global", { projectId: hqProjectId, worktreePath: null })
+                    : null,
+                ),
+            }),
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              listShells: () => Effect.succeed([hqShell, cvShell]),
+              getShell: (id) =>
+                Effect.sync(() =>
+                  id === hqProjectId
+                    ? Option.some({
+                        ...hqShell,
+                        title: currentHqTitle,
+                        workspaceRoot: currentHqRoot,
+                      })
+                    : id === cvProjectId
+                      ? Option.some(cvShell)
+                      : Option.none(),
+                ),
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "prevents lost updates during async project refresh, reconciles multiple threads and native subagents after a single TTL expiry, and overwrites provisional session cwd once project lookup recovers",
+    () => {
+      const sharedProjectId = ProjectId.make("project-shared");
+      const flakyProjectId = ProjectId.make("project-flaky");
+      const threadAId = ThreadId.make("thread-shared-a");
+      const threadBId = ThreadId.make("thread-shared-b");
+      const threadWtId = ThreadId.make("thread-shared-wt");
+      const flakyThreadId = ThreadId.make("thread-flaky");
+      const nativeSubId = NodeId.make("sub-native-under-a");
+
+      let sharedTitle = "alpha";
+      let sharedRoot = "/home/user/git/alpha";
+      let flakyAvailable = false;
+      let gateShellLookup: Deferred.Deferred<void> | null = null;
+      let lookupStarted: Deferred.Deferred<void> | null = null;
+
+      const makeShell = (id: ProjectId, title: string, workspaceRoot: string) => ({
+        id,
+        title,
+        workspaceRoot,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+      });
+
+      const makeRun = (id: ThreadId, ordinal: number, atIso: string) => ({
+        id: EventId.make(`evt-run-${id}-${ordinal}`),
+        type: "run.updated" as const,
+        threadId: id,
+        runId: RunId.make(`run-${id}-${ordinal}`),
+        occurredAt: DateTime.makeUnsafe(atIso),
+        payload: runFixture({
+          id: RunId.make(`run-${id}-${ordinal}`),
+          threadId: id,
+          ordinal,
+          userMessageId: MessageId.make(`msg-${id}-${ordinal}`),
+          modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+          status: "running",
+          requestedAt: DateTime.makeUnsafe(atIso),
+          startedAt: DateTime.makeUnsafe(atIso),
+        }),
+      });
+
+      return Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+
+        // Seed two non-worktree threads + one worktree thread in sharedProject, plus a native subagent under threadA.
+        yield* hub.ingestDomainEvent(
+          threadEvent(
+            "thread.created",
+            thread(threadAId, undefined, { projectId: sharedProjectId }),
+          ),
+        );
+        yield* hub.ingestDomainEvent(
+          threadEvent(
+            "thread.created",
+            thread(threadBId, undefined, { projectId: sharedProjectId }),
+          ),
+        );
+        yield* hub.ingestDomainEvent(
+          threadEvent(
+            "thread.created",
+            thread(threadWtId, undefined, {
+              projectId: sharedProjectId,
+              worktreePath: "/home/user/worktrees/alpha-wt",
+            }),
+          ),
+        );
+        yield* hub.ingestDomainEvent(makeRun(threadAId, 1, "2026-12-30T00:00:01.000Z"));
+        yield* hub.ingestDomainEvent(makeRun(threadBId, 1, "2026-12-30T00:00:02.000Z"));
+        yield* hub.ingestDomainEvent(makeRun(threadWtId, 1, "2026-12-30T00:00:03.000Z"));
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-native-sub-a"),
+          type: "subagent.updated",
+          threadId: threadAId,
+          runId: RunId.make(`run-${threadAId}-1`),
+          occurredAt: now,
+          payload: {
+            id: nativeSubId,
+            threadId: threadAId,
+            runId: RunId.make(`run-${threadAId}-1`),
+            parentNodeId: NodeId.make("node-parent-a"),
+            origin: "provider_native",
+            createdBy: "agent",
+            driver: CODEX_DRIVER,
+            providerInstanceId: CODEX_INSTANCE,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "Investigate",
+            title: "Native Worker",
+            model: "gpt-5.4",
+            status: "running",
+            result: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        });
+
+        const beforeRename = new Map((yield* hub.getSnapshot()).map((e) => [e.key, e]));
+        assert.equal(beforeRename.get(threadAId)?.cwd, "/home/user/git/alpha");
+        assert.equal(beforeRename.get(threadBId)?.cwd, "/home/user/git/alpha");
+        assert.equal(beforeRename.get(threadWtId)?.cwd, "/home/user/worktrees/alpha-wt");
+        const nativeEntryBefore = [...beforeRename.values()].find(
+          (e) => e.subagentId === nativeSubId,
+        );
+        assert.equal(nativeEntryBefore?.cwd, "/home/user/git/alpha");
+        assert.equal(nativeEntryBefore?.projectName, "alpha");
+
+        // 1. Rename/move sharedProject and expire the 60s TTL, suspending getShell on a Deferred.
+        // While threadA's run.updated awaits getShell, a concurrent provider-thread.updated attaches
+        // nativeSessionId="native-concurrent-1" -> must NOT be overwritten when run.updated commits!
+        sharedTitle = "alpha-v2";
+        sharedRoot = "/home/user/git/alpha-v2";
+        yield* TestClock.adjust("65 seconds");
+        gateShellLookup = yield* Deferred.make<void>();
+        lookupStarted = yield* Deferred.make<void>();
+
+        const runAFiber = yield* hub
+          .ingestDomainEvent(makeRun(threadAId, 2, "2026-12-30T00:02:00.000Z"))
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(lookupStarted);
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-pt-concurrent"),
+          type: "provider-thread.updated",
+          threadId: threadAId,
+          providerInstanceId: CODEX_INSTANCE,
+          occurredAt: DateTime.makeUnsafe("2026-12-30T00:02:00.500Z"),
+          payload: providerThreadFixture({
+            id: ProviderThreadId.make("pt-concurrent-a"),
+            driver: CODEX_DRIVER,
+            providerInstanceId: CODEX_INSTANCE,
+            appThreadId: threadAId,
+            nativeThreadRef: {
+              driver: CODEX_DRIVER,
+              nativeId: "native-concurrent-1",
+              strength: "strong",
+            },
+            status: "active",
+            createdAt: now,
+            updatedAt: DateTime.makeUnsafe("2026-12-30T00:02:00.500Z"),
+          }),
+        });
+
+        yield* Deferred.succeed(gateShellLookup, undefined);
+        gateShellLookup = null;
+        lookupStarted = null;
+        yield* Fiber.join(runAFiber);
+
+        // 2. threadB and threadWt run consecutively while the project cache is now FRESH.
+        // threadB must still reconcile to alpha-v2; threadWt must keep its explicit worktreePath!
+        yield* hub.ingestDomainEvent(makeRun(threadBId, 2, "2026-12-30T00:02:01.000Z"));
+        yield* hub.ingestDomainEvent(makeRun(threadWtId, 2, "2026-12-30T00:02:02.000Z"));
+
+        const afterRename = new Map((yield* hub.getSnapshot()).map((e) => [e.key, e]));
+        assert.deepInclude(afterRename.get(threadAId), {
+          nativeSessionId: "native-concurrent-1",
+          projectName: "alpha-v2",
+          cwd: "/home/user/git/alpha-v2",
+        });
+        assert.deepInclude(afterRename.get(threadBId), {
+          projectName: "alpha-v2",
+          cwd: "/home/user/git/alpha-v2",
+        });
+        assert.deepInclude(afterRename.get(threadWtId), {
+          projectName: "alpha-v2",
+          cwd: "/home/user/worktrees/alpha-wt",
+        });
+        // Native subagent owned by threadA also reconciled immediately.
+        const nativeEntryAfter = [...afterRename.values()].find(
+          (e) => e.subagentId === nativeSubId,
+        );
+        assert.deepInclude(nativeEntryAfter, {
+          projectName: "alpha-v2",
+          cwd: "/home/user/git/alpha-v2",
+        });
+
+        // 3. Initial getShell failure -> provider-session.attached fills provisional shared-session cwd
+        // -> getShell recovers -> next run immediately overwrites provisional cwd with authoritative workspaceRoot!
+        yield* hub.ingestDomainEvent(
+          threadEvent(
+            "thread.created",
+            thread(flakyThreadId, undefined, { projectId: flakyProjectId, worktreePath: null }),
+          ),
+        );
+        yield* hub.ingestDomainEvent(makeRun(flakyThreadId, 1, "2026-12-30T00:02:05.000Z"));
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-ps-flaky"),
+          type: "provider-session.attached",
+          threadId: flakyThreadId,
+          providerInstanceId: CODEX_INSTANCE,
+          occurredAt: DateTime.makeUnsafe("2026-12-30T00:02:05.500Z"),
+          payload: {
+            id: ProviderSessionId.make("ps-shared-opener"),
+            driver: CODEX_DRIVER,
+            providerInstanceId: CODEX_INSTANCE,
+            status: "ready",
+            cwd: "/home/user/git/wrong-opener-workspace",
+            model: "gpt-5.4",
+            capabilities: CodexProviderCapabilitiesV2,
+            extensionStatuses: [],
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+        });
+        assert.equal(
+          (yield* hub.getSnapshot()).find((e) => e.key === flakyThreadId)?.cwd,
+          "/home/user/git/wrong-opener-workspace",
+        );
+
+        // ProjectStore recovers; even without waiting 60s, missing cache triggers retry and overwrites provisional cwd.
+        flakyAvailable = true;
+        yield* hub.ingestDomainEvent(makeRun(flakyThreadId, 2, "2026-12-30T00:02:06.000Z"));
+        const afterRecovery = (yield* hub.getSnapshot()).find((e) => e.key === flakyThreadId);
+        assert.deepInclude(afterRecovery, {
+          projectName: "flaky-recovered",
+          cwd: "/home/user/git/flaky-recovered",
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.merge(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              findThread: () => Effect.succeed(null),
+            }),
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              listShells: () =>
+                Effect.succeed([makeShell(sharedProjectId, sharedTitle, sharedRoot)]),
+              getShell: (id) =>
+                Effect.gen(function* () {
+                  if (id === sharedProjectId) {
+                    if (lookupStarted !== null) {
+                      yield* Deferred.succeed(lookupStarted, undefined);
+                    }
+                    if (gateShellLookup !== null) {
+                      yield* Deferred.await(gateShellLookup);
+                    }
+                    return Option.some(makeShell(sharedProjectId, sharedTitle, sharedRoot));
+                  }
+                  if (id === flakyProjectId) {
+                    return flakyAvailable
+                      ? Option.some(
+                          makeShell(
+                            flakyProjectId,
+                            "flaky-recovered",
+                            "/home/user/git/flaky-recovered",
+                          ),
+                        )
+                      : Option.none();
+                  }
+                  return Option.none();
+                }),
+            }),
+          ),
+        ),
+      );
+    },
   );
 });
