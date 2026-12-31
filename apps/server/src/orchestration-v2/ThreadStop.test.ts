@@ -2089,7 +2089,7 @@ it.effect(
       });
 
       // The row's Stop: the parent's task, then the child thread.
-      yield* orchestrator.dispatch({
+      const parentStop = yield* orchestrator.dispatch({
         type: "subagent.stop",
         commandId: CommandId.make("held-row:stop-task"),
         threadId: parentThreadId,
@@ -2101,8 +2101,22 @@ it.effect(
         commandId: CommandId.make("held-row:stop-child"),
         threadId: childThreadId,
       });
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      yield* worker.drain();
+      // The parent settles in response to subagent.updated, outside the effect worker.
+      yield* orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: parentStop.sequence,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === task.id &&
+              event.payload.completedAt !== null,
+          ),
+          Stream.runHead,
+        );
       assert.deepEqual(yield* statuses, {
         row: "completed",
         native: "interrupted",
