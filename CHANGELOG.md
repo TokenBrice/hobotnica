@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-31
+
+Hobotnica 0.6.6 lets Chiefs of Staff cleanly retire merged Orchestrator worktrees whose only remaining references are finished shared-isolation subagent descendants, hardens worktree cleanup fencing and Git mutation gates, and eliminates a parallel-load race in `ThreadStop` tests.
+
+> Upgrading from `v0.6.5` requires no SQLite schema migrations or settings changes.
+
+### Fixed
+
+- **CoS `hobotnica_worktree_cleanup` with finished shared-isolation subagent descendants:** allows active Chiefs of Staff to clean up idle, merged top-level Orchestrator worktrees when the only other threads referencing the checkout or branch are finished, non-busy shared-isolation subagent descendants (direct or nested via `relationshipToParent === "subagent"` hops), atomically locking caller, target, sharers, and intermediate lineage ancestors, verifying affirmative settled/idle parent task rows and lexical path overlap bounds, fencing target (`pending`) and sharers (`completed`) so retired sharers cannot be resumed, messaged, forked, or restored while remaining deletable, serializing settle-script starts (`withTurnStartReservation`), blocking `thread.metadata.update` from rebinding onto an overlapping pending cleanup checkout, rechecking processes, bindings, branch users, and caller authority immediately before final Git mutations, reclaiming deleted pending targets with fenced sharers in storage cleanup, and aligning `SECURITY.md`, `docs/internals/10_workspaces-verification.md`, and `docs/user/orchestration-playbook.md`.
+- **Deterministic `ThreadStop` settlement test:** updates `apps/server/src/orchestration-v2/ThreadStop.test.ts` to await the parent task's persisted terminal `subagent.updated` event via `streamStoredEventsFrom` instead of racing the background `delegatedRecovery` subscriber after `worker.drain()`.
+
 ## [0.6.5] - 2026-12-31
 
 Hobotnica 0.6.5 refines the expanded Cockpit sidebar for **Chief of Staff (CoS)** workspaces by segregating pinned CoS threads into a dedicated **`CHIEF OF STAFF`** section above **`SESSIONS`** and reclaiming full row width so repository names stay readable without truncation.
@@ -1017,7 +1028,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/TokenBrice/hobotnica/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/TokenBrice/hobotnica/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/TokenBrice/hobotnica/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/TokenBrice/hobotnica/compare/v0.6.2...v0.6.3
