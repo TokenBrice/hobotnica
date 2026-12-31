@@ -610,8 +610,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
                   ? {
                       _meta: {
                         ...options.tool._meta,
-                        "anthropic/alwaysLoad": true,
-                        "antigravity/alwaysLoad": true,
+                        ...McpToolExposure.ALWAYS_LOAD_META,
                       },
                     }
                   : {}),
@@ -791,9 +790,12 @@ const layerToolExposure = Layer.effect(
 
 // Calls keep their own access checks. Listing also applies Effect's EnabledWhen on each request.
 const layerToolListing = McpServer.visibility(
-  // Untraced: it runs once per tool on every list request.
-  Effect.map(McpToolAccess.Discovery, (discovery) =>
-    Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+  Effect.map(McpToolAccess.Discovery, (discovery) => {
+    // One set per list request, as each brings its own scope. Effect skips this check for a tool
+    // EnabledWhen hides, so a set kept across requests would never drop that tool.
+    const proxyLists = new WeakMap<McpInvocationContext.McpInvocationScope, Set<string>>();
+    // Untraced: it runs once per tool on every list request.
+    return Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list" && target !== McpToolExposure.TOOL_CALL) return true;
       const scope = Option.getOrUndefined(
         yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
@@ -803,16 +805,26 @@ const layerToolListing = McpServer.visibility(
       if (!discoverableTool(discovery, target, scope)) return false;
       const exposure = scope?.toolExposure;
       if (exposure?.revoked === true) return false;
-      return scope?.deferredTools === undefined || exposure === undefined
-        ? target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL
-        : McpToolExposure.isListed(
-            target,
-            scope.deferredTools,
-            exposure.activated,
-            McpToolExposure.isChiefOfStaff(scope),
-          );
-    }),
-  ),
+      if (scope?.deferredTools === undefined || exposure === undefined)
+        return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
+      const listed = McpToolExposure.isListed(
+        target,
+        scope.deferredTools,
+        exposure.activated,
+        McpToolExposure.isChiefOfStaff(scope),
+      );
+      if (listed && scope.deferredTools === "deferred-proxy") {
+        let list = proxyLists.get(scope);
+        if (list === undefined) {
+          list = new Set();
+          proxyLists.set(scope, list);
+          exposure.proxyListed = list;
+        }
+        list.add(target);
+      }
+      return listed;
+    });
+  }),
   { global: true },
 );
 

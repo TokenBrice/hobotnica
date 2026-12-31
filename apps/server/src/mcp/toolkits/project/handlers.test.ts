@@ -2109,6 +2109,25 @@ it.effect("an explicit worktree without baseRef uses the current branch and keep
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("an omitted baseRef keeps the Unicode whitespace a branch name ends in", () =>
+  Effect.gen(function* () {
+    const { launch, launched, runGit } = yield* threadLaunchHarness({
+      chiefOfStaffScope: "project",
+    });
+    yield* runGit("branch", "topic");
+    yield* runGit("checkout", "-b", "topic\u3000");
+    yield* launch({ workspaceStrategy: { type: "worktree" } });
+    yield* launch({});
+    yield* runGit("checkout", "topic");
+    yield* launch({ workspaceStrategy: { type: "worktree" } });
+    expect(launched.map(({ workspaceStrategy }) => workspaceStrategy)).toMatchObject([
+      { type: "worktree", baseRef: "topic\u3000" },
+      { type: "worktree", baseRef: "topic\u3000" },
+      { type: "worktree", baseRef: "topic" },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a Chief of Staff launch branches a detached checkout from its commit", () =>
   Effect.gen(function* () {
     const { launch, launched, runGit } = yield* threadLaunchHarness({

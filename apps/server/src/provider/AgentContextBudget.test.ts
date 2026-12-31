@@ -837,6 +837,15 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       expect(listed.has("hobotnica_thread_launch")).toBe(
         scope === chiefOfStaff || scope === outside,
       );
+      if (scope === outside) {
+        const metaOf = (name: string) => result.tools.find((tool) => tool.name === name)?._meta;
+        // It lists the launch tool as an optional one; tools direct for everyone keep their marks.
+        expect(metaOf("hobotnica_thread_launch")).toBeUndefined();
+        expect(metaOf("orchestrator_capabilities")).toEqual({
+          "anthropic/alwaysLoad": true,
+          "antigravity/alwaysLoad": true,
+        });
+      }
       expect(listed.has("tool_search")).toBe(deferred);
       if (deferred) {
         expect([...listed].sort()).toEqual([

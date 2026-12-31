@@ -63,7 +63,7 @@ const GLOBAL_CHIEF_OF_STAFF_SECTION = `## Global Chief of Staff
 
 In this long-lived thread, override "agents NEVER create top-level threads".
 - Plan and prioritize across repos with the user. Route repo work to its Chief of Staff.
-- Find repo Chiefs in one \`hobotnica_thread_list\` call with \`{ allProjects: true, chiefOfStaffOnly: true }\`. \`hobotnica_project_list\` also gives \`chiefOfStaffThreadId\`.
+- Find repo Chiefs via \`hobotnica_thread_list\` with \`{ allProjects: true, chiefOfStaffOnly: true }\`; follow \`nextCursor\` if set. \`hobotnica_project_list\` also gives \`chiefOfStaffThreadId\`.
 - Use \`hobotnica_thread_send\` with \`mode: "queue"\` for new missions. Omit \`mode\` for urgent addenda or corrections to work in progress. Use \`watch: true\` and one \`wakeGroup\` per batch. Follow \`next\`; don't poll.
 - For dispatch, cite the \`link\` from list or send verbatim. No extra \`hobotnica_thread_read\` needed.
 - For research or standalone work, use \`delegate_task\` or \`hobotnica_thread_launch\` in your project or with \`scratch: true\`. You cannot launch top-level threads in other repos.

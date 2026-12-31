@@ -376,6 +376,8 @@ describe("AgentInstructionsSmoke", () => {
       expect(section).toContain("Omit `mode`");
       if (chiefOfStaffScope === "global") {
         expect(section).toContain("{ allProjects: true, chiefOfStaffOnly: true }");
+        // The default page holds ten threads.
+        expect(section).toContain("follow `nextCursor` if set");
         expect(names).toContain("hobotnica_thread_read");
       } else {
         expect(section).toContain("Omit `workspaceStrategy`");

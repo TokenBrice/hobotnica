@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { Tool } from "effect/ai";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.testkit.ts";
-import { McpInvocationContext } from "./McpInvocationContext.ts";
+import { McpInvocationContext, type McpInvocationScope } from "./McpInvocationContext.ts";
 import { activate, DIRECT_TOOLS, isListed, make } from "./McpToolExposure.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
@@ -179,18 +179,24 @@ it("keeps a proxying client's list fixed, with output submission in it", () => {
   expect(isListed("tool_call", "deferred", new Set())).toBe(false);
 });
 
-it.effect("lists launch up front only for Chiefs of Staff and skips its proxy search schema", () =>
+it.effect("skips a role tool's proxy search schema only once the client lists it", () =>
   Effect.gen(function* () {
     const name = "hobotnica_thread_launch";
+    const inputSchema = serverTools.find((tool) => tool.name === name)?.inputSchema;
     expect(activate({ activated: new Set(), revoked: false }, [name])).toBe(false);
     for (const mode of ["deferred", "deferred-proxy"] as const) {
       expect(isListed(name, mode, new Set())).toBe(false);
       expect(isListed(name, mode, new Set([name]))).toBe(false);
       expect(isListed(name, mode, new Set(), true)).toBe(true);
     }
-    const { tools } = yield* make(() => serverTools)
+    const toolExposure: NonNullable<McpInvocationScope["toolExposure"]> = {
+      activated: new Set(),
+      revoked: false,
+    };
+    const search = make(() => serverTools)
       .search(name)
       .pipe(
+        Effect.map(({ tools }) => tools),
         Effect.provideService(McpInvocationContext, {
           environmentId: EnvironmentId.make("test"),
           requestNamespace: "chief",
@@ -208,9 +214,15 @@ it.effect("lists launch up front only for Chiefs of Staff and skips its proxy se
             interactionMode: "default",
           },
           deferredTools: "deferred-proxy",
+          toolExposure,
         }),
       );
-    expect(tools.map((tool) => tool.name)).toEqual([name]);
-    expect(tools[0]).not.toHaveProperty("inputSchema");
+    expect(yield* search).toMatchObject([{ name, inputSchema }]);
+    toolExposure.proxyListed = new Set(["tool_search"]);
+    expect(yield* search).toMatchObject([{ name, inputSchema }]);
+    toolExposure.proxyListed = new Set(["tool_search", name]);
+    const [listed] = yield* search;
+    expect(listed?.name).toBe(name);
+    expect(listed).not.toHaveProperty("inputSchema");
   }),
 );

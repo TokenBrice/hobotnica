@@ -38,12 +38,19 @@ A [Chief of Staff thread](./thread-sidebar.md#chief-of-staff-threads) starts and
 
 **Watching.** `watch: true` wakes the calling thread when the watched run settles or gets blocked. It is the default when a Chief of Staff launches a thread, and optional on `hobotnica_thread_send` for any top-level thread. Delegated subagents cannot watch threads. Wakes are queued behind the watcher's current turn, and watches survive a server restart.
 
-- **Settled** means the run, its subagents, and any watches it started have finished. It does not wait for a linked pull request to merge.
+- **Settled** means the run, its subagents, and the watches that hold its result have finished. A [pull request watch](./source-control.md#agent-pr-tools-and-watching) holds it only while awaited:
+  - **Awaited**: checks are still running, or the agent started the watch with `until: "merged"`. The outer thread watch settles only after the checks finish or the pull request merges.
+  - **Passive**: every check has finished and the pull request waits for a person. The pull request watch stays on, but the thread can settle before the merge.
 - **Blocked** means the thread has a pending question or approval. The watcher may answer a question when your instructions make the answer clear. Approvals stay with you, in **Triage**.
 - **`wakeGroup`** combines the settlement wakes of several watches into one. Questions and approvals do not wait for the group.
 - As with subagents, end the turn instead of polling.
 
-**Finding threads.** `hobotnica_project_list` returns each project's `chiefOfStaffThreadId`. `hobotnica_thread_list` filters by `chiefOfStaffOnly` or `launchedByThreadId`; add `allProjects: true` to look beyond the current project.
+**Finding threads.** `hobotnica_project_list` returns each project's `chiefOfStaffThreadId`, and `globalChiefOfStaffThreadId` when a Global Chief of Staff exists. `hobotnica_thread_list` filters by `chiefOfStaffOnly` or `launchedByThreadId`; add `allProjects: true` to look beyond the current project, and pass `nextCursor` as `cursor` for the next page. Its rows can include two counts, each left out when zero:
+
+- `activeWatchCount`: runs the thread is still watching.
+- `activeLaunchedCount`: threads it launched that still have a queued or active run.
+
+**Cleaning up.** Once a launched Orchestrator is idle and its work is merged, the Chief of Staff can remove its worktree by calling `hobotnica_worktree_cleanup` with the Orchestrator's `threadId`. The Chief of Staff needs Full access in Default mode, and a worktree with unmerged or uncommitted work is kept. Cleanup retires the thread: you can still read it, but it accepts no further messages, so launch a new one for follow-up work.
 
 ## Reading results and acknowledging them
 

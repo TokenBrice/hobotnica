@@ -181,6 +181,59 @@ export const withToolListChanged = (
   return HttpServerResponse.setBody(response, HttpBody.stream(events, "text/event-stream"));
 };
 
+const isAlwaysLoadKey = (key: string) => Object.hasOwn(McpToolExposure.ALWAYS_LOAD_META, key);
+
+const withoutAlwaysLoad = (tool: unknown) => {
+  if (
+    !Predicate.isReadonlyObject(tool) ||
+    typeof tool.name !== "string" ||
+    !McpToolExposure.CHIEF_OF_STAFF_DIRECT_TOOLS.has(tool.name) ||
+    !Predicate.isReadonlyObject(tool._meta)
+  ) {
+    return tool;
+  }
+  const { _meta, ...rest } = tool;
+  const kept = Object.entries(_meta).filter(([key]) => !isAlwaysLoadKey(key));
+  return kept.length === 0 ? rest : { ...rest, _meta: Object.fromEntries(kept) };
+};
+
+/** Effect writes each JSON-RPC message on a line of its own, bare or as one SSE `data:` line. */
+const withoutAlwaysLoadInLine = (line: string) => {
+  const start = line.indexOf("{");
+  const message = start < 0 ? undefined : Option.getOrUndefined(decodeJson(line.slice(start)));
+  if (!Predicate.isReadonlyObject(message) || !Predicate.isReadonlyObject(message.result)) {
+    return line;
+  }
+  const { result } = message;
+  if (!Array.isArray(result.tools)) return line;
+  const tools = result.tools.map(withoutAlwaysLoad);
+  return `${line.slice(0, start)}${JSON.stringify({ ...message, result: { ...result, tools } })}`;
+};
+
+/**
+ * Registration marks a role's direct tools to load up front. An outside client has no role and
+ * lists them as optional tools, so its `tools/list` answer leaves the marks out.
+ */
+export const withoutRoleAlwaysLoad = (response: HttpServerResponse.HttpServerResponse) => {
+  const { body } = response;
+  if (response.status !== 200) return response;
+  if (body._tag === "Uint8Array") {
+    const lines = new TextDecoder().decode(body.body).split("\n").map(withoutAlwaysLoadInLine);
+    return HttpServerResponse.setBody(
+      response,
+      HttpBody.uint8Array(sseEncoder.encode(lines.join("\n")), body.contentType),
+    );
+  }
+  if (body._tag !== "Stream") return response;
+  const lines = body.stream.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.map((line) => `${withoutAlwaysLoadInLine(line)}\n`),
+    Stream.encodeText,
+  );
+  return HttpServerResponse.setBody(response, HttpBody.stream(lines, body.contentType));
+};
+
 // The first protocol is the fallback for clients that offer an unknown version.
 export const mcpProtocols = [McpProtocol.v2025_06_18, McpProtocol.v2026_07_28] as const;
 
@@ -498,10 +551,13 @@ const makeMcpAuthMiddleware = Effect.fnUntraced(function* (maxBodyBytes: number)
       (requestedExposure === "deferred-proxy" || acceptsEventStream(request.headers.accept))
         ? requestedExposure
         : undefined;
+    const outside = admitted.thread === undefined;
     const envelope =
-      deferredTools === "deferred" && request.method === "POST"
+      (deferredTools === "deferred" || outside) && request.method === "POST"
         ? yield* Effect.orElseSucceed(request.json, () => undefined)
         : undefined;
+    const listsOutside =
+      outside && Predicate.isReadonlyObject(envelope) && envelope.method === "tools/list";
     const activation: ToolActivation | undefined =
       exposure !== undefined &&
       Predicate.isReadonlyObject(envelope) &&
@@ -527,6 +583,7 @@ const makeMcpAuthMiddleware = Effect.fnUntraced(function* (maxBodyBytes: number)
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.map((response) => {
         const normalized = normalizeMcpHttpResponse(response);
+        if (listsOutside) return withoutRoleAlwaysLoad(normalized);
         return activation !== undefined ? withToolListChanged(normalized, activation) : normalized;
       }),
     );

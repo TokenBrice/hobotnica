@@ -446,8 +446,8 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
   });
 
   /**
-   * An agent without a tool proxy keeps the tools it listed at session setup, so a gained or lost
-   * Chief of Staff role needs a new process. Runs between turns, under the transition permit.
+   * An agent keeps the tools it listed at session setup, so a gained or lost Chief of Staff role
+   * needs a new process. Runs between turns, under the transition permit.
    */
   const retireRuntimeForToolRole = Effect.fn("AcpAdapterV2.retireRuntimeForToolRole")(function* (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -458,9 +458,13 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
       ctx.cell.listedToolsRole = role;
       return;
     }
+    // A tool proxy lists the same direct tools for either scope and searches the rest live.
+    const sameTools =
+      flavor.mcpToolExposure === "deferred-proxy"
+        ? (listed === null) === (role === null)
+        : listed === role;
     if (
-      listed === role ||
-      flavor.mcpToolExposure === "deferred-proxy" ||
+      sameTools ||
       (yield* mcpSessions.read(turnInput.threadId)) === undefined ||
       // Without a reopen the restart would lose the conversation.
       !(ctx.cell.negotiated.canLoadSession || ctx.cell.negotiated.canResumeSession) ||

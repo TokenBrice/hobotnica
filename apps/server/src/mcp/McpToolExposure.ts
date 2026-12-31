@@ -30,6 +30,12 @@ export const CHIEF_OF_STAFF_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_thread_launch",
 ]);
 
+/** Asks Claude Code and Antigravity to load a listed tool up front. */
+export const ALWAYS_LOAD_META = {
+  "anthropic/alwaysLoad": true,
+  "antigravity/alwaysLoad": true,
+} as const;
+
 export const isChiefOfStaff = (scope: McpInvocationContext.McpInvocationScope) =>
   scope.thread?.subagent !== true && scope.discoveryThread?.chiefOfStaffScope != null;
 
@@ -161,12 +167,13 @@ const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
   return total;
 };
 
-const isProxyDirect = (name: string, chiefOfStaff: boolean) =>
-  PROXY_DIRECT_TOOLS.has(name) || (chiefOfStaff && CHIEF_OF_STAFF_DIRECT_TOOLS.has(name));
-
+/**
+ * Leaves out only the schemas the client already lists. A thread that gained a role after it listed
+ * its tools never saw the role's direct ones, so `listed` decides, not the current role.
+ */
 const withSchemas = (
   tools: ReadonlyArray<SearchableTool>,
-  chiefOfStaff: boolean,
+  listed: ReadonlySet<string> | undefined,
 ): ReadonlyArray<FoundTool> => {
   const found: Array<FoundTool> = [];
   for (const { name, description, inputSchema } of tools) {
@@ -174,7 +181,8 @@ const withSchemas = (
     const fits =
       found.length === 0 ||
       Buffer.byteLength(JSON.stringify([...found, full]), "utf8") <= MAX_PROXY_RESULT_BYTES;
-    found.push(!isProxyDirect(name, chiefOfStaff) && fits ? full : { name, description });
+    const alreadyListed = PROXY_DIRECT_TOOLS.has(name) || listed?.has(name) === true;
+    found.push(!alreadyListed && fits ? full : { name, description });
   }
   return found;
 };
@@ -185,8 +193,8 @@ export const isListed = (
   activated: ReadonlySet<string>,
   chiefOfStaff = false,
 ) => {
-  if (mode === "deferred-proxy") return isProxyDirect(tool, chiefOfStaff);
   if (CHIEF_OF_STAFF_DIRECT_TOOLS.has(tool)) return chiefOfStaff;
+  if (mode === "deferred-proxy") return PROXY_DIRECT_TOOLS.has(tool);
   return DIRECT_TOOLS.has(tool) || activated.has(tool);
 };
 
@@ -242,7 +250,7 @@ export const make = (
       const best = matches.slice(0, MAX_RESULTS);
       const found =
         scope.deferredTools === "deferred-proxy"
-          ? withSchemas(best, isChiefOfStaff(scope))
+          ? withSchemas(best, scope.toolExposure?.proxyListed)
           : best.map(({ name, description }) => ({ name, description }));
 
       scope.stageToolActivation?.(found.map(({ name }) => name));

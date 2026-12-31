@@ -58,7 +58,12 @@ export interface McpInvocationScope {
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
   readonly verifiedOwner?: true;
-  readonly toolExposure?: { readonly activated: Set<string>; revoked: boolean };
+  readonly toolExposure?: {
+    readonly activated: Set<string>;
+    revoked: boolean;
+    /** What a proxying client's latest `tools/list` held. Unset until it lists. */
+    proxyListed?: ReadonlySet<string>;
+  };
   /** How this request asked to defer optional tools; unset lists them all. */
   readonly deferredTools?: McpToolExposureMode;
   readonly stageToolActivation?: (names: ReadonlyArray<string>) => void;

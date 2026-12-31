@@ -14,6 +14,7 @@ import {
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
   isDelegatedAppThread,
+  trimAsciiWhitespace,
 } from "@hobotnica/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -175,12 +176,12 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
     .pipe(Effect.orElseSucceed(() => null));
   if (head?.exitCode === 1) {
     if (!options.allowDetachedHeadCommit) return undefined;
-    const commitSha = commit.stdout.trim();
+    const commitSha = trimAsciiWhitespace(commit.stdout);
     if (commitSha.length === 0) return yield* unreadable;
     // The commit is exact, so there is no newer remote version of it to fetch.
     return { type: "worktree" as const, baseRef: commitSha, startFromOrigin: false };
   }
-  const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
+  const branch = head?.exitCode === 0 ? trimAsciiWhitespace(head.stdout) : "";
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
 });

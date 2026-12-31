@@ -238,8 +238,8 @@ describe("AcpAdapterV2 instruction delivery", () => {
 
   it.effect.each([
     { exposure: undefined, restarts: [0, 1, 1, 2, 3] },
-    // A tool proxy reads the list live, so its process stays.
-    { exposure: "deferred-proxy" as const, restarts: [0, 0, 0, 0, 0] },
+    // A tool proxy's fixed list changes only when the role starts or ends, not between scopes.
+    { exposure: "deferred-proxy" as const, restarts: [0, 1, 1, 1, 2] },
   ])(
     "reopens the native session for a changed staff role's tools ($exposure)",
     ({ exposure, restarts }) =>

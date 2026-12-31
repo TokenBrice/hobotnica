@@ -78,7 +78,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
-import { withToolListChanged } from "./mcpAuthMiddleware.ts";
+import { withoutRoleAlwaysLoad, withToolListChanged } from "./mcpAuthMiddleware.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import { SERVER_MCP_TOOLKITS, layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as PreviewSnapshotBounds from "./previewSnapshotBounds.ts";
@@ -2786,6 +2786,46 @@ it.effect.each([
   }),
 );
 
+it.effect("takes a role tool's alwaysLoad marks off a bare, framed or streamed list", () =>
+  Effect.gen(function* () {
+    const alwaysLoad = { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true };
+    const list = (tools: ReadonlyArray<object>) =>
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools, ttlMs: 0 } });
+    const direct = { name: "send_to_user", description: "Envoyé", _meta: alwaysLoad };
+    const launch = { name: "hobotnica_thread_launch", description: "a\nb" };
+    const marked = list([
+      direct,
+      { ...launch, _meta: alwaysLoad },
+      { ...launch, _meta: { ...alwaysLoad, other: 1 } },
+    ]);
+    const unmarked = list([direct, launch, { ...launch, _meta: { other: 1 } }]);
+    const notice = '{"jsonrpc":"2.0","method":"notifications/message","params":{}}';
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    const frames = (message: string) => `data: ${notice}\n\ndata: ${message}\n\n`;
+    const framed = bytes(frames(marked));
+    const split = framed.indexOf(0xc3) + 1;
+    const sse = { contentType: "text/event-stream" };
+    for (const [upstream, expected] of [
+      [
+        HttpServerResponse.uint8Array(bytes(`${marked}\n`), { contentType: "application/json" }),
+        `${unmarked}\n`,
+      ],
+      [HttpServerResponse.uint8Array(framed, sse), frames(unmarked)],
+      [
+        HttpServerResponse.stream(Stream.make(framed.slice(0, split), framed.slice(split)), sse),
+        frames(unmarked),
+      ],
+    ] as const) {
+      const response = HttpServerResponse.toWeb(withoutRoleAlwaysLoad(upstream));
+      const body = yield* Effect.promise(() => response.text());
+      expect(body).toBe(expected);
+      expect(response.headers.get("content-type")).toBe(upstream.headers["content-type"]);
+      const length = response.headers.get("content-length");
+      if (length !== null) expect(Number(length)).toBe(bytes(expected).length);
+    }
+  }),
+);
+
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3194,6 +3234,148 @@ it.effect("runs unlisted tools for a proxying client under the target tool's own
   ),
 );
 
+it.effect("gives a proxying client the launch schema until its own list holds the tool", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registry = yield* McpSessionRegistry.make().pipe(
+        Effect.provideService(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(environmentId),
+          getDescriptor: Effect.die("unused"),
+        }),
+      );
+      const name = "hobotnica_thread_launch";
+      const RoleToolkit = Toolkit.make(
+        Tool.make(name, {
+          description: "Launches a thread.",
+          parameters: Schema.Struct({ title: Schema.String }),
+          success: Schema.Struct({}),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonChiefOfStaffThreads),
+      );
+      let chiefOfStaffScope: "project" | "global" | undefined;
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            RoleToolkit,
+            McpToolAccess.toLayer(RoleToolkit, {
+              [name]: McpToolAccess.reads(() => Effect.succeed({})),
+            }),
+          ),
+          McpHttpServer.layerToolSearch,
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadShell: (id) =>
+              Effect.sync(() => ({
+                ...McpToolAccessTestkit.liveThreadShell(id),
+                ...(chiefOfStaffScope === undefined ? {} : { chiefOfStaffScope }),
+              })),
+            getRun: () => Effect.succeed({ ordinal: 1 } as never),
+          }),
+        ),
+        Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const connect = Effect.fnUntraced(function* (id: string) {
+        const { config } = yield* registry.issue({
+          threadId: ThreadId.make(id),
+          providerInstanceId: ProviderInstanceId.make("grok"),
+        });
+        const version = "2026-07-28";
+        const request = (
+          method: string,
+          params: { readonly name?: string; readonly arguments?: object } = {},
+        ) =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                accept: "application/json, text/event-stream",
+                authorization: config.authorizationHeader,
+                "hobotnica-tool-exposure": "deferred-proxy",
+                "mcp-method": method,
+                "mcp-protocol-version": version,
+                ...(params.name === undefined ? {} : { "mcp-name": params.name }),
+              },
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method,
+                  params: {
+                    ...params,
+                    _meta: {
+                      "io.modelcontextprotocol/protocolVersion": version,
+                      "io.modelcontextprotocol/clientCapabilities": {},
+                      "io.modelcontextprotocol/clientInfo": { name: "probe", version: "1" },
+                    },
+                  },
+                }),
+                "application/json",
+              ),
+            })
+            .pipe(Effect.flatMap((response) => response.json));
+        return {
+          lists: request("tools/list").pipe(
+            Effect.map((body) =>
+              (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools.some(
+                (tool) => tool.name === name,
+              ),
+            ),
+          ),
+          search: request("tools/call", { name: "tool_search", arguments: { query: name } }).pipe(
+            Effect.map(
+              (body) =>
+                (
+                  body as {
+                    result: {
+                      structuredContent: {
+                        tools: ReadonlyArray<{ name: string; inputSchema?: unknown }>;
+                      };
+                    };
+                  }
+                ).result.structuredContent.tools,
+            ),
+          ),
+        };
+      });
+      const withSchema = [{ name, inputSchema: { required: ["title"] } }];
+      const withoutSchema = [{ name, description: "Launches a thread." }];
+
+      const promoted = yield* connect("promoted");
+      expect(yield* promoted.lists).toBe(false);
+      expect(yield* promoted.search).toEqual([]);
+      // The agent keeps the list it took before the promotion.
+      chiefOfStaffScope = "project";
+      expect(yield* promoted.search).toMatchObject(withSchema);
+      expect(yield* promoted.lists).toBe(true);
+      expect(yield* promoted.search).toEqual(withoutSchema);
+
+      // Another credential's list says nothing about this one's.
+      const started = yield* connect("started-as-chief");
+      expect(yield* started.search).toMatchObject(withSchema);
+      expect(yield* started.lists).toBe(true);
+      expect(yield* started.search).toEqual(withoutSchema);
+
+      chiefOfStaffScope = undefined;
+      expect(yield* started.search).toEqual([]);
+      expect(yield* started.lists).toBe(false);
+      expect(yield* started.search).toEqual([]);
+
+      chiefOfStaffScope = "global";
+      expect(yield* started.search).toMatchObject(withSchema);
+      // This one never took a list without the tool.
+      expect(yield* promoted.search).toEqual(withoutSchema);
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
 it.effect(
   "offers hobotnica_thread_launch to outside clients and Chief of Staff threads, and create_threads to no one",
   () =>
@@ -3363,6 +3545,14 @@ it.effect(
                   ),
                 ),
               ),
+              launchMeta: rpc("tools/list", {}).pipe(
+                Effect.map(
+                  (body) =>
+                    (
+                      body as { result: { tools: ReadonlyArray<{ name: string; _meta?: object }> } }
+                    ).result.tools.find((tool) => tool.name === "hobotnica_thread_launch")?._meta,
+                ),
+              ),
               call: (name: string, args: object) =>
                 rpc("tools/call", { name, arguments: args }).pipe(
                   Effect.map(
@@ -3409,6 +3599,10 @@ it.effect(
 
         const chief = yield* session("chiefToken");
         expect(yield* chief.listed).toContain("hobotnica_thread_launch");
+        expect(yield* chief.launchMeta).toEqual({
+          "anthropic/alwaysLoad": true,
+          "antigravity/alwaysLoad": true,
+        });
         const chiefLaunch = yield* chief.call("hobotnica_thread_launch", {
           title: "Chief thread",
           message: "Start",
@@ -3421,6 +3615,7 @@ it.effect(
 
         const outsideTools = yield* outside.listed;
         expect(outsideTools).toContain("hobotnica_thread_launch");
+        expect(yield* outside.launchMeta).toBeUndefined();
         expect(outsideTools).not.toContain("create_threads");
         expect(outsideTools).not.toContain("delegate_task");
 
