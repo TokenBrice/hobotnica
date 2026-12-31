@@ -567,8 +567,17 @@ export function nextQueuedRun(
   );
 }
 
-// Delegated completions, monitor notifications and queued messages that name no model never choose a
-// model, so a queued one runs on the thread's current pick rather than the one frozen at queue time.
+/** The thread with its Chief of Staff role removed. */
+export function withoutChiefOfStaffScope(
+  thread: OrchestrationV2AppThread,
+): OrchestrationV2AppThread {
+  const { chiefOfStaffScope: _chiefOfStaffScope, ...rest } = thread;
+  return rest;
+}
+
+// Delegated completions, monitor and thread watch notifications, and queued messages that name no
+// model never choose a model, so a queued one runs on the thread's current pick rather than the one
+// frozen at queue time.
 export function followsCurrentConversation(
   message:
     | Pick<
@@ -584,7 +593,9 @@ export function followsCurrentConversation(
   return (
     message?.delegatedCompletion !== undefined ||
     message?.followsThreadSelection === true ||
-    (message?.notification?.source.kind === "monitor" && !isBufferedProviderNotification(message))
+    ((message?.notification?.source.kind === "monitor" ||
+      message?.notification?.source.kind === "thread_watch") &&
+      !isBufferedProviderNotification(message))
   );
 }
 

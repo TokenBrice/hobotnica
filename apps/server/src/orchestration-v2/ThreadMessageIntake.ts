@@ -118,7 +118,7 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
 
 /**
  * `sender.managesProviders` is whether the caller is the local owner. Anyone else may not turn
- * a queued message into a provider sign-out.
+ * a queued message into a provider sign-out, or choose which thread is Chief of Staff.
  */
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   function* (
@@ -134,6 +134,11 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
         commandId: incoming.commandId,
         commandType: incoming.type,
         cause: new Error(`Command '${incoming.type}' is not allowed over WebSocket.`),
+      });
+    }
+    if (incoming.type === "thread.chief-of-staff.set" && !sender.managesProviders) {
+      return yield* new EnvironmentAuthorizationError({
+        message: "Only the local owner can change the Chief of Staff.",
       });
     }
     const command =

@@ -107,6 +107,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     autoSwitchLimitRecovery: config.autoSwitchLimitRecovery,
     autoArmLimitRecovery: config.autoArmLimitRecovery,
     createThread: lifecycle.createThread,
+    dispatchChiefOfStaffSet: lifecycle.dispatchChiefOfStaffSet,
     dispatchThreadVisit: lifecycle.dispatchThreadVisit,
     dispatchThreadAutoSettle: lifecycle.dispatchThreadAutoSettle,
     planThreadDelete: lifecycle.planThreadDelete,

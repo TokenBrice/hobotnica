@@ -89,6 +89,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         contextForkSource: _contextForkSource,
         workflowRun: _workflowRun,
         historyOrigin: _historyOrigin,
+        // One thread holds the role, and no agent launched the fork.
+        chiefOfStaffScope: _chiefOfStaffScope,
+        launchedByThreadId: _launchedByThreadId,
         // A fork is a person's own thread, never bound as a delegate.
         workspaceAccess: _workspaceAccess,
         delegatedAdmissionLimit: _delegatedAdmissionLimit,

@@ -5,12 +5,14 @@ import {
   OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ChiefOfStaffScope,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   parseGoalCommand,
+  type ProjectId,
   ProviderInstanceId,
   type ProviderThreadId,
   RunId,
@@ -20,6 +22,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import { pendingDelegatedFork, readInheritedHandoffItems } from "../ContextHandoffService.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { DispatchModeLimit } from "../DispatchModeLimit.ts";
@@ -62,6 +65,8 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     providerSessions,
     threadDispatch,
   } = ctx;
+  // Taken before any thread lock.
+  const chiefOfStaffSemaphore = Semaphore.makeUnsafe(1);
 
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
@@ -552,8 +557,82 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     return seen.size;
   });
 
-  // Implementing a plan completes it on its own thread, so both threads stay locked. Ordering by
-  // lineage depth keeps every parent ahead of its children, and the id settles the rest.
+  // Ordering by lineage depth keeps every parent ahead of its children, and the id settles the rest.
+  const withOrderedLocks = Effect.fnUntraced(function* <A, E, R>(
+    threadIds: ReadonlySet<ThreadId>,
+    dispatch: Effect.Effect<A, E, R>,
+  ) {
+    const ordered = yield* Effect.forEach(threadIds, (threadId) =>
+      Effect.map(lineageDepth(threadId), (depth) => ({ threadId, depth })),
+    );
+    ordered.sort((a, b) => a.depth - b.depth || (a.threadId < b.threadId ? -1 : 1));
+    return yield* ordered.reduceRight(
+      (locked, { threadId }) => threadDispatch.withLock(threadId, locked),
+      dispatch,
+    );
+  });
+
+  /** The live thread other than `threadId` that holds `scope`; `projectId` applies to "project". */
+  const findExistingChiefOfStaffHolder = Effect.fn("Orchestrator.findExistingChiefOfStaffHolder")(
+    function* (input: {
+      readonly scope: OrchestrationV2ChiefOfStaffScope;
+      readonly projectId: ProjectId;
+      readonly threadId: ThreadId;
+    }) {
+      const entries = yield* projectionStore
+        .listActiveThreads(input.scope === "project" ? input.projectId : undefined)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+          ),
+        );
+      for (const { id } of entries) {
+        if (id === input.threadId) continue;
+        const thread = yield* findThread(id);
+        if (thread?.chiefOfStaffScope === input.scope) return thread;
+      }
+      return null;
+    },
+  );
+
+  // Replacing a holder writes to both threads, so both stay locked.
+  const withChiefOfStaffLocks = <A, E, R>(
+    command: Extract<OrchestrationV2Command, { type: "thread.chief-of-staff.set" }>,
+    dispatch: Effect.Effect<A, E, R>,
+  ) => {
+    const { scope, threadId } = command;
+    const attempt = Effect.gen(function* () {
+      const target = yield* findThread(threadId);
+      const holder =
+        target === null || scope === null
+          ? null
+          : yield* findExistingChiefOfStaffHolder({
+              scope,
+              projectId: target.projectId,
+              threadId,
+            });
+      return yield* withOrderedLocks(
+        new Set(holder === null ? [threadId] : [threadId, holder.id]),
+        Effect.gen(function* () {
+          // A folder move can commit before the lock, leaving another project's holder unlocked.
+          const live = yield* findThread(threadId);
+          return live?.projectId === target?.projectId
+            ? Option.some(yield* dispatch)
+            : Option.none<A>();
+        }),
+      );
+    });
+    return chiefOfStaffSemaphore.withPermit(
+      Effect.gen(function* () {
+        while (true) {
+          const result = yield* attempt;
+          if (Option.isSome(result)) return result.value;
+        }
+      }),
+    );
+  };
+
+  // Implementing a plan completes it on its own thread, so both threads stay locked.
   const withSourcePlanLocks = Effect.fnUntraced(function* <A, E, R>(
     message: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
     planThreadId: ThreadId,
@@ -568,14 +647,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       : undefined;
     const threadIds = new Set([message.threadId, planThreadId]);
     if (parentThreadId !== undefined) threadIds.add(parentThreadId);
-    const ordered = yield* Effect.forEach(threadIds, (threadId) =>
-      Effect.map(lineageDepth(threadId), (depth) => ({ threadId, depth })),
-    );
-    ordered.sort((a, b) => a.depth - b.depth || (a.threadId < b.threadId ? -1 : 1));
-    return yield* ordered.reduceRight(
-      (locked, { threadId }) => threadDispatch.withLock(threadId, locked),
-      dispatch,
-    );
+    return yield* withOrderedLocks(threadIds, dispatch);
   });
 
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
@@ -600,6 +672,9 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       command.parentThreadId !== command.threadId
     ) {
       return yield* threadDispatch.withLock(command.parentThreadId, dispatch);
+    }
+    if (command.type === "thread.chief-of-staff.set") {
+      return yield* withChiefOfStaffLocks(command, dispatchWithReceiptEffect(command));
     }
     if (command.type === "thread.delegatedTask.resume") {
       return yield* threadDispatch.withLock(
@@ -677,6 +752,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     readInheritedSideChatItems,
     readSwitchHandoffItems,
     prepareSwitchHandoff,
+    findExistingChiefOfStaffHolder,
     findThread,
     getProjectionWithPendingEvents,
     makeSystemEvent,

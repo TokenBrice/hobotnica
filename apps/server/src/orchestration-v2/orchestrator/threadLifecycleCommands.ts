@@ -42,6 +42,7 @@ import {
   type OrchestratorDispatchCommand,
   queuedRunModelSelection,
   usageLimitHoldsQueue,
+  withoutChiefOfStaffScope,
   worktreeSetupPending,
 } from "./helpers.ts";
 import type { MessageDispatch } from "./messageDispatch.ts";
@@ -78,6 +79,35 @@ function threadCreateInitialMessage(
   };
 }
 
+function unsettledThread(
+  thread: OrchestrationV2AppThread,
+  now: DateTime.Utc,
+  unsettledAt: DateTime.Utc | null = now,
+): OrchestrationV2AppThread {
+  const alreadyPinnedActive = thread.settledOverride === "active";
+  return {
+    ...thread,
+    settledOverride: "active",
+    settledAt: null,
+    unsettledAt: alreadyPinnedActive ? (thread.unsettledAt ?? null) : unsettledAt,
+    updatedAt: alreadyPinnedActive ? thread.updatedAt : now,
+  };
+}
+
+/** Why a thread cannot be Chief of Staff, or null when it can. */
+function chiefOfStaffProblem(thread: OrchestrationV2AppThread): string | null {
+  if (thread.deletedAt !== null) return "is deleted.";
+  if (thread.archivedAt !== null) return "is archived.";
+  if (thread.lineage.relationshipToParent === "subagent") {
+    return "is a subagent and cannot be Chief of Staff.";
+  }
+  if (thread.lineage.sideChat === true) return "is a side chat and cannot be Chief of Staff.";
+  if (thread.lineage.workflowStep === true) {
+    return "is a workflow step and cannot be Chief of Staff.";
+  }
+  return null;
+}
+
 export interface ThreadLifecycleCommandsDeps
   extends
     Pick<
@@ -94,6 +124,7 @@ export interface ThreadLifecycleCommandsDeps
       OrchestratorCore,
       | "appOwnedSubagentParentThreadId"
       | "emit"
+      | "findExistingChiefOfStaffHolder"
       | "findThread"
       | "loadProjectionForCommand"
       | "mapDispatchError"
@@ -120,6 +151,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     effectOutbox,
     emit,
     eventSink,
+    findExistingChiefOfStaffHolder,
     findThread,
     idAllocator,
     loadProjectionForCommand,
@@ -173,6 +205,9 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
+      ...(command.launchedByThreadId === undefined
+        ? {}
+        : { launchedByThreadId: command.launchedByThreadId }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       lineage: {
         parentThreadId: null,
@@ -297,6 +332,69 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
     });
   });
 
+  /** The caller holds the locks of the target and of the holder it replaces. */
+  const dispatchChiefOfStaffSet = Effect.fn("orchestrationV2.dispatch.chiefOfStaffSet")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "thread.chief-of-staff.set" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { scope, threadId } = command;
+    const thread = yield* findThread(threadId);
+    if (thread === null) {
+      return yield* reject(command, "invalid", `Thread ${threadId} does not exist.`);
+    }
+    const problem = chiefOfStaffProblem(thread);
+    if (problem !== null) {
+      return yield* reject(command, "invalid", `Thread ${threadId} ${problem}`);
+    }
+    const now = yield* DateTime.now;
+    const publish = (
+      type: "thread.unsettled" | "thread.chief-of-staff-updated",
+      payload: OrchestrationV2AppThread,
+    ) =>
+      emit(
+        events,
+        command,
+      )({
+        type,
+        threadId: payload.id,
+        providerInstanceId: payload.providerInstanceId,
+        occurredAt: now,
+        payload,
+      });
+    const updatedAt = (current: OrchestrationV2AppThread) =>
+      (current.chiefOfStaffScope ?? null) === scope ? current.updatedAt : now;
+
+    if (scope === null) {
+      yield* publish("thread.chief-of-staff-updated", {
+        ...withoutChiefOfStaffScope(thread),
+        updatedAt: updatedAt(thread),
+      });
+      return;
+    }
+    const previous = yield* findExistingChiefOfStaffHolder({
+      scope,
+      projectId: thread.projectId,
+      threadId,
+    });
+    if (previous !== null) {
+      yield* publish("thread.chief-of-staff-updated", {
+        ...withoutChiefOfStaffScope(previous),
+        updatedAt: now,
+      });
+    }
+    let current = thread;
+    if (thread.settledAt !== null || thread.settledOverride === "settled") {
+      // Each event carries the whole thread, so the role update builds on the unsettled one.
+      current = unsettledThread(thread, now);
+      yield* publish("thread.unsettled", current);
+    }
+    yield* publish("thread.chief-of-staff-updated", {
+      ...current,
+      chiefOfStaffScope: scope,
+      updatedAt: updatedAt(current),
+    });
+  });
+
   /** `thread` is the row `dispatchThreadMutation` read for this command. */
   const mutateThreadLifecycle = Effect.fnUntraced(function* (
     command: ThreadLifecycleMutation,
@@ -312,6 +410,13 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
         command,
         "invalid",
         `Thread ${command.threadId} is not active and cannot be reordered.`,
+      );
+    }
+    if (command.type === "thread.active.reorder" && thread.chiefOfStaffScope !== undefined) {
+      return yield* reject(
+        command,
+        "invalid",
+        "Pinned Chief of Staff threads cannot be reordered.",
       );
     }
     if (command.type === "thread.settle") {
@@ -488,20 +593,8 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
             updatedAt: alreadySettled ? thread.updatedAt : now,
           };
         }
-        case "thread.unsettle": {
-          const alreadyPinnedActive = thread.settledOverride === "active";
-          return {
-            ...thread,
-            settledOverride: "active",
-            settledAt: null,
-            unsettledAt: alreadyPinnedActive
-              ? (thread.unsettledAt ?? null)
-              : restoredUnsettledAt === undefined
-                ? now
-                : restoredUnsettledAt,
-            updatedAt: alreadyPinnedActive ? thread.updatedAt : now,
-          };
-        }
+        case "thread.unsettle":
+          return unsettledThread(thread, now, restoredUnsettledAt);
         case "thread.auto-settle.set": {
           const unchanged = command.enabled === (thread.autoSettleDisabledAt == null);
           return {
@@ -593,6 +686,13 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
         command,
         "conflict",
         `Thread ${command.threadId} changed before automatic settlement.`,
+      );
+    }
+    if (thread.chiefOfStaffScope !== undefined) {
+      return yield* reject(
+        command,
+        "conflict",
+        `Thread ${command.threadId} is Chief of Staff and does not settle automatically.`,
       );
     }
     // The completion reaction starts or holds the queue just after a run ends; settling
@@ -990,6 +1090,7 @@ export const makeThreadLifecycleCommands = (ctx: ThreadLifecycleCommandsDeps) =>
 
   return {
     createThread,
+    dispatchChiefOfStaffSet,
     dispatchThreadVisit,
     mutateThreadLifecycle,
     dispatchThreadAutoSettle,

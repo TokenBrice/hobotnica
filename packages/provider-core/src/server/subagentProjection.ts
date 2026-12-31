@@ -58,12 +58,15 @@ export function makeSubagentChildThread(input: {
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
   // The remote parent delegated the parent thread, not its subagents. A delegate's own binding
-  // is decided for each child from its target, never inherited.
+  // is decided for each child from its target, never inherited. Nor are the parent's Chief of
+  // Staff role and launch provenance.
   const {
     delegatedFrom: _delegatedFrom,
     contextForkSource: _contextForkSource,
     workspaceAccess: _workspaceAccess,
     delegatedAdmissionLimit: _delegatedAdmissionLimit,
+    chiefOfStaffScope: _chiefOfStaffScope,
+    launchedByThreadId: _launchedByThreadId,
     ...inherited
   } = input.parentThread;
   return {

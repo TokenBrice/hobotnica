@@ -294,6 +294,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     autoArmLimitRecovery,
     autoSwitchLimitRecovery,
     createThread,
+    dispatchChiefOfStaffSet,
     dispatchProviderSessionDetach,
     dispatchPullRequestWatchSync,
     dispatchQueueStart,
@@ -416,6 +417,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.create":
         cancelUnsettledEffects = yield* createThread(command, events, effects);
+        break;
+      case "thread.chief-of-staff.set":
+        yield* dispatchChiefOfStaffSet(command, events);
         break;
       case "thread.visit":
         yield* dispatchThreadVisit(command, events);

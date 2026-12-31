@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 
 import type { DispatchModes } from "./DispatchModeLimit.ts";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
-import { delegatedTasksStopEffect } from "./orchestrator/helpers.ts";
+import { delegatedTasksStopEffect, withoutChiefOfStaffScope } from "./orchestrator/helpers.ts";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 
 export interface ThreadDeletionPlan {
@@ -63,7 +63,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     providerInstanceId: projection.thread.providerInstanceId,
     occurredAt: now,
     payload: {
-      ...projection.thread,
+      ...withoutChiefOfStaffScope(projection.thread),
       deletedAt: projection.thread.deletedAt ?? now,
       titleRegeneration: null,
       updatedAt: now,

@@ -38,6 +38,7 @@ import {
   pendingThreadTitleGenerationEffect,
   threadHasUnfinishedWork,
   metadataUpdateContinuation,
+  withoutChiefOfStaffScope,
 } from "./helpers.ts";
 import type { MessageDispatch } from "./messageDispatch.ts";
 import type { SubagentFollowup } from "./subagentFollowup.ts";
@@ -657,6 +658,11 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
     if (cwd !== target.value.workspaceRoot) {
       return yield* refuse("invalid", `does not work in ${target.value.workspaceRoot}.`);
     }
+    // The role belongs to the old project; the new one may already have its own holder.
+    const moved =
+      thread.chiefOfStaffScope === "project" && command.projectId !== thread.projectId
+        ? withoutChiefOfStaffScope(thread)
+        : thread;
     const now = yield* DateTime.now;
     yield* emit(
       events,
@@ -666,7 +672,7 @@ export const makeThreadRuntimeConfigCommands = (ctx: ThreadRuntimeConfigCommands
       threadId: command.threadId,
       providerInstanceId: thread.providerInstanceId,
       occurredAt: now,
-      payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
+      payload: { ...moved, projectId: command.projectId, worktreePath: null, updatedAt: now },
     });
   });
 
