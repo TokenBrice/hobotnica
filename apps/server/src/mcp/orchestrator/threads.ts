@@ -648,18 +648,18 @@ export const makeThreads = (
         : yield* threadManagement
             .countActiveLaunchedByThreadIds(page.map(({ id }) => id))
             .pipe(Effect.mapError(listFailure));
-    const watchCounts = new Map<ThreadId, number>();
-    if (threadWatches !== undefined && page.length > 0) {
-      const watches = yield* threadWatches.listActive().pipe(Effect.mapError(listFailure));
-      for (const { watcherThreadId } of watches)
-        watchCounts.set(watcherThreadId, (watchCounts.get(watcherThreadId) ?? 0) + 1);
-    }
+    const watchCounts =
+      threadWatches === undefined || page.length === 0
+        ? undefined
+        : yield* threadWatches
+            .countActiveByWatchers(page.map(({ id }) => id))
+            .pipe(Effect.mapError(listFailure));
     const rows = page.map((shell) =>
       threadListRowFor(
         scope,
         projectId,
         listItemFromShell(scope, withoutSiblingWork(siblings, shell), {
-          activeWatchCount: watchCounts.get(shell.id),
+          activeWatchCount: watchCounts?.get(shell.id),
           activeLaunchedCount: launchedCounts?.get(shell.id),
         }),
       ),

@@ -1584,12 +1584,18 @@ it.effect("lists a thread's agent only what identifies each project", () =>
     };
     const threadId = ThreadId.make("caller");
     const chiefOfStaffThreadId = ThreadId.make("thread:chief");
+    const globalChiefOfStaffThreadId = ThreadId.make("thread:global-chief");
+    let globalChief: ThreadId | null = globalChiefOfStaffThreadId;
     const unledProject = { ...project, id: ProjectId.make("project:unled") };
     const listChiefOfStaffByProject = () =>
       Effect.succeed(new Map([[harness.projectId, chiefOfStaffThreadId]]));
+    const findChiefOfStaffThreadId = () => Effect.sync(() => globalChief);
     const client = Layer.mergeAll(
       harness.dependencies,
-      Layer.mock(ThreadManagement.ThreadManagementService)({ listChiefOfStaffByProject }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        listChiefOfStaffByProject,
+        findChiefOfStaffThreadId,
+      }),
       Layer.mock(Project.ProjectService)({
         listPage: () => Effect.succeed({ projects: [project, unledProject], nextCursor: null }),
       }),
@@ -1599,6 +1605,7 @@ it.effect("lists a thread's agent only what identifies each project", () =>
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
         listChiefOfStaffByProject,
+        findChiefOfStaffThreadId,
       }),
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
         environmentId: EnvironmentId.make("environment"),
@@ -1629,6 +1636,7 @@ it.effect("lists a thread's agent only what identifies each project", () =>
     const listedToClient = yield* list(client);
     expect(listedToClient).toMatchObject({
       projects: [{ ...project, chiefOfStaffThreadId }, unledProject],
+      globalChiefOfStaffThreadId,
     });
     expect(
       (listedToClient as { readonly projects: ReadonlyArray<object> }).projects[1],
@@ -1650,7 +1658,11 @@ it.effect("lists a thread's agent only what identifies each project", () =>
         },
       ],
       nextCursor: null,
+      globalChiefOfStaffThreadId,
     });
+
+    globalChief = null;
+    expect(yield* list(agent)).not.toHaveProperty("globalChiefOfStaffThreadId");
   }),
 );
 

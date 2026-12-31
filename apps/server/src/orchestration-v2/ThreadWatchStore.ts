@@ -252,6 +252,7 @@ export const layer = Layer.effect(
       countActiveByWatchers: Effect.fn("ThreadWatchStore.countActiveByWatchers")(function* (
         watcherThreadIds,
       ) {
+        if (watcherThreadIds.length === 0) return new Map();
         const rows = yield* sql<{ readonly watcher_thread_id: string; readonly active: number }>`
           SELECT watcher_thread_id, COUNT(*) AS active FROM orchestration_v2_thread_watches
           WHERE state = 'active' AND ${sql.in("watcher_thread_id", watcherThreadIds)}

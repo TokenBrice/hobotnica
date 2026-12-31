@@ -100,6 +100,9 @@ const handlers = (
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
         .pipe(Effect.mapError(unavailable));
       const chiefs = yield* threads.listChiefOfStaffByProject().pipe(Effect.mapError(unavailable));
+      const globalChiefOfStaffThreadId = yield* threads
+        .findChiefOfStaffThreadId({ scope: "global" })
+        .pipe(Effect.mapError(unavailable));
       const { thread } = yield* McpInvocationContext.McpInvocationContext;
       const toRow = thread === undefined ? yield* withSavedProjectSettings : agentProjectRow;
       return {
@@ -111,6 +114,7 @@ const handlers = (
             ...(chiefOfStaffThreadId === undefined ? {} : { chiefOfStaffThreadId }),
           };
         }),
+        ...(globalChiefOfStaffThreadId === null ? {} : { globalChiefOfStaffThreadId }),
       };
     }),
   ),
