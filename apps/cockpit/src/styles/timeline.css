@@ -196,6 +196,19 @@
   background: color-mix(in oklab, var(--status-needs-you) 24%, transparent);
 }
 
+/* A wake group keeps the case its agent gave it, and gives way before the notice does. */
+.watch-wake-group {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 11rem;
+  flex: 0 1 auto;
+}
+
+.watch-wake-group > .hud-stamp.hud-tag {
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
 /* In a narrow pane the tag and Review drop below the text, so a mission keeps its name. */
 @container stream (width < 480px) {
   .timeline-watch-row {

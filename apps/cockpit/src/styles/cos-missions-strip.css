@@ -92,6 +92,10 @@
   --cos-count-c: var(--status-failed);
 }
 
+.cos-missions-count[data-count="watching"] {
+  --cos-count-c: var(--accent-brand);
+}
+
 .cos-missions-lead {
   min-width: 0;
   flex: 1;
@@ -166,6 +170,77 @@
   background-color: var(--surface-hover);
 }
 
+/* An active watch lights an otherwise quiet row, so it never reads as a thread left behind. */
+.cos-mission[data-watched]:is([data-state="idle"], [data-state="settled"]) {
+  --cos-mission-c: var(--accent-brand);
+}
+
+/* A hairline parts the supervised missions from the quiet ones launched earlier. */
+:is(.cos-mission:not([data-quiet]), .cos-wake-group) + .cos-mission[data-quiet] {
+  margin-top: 0.3125rem;
+  border-top: 1px solid var(--hairline-subtle);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.cos-wake-group {
+  margin-block: 0.1875rem;
+  border: 1px solid color-mix(in oklab, var(--accent-brand) 26%, var(--hairline-subtle));
+  border-radius: var(--radius-control);
+  background-color: color-mix(in oklab, var(--accent-brand) 4%, transparent);
+}
+
+/* The rule under the header fills as the group's missions settle. */
+.cos-wake-group-head {
+  display: flex;
+  min-width: 0;
+  min-height: 1.5rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.5rem;
+  background:
+    linear-gradient(var(--accent-brand), var(--accent-brand)) 0 100% /
+      calc(var(--cos-wake-progress) * 100%) 1px no-repeat,
+    linear-gradient(var(--hairline-subtle), var(--hairline-subtle)) 0 100% / 100% 1px no-repeat;
+  font: 500 0.625rem / 1rem var(--font-mono);
+}
+
+.cos-wake-group-name {
+  min-width: 0;
+  overflow: hidden;
+  color: color-mix(in oklab, var(--accent-brand) 72%, var(--ink-primary));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cos-wake-group-count {
+  flex-shrink: 0;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cos-wake-group-count::before {
+  margin-right: 0.5rem;
+  color: var(--ink-muted);
+  content: "·";
+}
+
+.cos-wake-group-count[data-wake-count="blocked"] {
+  color: var(--status-needs-you);
+}
+
+.cos-wake-group-count[data-wake-count="failed"] {
+  color: var(--status-failed);
+}
+
+.cos-wake-group-rows {
+  margin: 0;
+  padding: 0.125rem;
+  list-style: none;
+}
+
 .cos-mission-open {
   display: flex;
   min-width: 0;
@@ -188,7 +263,7 @@
     color-mix(in oklab, var(--cos-mission-c) 60%, transparent);
 }
 
-.cos-mission:is([data-state="idle"], [data-state="settled"]) .cos-mission-led {
+.cos-mission[data-quiet]:not([data-state="done"]) .cos-mission-led {
   border: 1px solid var(--cos-mission-c);
   background-color: transparent;
   box-shadow: none;
@@ -216,7 +291,7 @@
   white-space: nowrap;
 }
 
-.cos-mission:is([data-state="idle"], [data-state="settled"]) .cos-mission-title {
+.cos-mission[data-quiet]:not([data-state="done"]) .cos-mission-title {
   color: var(--ink-muted);
 }
 
@@ -232,6 +307,25 @@
   font: 500 0.625rem / 1rem var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cos-mission-watch {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.3125rem;
+  border: 1px solid color-mix(in oklab, var(--accent-brand) 46%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--accent-brand) 11%, transparent);
+  color: var(--accent-brand);
+  font: 500 0.625rem / 0.875rem var(--font-mono);
+  white-space: nowrap;
+}
+
+/* A dashed edge marks a thread that is watched but was launched elsewhere. */
+.cos-mission-watch[data-mission-watch="external"] {
+  border-style: dashed;
 }
 
 .cos-mission-agents {
@@ -287,6 +381,11 @@
   /* Three counts leave no room for a readable title. */
   .cos-missions-counts:has(:nth-child(3)) + .cos-missions-lead {
     visibility: hidden;
+  }
+
+  .cos-missions-count:nth-child(4),
+  .cos-mission-watch-label {
+    display: none;
   }
 
   .cos-mission-state {

@@ -1,3 +1,4 @@
+import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import { shallow } from "zustand/vanilla/shallow";
 
 import type { TelemetryChildSummary } from "../state/navSelectors.ts";
@@ -8,12 +9,94 @@ import {
   type ThreadCardStatus,
 } from "../state/shellReducer.ts";
 
-/** Loaded missions one thread launched. Settled ones only add to `total`. */
+type Supervisor = Pick<WireOrchestrationV2ThreadShell, "id" | "activeThreadWatches">;
+type Supervised = {
+  readonly id: string;
+  readonly launchedByThreadId?: string | undefined;
+};
+
+/** Loaded missions one thread launched or watches. Quiet, unwatched ones only add to `total`. */
 export interface MissionStats {
   readonly total: number;
   readonly live: number;
   readonly blocked: number;
   readonly failed: number;
+  /** Quiet missions under an active watch. A busy one counts under its own state instead. */
+  readonly watching: number;
+}
+
+/** Why a thread is another one's mission: it was launched by it, is watched by it, or both. */
+export interface MissionLink {
+  readonly summary: FlatNavThreadSummary;
+  readonly launched: boolean;
+  readonly watched: boolean;
+  /** Wake groups of the active watches on the mission, each named once. */
+  readonly wakeGroups: ReadonlyArray<string>;
+}
+
+type MutableMissionLink = {
+  -readonly [Key in keyof Omit<MissionLink, "wakeGroups">]: MissionLink[Key];
+} & { readonly wakeGroups: string[] };
+
+export interface MissionLinks {
+  readonly bySupervisor: ReadonlyMap<string, ReadonlyArray<MissionLink>>;
+  /** Threads with an active watch on a thread, in sidebar order. */
+  readonly watchersByTarget: ReadonlyMap<string, ReadonlyArray<WireOrchestrationV2ThreadShell>>;
+}
+
+/** Whether one thread launched the other or watches it now. */
+export function supervises(supervisor: Supervisor, thread: Supervised): boolean {
+  return (
+    supervisor.id !== thread.id &&
+    (thread.launchedByThreadId === supervisor.id ||
+      supervisor.activeThreadWatches?.some((watch) => watch.targetThreadId === thread.id) === true)
+  );
+}
+
+/** Links the listed fleet in one pass. A watch on a thread the sidebar does not list is skipped. */
+export function indexMissionLinks({
+  active,
+  settled,
+}: Pick<FlatNavThreadsResult, "active" | "settled">): MissionLinks {
+  const summaries = [...active, ...settled];
+  const summaryById = new Map(summaries.map((summary) => [summary.thread.id, summary]));
+  const missions = new Map<string, Map<string, MutableMissionLink>>();
+  const watchersByTarget = new Map<string, WireOrchestrationV2ThreadShell[]>();
+  const linkOf = (supervisorId: string, summary: FlatNavThreadSummary): MutableMissionLink => {
+    let byTarget = missions.get(supervisorId);
+    if (byTarget === undefined) missions.set(supervisorId, (byTarget = new Map()));
+    let link = byTarget.get(summary.thread.id);
+    if (link === undefined) {
+      link = { summary, launched: false, watched: false, wakeGroups: [] };
+      byTarget.set(summary.thread.id, link);
+    }
+    return link;
+  };
+  for (const summary of summaries) {
+    const { thread } = summary;
+    if (thread.launchedByThreadId !== undefined && thread.launchedByThreadId !== thread.id) {
+      linkOf(thread.launchedByThreadId, summary).launched = true;
+    }
+    for (const { targetThreadId, wakeGroup } of thread.activeThreadWatches ?? []) {
+      const target = summaryById.get(targetThreadId);
+      if (target === undefined || targetThreadId === thread.id) continue;
+      const link = linkOf(thread.id, target);
+      if (wakeGroup !== undefined && !link.wakeGroups.includes(wakeGroup)) {
+        link.wakeGroups.push(wakeGroup);
+      }
+      if (link.watched) continue;
+      link.watched = true;
+      const watchers = watchersByTarget.get(targetThreadId);
+      if (watchers === undefined) watchersByTarget.set(targetThreadId, [thread]);
+      else watchers.push(thread);
+    }
+  }
+  return {
+    bySupervisor: new Map(
+      Array.from(missions, ([supervisorId, byTarget]) => [supervisorId, [...byTarget.values()]]),
+    ),
+    watchersByTarget,
+  };
 }
 
 function ownPendingCount(summary: FlatNavThreadSummary): number {
@@ -39,7 +122,7 @@ export function resolveNavSummaryStatus(
   });
 }
 
-/** The one count an unsettled mission adds to, in the sidebar, the header pill and the strip. */
+/** The one state count an unsettled mission adds to, in the sidebar, header pill and strip. */
 export function missionBucket(status: ThreadCardStatus): "live" | "blocked" | "failed" | null {
   switch (status.kind) {
     case "preparing":
@@ -60,46 +143,39 @@ export function missionBucket(status: ThreadCardStatus): "live" | "blocked" | "f
   }
 }
 
-/** Counts missions per launcher, keeping unchanged entries identical so memoized cards hold. */
+/** Counts missions per supervisor, keeping unchanged entries identical so memoized cards hold. */
 export function createMissionStatsReader() {
   let previous: ReadonlyMap<string, MissionStats> = new Map();
   return (
-    fleet: Pick<FlatNavThreadsResult, "active" | "settled">,
+    { bySupervisor }: Pick<MissionLinks, "bySupervisor">,
     telemetryByRootThreadId: ReadonlyMap<string, TelemetryChildSummary>,
   ): ReadonlyMap<string, MissionStats> => {
     const next = new Map<string, MissionStats>();
-    for (const summary of [...fleet.active, ...fleet.settled]) {
-      const launcherId = summary.thread.launchedByThreadId;
-      if (launcherId === undefined || launcherId === summary.thread.id) continue;
-      const stats = next.get(launcherId) ?? { total: 0, live: 0, blocked: 0, failed: 0 };
-      const bucket = summary.settled
-        ? null
-        : missionBucket(
-            resolveNavSummaryStatus(
-              summary,
-              telemetryByRootThreadId.get(summary.thread.id),
-              summary.thread.lastVisitedAt ?? null,
-            ),
-          );
-      next.set(launcherId, {
-        ...stats,
-        total: stats.total + 1,
-        ...(bucket === null ? {} : { [bucket]: stats[bucket] + 1 }),
-      });
-    }
-    for (const [launcherId, stats] of next) {
-      const prior = previous.get(launcherId);
-      if (prior !== undefined && shallow(prior, stats)) next.set(launcherId, prior);
+    for (const [supervisorId, missions] of bySupervisor) {
+      const stats = { total: missions.length, live: 0, blocked: 0, failed: 0, watching: 0 };
+      for (const { summary, watched } of missions) {
+        const { thread } = summary;
+        const bucket = summary.settled
+          ? null
+          : missionBucket(
+              resolveNavSummaryStatus(
+                summary,
+                telemetryByRootThreadId.get(thread.id),
+                thread.lastVisitedAt ?? null,
+              ),
+            );
+        if (bucket !== null) stats[bucket] += 1;
+        else if (watched) stats.watching += 1;
+      }
+      const prior = previous.get(supervisorId);
+      next.set(supervisorId, prior !== undefined && shallow(prior, stats) ? prior : stats);
     }
     if (!shallow(previous, next)) previous = next;
     return previous;
   };
 }
 
-/** Whether a row belongs to the launcher's mission view: the launcher itself or its missions. */
-export function isInMission(
-  thread: { readonly id: string; readonly launchedByThreadId?: string | undefined },
-  launcherId: string,
-): boolean {
-  return thread.id === launcherId || thread.launchedByThreadId === launcherId;
+/** Whether a row belongs to a supervisor's mission view: the supervisor itself or its missions. */
+export function isInMission(thread: Supervised, supervisor: Supervisor): boolean {
+  return thread.id === supervisor.id || supervises(supervisor, thread);
 }

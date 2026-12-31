@@ -30,13 +30,19 @@ import {
 import { beginDraftSubmission, endDraftSubmission } from "../state/boardFeedbackContext.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
+import { HudTag } from "./commandRowShared.tsx";
 import {
   MessageSenderLink,
   OpenThreadLink,
   ThreadJumpChips,
   ThreadWatchTag,
 } from "./TimelineSourceThread.tsx";
-import { displayWorkNotice, noticeThreadId, noticeThreadIds } from "./workNotice.ts";
+import {
+  displayWorkNotice,
+  noticeThreadId,
+  noticeThreadIds,
+  threadWatchWakeGroup,
+} from "./workNotice.ts";
 
 const COLLAPSED_VISIBLE_QUEUE_COUNT = 2;
 
@@ -307,6 +313,9 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             const noticeLabel = queued.notification
               ? displayWorkNotice(queued.notification, tTimeline)
               : null;
+            const wakeGroup = queued.notification
+              ? threadWatchWakeGroup(queued.notification)
+              : null;
             const noticeThreads = queued.notification
               ? noticeThreadIds(queued.notification).filter((id) => id !== threadId)
               : [];
@@ -397,6 +406,17 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         </span>
                       ) : null}
                       {queued.notification ? <ThreadWatchTag item={queued.notification} /> : null}
+                      {wakeGroup !== null ? (
+                        <span
+                          data-watch-wake-group={wakeGroup}
+                          title={tTimeline('Wake group "{name}"', { name: wakeGroup })}
+                          className="watch-wake-group"
+                        >
+                          <HudTag tone="brand">
+                            <span className="truncate">{wakeGroup}</span>
+                          </HudTag>
+                        </span>
+                      ) : null}
                       <span
                         title={
                           noticeLabel !== null && trimmedText.length > 0 ? queued.text : undefined

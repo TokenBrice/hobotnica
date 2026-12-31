@@ -5,7 +5,7 @@ import type {
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { EFFORT_OPTION_ID_ORDER } from "@hobotnica/shared/wireConstants";
-import { CornerDownRight, GitBranch, GitPullRequest } from "lucide-react";
+import { CornerDownRight, Eye, GitBranch, GitPullRequest } from "lucide-react";
 import {
   memo,
   useMemo,
@@ -277,18 +277,26 @@ export function ChiefOfStaffBadge({
   );
 }
 
-function MissionOrigin({ title }: { readonly title: string }) {
+function MissionOrigin({
+  title,
+  link,
+}: {
+  readonly title: string;
+  readonly link: "launched" | "watched";
+}) {
   const t = useT("navigation");
-  const label = t("Launched by {title}", { title });
+  const label =
+    link === "launched" ? t("Launched by {title}", { title }) : t("Watched by {title}", { title });
+  const Icon = link === "launched" ? CornerDownRight : Eye;
   return (
     <span
       role="img"
-      data-mission-origin="true"
+      data-mission-origin={link}
       aria-label={label}
       title={label}
       className="nav-mission-origin"
     >
-      <CornerDownRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+      <Icon className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
       <span aria-hidden="true">{title}</span>
     </span>
   );
@@ -500,6 +508,8 @@ export interface ThreadCardBodyProps {
   readonly titleOverride?: ReactNode | undefined;
   /** Title of the thread that launched this one. */
   readonly launcherTitle?: string | null | undefined;
+  /** Title of a Chief of Staff that watches this thread without having launched it. */
+  readonly watcherTitle?: string | null | undefined;
   /** Mission readout that leads the meta row of a Chief of Staff card. */
   readonly missionReadout?: ReactNode | undefined;
 }
@@ -529,6 +539,7 @@ export function ThreadCardBody({
   onReviewAttention,
   titleOverride,
   launcherTitle = null,
+  watcherTitle = null,
   missionReadout,
 }: ThreadCardBodyProps) {
   const t = useT("navigation");
@@ -548,6 +559,7 @@ export function ThreadCardBody({
   const hasMetaRow =
     missionReadout !== undefined ||
     launcherTitle !== null ||
+    watcherTitle !== null ||
     hasGitHobotnicaDraft ||
     plan !== null ||
     activeChildCount > 0 ||
@@ -614,7 +626,8 @@ export function ThreadCardBody({
       {hasMetaRow ? (
         <div className="nav-thread-meta mt-1 text-2xs">
           {missionReadout}
-          {launcherTitle !== null ? <MissionOrigin title={launcherTitle} /> : null}
+          {launcherTitle !== null ? <MissionOrigin title={launcherTitle} link="launched" /> : null}
+          {watcherTitle !== null ? <MissionOrigin title={watcherTitle} link="watched" /> : null}
           {hasGitHobotnicaDraft ? (
             <span
               data-githobotnica-draft-badge="true"

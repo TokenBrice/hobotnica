@@ -7,6 +7,7 @@ import {
   noticeThreadId,
   noticeThreadIds,
   threadWatchKind,
+  threadWatchWakeGroup,
 } from "./workNotice.ts";
 
 type WatchSource = Extract<
@@ -45,6 +46,12 @@ describe("thread_watch notices", () => {
     expect(ids({ kind: "subagent", childThreadId: "child-1" })).toEqual(["child-1"]);
     expect(ids({ kind: "subagent" })).toEqual([]);
     expect(ids({ kind: "system" })).toEqual([]);
+  });
+
+  it("reads the wake group only from a thread watch that names one", () => {
+    expect(threadWatchWakeGroup({ source: { ...settled, wakeGroup: "phase-1" } })).toBe("phase-1");
+    expect(threadWatchWakeGroup({ source: settled })).toBeNull();
+    expect(threadWatchWakeGroup({ source: { kind: "system" } })).toBeNull();
   });
 
   it("names what each wake reports", () => {

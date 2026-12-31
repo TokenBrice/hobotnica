@@ -1,6 +1,13 @@
 import type { WireOrchestrationV2ChiefOfStaffScope } from "@hobotnica/contracts/cockpitWireTypes";
-import { ChevronDown, ChevronRight, Columns2 } from "lucide-react";
-import { memo, useMemo, useRef, type KeyboardEvent, type RefObject } from "react";
+import { ChevronDown, ChevronRight, Columns2, Eye } from "lucide-react";
+import {
+  memo,
+  useMemo,
+  useRef,
+  type CSSProperties,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import "../styles/cyber-hud.css";
@@ -9,7 +16,9 @@ import { useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { compareIsoTimestamps } from "../state/valueHelpers.ts";
 import {
+  groupMissionRoster,
   hasMissionActivity,
+  isQuietMission,
   missionAttention,
   missionsPanelId,
   openThread,
@@ -17,6 +26,7 @@ import {
   selectChiefOfStaffMissions,
   summarizeMissions,
   type ChiefOfStaffMission,
+  type MissionWakeGroup,
 } from "./chiefOfStaffMissions.ts";
 
 export interface ChiefOfStaffMissionsStripProps {
@@ -92,8 +102,18 @@ function MissionRow({
   const state = missionState(mission, visitedAt);
   const title = mission.thread.title || t("Untitled thread");
   const attention = missionAttention(mission);
+  const { chiefOfStaffScope } = mission.thread;
+  const watchLabel = mission.launched
+    ? t("Watching")
+    : t("Watching a thread this Chief of Staff did not launch");
   return (
-    <li data-mission={mission.id} data-state={state} className="cos-mission">
+    <li
+      data-mission={mission.id}
+      data-state={state}
+      data-watched={mission.watched ? "true" : undefined}
+      data-quiet={isQuietMission(mission) ? "true" : undefined}
+      className="cos-mission"
+    >
       <button
         type="button"
         data-mission-open=""
@@ -106,6 +126,34 @@ function MissionRow({
           {missionStateLabel(state, t)}
         </span>
         <span className="cos-mission-title">{title}</span>
+        {chiefOfStaffScope !== undefined ? (
+          <span
+            data-mission-chief={chiefOfStaffScope}
+            data-tone={chiefOfStaffScope === "global" ? "cyan" : "brand"}
+            title={
+              chiefOfStaffScope === "global"
+                ? t("Global Chief of Staff")
+                : t("Project Chief of Staff")
+            }
+            className="hud-stamp hud-tag"
+          >
+            {chiefOfStaffScope === "global" ? t("GLOBAL CoS") : t("CoS")}
+          </span>
+        ) : null}
+        {mission.watched ? (
+          <span
+            role="img"
+            data-mission-watch={mission.launched ? "launched" : "external"}
+            aria-label={watchLabel}
+            title={watchLabel}
+            className="cos-mission-watch"
+          >
+            <Eye aria-hidden="true" className="h-2.5 w-2.5" />
+            <span aria-hidden="true" className="cos-mission-watch-label">
+              {t("Watching")}
+            </span>
+          </span>
+        ) : null}
         {projectTitle !== null ? (
           <span data-mission-project="" className="cos-mission-project">
             {projectTitle}
@@ -147,7 +195,52 @@ function MissionRow({
   );
 }
 
-/** Missions a Chief of Staff launched. Hidden while all are quiet, unless the header pill opens it. */
+/** Missions that report back in one wake, under the group's name and progress. */
+function WakeGroupRows({
+  group: { wakeGroup, missions, settledCount, blockedCount, failedCount },
+  homeProjectId,
+}: {
+  readonly group: MissionWakeGroup;
+  readonly homeProjectId: string | null;
+}) {
+  const t = useT("navigation");
+  const label = t('Wake group "{name}"', { name: wakeGroup });
+  return (
+    <li data-wake-group={wakeGroup} className="cos-wake-group">
+      <div
+        style={{ "--cos-wake-progress": settledCount / missions.length } as CSSProperties}
+        className="cos-wake-group-head"
+      >
+        <span title={label} className="cos-wake-group-name">
+          {wakeGroup}
+        </span>
+        <span data-wake-count="settled" className="cos-wake-group-count">
+          {t("{settled}/{total} settled", { settled: settledCount, total: missions.length })}
+        </span>
+        {blockedCount > 0 ? (
+          <span data-wake-count="blocked" className="cos-wake-group-count">
+            {t("{count} blocked", { count: blockedCount })}
+          </span>
+        ) : null}
+        {failedCount > 0 ? (
+          <span data-wake-count="failed" className="cos-wake-group-count">
+            {t("{count} failed", { count: failedCount })}
+          </span>
+        ) : null}
+      </div>
+      <ol aria-label={label} className="cos-wake-group-rows">
+        {missions.map((mission) => (
+          <MissionRow key={mission.id} mission={mission} homeProjectId={homeProjectId} />
+        ))}
+      </ol>
+    </li>
+  );
+}
+
+/**
+ * Missions a Chief of Staff launched or watches. Hidden while all are quiet and unwatched, unless
+ * the header pill opens it.
+ */
 export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip({
   threadId,
   scope,
@@ -163,13 +256,17 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
     scope === "global" ? (state.shell.threadsById[threadId]?.projectId ?? null) : null,
   );
   const summary = useMemo(() => summarizeMissions(missions), [missions]);
+  const roster = useMemo(
+    () => (expanded ? groupMissionRoster(missions) : []),
+    [expanded, missions],
+  );
   const toggleRef = useRef<HTMLButtonElement | null>(null);
 
   const lead = missions[0];
   const active = hasMissionActivity(summary);
   if (lead === undefined || (!active && !expanded)) return null;
 
-  const { blockedCount, failedCount, liveCount } = summary;
+  const { blockedCount, failedCount, liveCount, watchingCount } = summary;
   const heading = scope === "global" ? t("Global Missions") : t("Missions");
   const leadTitle = lead.thread.title || t("Untitled thread");
   const panelId = missionsPanelId(threadId);
@@ -231,6 +328,11 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
               {t("{count} FAILED", { count: failedCount })}
             </span>
           ) : null}
+          {watchingCount > 0 ? (
+            <span data-count="watching" className="cos-missions-count">
+              {t("{count} WATCHING", { count: watchingCount })}
+            </span>
+          ) : null}
         </span>
         <span
           data-missions-lead={lead.id}
@@ -251,12 +353,20 @@ export const ChiefOfStaffMissionsStrip = memo(function ChiefOfStaffMissionsStrip
         <ol
           id={panelId}
           tabIndex={0}
-          aria-label={t("Missions this Chief of Staff launched")}
+          aria-label={t("Missions this Chief of Staff launched or watches")}
           className="cos-missions-list"
         >
-          {missions.map((mission) => (
-            <MissionRow key={mission.id} mission={mission} homeProjectId={homeProjectId} />
-          ))}
+          {roster.map((entry) =>
+            "wakeGroup" in entry ? (
+              <WakeGroupRows
+                key={`group:${entry.wakeGroup}`}
+                group={entry}
+                homeProjectId={homeProjectId}
+              />
+            ) : (
+              <MissionRow key={entry.id} mission={entry} homeProjectId={homeProjectId} />
+            ),
+          )}
         </ol>
       ) : null}
     </section>

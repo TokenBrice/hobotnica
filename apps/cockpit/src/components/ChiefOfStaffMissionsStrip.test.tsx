@@ -15,6 +15,13 @@ const T1 = "2026-11-27T11:00:00.000Z";
 
 type Mission = Partial<WireOrchestrationV2ThreadShell>;
 
+/** An active watch the Chief of Staff holds on a thread. */
+const watch = (targetThreadId: string, wakeGroup?: string) => ({
+  watchId: `watch:${targetThreadId}:${wakeGroup ?? ""}`,
+  targetThreadId,
+  ...(wakeGroup === undefined ? {} : { wakeGroup }),
+});
+
 function pending(kind: "command" | "user_input"): Mission {
   return {
     status: "running",
@@ -46,7 +53,12 @@ describe("ChiefOfStaffMissionsStrip", () => {
   useCockpitTestRoot((view) => ({ container, root } = view));
   afterEach(async () => act(async () => setLanguage("en")));
 
-  function seed(missions: Readonly<Record<string, Mission>>) {
+  /** Seeds launched missions, plus `others`: threads this Chief of Staff did not launch. */
+  function seed(
+    missions: Readonly<Record<string, Mission>>,
+    chief: Mission = {},
+    others: Readonly<Record<string, Mission>> = {},
+  ) {
     const actions = {
       selectThread: vi.fn(),
       openThreadBeside: vi.fn(),
@@ -61,7 +73,14 @@ describe("ChiefOfStaffMissionsStrip", () => {
           pharos: makeProject({ id: "pharos", title: "Pharos" }),
         },
         threadsById: Object.fromEntries([
-          [CHIEF, makeThreadShell(CHIEF, { projectId: "home", chiefOfStaffScope: "project" })],
+          [
+            CHIEF,
+            makeThreadShell(CHIEF, { projectId: "home", chiefOfStaffScope: "project", ...chief }),
+          ],
+          ...Object.entries(others).map(([id, thread]) => [
+            id,
+            makeThreadShell(id, { title: `Thread ${id}`, projectId: "home", ...thread }),
+          ]),
           ...Object.entries(missions).map(([id, mission]) => [
             id,
             makeThreadShell(id, {
@@ -287,6 +306,163 @@ describe("ChiefOfStaffMissionsStrip", () => {
     expect(row("limited").querySelector("[data-mission-state]")?.textContent).toBe("Limited");
   });
 
+  const rowIds = (scope: ParentNode = container) =>
+    Array.from(scope.querySelectorAll<HTMLElement>("[data-mission]"), (el) => el.dataset.mission);
+
+  it("shows for a quiet watched mission and sets it apart from ones launched earlier", () => {
+    const missions: Record<string, Mission> = {
+      "quiet-new": { createdAt: T1 },
+      "watched-idle": { createdAt: T0 },
+      "watched-old": { settledOverride: "settled" },
+      old: { settledOverride: "settled" },
+    };
+    seed(missions, { activeThreadWatches: [watch("watched-idle"), watch("watched-old")] });
+    act(() => root.render(<Harness />));
+    expect(container.querySelector(".cos-missions-counts")?.textContent).toBe("2 WATCHING");
+    expect(container.querySelector("[data-missions-lead]")?.textContent).toBe(
+      "Mission watched-idle",
+    );
+    act(() => toggle().click());
+    expect(rowIds()).toEqual(["watched-idle", "watched-old", "quiet-new", "old"]);
+    expect(
+      rowIds().map((id) => [
+        row(id!).dataset.watched ?? null,
+        row(id!).dataset.quiet ?? null,
+        row(id!).querySelector("[data-mission-watch]")?.textContent ?? null,
+      ]),
+    ).toEqual([
+      ["true", null, "Watching"],
+      ["true", null, "Watching"],
+      [null, "true", null],
+      [null, "true", null],
+    ]);
+
+    // Once the watches end, nothing holds the strip open but its own toggle.
+    act(() => toggle().click());
+    act(() => void seed(missions));
+    expect(strip()).toBeNull();
+  });
+
+  it("keeps urgency first and leads each level with the watched mission", () => {
+    seed(
+      {
+        "live-new": { status: "running", createdAt: T1 },
+        "live-watched": { status: "running", createdAt: T0 },
+        failed: { status: "failed" },
+        blocked: pending("command"),
+        "idle-watched": {},
+        idle: {},
+      },
+      { activeThreadWatches: [watch("idle-watched"), watch("live-watched")] },
+    );
+    act(() => root.render(<Harness />));
+    // A busy watched mission counts once, under what it is doing.
+    expect(
+      Array.from(container.querySelectorAll("[data-count]"), (count) => count.textContent),
+    ).toEqual(["2 LIVE", "1 BLOCKED", "1 FAILED", "1 WATCHING"]);
+    act(() => toggle().click());
+    expect(rowIds()).toEqual([
+      "blocked",
+      "failed",
+      "live-watched",
+      "live-new",
+      "idle-watched",
+      "idle",
+    ]);
+  });
+
+  it("gathers watched missions under their wake group with its progress", () => {
+    const missions: Record<string, Mission> = {
+      one: { latestRunCompletedAt: T1, lastVisitedAt: T0 },
+      two: { status: "running", createdAt: T1 },
+      three: { status: "running", createdAt: T0 },
+      solo: { status: "running", createdAt: T0 },
+      earlier: {},
+    };
+    const activeThreadWatches = [
+      watch("one", "phase-1"),
+      watch("two", "phase-1"),
+      watch("three", "phase-1"),
+      watch("three", "nightly"),
+      watch("solo"),
+    ];
+    seed(missions, { activeThreadWatches });
+    act(() => root.render(<Harness />));
+    act(() => toggle().click());
+
+    const group = (name: string) =>
+      container.querySelector<HTMLElement>(`[data-wake-group="${name}"]`)!;
+    const heading = (name: string) =>
+      Array.from(group(name).firstElementChild!.children, (cell) => cell.textContent);
+    expect(heading("phase-1")).toEqual(["phase-1", "1/3 settled"]);
+    expect(rowIds(group("phase-1"))).toEqual(["two", "three", "one"]);
+    expect(group("phase-1").querySelector("ol")?.getAttribute("aria-label")).toBe(
+      'Wake group "phase-1"',
+    );
+    // Each group waits for all of its members, so a shared one stands in both.
+    expect(heading("nightly")).toEqual(["nightly", "0/1 settled"]);
+    expect(rowIds(group("nightly"))).toEqual(["three"]);
+    const topLevel = () =>
+      Array.from(
+        container.querySelector("ol")!.children,
+        (el) => (el as HTMLElement).dataset.wakeGroup ?? (el as HTMLElement).dataset.mission,
+      );
+    expect(topLevel()).toEqual(["phase-1", "solo", "nightly", "earlier"]);
+
+    // A failed run has settled; a blocked one has not, and moves its group to the top.
+    act(
+      () =>
+        void seed(
+          { ...missions, one: { status: "failed" }, three: pending("command") },
+          { activeThreadWatches: activeThreadWatches.toReversed() },
+        ),
+    );
+    expect(heading("phase-1")).toEqual(["phase-1", "1/3 settled", "1 blocked", "1 failed"]);
+    expect(rowIds(group("phase-1"))).toEqual(["three", "one", "two"]);
+    expect(topLevel()).toEqual(["nightly", "phase-1", "solo", "earlier"]);
+  });
+
+  it("lists a watched Project Chief of Staff the global one never launched", () => {
+    seed(
+      {},
+      {
+        chiefOfStaffScope: "global",
+        activeThreadWatches: ["pharos-chief", "gone", "missing", CHIEF].map((id) => watch(id)),
+      },
+      {
+        "pharos-chief": { chiefOfStaffScope: "project", projectId: "pharos", status: "running" },
+        gone: { status: "running", archivedAt: T1 },
+        unwatched: { status: "running" },
+      },
+    );
+    act(() => root.render(<Harness scope="global" />));
+    expect(container.querySelector(".cos-missions-counts")?.textContent).toBe("1 LIVE");
+    act(() => toggle().click());
+    expect(rowIds()).toEqual(["pharos-chief"]);
+    const mission = row("pharos-chief");
+    expect(mission.querySelector("[data-mission-chief]")?.textContent).toBe("CoS");
+    expect(mission.querySelector("[data-mission-project]")?.textContent).toBe("Pharos");
+    const cue = mission.querySelector<HTMLElement>("[data-mission-watch]")!;
+    expect(cue.dataset.missionWatch).toBe("external");
+    expect(cue.getAttribute("aria-label")).toBe(
+      "Watching a thread this Chief of Staff did not launch",
+    );
+
+    // The sidebar hides an archived project's threads, so its missions leave here too.
+    act(() =>
+      useCockpitStore.setState(({ shell }) => ({
+        shell: {
+          ...shell,
+          projectsById: {
+            ...shell.projectsById,
+            pharos: { ...shell.projectsById.pharos!, archivedAt: T1 },
+          },
+        },
+      })),
+    );
+    expect(strip()).toBeNull();
+  });
+
   it("translates its labels but not mission titles", async () => {
     seed({ live: { status: "running" }, stuck: pending("command") });
     act(() => root.render(<Harness />));
@@ -298,5 +474,21 @@ describe("ChiefOfStaffMissionsStrip", () => {
     ).toEqual(["1 АКТИВНА", "1 БЛОКИРАНА"]);
     expect(row("stuck").textContent).toContain("Mission stuck");
     expect(row("stuck").querySelector("[data-mission-review]")?.textContent).toBe("Прегледај");
+
+    act(
+      () =>
+        void seed(
+          { quiet: {}, stuck: pending("command") },
+          { activeThreadWatches: [watch("quiet"), watch("stuck", "phase-1")] },
+        ),
+    );
+    expect(container.querySelector('[data-count="watching"]')?.textContent).toBe("1 ПРАЋЕНА");
+    expect(row("quiet").querySelector("[data-mission-watch]")?.textContent).toBe("Праћено");
+    const heading = container.querySelector('[data-wake-group="phase-1"]')!.firstElementChild!;
+    expect(Array.from(heading.children, (cell) => cell.textContent)).toEqual([
+      "phase-1",
+      "окончано 0/1",
+      "1 блокирана",
+    ]);
   });
 });

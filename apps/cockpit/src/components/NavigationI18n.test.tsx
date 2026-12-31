@@ -51,7 +51,9 @@ describe("Navigation Serbian Cyrillic localization", () => {
         projectId: project.id,
         title: "Fleet command",
         chiefOfStaffScope: "global",
+        activeThreadWatches: [{ watchId: "watch-1", targetThreadId: "manual" }],
       }),
+      makeThreadShell("manual", { projectId: project.id }),
       mission("m-1"),
       mission("m-2"),
     ];
@@ -75,10 +77,11 @@ describe("Navigation Serbian Cyrillic localization", () => {
     await renderRail(false);
     expect(container.querySelector("[data-chief-of-staff-badge]")?.textContent).toBe("ГЛОБАЛНИ ШК");
     const pill = container.querySelector<HTMLButtonElement>("[data-mission-pill]")!;
-    expect(pill.textContent).toBe("2 АКТИВНЕ");
-    expect(container.querySelector("[data-mission-origin]")?.getAttribute("aria-label")).toBe(
-      "Покренула нит Fleet command",
-    );
+    expect(pill.textContent).toBe("2 АКТИВНЕ · 1 ПРАЋЕНА");
+    const origin = (link: string) =>
+      container.querySelector(`[data-mission-origin="${link}"]`)?.getAttribute("aria-label");
+    expect(origin("launched")).toBe("Покренула нит Fleet command");
+    expect(origin("watched")).toBe("Под праћењем нити Fleet command");
     act(() => pill.click());
     expect(container.querySelector("[data-active-mission-filter-chip]")?.textContent).toBe(
       "Мисије нити Fleet command",

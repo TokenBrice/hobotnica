@@ -63,6 +63,7 @@ import {
   displaySystemNotice,
   displayWorkNotice,
   threadWatchKind,
+  threadWatchWakeGroup,
   type ThreadWatchKind,
 } from "./workNotice.ts";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
@@ -262,6 +263,7 @@ function ThreadWatchRow({
   );
   const Icon = THREAD_WATCH_ICONS[kind];
   const text = displayWorkNotice(item, t);
+  const wakeGroup = threadWatchWakeGroup(item);
   return (
     <div data-thread-watch={kind} className="hud-signal timeline-watch-row">
       <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -269,6 +271,17 @@ function ThreadWatchRow({
         {text}
       </span>
       <ThreadWatchTag item={item} />
+      {wakeGroup !== null ? (
+        <span
+          data-watch-wake-group={wakeGroup}
+          title={t('Wake group "{name}"', { name: wakeGroup })}
+          className="watch-wake-group"
+        >
+          <HudTag tone="brand">
+            <span className="truncate">{wakeGroup}</span>
+          </HudTag>
+        </span>
+      ) : null}
       {canReview && humanWatch !== null ? (
         <button
           type="button"

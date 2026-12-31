@@ -2768,6 +2768,40 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       );
     };
 
+    const hover = (el: Element) =>
+      act(() => {
+        el.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+      });
+    const originOf = (id: string) =>
+      card(id).querySelector("[data-mission-origin]")?.getAttribute("aria-label") ?? null;
+    /** A Global Chief of Staff that launched one thread and watches three others. */
+    const seedWatches = () => {
+      const watching = (...targets: ReadonlyArray<string>) => ({
+        activeThreadWatches: targets.map((targetThreadId) => ({
+          watchId: `watch-${targetThreadId}`,
+          targetThreadId,
+        })),
+      });
+      const running = { status: "running", activityRunStatus: "running" } as const;
+      seedThreads(
+        makeChief("global", "proj-b", "global", {
+          title: "Fleet command",
+          ...watching("a-chief", "manual", "a-mission", "unloaded"),
+        }),
+        makeChief("a-chief", "proj-a", "project", { title: "Alpha lead", ...running }),
+        makeNavThread("launched", "proj-b", {
+          launchedByThreadId: "global",
+          createdAt: T3,
+          ...running,
+        }),
+        makeNavThread("manual", "proj-a", { createdAt: T2 }),
+        makeNavThread("a-mission", "proj-a", { launchedByThreadId: "a-chief", createdAt: T1 }),
+        // A watcher without the role links on hover, but names no origin.
+        makeNavThread("peer", "proj-a", { createdAt: T0, ...watching("other") }),
+        makeNavThread("other", "proj-a", { createdAt: T0 }),
+      );
+    };
+
     beforeEach(() => {
       window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
       dispatchCommand.mockReset().mockResolvedValue({ sequence: 1 });
@@ -3295,6 +3329,28 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         })),
       );
       agreeOn("1 LIVE · 1 FAILED");
+      act(() =>
+        useCockpitStore.setState(({ shell }) => ({
+          shell: {
+            ...shell,
+            threadsById: {
+              ...shell.threadsById,
+              global: makeChief("global", "proj-b", "global", {
+                activeThreadWatches: ["busy", "manual", "calm"].map((targetThreadId) => ({
+                  watchId: `watch-${targetThreadId}`,
+                  targetThreadId,
+                })),
+              }),
+              manual: makeNavThread("manual", "proj-a", {
+                status: "running",
+                activityRunStatus: "running",
+              }),
+              calm: makeNavThread("calm", "proj-a"),
+            },
+          },
+        })),
+      );
+      agreeOn("2 LIVE · 1 FAILED · 1 WATCHING");
       // Archiving a project hides its missions without touching any thread.
       act(() =>
         useCockpitStore.setState(({ shell }) => ({
@@ -3378,10 +3434,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     it("links a launcher and its missions on hover and focus, on cards and the spine", () => {
       seedMissions();
       render();
-      const hover = (el: Element) =>
-        act(() => {
-          el.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
-        });
       hover(card("global"));
       expect(related()).toEqual(["m-live", "m-wait"]);
       hover(card("m-live"));
@@ -3399,6 +3451,52 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       const reticle = container.querySelector<HTMLElement>('[data-nav-spine-item="global"]')!;
       act(() => reticle.focus());
       expect(related()).toEqual(["m-live", "m-wait"]);
+    });
+
+    it("counts watched threads with launched ones and filters to both", () => {
+      seedWatches();
+      render();
+      expect(pill("global")!.textContent).toBe("2 LIVE · 2 WATCHING");
+      expect(pill("a-chief")!.textContent).toBe("1 MISSION");
+      expect(pill("peer")).toBeNull();
+      click(pill("global")!);
+      expect(cardIds()).toEqual(["global", "a-chief", "launched", "manual", "a-mission"]);
+      click(pill("global")!);
+      click(pill("a-chief")!);
+      expect(cardIds()).toEqual(["a-chief", "a-mission"]);
+    });
+
+    it("names the watching role on a card no launcher already names", () => {
+      seedWatches();
+      render();
+      expect(["a-chief", "manual", "a-mission", "launched", "other"].map(originOf)).toEqual([
+        "Watched by Fleet command",
+        "Watched by Fleet command",
+        "Launched by Alpha lead",
+        "Launched by Fleet command",
+        null,
+      ]);
+      // The missions view already names its own role.
+      click(pill("global")!);
+      expect(originOf("manual")).toBeNull();
+      expect(originOf("a-mission")).toBe("Launched by Alpha lead");
+    });
+
+    it("links a watcher and its watched threads in both directions", () => {
+      seedWatches();
+      render();
+      hover(card("global"));
+      expect(related()).toEqual(["a-chief", "a-mission", "launched", "manual"]);
+      hover(card("manual"));
+      expect(related()).toEqual(["global"]);
+      hover(card("a-mission"));
+      expect(related()).toEqual(["a-chief", "global"]);
+      hover(card("other"));
+      expect(related()).toEqual(["peer"]);
+
+      const target = card("a-chief").querySelector<HTMLElement>("button")!;
+      act(() => target.focus());
+      expect(related()).toEqual(["a-mission", "global"]);
     });
 
     it("drops a stale replacement question once its view changes", () => {

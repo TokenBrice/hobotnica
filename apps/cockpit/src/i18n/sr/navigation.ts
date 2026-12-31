@@ -156,12 +156,18 @@ export default {
     few: "{count} НЕУСПЕЛЕ",
     other: "{count} НЕУСПЕЛИХ",
   },
+  "{count} WATCHING": {
+    one: "{count} ПРАЋЕНА",
+    few: "{count} ПРАЋЕНЕ",
+    other: "{count} ПРАЋЕНИХ",
+  },
   "{count} MISSION": MISSIONS,
   "{count} MISSIONS": MISSIONS,
-  "Filter to missions from {title}": "Прикажи само мисије које је покренула нит {title}",
+  "Filter to missions from {title}": "Прикажи само мисије нити {title}",
   "Clear missions filter": "Уклони филтер мисија",
   "Missions from {title}": "Мисије нити {title}",
   "Launched by {title}": "Покренула нит {title}",
+  "Watched by {title}": "Под праћењем нити {title}",
   Missions: "Мисије",
   "Global Missions": "Глобалне мисије",
   "Missions: {summary}": "Мисије: {summary}",
@@ -171,11 +177,27 @@ export default {
     few: "{count} мисије",
     other: "{count} мисија",
   },
-  "Show the missions this Chief of Staff launched":
-    "Прикажи мисије које је покренуо овај шеф кабинета",
-  "Hide the missions this Chief of Staff launched":
-    "Сакриј мисије које је покренуо овај шеф кабинета",
-  "Missions this Chief of Staff launched": "Мисије које је покренуо овај шеф кабинета",
+  "Show the missions this Chief of Staff launched or watches":
+    "Прикажи мисије које је покренуо или прати овај шеф кабинета",
+  "Hide the missions this Chief of Staff launched or watches":
+    "Сакриј мисије које је покренуо или прати овај шеф кабинета",
+  "Missions this Chief of Staff launched or watches":
+    "Мисије које је покренуо или прати овај шеф кабинета",
+  Watching: "Праћено",
+  "Watching a thread this Chief of Staff did not launch":
+    "Праћена нит коју овај шеф кабинета није покренуо",
+  'Wake group "{name}"': "Група за буђење „{name}“",
+  "{settled}/{total} settled": "окончано {settled}/{total}",
+  "{count} blocked": {
+    one: "{count} блокирана",
+    few: "{count} блокиране",
+    other: "{count} блокираних",
+  },
+  "{count} failed": {
+    one: "{count} неуспела",
+    few: "{count} неуспеле",
+    other: "{count} неуспелих",
+  },
   "Expand missions": "Прошири мисије",
   "Collapse missions": "Скупи мисије",
   Review: "Прегледај",

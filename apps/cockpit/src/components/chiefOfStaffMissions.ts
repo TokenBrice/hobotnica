@@ -22,9 +22,14 @@ import {
 import { registerSessionTeardown } from "../state/store/sessionTeardown.ts";
 import type { CockpitStoreState } from "../state/store/types.ts";
 import { compareIsoTimestamps } from "../state/valueHelpers.ts";
-import { missionBucket, resolveNavSummaryStatus } from "./navMissions.ts";
+import {
+  indexMissionLinks,
+  missionBucket,
+  resolveNavSummaryStatus,
+  type MissionLink,
+} from "./navMissions.ts";
 
-/** Roster order. Only `blocked`, `failed` and `live` count as activity. */
+/** Roster order. `idle` and `settled` missions are quiet, and count as activity only if watched. */
 const MISSION_GROUPS = ["blocked", "failed", "live", "idle", "settled"] as const;
 export type MissionGroup = (typeof MISSION_GROUPS)[number];
 
@@ -34,6 +39,21 @@ export interface ChiefOfStaffMission {
   readonly status: ThreadCardStatus;
   readonly group: MissionGroup;
   readonly activeSubagentCount: number;
+  /** Whether the Chief of Staff launched it. Otherwise it only watches it. */
+  readonly launched: boolean;
+  /** Whether the Chief of Staff has an active watch on it. */
+  readonly watched: boolean;
+  readonly wakeGroups: ReadonlyArray<string>;
+}
+
+/** Watched missions whose results reach the Chief of Staff in one wake, once all have settled. */
+export interface MissionWakeGroup {
+  readonly wakeGroup: string;
+  readonly missions: ReadonlyArray<ChiefOfStaffMission>;
+  /** Missions that ended their work, whatever the outcome. */
+  readonly settledCount: number;
+  readonly blockedCount: number;
+  readonly failedCount: number;
 }
 
 export interface ChiefOfStaffMissionSummary {
@@ -41,26 +61,44 @@ export interface ChiefOfStaffMissionSummary {
   readonly liveCount: number;
   /** Includes missions stopped by a quota limit, as the sidebar counts them. */
   readonly failedCount: number;
+  /** Quiet missions under an active watch. A busy one counts under its own state instead. */
+  readonly watchingCount: number;
   readonly totalCount: number;
 }
 
 type ThreadsById = ShellState["threadsById"];
 type AttentionKind = "approval" | "input" | "paused";
-type MissionsByLauncher = ReadonlyMap<string, ReadonlyArray<ChiefOfStaffMission>>;
+type MissionsBySupervisor = ReadonlyMap<string, ReadonlyArray<ChiefOfStaffMission>>;
 
 const NO_MISSIONS: ReadonlyArray<ChiefOfStaffMission> = [];
 export const NO_MISSION_SUMMARY: ChiefOfStaffMissionSummary = {
   blockedCount: 0,
   liveCount: 0,
   failedCount: 0,
+  watchingCount: 0,
   totalCount: 0,
 };
 
+function hasEnded({ group }: ChiefOfStaffMission): boolean {
+  return group !== "blocked" && group !== "live";
+}
+
+function isAtRest({ group }: ChiefOfStaffMission): boolean {
+  return group === "idle" || group === "settled";
+}
+
+/** Whether nothing happens in a mission and the Chief of Staff does not wait on it. */
+export function isQuietMission(mission: ChiefOfStaffMission): boolean {
+  return !mission.watched && isAtRest(mission);
+}
+
 function compareMissions(left: ChiefOfStaffMission, right: ChiefOfStaffMission): number {
   return (
+    Number(isQuietMission(left)) - Number(isQuietMission(right)) ||
     MISSION_GROUPS.indexOf(left.group) - MISSION_GROUPS.indexOf(right.group) ||
     // A quota limit lifts on its own, so real failures lead their group.
     Number(left.status.kind === "limited") - Number(right.status.kind === "limited") ||
+    Number(right.watched) - Number(left.watched) ||
     // Launch order, not activity, keeps rows still while their missions stream.
     compareIsoTimestamps(right.thread.createdAt, left.thread.createdAt) ||
     left.id.localeCompare(right.id)
@@ -68,27 +106,36 @@ function compareMissions(left: ChiefOfStaffMission, right: ChiefOfStaffMission):
 }
 
 /**
- * Launched missions by Chief of Staff thread. It reads the sidebar's own fleet and telemetry
- * selectors, so the header pill and the strip cannot disagree with the sidebar's counts.
+ * Launched and watched missions by Chief of Staff thread. It reads the sidebar's own fleet, links
+ * and telemetry, so the header pill and the strip cannot disagree with the sidebar's counts.
  */
 function createMissionIndexer() {
   const selectFleet = createNavThreadsSelector();
   const selectTelemetry = createNavTelemetrySelector();
-  // Keeps a mission's identity while its row and telemetry hold, so shallow selectors settle.
+  // Keeps a mission's identity while its row, telemetry and link hold, so shallow selectors settle.
   const missionsBySummary = new WeakMap<
     FlatNavThreadSummary,
-    { readonly telemetry: TelemetryChildSummary | undefined; readonly mission: ChiefOfStaffMission }
+    {
+      readonly telemetry: TelemetryChildSummary | undefined;
+      readonly missionByLink: Map<string, ChiefOfStaffMission>;
+    }
   >();
   let previousFleet: FlatNavThreadsResult | undefined;
   let previousTelemetry: ReadonlyMap<string, TelemetryChildSummary> | undefined;
-  let index: MissionsByLauncher = new Map();
+  let index: MissionsBySupervisor = new Map();
 
   const toMission = (
-    summary: FlatNavThreadSummary,
+    { summary, launched, watched, wakeGroups }: MissionLink,
     telemetry: TelemetryChildSummary | undefined,
   ): ChiefOfStaffMission => {
-    const cached = missionsBySummary.get(summary);
-    if (cached !== undefined && cached.telemetry === telemetry) return cached.mission;
+    let cached = missionsBySummary.get(summary);
+    if (cached === undefined || cached.telemetry !== telemetry) {
+      cached = { telemetry, missionByLink: new Map() };
+      missionsBySummary.set(summary, cached);
+    }
+    const linkKey = JSON.stringify([launched, watched, wakeGroups]);
+    const known = cached.missionByLink.get(linkKey);
+    if (known !== undefined) return known;
     const { thread } = summary;
     const status = resolveNavSummaryStatus(summary, telemetry, thread.lastVisitedAt ?? null);
     const mission: ChiefOfStaffMission = {
@@ -97,8 +144,11 @@ function createMissionIndexer() {
       status,
       group: summary.settled ? "settled" : (missionBucket(status) ?? "idle"),
       activeSubagentCount: Math.max(summary.activeSubagentCount, telemetry?.activeCount ?? 0),
+      launched,
+      watched,
+      wakeGroups,
     };
-    missionsBySummary.set(summary, { telemetry, mission });
+    cached.missionByLink.set(linkKey, mission);
     return mission;
   };
 
@@ -108,17 +158,14 @@ function createMissionIndexer() {
     if (fleet === previousFleet && telemetryByThreadId === previousTelemetry) return index;
     previousFleet = fleet;
     previousTelemetry = telemetryByThreadId;
-    const next = new Map<string, ChiefOfStaffMission[]>();
-    for (const summary of [...fleet.active, ...fleet.settled]) {
-      const { id, launchedByThreadId } = summary.thread;
-      if (launchedByThreadId === undefined || launchedByThreadId === id) continue;
-      const mission = toMission(summary, telemetryByThreadId.get(id));
-      const missions = next.get(launchedByThreadId);
-      if (missions === undefined) next.set(launchedByThreadId, [mission]);
-      else missions.push(mission);
-    }
-    for (const missions of next.values()) missions.sort(compareMissions);
-    index = next;
+    index = new Map(
+      Array.from(indexMissionLinks(fleet).bySupervisor, ([supervisorId, links]) => [
+        supervisorId,
+        links
+          .map((link) => toMission(link, telemetryByThreadId.get(link.summary.thread.id)))
+          .toSorted(compareMissions),
+      ]),
+    );
     return index;
   };
 }
@@ -129,8 +176,8 @@ registerSessionTeardown(() => {
 });
 
 /**
- * The missions one Chief of Staff follows, most urgent first. The header pill and the missions
- * strip both read this list, so any other source of missions is merged here.
+ * The missions one Chief of Staff launched or watches, most urgent first. The header pill and the
+ * missions strip both read this list.
  */
 export function selectChiefOfStaffMissions(
   state: Pick<CockpitStoreState, "shell" | "subagentTelemetryByKey">,
@@ -143,18 +190,49 @@ export function summarizeMissions(
   missions: ReadonlyArray<ChiefOfStaffMission>,
 ): ChiefOfStaffMissionSummary {
   if (missions.length === 0) return NO_MISSION_SUMMARY;
-  const count = (group: MissionGroup) =>
-    missions.reduce((total, mission) => total + Number(mission.group === group), 0);
+  const count = (matches: (mission: ChiefOfStaffMission) => boolean) =>
+    missions.reduce((total, mission) => total + Number(matches(mission)), 0);
   return {
-    blockedCount: count("blocked"),
-    liveCount: count("live"),
-    failedCount: count("failed"),
+    blockedCount: count(({ group }) => group === "blocked"),
+    liveCount: count(({ group }) => group === "live"),
+    failedCount: count(({ group }) => group === "failed"),
+    watchingCount: count((mission) => mission.watched && isAtRest(mission)),
     totalCount: missions.length,
   };
 }
 
 export function hasMissionActivity(summary: ChiefOfStaffMissionSummary): boolean {
-  return summary.blockedCount + summary.liveCount + summary.failedCount > 0;
+  return summary.blockedCount + summary.liveCount + summary.failedCount + summary.watchingCount > 0;
+}
+
+/**
+ * The roster in its given order, with each wake group gathered where its most urgent mission
+ * stands. A mission watched for two groups is listed in both, since each group waits for it.
+ */
+export function groupMissionRoster(
+  missions: ReadonlyArray<ChiefOfStaffMission>,
+): ReadonlyArray<ChiefOfStaffMission | MissionWakeGroup> {
+  const members = new Map<string, ChiefOfStaffMission[]>();
+  const roster: Array<ChiefOfStaffMission | string> = [];
+  for (const mission of missions) {
+    if (mission.wakeGroups.length === 0) roster.push(mission);
+    for (const wakeGroup of mission.wakeGroups) {
+      const known = members.get(wakeGroup);
+      if (known !== undefined) {
+        known.push(mission);
+        continue;
+      }
+      members.set(wakeGroup, [mission]);
+      roster.push(wakeGroup);
+    }
+  }
+  return roster.map((entry) => {
+    if (typeof entry !== "string") return entry;
+    const grouped = members.get(entry)!;
+    const { blockedCount, failedCount } = summarizeMissions(grouped);
+    const settledCount = grouped.filter(hasEnded).length;
+    return { wakeGroup: entry, missions: grouped, settledCount, blockedCount, failedCount };
+  });
 }
 
 export function missionsPanelId(threadId: string): string {

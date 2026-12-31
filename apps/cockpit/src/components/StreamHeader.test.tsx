@@ -1600,6 +1600,44 @@ describe("StreamHeader Chief of Staff badge and origin chip", () => {
     expect(pill()).toBeNull();
   });
 
+  it("counts watched threads with the launched ones, whoever launched them", () => {
+    const watching = (...targets: ReadonlyArray<string>) => ({
+      chiefOfStaffScope: "global" as const,
+      activeThreadWatches: targets.map((targetThreadId) => ({
+        watchId: `watch-${targetThreadId}`,
+        targetThreadId,
+      })),
+    });
+    const projectChief: Partial<WireOrchestrationV2ThreadShell> = {
+      launchedByThreadId: "operator",
+      chiefOfStaffScope: "project",
+    };
+    seedMissions([{ ...projectChief, status: "running" }], watching("mission-0"));
+    act(() => root.render(<StreamHeader />));
+    expect(pill()?.textContent).toBe("1 LIVE");
+
+    // The launched and watched mission counts once.
+    act(() =>
+      seedMissions(
+        [{ ...projectChief, status: "running" }, { status: "running" }],
+        watching("mission-0", "mission-1"),
+      ),
+    );
+    expect(pill()?.textContent).toBe("2 LIVE");
+
+    act(() => seedMissions([projectChief, {}], watching("mission-0")));
+    expect(pill()?.textContent).toBe("1 WATCHING");
+    expect(pill()?.dataset.tone).toBe("brand");
+    expect(pill()?.title).toBe("Show the missions this Chief of Staff launched or watches");
+
+    act(() => seedMissions([projectChief, { status: "failed" }], watching("mission-0")));
+    expect(pill()?.getAttribute("aria-label")).toBe("Missions: 1 FAILED · 1 WATCHING");
+    expect(pill()?.dataset.tone).toBe("fail");
+
+    act(() => seedMissions([projectChief], { chiefOfStaffScope: "global" }));
+    expect(pill()).toBeNull();
+  });
+
   it("counts a mission as blocked when only its subagent waits for the operator", () => {
     seedMissions([{ status: "running" }]);
     const subagent = makeHeaderThread("subagent", {

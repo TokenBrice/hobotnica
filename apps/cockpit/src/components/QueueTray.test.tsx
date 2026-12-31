@@ -359,6 +359,40 @@ describe("QueueTray", () => {
     expect(selectThread.mock.calls).toEqual([["alpha"], ["thread:unloaded-1234abcd"]]);
   });
 
+  it("names the wake group a queued thread watch wake belongs to", () => {
+    const queue = makeQueue(["grouped", "lone"]);
+    const wake = (wakeGroup?: string): WireOrchestrationV2Notification => ({
+      source: {
+        kind: "thread_watch",
+        watchId: "watch",
+        targetThreadId: "alpha",
+        eventKind: "settled",
+        ...(wakeGroup === undefined ? {} : { wakeGroup }),
+      },
+      outcome: "completed",
+      summary: 'Thread "Alpha" completed',
+    });
+    const projection = {
+      ...queue,
+      messages: queue.messages.map((message, index) => ({
+        ...message,
+        createdBy: "agent" as const,
+        notification: wake(index === 0 ? "phase-1" : undefined),
+      })),
+    };
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+    });
+    act(() => root.render(<QueueTray threadId="thread-1" />));
+    const rows = Array.from(container.querySelectorAll(".hud-queue-row"));
+    const wakeGroup = (row: Element) => row.querySelector<HTMLElement>("[data-watch-wake-group]");
+    expect(wakeGroup(rows[0]!)?.dataset.watchWakeGroup).toBe("phase-1");
+    expect(wakeGroup(rows[0]!)?.textContent).toBe("phase-1");
+    expect(wakeGroup(rows[0]!)?.title).toBe('Wake group "phase-1"');
+    expect(wakeGroup(rows[1]!)).toBeNull();
+  });
+
   it("does not send a queued message that left the live queue before the click", async () => {
     const dispatchCommand = renderQueue(["a", "b"]);
     await act(async () => {

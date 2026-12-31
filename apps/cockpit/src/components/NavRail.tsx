@@ -90,8 +90,10 @@ import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import {
   createMissionStatsReader,
+  indexMissionLinks,
   isInMission,
   resolveNavSummaryStatus,
+  supervises,
   type MissionStats,
 } from "./navMissions.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -653,7 +655,7 @@ function ThreadRowActions({
   );
 }
 
-/** Counts of the missions a Chief of Staff launched; pressing it isolates them in the rail. */
+/** Counts of the missions a Chief of Staff launched or watches; pressing it isolates them. */
 function MissionPill({
   threadId,
   title,
@@ -668,11 +670,12 @@ function MissionPill({
   readonly onToggle: (threadId: string) => void;
 }) {
   const t = useT("navigation");
-  const { total, live, blocked, failed } = stats;
+  const { total, live, blocked, failed, watching } = stats;
   const parts = [
     { tone: "live", count: live, label: t("{count} LIVE", { count: live }) },
     { tone: "blocked", count: blocked, label: t("{count} BLOCKED", { count: blocked }) },
     { tone: "failed", count: failed, label: t("{count} FAILED", { count: failed }) },
+    { tone: "watching", count: watching, label: t("{count} WATCHING", { count: watching }) },
   ].filter(({ count }) => count > 0);
   if (parts.length === 0) {
     const label =
@@ -723,6 +726,7 @@ const ThreadCard = memo(function ThreadCard({
   dropIndicator,
   lineageRelated,
   launcherTitle,
+  watcherTitle,
   missionStats,
   missionFilterActive,
   onToggleMissionFilter,
@@ -752,6 +756,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly dropIndicator: ThreadDropPlacement | null;
   readonly lineageRelated: boolean;
   readonly launcherTitle: string | null;
+  readonly watcherTitle: string | null;
   readonly missionStats: MissionStats | null;
   readonly missionFilterActive: boolean;
   readonly onToggleMissionFilter: (threadId: string) => void;
@@ -843,6 +848,7 @@ const ThreadCard = memo(function ThreadCard({
       showPortrait={showPortrait}
       statusSlotVisibilityClass={statusSlotVisibilityClass}
       launcherTitle={launcherTitle}
+      watcherTitle={watcherTitle}
       missionReadout={
         missionStats !== null ? (
           <MissionPill
@@ -1301,7 +1307,8 @@ export const NavRail = memo(function NavRail({
   // A launcher that lost its role or left the project scope takes its filter with it for good.
   if (missionFilterId !== null && missionLauncher === null) setMissionFilterId(null);
   // The spine has no chip to clear the filter with, so it keeps showing every thread.
-  const activeMissionId = isSpine ? null : (missionLauncher?.id ?? null);
+  const activeMission = isSpine ? null : missionLauncher;
+  const activeMissionId = activeMission?.id ?? null;
 
   const orderOverrideStates = useCockpitStore(
     useShallow((state) => {
@@ -1362,8 +1369,8 @@ export const NavRail = memo(function NavRail({
   );
   const scopedThreads = useCockpitStore(selectThreads);
   const flatThreads = useMemo<FlatNavThreadsResult>(() => {
-    if (activeMissionId === null) return scopedThreads;
-    const keep = ({ thread }: FlatNavThreadSummary) => isInMission(thread, activeMissionId);
+    if (activeMission === null) return scopedThreads;
+    const keep = ({ thread }: FlatNavThreadSummary) => isInMission(thread, activeMission);
     const settled = scopedThreads.settled.filter(keep);
     return {
       active: scopedThreads.active.filter(keep),
@@ -1371,7 +1378,7 @@ export const NavRail = memo(function NavRail({
       settledTotalCount: settled.length,
       unloadedSettledCount: scopedThreads.unloadedSettledCount,
     };
-  }, [activeMissionId, scopedThreads]);
+  }, [activeMission, scopedThreads]);
 
   // Lineage spans projects and searches, so it reads the whole loaded fleet, not the filtered rows.
   const selectFleet = useMemo(() => createNavThreadsSelector(), []);
@@ -1384,17 +1391,16 @@ export const NavRail = memo(function NavRail({
       ),
     [fleetThreads],
   );
+  const missionLinks = useMemo(() => indexMissionLinks(fleetThreads), [fleetThreads]);
   const readMissionStats = useMemo(() => createMissionStatsReader(), []);
-  const missionStatsByLauncher = useMemo(
-    () => readMissionStats(fleetThreads, telemetryByRootThreadId),
-    [fleetThreads, readMissionStats, telemetryByRootThreadId],
+  const missionStatsBySupervisor = useMemo(
+    () => readMissionStats(missionLinks, telemetryByRootThreadId),
+    [missionLinks, readMissionStats, telemetryByRootThreadId],
   );
   const lineageAnchor = lineageAnchorId === null ? undefined : fleetById.get(lineageAnchorId);
   const isLineageRelated = ({ thread }: FlatNavThreadSummary) =>
     lineageAnchor !== undefined &&
-    thread.id !== lineageAnchor.id &&
-    (thread.launchedByThreadId === lineageAnchor.id ||
-      lineageAnchor.launchedByThreadId === thread.id);
+    (supervises(lineageAnchor, thread) || supervises(thread, lineageAnchor));
 
   const showProjectSectors = groupByProject && scopedProject === null;
   // The command tier above everything else. Grouping leaves each project's own role in its sector.
@@ -2003,7 +2009,9 @@ export const NavRail = memo(function NavRail({
     // Rows without lineage highlight nothing, so hovering them must not re-render the rail.
     const hasLineage =
       id !== undefined &&
-      (missionStatsByLauncher.has(id) || fleetById.get(id)?.launchedByThreadId !== undefined);
+      (missionStatsBySupervisor.has(id) ||
+        missionLinks.watchersByTarget.has(id) ||
+        fleetById.get(id)?.launchedByThreadId !== undefined);
     setLineageAnchorId(hasLineage ? id : null);
   };
   const lineageHandlers = {
@@ -2100,7 +2108,8 @@ export const NavRail = memo(function NavRail({
             },
           }
         : {}),
-      ...(rowThreadId !== undefined && (isActiveMission || missionStatsByLauncher.has(rowThreadId))
+      ...(rowThreadId !== undefined &&
+      (isActiveMission || missionStatsBySupervisor.has(rowThreadId))
         ? {
             missionFilter: {
               active: isActiveMission,
@@ -2149,7 +2158,7 @@ export const NavRail = memo(function NavRail({
     ) {
       return null;
     }
-    if (activeMissionId !== null && !isInMission(activeProjectionThread, activeMissionId)) {
+    if (activeMission !== null && !isInMission(activeProjectionThread, activeMission)) {
       return null;
     }
     const project = projectsById[activeProjectionThread.projectId] ?? null;
@@ -2157,7 +2166,7 @@ export const NavRail = memo(function NavRail({
     const summary = createSettledNavSummaryFromAppThread(activeProjectionThread, project);
     return matchesFlatNavQuery(summary, normalizedQueryLower) ? summary : null;
   }, [
-    activeMissionId,
+    activeMission,
     activeProjectionThread,
     activeThreadId,
     effectiveSelectedProjectId,
@@ -2230,7 +2239,7 @@ export const NavRail = memo(function NavRail({
         knownThread.projectId !== effectiveSelectedProjectId
       )
         return;
-      if (activeMissionId !== null && !isInMission(knownThread, activeMissionId)) return;
+      if (activeMission !== null && !isInMission(knownThread, activeMission)) return;
       const project = projectsById[knownThread.projectId] ?? null;
       if (project?.archivedAt != null) return;
       seen.add(threadId);
@@ -2266,7 +2275,7 @@ export const NavRail = memo(function NavRail({
 
     return { active: activeRows, settled: settledRemoteRows };
   }, [
-    activeMissionId,
+    activeMission,
     activeRemoteSearch,
     effectiveSelectedProjectId,
     flatThreads,
@@ -2404,6 +2413,16 @@ export const NavRail = memo(function NavRail({
       launcherId === undefined || launcherId === activeMissionId
         ? undefined
         : fleetById.get(launcherId);
+    // One origin per card: the launcher names it, and a watching role only when no launcher does.
+    const watcher =
+      launcher === undefined
+        ? missionLinks.watchersByTarget
+            .get(summary.thread.id)
+            ?.find(
+              ({ id, chiefOfStaffScope }) =>
+                chiefOfStaffScope !== undefined && id !== launcherId && id !== activeMissionId,
+            )
+        : undefined;
     const isDragging = dragState?.threadId === summary.thread.id;
     const dropIndicator =
       dragState !== null && dragState.targetId === summary.thread.id ? dragState.placement : null;
@@ -2429,8 +2448,9 @@ export const NavRail = memo(function NavRail({
         dropIndicator={dropIndicator}
         lineageRelated={isLineageRelated(summary)}
         launcherTitle={launcher === undefined ? null : launcher.title || t("Untitled thread")}
+        watcherTitle={watcher === undefined ? null : watcher.title || t("Untitled thread")}
         missionStats={
-          isChiefRow(summary) ? (missionStatsByLauncher.get(summary.thread.id) ?? null) : null
+          isChiefRow(summary) ? (missionStatsBySupervisor.get(summary.thread.id) ?? null) : null
         }
         missionFilterActive={summary.thread.id === activeMissionId}
         onToggleMissionFilter={handleToggleMissionFilter}
@@ -2552,7 +2572,7 @@ export const NavRail = memo(function NavRail({
     scopedProject !== null &&
     activeMissionId !== null &&
     normalizedQuery.length === 0 &&
-    missionStatsByLauncher.has(activeMissionId) &&
+    missionStatsBySupervisor.has(activeMissionId) &&
     [...flatThreads.active, ...flatThreads.settled].every(
       ({ thread }) => thread.id === activeMissionId,
     );

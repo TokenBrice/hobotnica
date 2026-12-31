@@ -757,5 +757,6 @@ export default {
   Cancelled: "Отказано",
   Interrupted: "Прекинуто",
   "Wake group": "Група за буђење",
+  'Wake group "{name}"': "Група за буђење „{name}“",
   Review: "Прегледај",
 } satisfies Messages;

@@ -617,6 +617,13 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         "3 watched threads settled",
         "completed",
       ),
+      wake(
+        "grouped",
+        9,
+        { ...blocked("later", "user_input"), wakeGroup: "phase-1" },
+        `${title} has a question`,
+        "updated",
+      ),
     ];
     const mission = (requestId: string | null) =>
       makeThreadShell("mission", {
@@ -666,7 +673,15 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       ["failed", "Failed", "fail"],
       ["interrupted", "Interrupted", "muted"],
       ["group", "Wake group", "cyan"],
+      ["question", "Question", "input"],
     ]);
+    const wakeGroups = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-watch-wake-group]"),
+    );
+    expect(wakeGroups.map((pill) => [pill.dataset.watchWakeGroup, pill.textContent])).toEqual([
+      ["phase-1", "phase-1"],
+    ]);
+    expect(watchRow("grouped").contains(wakeGroups[0]!)).toBe(true);
 
     // Only the request that still waits offers a review.
     const reviews = () => container.querySelectorAll<HTMLButtonElement>("[data-watch-review]");

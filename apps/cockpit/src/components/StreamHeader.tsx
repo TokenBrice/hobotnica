@@ -160,13 +160,12 @@ function MissionsPill({
   readonly buttonRef: RefObject<HTMLButtonElement | null> | undefined;
 }) {
   const t = useT("navigation");
-  const { blockedCount, failedCount, liveCount, totalCount } = summary;
-  const tone =
-    blockedCount > 0 ? "warn" : failedCount > 0 ? "fail" : liveCount > 0 ? "cyan" : "muted";
+  const { blockedCount, failedCount, liveCount, watchingCount, totalCount } = summary;
   const segments = [
     { tone: "cyan", count: liveCount, label: t("{count} LIVE", { count: liveCount }) },
     { tone: "warn", count: blockedCount, label: t("{count} BLOCKED", { count: blockedCount }) },
     { tone: "fail", count: failedCount, label: t("{count} FAILED", { count: failedCount }) },
+    { tone: "brand", count: watchingCount, label: t("{count} WATCHING", { count: watchingCount }) },
   ].filter(({ count }) => count > 0);
   if (segments.length === 0) {
     segments.push({
@@ -175,6 +174,9 @@ function MissionsPill({
       label: t(totalCount === 1 ? "{count} mission" : "{count} missions", { count: totalCount }),
     });
   }
+  const tone = ["warn", "fail", "cyan", "brand", "muted"].find((candidate) =>
+    segments.some((segment) => segment.tone === candidate),
+  );
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
     <button
@@ -189,8 +191,8 @@ function MissionsPill({
       })}
       title={
         expanded
-          ? t("Hide the missions this Chief of Staff launched")
-          : t("Show the missions this Chief of Staff launched")
+          ? t("Hide the missions this Chief of Staff launched or watches")
+          : t("Show the missions this Chief of Staff launched or watches")
       }
       onClick={onToggle}
       className="hud-stamp hud-tag hud-cos-pill"

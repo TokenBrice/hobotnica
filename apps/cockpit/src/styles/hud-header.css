@@ -137,6 +137,10 @@
   color: var(--status-failed);
 }
 
+.hud-cos-segment[data-segment-tone="brand"] {
+  color: var(--accent-brand);
+}
+
 .hud-cos-separator {
   color: var(--ink-muted);
 }

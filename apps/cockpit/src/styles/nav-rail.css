@@ -787,7 +787,7 @@
 
 /* Mission lineage: counts on the launcher, origin on the launched, one tint linking both. */
 .nav-mission-pill {
-  flex-shrink: 0;
+  max-width: 100%;
   padding: 0 5px;
   border: 1px solid var(--hairline-strong);
   border-radius: 2px;
@@ -798,9 +798,14 @@
   font-weight: 600;
   line-height: 14px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  text-align: left;
   pointer-events: auto;
   cursor: pointer;
+}
+/* Four counts can outgrow a card, so the pill breaks between them, never inside one. */
+.nav-mission-pill > span {
+  display: inline-block;
+  white-space: pre;
 }
 .nav-mission-pill:hover,
 .nav-mission-pill[aria-pressed="true"] {
@@ -819,6 +824,9 @@
 }
 .nav-mission-pill [data-mission-count="failed"] {
   color: var(--status-failed);
+}
+.nav-mission-pill [data-mission-count="watching"] {
+  color: var(--accent-brand);
 }
 
 .nav-mission-origin {

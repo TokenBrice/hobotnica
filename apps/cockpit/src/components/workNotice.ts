@@ -223,6 +223,13 @@ export function noticeThreadId(item: Pick<WireOrchestrationV2Notification, "sour
   return noticeThreadIds(item)[0] ?? null;
 }
 
+/** The wake group a thread watch wake belongs to. Older wakes and lone watches name none. */
+export function threadWatchWakeGroup({
+  source,
+}: Pick<WireOrchestrationV2Notification, "source">): string | null {
+  return source.kind === "thread_watch" ? (source.wakeGroup ?? null) : null;
+}
+
 export type ThreadWatchKind =
   | "question"
   | "approval"
