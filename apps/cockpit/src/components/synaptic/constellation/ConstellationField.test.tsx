@@ -32,7 +32,7 @@ import {
   evaluateOrbitalFrame,
 } from "./constellationScene.ts";
 
-function makeSystems(withActiveOrbit = true, command = false) {
+function makeSystems(withActiveOrbit = true, command?: "quiet" | "watch") {
   const t1 = makeThreadShell("t1", {
     projectId: "proj-a",
     title: "Refactor auth",
@@ -52,9 +52,24 @@ function makeSystems(withActiveOrbit = true, command = false) {
       projectsById: { "proj-a": makeProject({ id: "proj-a", title: "fire-sharker" }) },
       threadsById: command
         ? {
-            t1: { ...t1, chiefOfStaffScope: "global" },
+            t1: {
+              ...t1,
+              chiefOfStaffScope: "global",
+              activeThreadWatches:
+                command === "watch"
+                  ? [
+                      { watchId: "1", targetThreadId: "t2" },
+                      { watchId: "2", targetThreadId: "t3" },
+                    ]
+                  : [],
+            },
             t2: { ...t2, chiefOfStaffScope: "project", pendingOperatorActionCount: 1 },
-            t3: makeThreadShell("t3", { projectId: "proj-b", launchedByThreadId: "t1" }),
+            t3: makeThreadShell("t3", {
+              projectId: "proj-b",
+              launchedByThreadId: "t1",
+              activeThreadWatches:
+                command === "watch" ? [{ watchId: "3", targetThreadId: "t2" }] : [],
+            }),
             t4: makeThreadShell("t4", { projectId: "proj-c", chiefOfStaffScope: "project" }),
           }
         : { t1, t2 },
@@ -138,12 +153,13 @@ describe("ConstellationField", () => {
   }
 
   it("renders command rings, status, link styles, emphasis and legend on the static SVG map", () => {
-    const systems = makeSystems(false, true);
+    const systems = makeSystems(false, "quiet");
     renderField({ systems });
     const legend = container.querySelector('[data-slot="constellation-legend"]')!;
     expect(legend.textContent).toContain("Command link");
     expect(legend.textContent).toContain("Tier link");
     expect(legend.textContent).toContain("Same repo");
+    expect(legend.textContent).not.toContain("Active watch");
     expect(container.querySelector(".syn-star-svg-repo-link")).toBeNull();
     const global = container.querySelector('.syn-star-svg-bezel[data-scope="global"]')!;
     const project = container.querySelector('.syn-star-svg-bezel[data-scope="project"]')!;
@@ -165,6 +181,29 @@ describe("ConstellationField", () => {
     expect(Number(launch.getAttribute("opacity"))).toBeGreaterThan(alpha);
     expect(tier.getAttribute("data-dimmed")).toBe("true");
     expect(launch.hasAttribute("data-dimmed")).toBe(false);
+    const watched = makeSystems(false, "watch");
+    renderField({ systems: watched, selection: { kind: "thread", threadId: "t3" } });
+    expect(legend.textContent).toContain("Active watch");
+    const active = container.querySelectorAll<SVGGElement>(
+      '.syn-star-svg-command[data-active-watch="true"]',
+    );
+    expect(Array.from(active, (g) => g.dataset.kind).sort()).toEqual(["launched", "tier", "watch"]);
+    for (const g of active) {
+      const path = g.querySelector(":scope > path")!;
+      expect(path.hasAttribute("stroke-dasharray")).toBe(false);
+      expect(g.querySelector(".syn-star-svg-watch-halo path")?.getAttribute("d")).toBe(
+        path.getAttribute("d"),
+      );
+      expect(g.querySelector(":scope > polyline")).not.toBeNull();
+      expect(g.hasAttribute("data-dimmed")).toBe(g.dataset.kind === "tier");
+    }
+    expect(container.querySelectorAll(".syn-star-svg-command path[stroke-dasharray]")).toHaveLength(
+      1,
+    );
+    expect(container.querySelector(".syn-star-svg-repo-link")).toBeNull();
+    renderField({ systems });
+    expect(legend.textContent).not.toContain("Active watch");
+    expect(container.querySelector(".syn-star-svg-watch-halo")).toBeNull();
     renderField({ systems: makeSystems(false) });
     expect(legend.textContent).not.toContain("Command link");
     expect(container.querySelector(".syn-star-svg-bezel")).toBeNull();
@@ -1860,6 +1899,12 @@ describe("ConstellationField", () => {
       useCockpitStore.setState({ hudIntensity: "overdrive" });
     });
 
+    const media = new Map<string, EventTarget & { matches: boolean }>();
+    vi.stubGlobal("matchMedia", (query: string) => {
+      const target = media.get(query) ?? Object.assign(new EventTarget(), { matches: false });
+      media.set(query, target);
+      return target;
+    });
     const soloIdle = selectConstellationSystems({
       shell: {
         ...createInitialShellState(),
@@ -1880,6 +1925,42 @@ describe("ConstellationField", () => {
     });
     renderField({ systems: soloIdle });
     expect(raf).not.toHaveBeenCalled();
+
+    const quiet = makeSystems(false, "quiet");
+    const watched = makeSystems(false, "watch");
+    renderField({ systems: quiet });
+    expect(queue.size).toBe(0);
+    renderField({ systems: watched });
+    expect(container.querySelector('[data-render-tier="canvas"]')).not.toBeNull();
+    expect(queue.size).toBe(1);
+    const resetWatch = panOutOfView();
+    expect(queue.size).toBe(0);
+    resetWatch();
+    expect(queue.size).toBe(1);
+    renderField({ systems: quiet });
+    expect(queue.size).toBe(0);
+
+    const reduce = "(prefers-reduced-motion: reduce)";
+    const forced = "(forced-colors: active)";
+    renderField({ systems: watched });
+    const setMedia = (query: string, matches: boolean) => {
+      const target = media.get(query)!;
+      target.matches = matches;
+      act(() => {
+        target.dispatchEvent(new Event("change"));
+      });
+    };
+    setMedia(reduce, true);
+    expect(queue.size).toBe(0);
+    setMedia(reduce, false);
+    expect(queue.size).toBe(1);
+    setMedia(forced, true);
+    expect(queue.size).toBe(0);
+    expect(
+      container.querySelectorAll('.syn-star-svg-command[data-active-watch="true"]'),
+    ).toHaveLength(3);
+    setMedia(forced, false);
+    expect(queue.size).toBe(1);
 
     const soloWithAlert = selectConstellationSystems({
       shell: {

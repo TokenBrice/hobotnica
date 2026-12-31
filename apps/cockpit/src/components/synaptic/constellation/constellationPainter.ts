@@ -719,9 +719,8 @@ export function paintConstellationLive(
   }
 
   for (const { link, arcs, arrow, pointAt } of commandSightlines(scene, camera, plateRects)) {
-    const from = systemByThread.get(link.fromThreadId)!;
-    const to = systemByThread.get(link.toThreadId)!;
     const vector = commandVector(link, selectedThreadId, hoveredThreadId);
+    const color = link.activeWatch ? tokens.cyan : tokens.brand;
     const start = arcs[0]!.start;
     ctx.save();
     ctx.beginPath();
@@ -733,23 +732,29 @@ export function paintConstellationLive(
       ctx.lineTo(arrow[1].x, arrow[1].y);
       ctx.lineTo(arrow[2].x, arrow[2].y);
     }
-    ctx.strokeStyle = rgba(tokens.brand, vector.alpha);
-    ctx.lineWidth = vector.width;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
+    if (link.activeWatch) {
+      ctx.strokeStyle = rgba(tokens.brand, vector.alpha * vector.haloAlpha);
+      ctx.lineWidth = vector.haloWidth;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = rgba(color, vector.alpha);
+    ctx.lineWidth = vector.width;
     ctx.stroke();
 
     if (
       rich &&
       options.timeSec !== undefined &&
-      link.kind === "launched" &&
-      (from.severity === "active" || to.severity === "active")
+      !vector.dimmed &&
+      (link.activeWatch ||
+        (link.kind === "launched" && systemByThread.get(link.toThreadId)?.severity === "active"))
     ) {
       visibleEffects ||= arcs.some((arc) => visibleSightline(arc, camera, width, height));
       const { x, y } = pointAt((timeSec * 0.44) % 1);
       ctx.beginPath();
       ctx.arc(x, y, 5, 0, TAU);
-      ctx.fillStyle = rgba(tokens.brand, vector.alpha * 0.46);
+      ctx.fillStyle = rgba(color, vector.alpha * 0.46);
       ctx.fill();
       ctx.beginPath();
       ctx.arc(x, y, 2.3, 0, TAU);

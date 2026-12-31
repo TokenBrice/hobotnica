@@ -42,7 +42,21 @@ function buildFixtureSystems(command = false) {
       threadsById: command
         ? {
             t1: { ...t1, chiefOfStaffScope: "project", launchedByThreadId: "global" },
-            global: makeThreadShell("global", { title: "Ops lead", chiefOfStaffScope: "global" }),
+            global: makeThreadShell("global", {
+              title: "Ops lead",
+              chiefOfStaffScope: "global",
+              activeThreadWatches: [
+                { watchId: "1", targetThreadId: "t1", wakeGroup: "build" },
+                { watchId: "2", targetThreadId: "peer", wakeGroup: "release" },
+                { watchId: "3", targetThreadId: "peer", wakeGroup: "verify" },
+                { watchId: "4", targetThreadId: "settled" },
+              ],
+            }),
+            peer: makeThreadShell("peer", {
+              title: "Tools lead",
+              projectId: "proj-b",
+              chiefOfStaffScope: "project",
+            }),
             worker: makeThreadShell("worker", {
               title: "Review",
               launchedByThreadId: "t1",
@@ -161,6 +175,54 @@ describe("ConstellationInspector", () => {
       container.querySelector<HTMLButtonElement>('[data-slot="constellation-launcher"]')!.click(),
     );
     expect(selectThread).toHaveBeenCalledWith("global");
+  });
+
+  it("reveals watches and their origins independently of launches and opens beside on Shift+click", () => {
+    const systems = buildFixtureSystems(true);
+    const selectThread = vi.fn();
+    useCockpitStore.setState({ selectThread });
+    const onRevealThread = vi.fn();
+    const props = renderInspector({
+      systems,
+      selection: { kind: "thread", threadId: "global" },
+      onRevealThread,
+    });
+    const roster = container.querySelector('[data-slot="constellation-active-watches"]')!;
+    expect(roster.querySelectorAll("button")).toHaveLength(3);
+    const peer = roster.querySelector<HTMLButtonElement>('[data-thread-id="peer"]')!;
+    expect(peer.textContent).toContain("Tools lead");
+    expect(
+      Array.from(peer.querySelectorAll(".syn-const-wake-group"), (el) => el.textContent),
+    ).toEqual(["release", "verify"]);
+    expect(
+      container.querySelector('[data-slot="constellation-launches"] [data-thread-id="peer"]'),
+    ).toBeNull();
+    const shiftClick = (element: HTMLButtonElement) =>
+      act(() => {
+        element.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+      });
+    shiftClick(peer);
+    expect(props.onOpenBeside).toHaveBeenCalledWith("peer");
+    expect(onRevealThread).not.toHaveBeenCalled();
+    act(() => peer.click());
+    expect(props.onSelect).toHaveBeenCalledWith({ kind: "thread", threadId: "peer" });
+    expect(onRevealThread).toHaveBeenCalledWith("peer");
+    expect(selectThread).not.toHaveBeenCalled();
+    act(() => roster.querySelector<HTMLButtonElement>('[data-thread-id="settled"]')!.click());
+    expect(selectThread).toHaveBeenCalledWith("settled");
+
+    renderInspector({ ...props, selection: { kind: "thread", threadId: "t1" } });
+    const watcher = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-watcher"]',
+    )!;
+    expect(watcher.textContent).toContain("Watched by Ops lead");
+    expect(watcher.querySelector(".syn-const-wake-group")?.textContent).toBe("build");
+    expect(container.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
+    shiftClick(watcher);
+    expect(props.onOpenBeside).toHaveBeenCalledWith("global");
+    act(() => watcher.click());
+    expect(props.onSelect).toHaveBeenCalledWith({ kind: "thread", threadId: "global" });
+    expect(onRevealThread).toHaveBeenCalledWith("global");
   });
 
   it("renders nothing when no star, seat, collision, or unowned item is selected", () => {

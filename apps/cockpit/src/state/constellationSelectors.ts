@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ActiveThreadWatchSummary,
   WireOrchestrationV2ThreadShell,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -81,6 +82,13 @@ export interface ConstellationPullRequestBadge {
   readonly count: number;
 }
 
+interface ConstellationWatchPeer {
+  readonly threadId: string;
+  readonly title: string;
+  readonly watchCount: number;
+  readonly wakeGroups: ReadonlyArray<string>;
+}
+
 /** One orchestrating root thread and its orbiting subagents, without a wrapping project hub node. */
 export interface ConstellationSystem {
   readonly thread: ConstellationThreadNode;
@@ -90,6 +98,10 @@ export interface ConstellationSystem {
   /** Loaded roots, including settled children hidden by the current map scope. */
   readonly launchedThreadIds: ReadonlyArray<string>;
   readonly launchedThreads: ReadonlyArray<ConstellationThreadNode>;
+  readonly activeWatches: ReadonlyArray<WireOrchestrationV2ActiveThreadWatchSummary>;
+  readonly watchTargets: ReadonlyArray<ConstellationWatchPeer>;
+  readonly watchedBy: ReadonlyArray<ConstellationWatchPeer>;
+  readonly watchedByThreadIds: ReadonlyArray<string>;
   readonly projectId: string;
   readonly project: WireOrchestrationProjectShell | null;
   readonly projectTitle: string;
@@ -261,6 +273,34 @@ export function selectVisibleUnownedTasks(
   );
 }
 
+function indexThreadWatches(
+  thread: WireOrchestrationV2ThreadShell,
+  threads: ConstellationSourceState["shell"]["threadsById"],
+  incoming: Map<string, ConstellationWatchPeer[]>,
+) {
+  const groups = new Map<string, { count: number; names: Set<string> }>();
+  for (const { targetThreadId, wakeGroup } of thread.activeThreadWatches ?? []) {
+    if (targetThreadId === thread.id) continue;
+    const group = groups.get(targetThreadId) ?? { count: 0, names: new Set<string>() };
+    group.count++;
+    if (wakeGroup) group.names.add(wakeGroup);
+    groups.set(targetThreadId, group);
+  }
+  return [...groups.keys()].sort().map((threadId) => {
+    const { count: watchCount, names } = groups.get(threadId)!;
+    const wakeGroups = [...names].sort();
+    const watchers = incoming.get(threadId) ?? [];
+    watchers.push({
+      threadId: thread.id,
+      title: thread.title || thread.id,
+      watchCount,
+      wakeGroups,
+    });
+    incoming.set(threadId, watchers);
+    return { threadId, title: threads[threadId]?.title || threadId, watchCount, wakeGroups };
+  });
+}
+
 /** Flat orchestrator-first star systems across all projects (no project hub grouping). */
 export function selectConstellationSystems(
   state: ConstellationSourceState,
@@ -269,14 +309,15 @@ export function selectConstellationSystems(
   const index = selectFleetIndex(state);
   const scope = selectFleetScope(index, filter);
   const children = new Map<string, ConstellationThreadNode[]>();
+  const outgoing = new Map<string, ConstellationWatchPeer[]>();
+  const incoming = new Map<string, ConstellationWatchPeer[]>();
   for (const root of index.roots) {
-    const { launchedByThreadId, id, projectId } = root.thread;
-    if (
-      launchedByThreadId == null ||
-      launchedByThreadId === id ||
-      !isProjectActive(state.shell.projectsById, projectId)
-    )
-      continue;
+    const { launchedByThreadId, id, projectId, activeThreadWatches } = root.thread;
+    if (!isProjectActive(state.shell.projectsById, projectId)) continue;
+    if (activeThreadWatches?.length) {
+      outgoing.set(id, indexThreadWatches(root.thread, state.shell.threadsById, incoming));
+    }
+    if (launchedByThreadId == null || launchedByThreadId === id) continue;
     const group = children.get(launchedByThreadId) ?? [];
     group.push(buildThreadNode(root));
     children.set(launchedByThreadId, group);
@@ -289,6 +330,8 @@ export function selectConstellationSystems(
       const project = state.shell.projectsById[root.thread.projectId] ?? null;
       const launchedByThreadId = root.thread.launchedByThreadId ?? null;
       const launchedThreads = children.get(root.thread.id)?.sort(compareThreadNodes) ?? [];
+      const watchedBy =
+        incoming.get(root.thread.id)?.sort((a, b) => a.threadId.localeCompare(b.threadId)) ?? [];
       return {
         thread,
         chiefOfStaffScope: root.thread.chiefOfStaffScope ?? null,
@@ -299,6 +342,10 @@ export function selectConstellationSystems(
             : (state.shell.threadsById[launchedByThreadId] ?? null),
         launchedThreadIds: launchedThreads.map((child) => child.thread.id),
         launchedThreads,
+        activeWatches: root.thread.activeThreadWatches ?? [],
+        watchTargets: outgoing.get(root.thread.id) ?? [],
+        watchedBy,
+        watchedByThreadIds: watchedBy.map((watcher) => watcher.threadId),
         projectId: root.thread.projectId,
         project,
         projectTitle: project?.title ?? root.thread.projectId,

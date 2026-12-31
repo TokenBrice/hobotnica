@@ -284,6 +284,8 @@ export interface StarSystemMark {
   readonly chiefOfStaffScope: ConstellationSystem["chiefOfStaffScope"];
   readonly launchedByThreadId: string | null;
   readonly launchedThreadIds: ReadonlyArray<string>;
+  readonly activeWatches: ConstellationSystem["activeWatches"];
+  readonly watchedByThreadIds: ReadonlyArray<string>;
   readonly inCommandBand: boolean;
   readonly projectId: string;
   readonly projectTitle: string;
@@ -319,8 +321,12 @@ export interface RepoConstellationLink extends ConstellationLink {
   readonly projectTitle: string;
 }
 
-export type CommandConstellationLink = ConstellationLink &
-  ({ readonly kind: "launched" } | { readonly kind: "tier" });
+export interface CommandConstellationLink extends ConstellationLink {
+  readonly kind: "launched" | "tier" | "watch";
+  readonly activeWatch: boolean;
+  readonly wakeGroups: ReadonlyArray<string>;
+  readonly watchCount: number;
+}
 
 export interface ConstellationFocusItem {
   readonly id: string;
@@ -848,9 +854,20 @@ function seedCommandBands(
   const projects: number[] = [];
   const other: number[] = [];
   const children = new Map<number, number[]>();
+  // Only chiefs lend their band to a watched root. Peer watches can be reciprocal.
+  const supervisingChief = new Map<string, number>();
   for (const [i, system] of ordered.entries()) {
-    const parent =
+    if (system.chiefOfStaffScope === null) continue;
+    for (const { threadId } of system.watchTargets) {
+      if (system.chiefOfStaffScope === "project" || !supervisingChief.has(threadId)) {
+        supervisingChief.set(threadId, i);
+      }
+    }
+  }
+  for (const [i, system] of ordered.entries()) {
+    const launcher =
       system.launchedByThreadId === null ? undefined : index.get(system.launchedByThreadId);
+    const parent = launcher ?? supervisingChief.get(system.thread.thread.id);
     if (system.chiefOfStaffScope === "global") global.push(i);
     else if (system.chiefOfStaffScope === "project") projects.push(i);
     else if (parent === undefined || parent === i) other.push(i);
@@ -1152,6 +1169,11 @@ function placementKey(
       sys.projectTitle,
       sys.chiefOfStaffScope,
       sys.launchedByThreadId,
+      sys.watchTargets.map(({ threadId, watchCount, wakeGroups }) => [
+        threadId,
+        watchCount,
+        wakeGroups,
+      ]),
       fp.orbitRadius,
       fp.plateHalfW,
       fp.plateTop,
@@ -1167,25 +1189,33 @@ function buildConstellationLinks(
 ) {
   const global = ordered.find((sys) => sys.chiefOfStaffScope === "global")?.thread.thread.id;
   const byId = new Map(ordered.map((sys, i) => [sys.thread.thread.id, centers[i]!]));
-  const commandLinks: CommandConstellationLink[] = [];
+  const directed = new Map<string, CommandConstellationLink>();
   const pairs = new Set<string>();
   const pair = (a: string, b: string) => JSON.stringify(a < b ? [a, b] : [b, a]);
   const add = (
-    kind: CommandConstellationLink["kind"],
+    relation: CommandConstellationLink["kind"],
     fromThreadId: string,
     toThreadId: string,
+    watch?: ConstellationSystem["watchTargets"][number],
   ) => {
     const from = byId.get(fromThreadId);
+    const to = byId.get(toThreadId);
+    if (from === undefined || to === undefined || fromThreadId === toThreadId) return;
     const key = pair(fromThreadId, toThreadId);
-    if (from === undefined || fromThreadId === toThreadId || pairs.has(key)) return;
+    if (watch === undefined && pairs.has(key)) return;
     pairs.add(key);
-    commandLinks.push({
+    const direction = JSON.stringify([fromThreadId, toThreadId]);
+    const kind = directed.get(direction)?.kind ?? relation;
+    directed.set(direction, {
       id: JSON.stringify([kind, fromThreadId, toThreadId]),
       kind,
+      activeWatch: watch !== undefined,
+      watchCount: watch?.watchCount ?? 0,
+      wakeGroups: watch?.wakeGroups ?? [],
       fromThreadId,
       toThreadId,
       from,
-      to: byId.get(toThreadId)!,
+      to,
     });
   };
   // Promotion can reverse the tier direction. Reserve explicit launches before inferred links.
@@ -1198,12 +1228,17 @@ function buildConstellationLinks(
       if (sys.chiefOfStaffScope === "project") add("tier", global, sys.thread.thread.id);
     }
   }
+  for (const sys of ordered) {
+    for (const target of sys.watchTargets) {
+      add("watch", sys.thread.thread.id, target.threadId, target);
+    }
+  }
   const mst = buildRepoConstellationLinks(ordered, centers);
   const repoLinks =
     pairs.size === 0
       ? mst
       : mst.filter((link) => !pairs.has(pair(link.fromThreadId, link.toThreadId)));
-  return { repoLinks, commandLinks };
+  return { repoLinks, commandLinks: [...directed.values()] };
 }
 
 /** O(n^2) Prim minimum spanning tree per project with deterministic tie-breaking. */
@@ -1759,6 +1794,8 @@ function layoutConstellationScene(
       chiefOfStaffScope: system.chiefOfStaffScope,
       launchedByThreadId: system.launchedByThreadId,
       launchedThreadIds: system.launchedThreadIds,
+      activeWatches: system.activeWatches,
+      watchedByThreadIds: system.watchedByThreadIds,
       inCommandBand,
       projectId: system.projectId,
       projectTitle: system.projectTitle,
@@ -1795,6 +1832,10 @@ function layoutConstellationScene(
   for (const mark of keyboardOrder) {
     const statusText = threadStatusLabel(mark.system.thread, t);
     const tier = commandTierLabel(mark.chiefOfStaffScope, t);
+    const watching =
+      mark.activeWatches.length > 0
+        ? t("Watching · {count}", { count: mark.activeWatches.length })
+        : null;
     const seatCountText =
       mark.system.agents.length === 1
         ? t("{count} subagent", { count: 1 })
@@ -1804,7 +1845,7 @@ function layoutConstellationScene(
       threadId: mark.threadId,
       kind: "thread",
       selection: { kind: "thread", threadId: mark.threadId },
-      label: [mark.title, tier, statusText, seatCountText, mark.projectTitle]
+      label: [mark.title, tier, watching, statusText, seatCountText, mark.projectTitle]
         .filter(Boolean)
         .join(" · "),
     });

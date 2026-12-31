@@ -322,6 +322,65 @@ describe("ConstellationView", () => {
     }
   });
 
+  it("tracks a regular thread's watches across Cards, inspector navigation and delivery", async () => {
+    const watcher = makeNavThread("watcher", "proj-b", { title: "Coordinator" });
+    seedFleet({
+      extraThreads: [
+        {
+          ...watcher,
+          activeThreadWatches: [
+            { watchId: "1", targetThreadId: "alpha-run", wakeGroup: "release" },
+            { watchId: "2", targetThreadId: "alpha-run" },
+          ],
+        },
+      ],
+    });
+    renderView();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-star-id="thread:watcher"]')!.click(),
+    );
+    act(() => container.querySelector<HTMLButtonElement>('button[data-mode="cards"]')!.click());
+    const card = (id: string) =>
+      container.querySelector<HTMLElement>(
+        `[data-slot="constellation-system-card"][data-thread-id="${id}"]`,
+      )!;
+    expect(card("watcher").textContent).toContain("Watching · 2");
+    const target = card("alpha-run");
+    target.scrollIntoView = vi.fn();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-slot="constellation-watch-target"]')!
+        .click(),
+    );
+    expect(target.scrollIntoView).toHaveBeenCalledOnce();
+    const origin = () => container.querySelector('[data-slot="constellation-watcher"]');
+    expect(origin()?.textContent).toContain("Watched by Coordinator");
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(card("watcher").textContent).toContain("Прати · 2");
+      expect(origin()?.textContent).toContain("Прати нит Coordinator");
+      expect(origin()?.textContent).toContain("release");
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+    act(() => {
+      const { shell } = useCockpitStore.getState();
+      useCockpitStore.setState({
+        shell: { ...shell, threadsById: { ...shell.threadsById, watcher } },
+      });
+    });
+    expect(origin()).toBeNull();
+    expect(card("watcher").querySelector(".syn-const-command-head")).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('button[data-mode="holo"]')!.click());
+    expect(
+      container.querySelector('[data-slot="constellation-legend"]')!.textContent,
+    ).not.toContain("Active watch");
+  });
+
   it("reveals offscreen launches and launchers without moving the map on Shift+click", () => {
     seedFleet({
       extraThreads: [

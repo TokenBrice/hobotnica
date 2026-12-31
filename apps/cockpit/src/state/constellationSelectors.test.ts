@@ -161,6 +161,48 @@ const ALL_THREADS = [alphaRunning, alphaIdle, betaNeedsYou, betaSettled, childSh
 const ALL_SEATS = [seatClaude, seatCodex, seatDone, betaSeat];
 
 describe("selectConstellationSystems", () => {
+  it("groups watches by peer in both directions, including settled roots outside the map scope", () => {
+    const activeThreadWatches = [
+      { watchId: "1", targetThreadId: betaNeedsYou.id, wakeGroup: "docs" },
+      { watchId: "2", targetThreadId: betaNeedsYou.id, wakeGroup: "docs" },
+      { watchId: "3", targetThreadId: betaSettled.id },
+    ];
+    const systems = selectConstellationSystems(
+      buildSource(
+        [
+          { ...alphaRunning, activeThreadWatches },
+          betaNeedsYou,
+          {
+            ...betaSettled,
+            activeThreadWatches: [{ watchId: "4", targetThreadId: betaNeedsYou.id }],
+          },
+        ],
+        [],
+      ),
+    );
+    expect(systems).toHaveLength(2);
+    expect(systems[0]).toMatchObject({
+      activeWatches: activeThreadWatches,
+      watchTargets: [
+        {
+          threadId: betaNeedsYou.id,
+          title: betaNeedsYou.title,
+          watchCount: 2,
+          wakeGroups: ["docs"],
+        },
+        { threadId: betaSettled.id, title: betaSettled.title, watchCount: 1, wakeGroups: [] },
+      ],
+    });
+    expect(systems[1]).toMatchObject({
+      activeWatches: [],
+      watchedByThreadIds: [alphaRunning.id, betaSettled.id],
+      watchedBy: [
+        { threadId: alphaRunning.id, title: alphaRunning.title, wakeGroups: ["docs"] },
+        { threadId: betaSettled.id, wakeGroups: [] },
+      ],
+    });
+  });
+
   it("keeps loaded launch children across scopes, excluding delegates and archived threads", () => {
     const launcher = { ...alphaRunning, chiefOfStaffScope: "global" as const };
     const origin = { launchedByThreadId: launcher.id };

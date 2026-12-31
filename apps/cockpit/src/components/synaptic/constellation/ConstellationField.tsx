@@ -1536,7 +1536,15 @@ export function ConstellationField({
             </span>
             {t("Same repo")}
           </span>
-          {scene.commandLinks.length > 0 ||
+          {scene.commandLinks.some((link) => link.activeWatch) ? (
+            <span className="syn-star-legend-item">
+              <span className="syn-star-legend-glyph" data-kind="watch">
+                ⇒
+              </span>
+              {t("Active watch")}
+            </span>
+          ) : null}
+          {scene.commandLinks.some((link) => !link.activeWatch) ||
           scene.systems.some((sys) => sys.chiefOfStaffScope !== null) ? (
             <>
               <span className="syn-star-legend-item">

@@ -446,6 +446,7 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
   const threadId = system.thread.thread.id;
   const tier = commandTierLabel(system.chiefOfStaffScope, t);
   const launchedCount = system.launchedThreadIds.length;
+  const watchCount = system.activeWatches.length;
   const selectedTaskId =
     selection?.kind === "seat" && selection.threadId === threadId ? selection.taskId : null;
   const satellites = useMemo(
@@ -473,7 +474,10 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
       data-collision={system.collisions.length > 0 ? "true" : "false"}
       aria-label={system.thread.thread.title}
     >
-      {tier !== null || launchedCount > 0 || system.launchedByThreadId !== null ? (
+      {tier !== null ||
+      launchedCount > 0 ||
+      watchCount > 0 ||
+      system.launchedByThreadId !== null ? (
         <header className="syn-const-command-head">
           {tier !== null ? <strong>{tier}</strong> : null}
           {system.launchedByThreadId !== null ? (
@@ -485,6 +489,11 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
           ) : null}
           {launchedCount > 0 || tier !== null ? (
             <span>{t("Launched · {count}", { count: launchedCount })}</span>
+          ) : null}
+          {watchCount > 0 ? (
+            <span className="syn-const-watch-count">
+              {t("Watching · {count}", { count: watchCount })}
+            </span>
           ) : null}
         </header>
       ) : null}

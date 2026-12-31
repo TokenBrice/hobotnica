@@ -244,22 +244,30 @@ export function ConstellationSvgLayer({
         {commandSightlines(scene, camera, plateRects).map(({ link, arcs, arrow }) => {
           const vector = commandVector(link, selectedThread, hoveredThreadId);
           const start = arcs[0]!.start;
+          const path = `M ${start.x} ${start.y} ${arcs.map(({ control, end }) => `Q ${control.x} ${control.y} ${end.x} ${end.y}`).join(" ")}`;
+          const points = arrow?.map((p) => `${p.x},${p.y}`).join(" ");
           return (
             <g
               key={link.id}
               className="syn-star-svg-command"
               data-kind={link.kind}
+              data-active-watch={link.activeWatch}
               data-dimmed={vector.dimmed ? "true" : undefined}
               strokeWidth={vector.width}
               opacity={vector.alpha}
             >
-              <path
-                d={`M ${start.x} ${start.y} ${arcs.map(({ control, end }) => `Q ${control.x} ${control.y} ${end.x} ${end.y}`).join(" ")}`}
-                strokeDasharray={vector.dash.join(" ") || undefined}
-              />
-              {arrow !== null ? (
-                <polyline points={arrow.map((p) => `${p.x},${p.y}`).join(" ")} />
+              {link.activeWatch ? (
+                <g
+                  className="syn-star-svg-watch-halo"
+                  strokeWidth={vector.haloWidth}
+                  opacity={vector.haloAlpha}
+                >
+                  <path d={path} />
+                  <polyline points={points} />
+                </g>
               ) : null}
+              <path d={path} strokeDasharray={vector.dash.join(" ") || undefined} />
+              {points !== undefined ? <polyline points={points} /> : null}
             </g>
           );
         })}

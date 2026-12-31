@@ -85,10 +85,19 @@ function makeMockCanvasContext() {
 
 describe("constellationPainter", () => {
   it.each([1, 12])(
-    "routes %i Global launches clear of project chiefs, siblings and their plates",
+    "routes watches, tiers and %i Global launches clear of project chiefs, siblings and their plates",
     (count) => {
       const threads = [
-        makeThreadShell("head", { projectId: "control", chiefOfStaffScope: "global" }),
+        makeThreadShell("head", {
+          projectId: "control",
+          chiefOfStaffScope: "global",
+          activeThreadWatches: [
+            { watchId: "1", targetThreadId: "a" },
+            { watchId: "2", targetThreadId: "child-0" },
+            { watchId: "3", targetThreadId: "peer" },
+          ],
+        }),
+        makeThreadShell("peer", { projectId: "peer" }),
         ...["a", "b"].map((id) =>
           makeThreadShell(id, { projectId: id, chiefOfStaffScope: "project" }),
         ),
@@ -107,7 +116,7 @@ describe("constellationPainter", () => {
         providers: [],
       });
       const scene = buildConstellationScene(systems, { width: 1280, height: 760 });
-      expect(scene.commandLinks).toHaveLength(count + 2);
+      expect(scene.commandLinks).toHaveLength(count + 3);
       const camera = computeFitCamera(scene, 1280, 760);
       const measured = scene.systems.map((sys) => {
         const p = computeStarPlatePlacement(sys, camera, 1280, 760);
@@ -116,8 +125,10 @@ describe("constellationPainter", () => {
       const estimated = commandSightlines(scene, camera);
       const routes = commandSightlines(scene, camera, measured);
       expect(routes).not.toBe(estimated);
-      expect(routes).toHaveLength(count + 2);
-      for (const { link, arcs } of routes) {
+      expect(routes).toHaveLength(count + 3);
+      expect(routes.filter(({ link }) => link.activeWatch)).toHaveLength(3);
+      for (const { link, arcs, arrow } of routes) {
+        expect(arrow !== null).toBe(link.activeWatch || link.kind === "launched");
         for (const [i, sys] of scene.systems.entries()) {
           if (sys.threadId === link.fromThreadId || sys.threadId === link.toThreadId) continue;
           const center = worldToScreen(sys.center, camera);
@@ -146,12 +157,16 @@ describe("constellationPainter", () => {
     },
   );
 
-  it("paints distinct command crowns, dashed tiers and directed launch photons only on active Overdrive links", () => {
+  it("paints directed watch halos and limits Overdrive photons to watches and running launches", () => {
     const source: ConstellationSourceState = {
       shell: {
         ...createInitialShellState(),
         threadsById: {
-          apex: makeThreadShell("apex", { projectId: "p1", chiefOfStaffScope: "global" }),
+          apex: makeThreadShell("apex", {
+            projectId: "p1",
+            chiefOfStaffScope: "global",
+            activeThreadWatches: [{ watchId: "1", targetThreadId: "watched" }],
+          }),
           project: makeThreadShell("project", { projectId: "p2", chiefOfStaffScope: "project" }),
           child: makeThreadShell("child", {
             projectId: "p3",
@@ -159,6 +174,8 @@ describe("constellationPainter", () => {
             status: "running",
             activeRunId: "live",
           }),
+          watched: makeThreadShell("watched", { projectId: "p4" }),
+          idle: makeThreadShell("idle", { projectId: "p5", launchedByThreadId: "child" }),
         },
       },
       activeThread: createInitialActiveThreadState(),
@@ -227,7 +244,7 @@ describe("constellationPainter", () => {
     expect(ctx.setLineDash).toHaveBeenCalledWith(crown.dash);
     expect(ctx.setLineDash).toHaveBeenCalledWith(ring.dash);
     expect(ctx.setLineDash).toHaveBeenCalledWith([10, 7]);
-    const launch = scene.commandLinks.find((link) => link.kind === "launched")!;
+    const launch = scene.commandLinks.find((link) => link.toThreadId === "child")!;
     const vector = commandVector(launch, null, null);
     const { arcs, arrow } = commandSightlines(scene, camera).find(({ link }) => link === launch)!;
     const { start } = arcs[0]!;
@@ -247,6 +264,36 @@ describe("constellationPainter", () => {
     expect(ctx.lineTo).toHaveBeenCalledWith(arrow![1].x, arrow![1].y);
     expect(ctx.lineTo).toHaveBeenCalledWith(arrow![2].x, arrow![2].y);
     expect(ctx.arc).toHaveBeenCalledWith(start.x, start.y, 2.3, 0, Math.PI * 2);
+    const routes = commandSightlines(scene, camera);
+    const idle = routes.find(({ link }) => link.toThreadId === "idle")!.pointAt(0);
+    expect(ctx.arc).not.toHaveBeenCalledWith(idle.x, idle.y, 2.3, 0, Math.PI * 2);
+    const watch = routes.find(({ link }) => link.activeWatch)!;
+    const active = commandVector(watch.link, null, null);
+    expect(active.dash).toEqual([]);
+    expect(active.width).toBeGreaterThan(vector.width);
+    expect(active.haloWidth).toBeGreaterThan(active.width);
+    for (const painted of [strokes, paint(false).strokes]) {
+      expect(painted).toContainEqual([
+        palette.rgba(palette.tokens.brand, active.alpha * active.haloAlpha),
+        active.haloWidth,
+      ]);
+      expect(painted).toContainEqual([
+        palette.rgba(palette.tokens.cyan, active.alpha),
+        active.width,
+      ]);
+    }
+    const tip = watch.arrow![1];
+    expect(ctx.lineTo).toHaveBeenCalledWith(tip.x, tip.y);
+    const packet = watch.pointAt(0.44);
+    expect(paint(true, 1).ctx.arc).toHaveBeenCalledWith(packet.x, packet.y, 2.3, 0, Math.PI * 2);
+    const dimmed = commandVector(watch.link, "child", null);
+    expect(dimmed.alpha).toBeLessThan(active.alpha);
+    const unrelated = paint(true, 1, camera.panX, "child");
+    expect(unrelated.strokes).toContainEqual([
+      palette.rgba(palette.tokens.cyan, dimmed.alpha),
+      dimmed.width,
+    ]);
+    expect(unrelated.ctx.arc).not.toHaveBeenCalledWith(packet.x, packet.y, 2.3, 0, Math.PI * 2);
     expect(paint(true, 1).ctx.arc).not.toHaveBeenCalledWith(start.x, start.y, 2.3, 0, Math.PI * 2);
     expect(paint(false, 1).visible).toBe(false);
     expect(paint(true).visible).toBe(false);

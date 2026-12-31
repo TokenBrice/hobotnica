@@ -215,6 +215,10 @@
   overflow-wrap: anywhere;
 }
 
+.syn-const-watch-count {
+  color: var(--syn-cyan);
+}
+
 .syn-const-command-head strong,
 .syn-const-tier {
   padding: 3px 7px;

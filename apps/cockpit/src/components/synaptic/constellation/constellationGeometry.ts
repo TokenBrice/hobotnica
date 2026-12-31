@@ -384,6 +384,7 @@ function computeCommandSightlineArc(
   to: StarSystemMark,
   obstacles: ReadonlyArray<StarScreenRect>,
   detour: ReturnType<typeof commandDetours>,
+  oppositeControl?: StarPoint,
 ): CommandArc[] {
   const dx = to.center.x - from.center.x;
   const dy = to.center.y - from.center.y;
@@ -393,6 +394,7 @@ function computeCommandSightlineArc(
   const clipStart = (p: StarPoint) => toward(from.center, p, from.coronaRadius + 6);
   const clipEnd = (p: StarPoint) => toward(to.center, p, to.coronaRadius + 7);
   const bow = Math.max(STAR_PLATE_WIDTH * 1.24, Math.abs(dx) * 0.56);
+  let sharedArc: CommandArc | undefined;
   for (const offset of [0, 60, 120, 200, 300, 440]) {
     for (const side of [1, -1]) {
       const control =
@@ -403,12 +405,15 @@ function computeCommandSightlineArc(
               y: upper.y + Math.abs(dy) * 0.2,
             };
       const arc = { start: clipStart(control), control, end: clipEnd(control) };
-      if (arcClear(arc, obstacles)) return [arc];
+      if (!arcClear(arc, obstacles)) continue;
+      // Reciprocal watches should use separate bows when the surrounding plates allow it.
+      if (oppositeControl?.x !== control.x || oppositeControl.y !== control.y) return [arc];
+      sharedArc = arc;
     }
   }
 
   const path = detour(from.center, to.center);
-  if (!path) return [];
+  if (!path) return sharedArc ? [sharedArc] : [];
   let start = clipStart(path[1]!);
   const end = clipEnd(path.at(-2)!);
   const arcs: CommandArc[] = [];
@@ -500,14 +505,17 @@ export function commandSightlines(
   const byId = new Map(scene.systems.map((sys) => [sys.threadId, sys]));
   const detour = commandDetours(obstacles);
   const routes: CommandSightline[] = [];
+  const controls = new Map<string, StarPoint>();
   for (const link of scene.commandLinks) {
     const from = byId.get(link.fromThreadId)!;
     const to = byId.get(link.toThreadId)!;
     const blockers = obstacles.filter((r) => r.center !== from.center && r.center !== to.center);
-    const arcs = computeCommandSightlineArc(from, to, blockers, detour);
+    const opposite = controls.get(JSON.stringify([to.threadId, from.threadId]));
+    const arcs = computeCommandSightlineArc(from, to, blockers, detour, opposite);
     const last = arcs.at(-1);
     if (!last) continue;
     const { end, control } = last;
+    if (arcs.length === 1) controls.set(JSON.stringify([from.threadId, to.threadId]), control);
     const base = toward(end, control, 10);
     const wing = (side: number) => ({
       x: base.x - ((base.y - end.y) * side) / 2,
@@ -516,7 +524,7 @@ export function commandSightlines(
     routes.push({
       link,
       arcs,
-      arrow: link.kind === "launched" ? [wing(-1), end, wing(1)] : null,
+      arrow: link.activeWatch || link.kind === "launched" ? [wing(-1), end, wing(1)] : null,
       pointAt: commandTrajectory(arcs),
     });
   }
@@ -534,13 +542,17 @@ export function commandVector(
     selected === link.toThreadId ||
     hovered === link.fromThreadId ||
     hovered === link.toThreadId;
-  const launched = link.kind === "launched";
+  const tier = link.kind === "tier" && !link.activeWatch;
   const dimmed = selected !== null && !emphasized;
+  const width = (link.activeWatch ? 2.7 : tier ? 1.55 : 2.1) + (emphasized ? 0.9 : 0);
+  const baseAlpha = link.activeWatch ? 0.98 : tier ? 0.52 : 0.75;
   return {
-    dash: launched ? [] : [10, 7],
-    width: (launched ? 2.1 : 1.55) + (emphasized ? 0.9 : 0),
+    dash: tier ? [10, 7] : [],
+    width,
+    haloWidth: link.activeWatch ? width + 4 : 0,
+    haloAlpha: 0.58,
     dimmed,
-    alpha: emphasized ? (launched ? 1 : 0.85) : dimmed ? 0.25 : launched ? 0.83 : 0.52,
+    alpha: dimmed ? 0.25 : emphasized ? (tier ? 0.85 : 1) : baseAlpha,
   };
 }
 

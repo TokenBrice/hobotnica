@@ -590,6 +590,40 @@ function CardHeader({
   );
 }
 
+function WatchLink({
+  peer,
+  incoming = false,
+  visit,
+}: {
+  readonly peer: ConstellationSystem["watchTargets"][number];
+  readonly incoming?: boolean;
+  readonly visit: (threadId: string, beside: boolean) => void;
+}) {
+  const t = useT("constellation");
+  return (
+    <button
+      type="button"
+      className="syn-const-origin syn-const-watch"
+      data-slot={incoming ? "constellation-watcher" : "constellation-watch-target"}
+      data-thread-id={peer.threadId}
+      title={t("Shift+click to open beside")}
+      onClick={(event) => visit(peer.threadId, event.shiftKey)}
+    >
+      <span>{incoming ? t("Watched by {title}", { title: peer.title }) : peer.title}</span>
+      {peer.watchCount > 1 ? <span>×{peer.watchCount}</span> : null}
+      {peer.wakeGroups.map((group) => (
+        <span
+          key={group}
+          className="syn-const-wake-group"
+          title={t("Wake group {group}", { group })}
+        >
+          {group}
+        </span>
+      ))}
+    </button>
+  );
+}
+
 function ThreadDetailBody({
   system,
   systems,
@@ -684,6 +718,9 @@ function ThreadDetailBody({
           {t("Launched by {title}", { title: launcher?.title || launchedByThreadId })}
         </button>
       ) : null}
+      {system.watchedBy.map((watcher) => (
+        <WatchLink key={watcher.threadId} peer={watcher} incoming visit={visit} />
+      ))}
       <p className="syn-orbit-status" data-severity={threadSeverity(thread, agents)}>
         {threadStatusLabel(thread, t)} ·{" "}
         {t(agents.length === 1 ? "{count} seat" : "{count} seats", { count: agents.length })}
@@ -727,6 +764,14 @@ function ThreadDetailBody({
         paneNumber={paneNumber}
         allPanesOccupied={allPanesOccupied}
       />
+      {system.watchTargets.length > 0 ? (
+        <section className="syn-const-launches" data-slot="constellation-active-watches">
+          <h3 className="syn-orbit-kicker">{t("Active watches")}</h3>
+          {system.watchTargets.map((target) => (
+            <WatchLink key={target.threadId} peer={target} visit={visit} />
+          ))}
+        </section>
+      ) : null}
       {tier !== null || launchedThreads.length > 0 ? (
         <section className="syn-const-launches" data-slot="constellation-launches">
           <h3 className="syn-orbit-kicker">{t("Launched Orchestrators")}</h3>

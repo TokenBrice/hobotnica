@@ -38,6 +38,7 @@ import {
   shouldShowSatelliteLabel,
 } from "./constellationScene.ts";
 import {
+  commandSightlines,
   computeStarPlatePlacement,
   screenToWorld,
   worldToScreen,
@@ -204,6 +205,96 @@ describe("constellationScene", () => {
       plain.systems.map((sys) => sys.center),
     );
     expect(build(a, b, c).commandLinks).toHaveLength(0);
+  });
+
+  it("upgrades launches and tiers in place and groups standalone watches without stale cached details", () => {
+    const head = makeThreadShell("head", { projectId: "proj-a", chiefOfStaffScope: "global" });
+    const threads = [
+      makeThreadShell("project", { projectId: "proj-b", chiefOfStaffScope: "project" }),
+      makeThreadShell("child", { projectId: "proj-c", launchedByThreadId: "head" }),
+      makeThreadShell("peer", { projectId: "proj-a" }),
+      makeThreadShell("other", { projectId: "proj-b" }),
+    ];
+    const build = (activeThreadWatches: NonNullable<typeof head.activeThreadWatches> = []) =>
+      buildConstellationScene(buildSystems([{ ...head, activeThreadWatches }, ...threads]), {
+        width: 1440,
+        height: 900,
+      });
+    const quiet = build();
+    expect(quiet.commandLinks).toMatchObject([
+      { kind: "launched", activeWatch: false, watchCount: 0, wakeGroups: [] },
+      { kind: "tier", activeWatch: false },
+    ]);
+    expect(quiet.repoLinks.some((link) => link.projectId === "proj-a")).toBe(true);
+    const watches = [
+      { watchId: "1", targetThreadId: "project" },
+      { watchId: "2", targetThreadId: "child", wakeGroup: "review" },
+      { watchId: "3", targetThreadId: "child", wakeGroup: "build" },
+      { watchId: "4", targetThreadId: "peer", wakeGroup: "batch" },
+      { watchId: "5", targetThreadId: "absent" },
+      { watchId: "6", targetThreadId: "head" },
+    ];
+    const active = build(watches);
+    expect(active.commandLinks).toMatchObject([
+      {
+        id: quiet.commandLinks[0]!.id,
+        kind: "launched",
+        activeWatch: true,
+        toThreadId: "child",
+        watchCount: 2,
+        wakeGroups: ["build", "review"],
+      },
+      {
+        id: quiet.commandLinks[1]!.id,
+        kind: "tier",
+        activeWatch: true,
+        toThreadId: "project",
+        watchCount: 1,
+        wakeGroups: [],
+      },
+      {
+        kind: "watch",
+        activeWatch: true,
+        fromThreadId: "head",
+        toThreadId: "peer",
+        watchCount: 1,
+        wakeGroups: ["batch"],
+      },
+    ]);
+    expect(active.repoLinks.some((link) => link.projectId === "proj-a")).toBe(false);
+    const mark = (id: string) => active.systems.find((sys) => sys.threadId === id)!;
+    expect(mark("head").activeWatches).toEqual(watches);
+    expect(mark("peer").watchedByThreadIds).toEqual(["head"]);
+    expect(mark("peer").center.y).toBe(mark("child").center.y);
+    expect(mark("peer").center.y).toBeLessThan(mark("other").center.y);
+    expect(build(watches.toReversed()).commandLinks).toBe(active.commandLinks);
+    const changed = build(
+      watches.map((w) => (w.watchId === "2" ? { ...w, wakeGroup: "test" } : w)),
+    );
+    expect(changed.commandLinks[0]!.wakeGroups).toEqual(["build", "test"]);
+    expect(build(watches.filter((w) => w.watchId !== "3")).commandLinks[0]!.watchCount).toBe(1);
+    const cleared = build();
+    expect(cleared.commandLinks).toEqual(quiet.commandLinks);
+    expect(cleared.repoLinks).toEqual(quiet.repoLinks);
+  });
+
+  it("preserves both watch directions and explicit provenance between ordinary roots", () => {
+    const a = makeThreadShell("a", {
+      activeThreadWatches: [{ watchId: "1", targetThreadId: "b" }],
+    });
+    const b = makeThreadShell("b", {
+      launchedByThreadId: "a",
+      activeThreadWatches: [{ watchId: "2", targetThreadId: "a" }],
+    });
+    const scene = buildConstellationScene(buildSystems([b, a]), { width: 1280, height: 760 });
+    expect(scene.commandLinks).toMatchObject([
+      { kind: "launched", fromThreadId: "a", toThreadId: "b", activeWatch: true },
+      { kind: "watch", fromThreadId: "b", toThreadId: "a", activeWatch: true },
+    ]);
+    expect(scene.repoLinks).toHaveLength(0);
+    const routes = commandSightlines(scene, computeFitCamera(scene, 1280, 760));
+    expect(routes).toHaveLength(2);
+    expect(routes[0]!.pointAt(0.5)).not.toEqual(routes[1]!.pointAt(0.5));
   });
 
   it("keeps only the launch vector when a project chief's launch becomes global chief", () => {
@@ -1517,7 +1608,13 @@ describe("constellationScene", () => {
       const commandSystems = buildSystems(
         threads.map((thread, i) =>
           i === 0
-            ? { ...thread, chiefOfStaffScope: "global" }
+            ? {
+                ...thread,
+                chiefOfStaffScope: "global",
+                activeThreadWatches: threads
+                  .filter((_, idx) => idx % 8 === 4)
+                  .map(({ id }) => ({ watchId: id, targetThreadId: id })),
+              }
             : i <= 2
               ? { ...thread, chiefOfStaffScope: "project" }
               : i % 4 === 0
