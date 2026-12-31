@@ -825,6 +825,7 @@ export function ConstellationView({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const cardsScrollRef = useRef<HTMLDivElement | null>(null);
+  const revealMarkRef = useRef<((id: string) => void) | null>(null);
   const portRef = useRef<HTMLSpanElement | null>(null);
   const pendingFocusRestoreRef = useRef<FocusRestoreTarget | null>(null);
   const stageSize = useElementSize(stageRef);
@@ -940,6 +941,17 @@ export function ConstellationView({
   const onCardsScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     rememberedCardsScrollTop = event.currentTarget.scrollTop;
   }, []);
+
+  const revealThread = (threadId: string) => {
+    const cards = cardsScrollRef.current;
+    if (cards === null) {
+      revealMarkRef.current?.(selectionMarkId({ kind: "thread", threadId }));
+      return;
+    }
+    findRestoreElement(cards, { kind: "card-thread", threadId })
+      ?.closest('[data-slot="constellation-system-card"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
 
   const locateKey = reviewKey(locateWave);
   if (locateKey !== appliedLocate) {
@@ -1387,6 +1399,7 @@ export function ConstellationView({
     return (
       <ConstellationField
         systems={shownSystems}
+        revealMarkRef={revealMarkRef}
         selection={selection}
         onSelect={setSelection}
         onDismiss={() => dismissInspector(false)}
@@ -1534,6 +1547,7 @@ export function ConstellationView({
         systems={shownSystems}
         selection={selection}
         onSelect={setSelection}
+        onRevealThread={revealThread}
         onDismiss={() => dismissInspector(true)}
         showMapOverflowHint={view === "holo"}
         attentionRows={attentionRows}

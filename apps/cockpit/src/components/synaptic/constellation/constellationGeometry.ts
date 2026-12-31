@@ -286,59 +286,261 @@ export function commandBezel(sys: StarSystemMark) {
   return { radius, dash, offset: -notch / 2, inner, ticks };
 }
 
-/** Bow around the upper star's plate, then meet the target corona head-on. */
-export function commandVector(
-  link: CommandConstellationLink,
+type CommandArc = Pick<RepoSightlineArc, "start" | "control" | "end">;
+
+function toward(a: StarPoint, b: StarPoint, distance: number): StarPoint {
+  const ratio = distance / (Math.hypot(b.x - a.x, b.y - a.y) || 1);
+  return { x: a.x + (b.x - a.x) * ratio, y: a.y + (b.y - a.y) * ratio };
+}
+
+function midpoint(a: StarPoint, b: StarPoint): StarPoint {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+export function arcPoint({ start, control, end }: CommandArc, t: number): StarPoint {
+  const u = 1 - t;
+  return {
+    x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+    y: u * u * start.y + 2 * u * t * control.y + t * t * end.y,
+  };
+}
+
+// The maximum deviation from each chord is |start - 2 * control + end| / (4 * steps²).
+function arcSteps({ start, control, end }: CommandArc, scale = 1) {
+  const curvature = Math.hypot(start.x - 2 * control.x + end.x, start.y - 2 * control.y + end.y);
+  return Math.max(8, Math.ceil(Math.sqrt((scale * curvature) / 4)));
+}
+
+function arcClear(arc: CommandArc, obstacles: ReadonlyArray<StarScreenRect>) {
+  const steps = arcSteps(arc);
+  let prev = arc.start;
+  for (let i = 1; i <= steps; i++) {
+    const point = arcPoint(arc, i / steps);
+    if (obstacles.some((rect) => segmentIntersectsRect(prev, point, rect, 8))) return false;
+    prev = point;
+  }
+  return true;
+}
+
+interface CommandObstacle extends StarScreenRect {
+  readonly center?: StarPoint;
+}
+
+// Staggered rows can block every single bow. A* searches visible corners, sharing the
+// visibility graph across links. The extra clearance leaves room for rounding bends.
+function commandDetours(obstacles: ReadonlyArray<CommandObstacle>) {
+  const pad = 12;
+  const corners: StarPoint[] = [];
+  for (const r of obstacles) {
+    for (const x of [r.x - pad, r.x + r.w + pad]) {
+      corners.push({ x, y: r.y - pad }, { x, y: r.y + r.h + pad });
+    }
+  }
+  const clear = (a: StarPoint, b: StarPoint) =>
+    !obstacles.some((r) => r.center !== a && r.center !== b && segmentIntersectsRect(a, b, r, pad));
+  const distance = (a: StarPoint, b: StarPoint) => Math.hypot(a.x - b.x, a.y - b.y);
+  const neighbors = new Map<StarPoint, StarPoint[]>();
+  return (start: StarPoint, end: StarPoint) => {
+    const parent = new Map<StarPoint, StarPoint>();
+    const cost = new Map([[start, 0]]);
+    const open = new Map([[start, distance(start, end)]]);
+    while (open.size > 0) {
+      let current = start;
+      let best = Infinity;
+      for (const [point, score] of open) {
+        if (score < best) {
+          best = score;
+          current = point;
+        }
+      }
+      if (clear(current, end)) {
+        const path = [end, current];
+        while (current !== start) {
+          current = parent.get(current)!;
+          path.push(current);
+        }
+        return path.reverse();
+      }
+      open.delete(current);
+      let visible = neighbors.get(current);
+      if (!visible) {
+        visible = corners.filter((point) => clear(current, point));
+        neighbors.set(current, visible);
+      }
+      for (const point of visible) {
+        const next = cost.get(current)! + distance(current, point);
+        if (next >= (cost.get(point) ?? Infinity)) continue;
+        cost.set(point, next);
+        parent.set(point, current);
+        open.set(point, next + distance(point, end));
+      }
+    }
+    return null;
+  };
+}
+
+function computeCommandSightlineArc(
   from: StarSystemMark,
   to: StarSystemMark,
+  obstacles: ReadonlyArray<StarScreenRect>,
+  detour: ReturnType<typeof commandDetours>,
+): CommandArc[] {
+  const dx = to.center.x - from.center.x;
+  const dy = to.center.y - from.center.y;
+  const upper = dy < 0 ? to.center : from.center;
+  const middle = midpoint(from.center, to.center);
+  const sign = (dy < 0 ? -dx : dx) < 0 ? -1 : 1;
+  const clipStart = (p: StarPoint) => toward(from.center, p, from.coronaRadius + 6);
+  const clipEnd = (p: StarPoint) => toward(to.center, p, to.coronaRadius + 7);
+  const bow = Math.max(STAR_PLATE_WIDTH * 1.24, Math.abs(dx) * 0.56);
+  for (const offset of [0, 60, 120, 200, 300, 440]) {
+    for (const side of [1, -1]) {
+      const control =
+        Math.abs(dy) < 60
+          ? { x: middle.x, y: middle.y - side * (36 + offset) }
+          : {
+              x: upper.x + sign * side * (bow + offset),
+              y: upper.y + Math.abs(dy) * 0.2,
+            };
+      const arc = { start: clipStart(control), control, end: clipEnd(control) };
+      if (arcClear(arc, obstacles)) return [arc];
+    }
+  }
+
+  const path = detour(from.center, to.center);
+  if (!path) return [];
+  let start = clipStart(path[1]!);
+  const end = clipEnd(path.at(-2)!);
+  const arcs: CommandArc[] = [];
+  for (let i = 1; i < path.length - 1; i++) {
+    const control = path[i]!;
+    const next = i === path.length - 2 ? end : path[i + 1]!;
+    const radius = Math.min(
+      10,
+      Math.hypot(control.x - start.x, control.y - start.y) / 2,
+      Math.hypot(control.x - next.x, control.y - next.y) / 2,
+    );
+    const entry = toward(control, start, radius);
+    const exit = toward(control, next, radius);
+    arcs.push(
+      { start, control: midpoint(start, entry), end: entry },
+      { start: entry, control, end: exit },
+    );
+    start = exit;
+  }
+  arcs.push({ start, control: midpoint(start, end), end });
+  return arcs;
+}
+
+interface CommandSightline {
+  readonly link: CommandConstellationLink;
+  readonly arcs: ReadonlyArray<CommandArc>;
+  readonly arrow: readonly [StarPoint, StarPoint, StarPoint] | null;
+  readonly pointAt: (t: number) => StarPoint;
+}
+
+function commandTrajectory(arcs: ReadonlyArray<CommandArc>) {
+  if (arcs.length === 1) return (t: number) => arcPoint(arcs[0]!, t);
+  const lengths = arcs.map(({ start, end }) => Math.hypot(end.x - start.x, end.y - start.y));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  return (t: number) => {
+    let distance = t * total;
+    for (const [i, length] of lengths.entries()) {
+      if (distance <= length) return arcPoint(arcs[i]!, distance / (length || 1));
+      distance -= length;
+    }
+    return arcs.at(-1)!.end;
+  };
+}
+
+const commandCache = new WeakMap<
+  ConstellationScene["commandLinks"],
+  {
+    camera: StarCamera;
+    obstacles: ReadonlyArray<CommandObstacle>;
+    plates: ReadonlyArray<StarScreenRect> | undefined;
+    routes: CommandSightline[];
+  }
+>();
+
+/** Route once per plate measurement or camera change, independent of orbit animation and hover. */
+export function commandSightlines(
+  scene: ConstellationScene,
+  camera: StarCamera,
+  plates?: ReadonlyArray<StarScreenRect>,
+): ReadonlyArray<CommandSightline> {
+  if (!scene.commandLinks.length) return [];
+  const cached = commandCache.get(scene.commandLinks);
+  if (cached?.camera === camera && cached.plates === plates) return cached.routes;
+  const obstacles: CommandObstacle[] = scene.systems.map((sys, i) => {
+    const plate = plates?.[i] ?? computeStarPlatePlacement(sys, camera, scene.width, scene.height);
+    const point = screenToWorld(plate, camera);
+    return {
+      ...point,
+      w: ("w" in plate ? plate.w : plate.width) / camera.zoom,
+      h: ("h" in plate ? plate.h : plate.height) / camera.zoom,
+    };
+  });
+  for (const sys of scene.systems) {
+    const r = Math.max(sys.coronaRadius, sys.coreRadius);
+    obstacles.push({
+      center: sys.center,
+      x: sys.center.x - r,
+      y: sys.center.y - r,
+      w: 2 * r,
+      h: 2 * r,
+    });
+  }
+  // Panning an entire band moves its DOM plates but leaves the world-space route unchanged.
+  if (cached && sameRects(cached.obstacles, obstacles)) {
+    cached.camera = camera;
+    cached.plates = plates;
+    return cached.routes;
+  }
+  const byId = new Map(scene.systems.map((sys) => [sys.threadId, sys]));
+  const detour = commandDetours(obstacles);
+  const routes: CommandSightline[] = [];
+  for (const link of scene.commandLinks) {
+    const from = byId.get(link.fromThreadId)!;
+    const to = byId.get(link.toThreadId)!;
+    const blockers = obstacles.filter((r) => r.center !== from.center && r.center !== to.center);
+    const arcs = computeCommandSightlineArc(from, to, blockers, detour);
+    const last = arcs.at(-1);
+    if (!last) continue;
+    const { end, control } = last;
+    const base = toward(end, control, 10);
+    const wing = (side: number) => ({
+      x: base.x - ((base.y - end.y) * side) / 2,
+      y: base.y + ((base.x - end.x) * side) / 2,
+    });
+    routes.push({
+      link,
+      arcs,
+      arrow: link.kind === "launched" ? [wing(-1), end, wing(1)] : null,
+      pointAt: commandTrajectory(arcs),
+    });
+  }
+  commandCache.set(scene.commandLinks, { camera, plates, obstacles, routes });
+  return routes;
+}
+
+export function commandVector(
+  link: CommandConstellationLink,
   selected: string | null,
   hovered: string | null,
 ) {
-  const dx = link.to.x - link.from.x;
-  const dy = link.to.y - link.from.y;
-  const upper = dy < 0 ? link.to : link.from;
-  const sign = (dy < 0 ? -dx : dx) < 0 ? -1 : 1;
-  const control = {
-    x:
-      Math.abs(dy) < 60
-        ? link.from.x + dx / 2
-        : upper.x + sign * Math.max(STAR_PLATE_WIDTH * 1.24, Math.abs(dx) * 0.56),
-    y: link.from.y + dy / 2 - (Math.abs(dy) < 60 ? 36 : 0),
-  };
-  const towardControl = (point: StarPoint) => {
-    const x = control.x - point.x;
-    const y = control.y - point.y;
-    const length = Math.hypot(x, y) || 1;
-    return { x: x / length, y: y / length };
-  };
-  const startDir = towardControl(link.from);
-  const endDir = towardControl(link.to);
-  const start = {
-    x: link.from.x + startDir.x * (from.coronaRadius + 6),
-    y: link.from.y + startDir.y * (from.coronaRadius + 6),
-  };
-  const end = {
-    x: link.to.x + endDir.x * (to.coronaRadius + 7),
-    y: link.to.y + endDir.y * (to.coronaRadius + 7),
-  };
-  const wing = (w: number) => ({
-    x: end.x + endDir.x * 10 - endDir.y * w,
-    y: end.y + endDir.y * 10 + endDir.x * w,
-  });
   const emphasized =
-    selected === from.threadId ||
-    selected === to.threadId ||
-    hovered === from.threadId ||
-    hovered === to.threadId;
+    selected === link.fromThreadId ||
+    selected === link.toThreadId ||
+    hovered === link.fromThreadId ||
+    hovered === link.toThreadId;
   const launched = link.kind === "launched";
+  const dimmed = selected !== null && !emphasized;
   return {
-    start,
-    control,
-    end,
-    arrow: launched ? ([wing(-5), end, wing(5)] as const) : null,
     dash: launched ? [] : [10, 7],
     width: (launched ? 2.1 : 1.55) + (emphasized ? 0.9 : 0),
-    alpha: emphasized ? (launched ? 1 : 0.85) : selected !== null ? 0.25 : launched ? 0.83 : 0.52,
+    dimmed,
+    alpha: emphasized ? (launched ? 1 : 0.85) : dimmed ? 0.25 : launched ? 0.83 : 0.52,
   };
 }
 
@@ -438,6 +640,26 @@ export function computeStarPlatePlacement(
   };
 }
 
+export function sameRects(
+  left: ReadonlyArray<StarScreenRect>,
+  right: ReadonlyArray<StarScreenRect>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      Math.abs(a.x - b.x) > 0.5 ||
+      Math.abs(a.y - b.y) > 0.5 ||
+      Math.abs(a.w - b.w) > 0.5 ||
+      Math.abs(a.h - b.h) > 0.5
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function rectsOverlap(a: StarScreenRect, b: StarScreenRect, pad = 4): boolean {
   return !(
     a.x + a.w + pad <= b.x ||
@@ -465,6 +687,13 @@ export function segmentIntersectsRect(
   const maxX = rect.x + rect.w + pad;
   const minY = rect.y - pad;
   const maxY = rect.y + rect.h + pad;
+  if (
+    (a.x <= minX && b.x <= minX) ||
+    (a.x >= maxX && b.x >= maxX) ||
+    (a.y <= minY && b.y <= minY) ||
+    (a.y >= maxY && b.y >= maxY)
+  )
+    return false;
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   let t0 = 0;
@@ -1194,31 +1423,10 @@ export function visibleSightline(
   width: number,
   height: number,
 ) {
-  // Subdivide long command arcs more finely than the shallow repository sightlines.
-  const steps = Math.max(
-    8,
-    Math.ceil(
-      Math.sqrt(
-        (camera.zoom *
-          Math.hypot(
-            arc.start.x - 2 * arc.control.x + arc.end.x,
-            arc.start.y - 2 * arc.control.y + arc.end.y,
-          )) /
-          4,
-      ),
-    ),
-  );
+  const steps = arcSteps(arc, camera.zoom);
   let from = worldToScreen(arc.start, camera);
   for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const u = 1 - t;
-    const to = worldToScreen(
-      {
-        x: u * u * arc.start.x + 2 * u * t * arc.control.x + t * t * arc.end.x,
-        y: u * u * arc.start.y + 2 * u * t * arc.control.y + t * t * arc.end.y,
-      },
-      camera,
-    );
+    const to = worldToScreen(arcPoint(arc, i / steps), camera);
     if (visibleSegment(from, to, width, height, 5 * camera.zoom + 1)) return true;
     from = to;
   }

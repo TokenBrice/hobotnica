@@ -594,6 +594,7 @@ function ThreadDetailBody({
   system,
   systems,
   selection,
+  onRevealThread,
   hiddenSeatIds,
   showMapOverflowHint,
   attentionRows,
@@ -607,6 +608,7 @@ function ThreadDetailBody({
   readonly system: ConstellationSystem;
   readonly systems: ReadonlyArray<ConstellationSystem>;
   readonly selection: Extract<ConstellationSelection, { readonly kind: "thread" | "seats" }>;
+  readonly onRevealThread?: ((threadId: string) => void) | undefined;
   readonly hiddenSeatIds: ReadonlySet<string> | null;
   readonly showMapOverflowHint: boolean;
   readonly attentionRows: ReadonlyArray<AttentionInboxRow>;
@@ -625,6 +627,7 @@ function ThreadDetailBody({
     if (beside) (onOpenBeside ?? state.openThreadBeside)(threadId);
     else if (!open && systems.some((entry) => entry.thread.thread.id === threadId)) {
       onSelect({ kind: "thread", threadId });
+      onRevealThread?.(threadId);
     } else state.selectThread(threadId);
   };
   const { paneNumber, allPanesOccupied, hasDraft } = useDestinationPane(thread.thread.id);
@@ -1375,6 +1378,7 @@ export interface ConstellationInspectorProps {
   readonly systems: ReadonlyArray<ConstellationSystem>;
   readonly selection: ConstellationSelection | null;
   readonly onSelect: (selection: ConstellationSelection | null) => void;
+  readonly onRevealThread?: (threadId: string) => void;
   readonly onDismiss?: (() => void) | undefined;
   readonly showMapOverflowHint?: boolean | undefined;
   readonly attentionRows: ReadonlyArray<AttentionInboxRow>;
@@ -1401,6 +1405,7 @@ export function ConstellationInspector({
   systems,
   selection,
   onSelect,
+  onRevealThread,
   onDismiss,
   showMapOverflowHint = true,
   attentionRows,
@@ -1569,6 +1574,7 @@ export function ConstellationInspector({
           system={system}
           systems={systems}
           selection={selection}
+          onRevealThread={onRevealThread}
           hiddenSeatIds={hiddenSeatIds}
           showMapOverflowHint={showMapOverflowHint}
           attentionRows={attentionRows}

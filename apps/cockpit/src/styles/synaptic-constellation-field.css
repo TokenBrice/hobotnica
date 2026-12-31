@@ -1073,6 +1073,11 @@
     opacity: 1;
   }
 
+  .syn-star-svg-command[data-dimmed="true"] {
+    stroke: GrayText;
+    stroke-width: 1;
+  }
+
   .syn-star-svg-apex,
   .syn-star-svg-bezel[data-scope="global"] polyline {
     stroke: CanvasText;

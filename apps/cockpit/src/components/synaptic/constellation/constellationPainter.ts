@@ -2,8 +2,10 @@ import {
   COLLISION_KICKER_FONT,
   COLLISION_PATH_FONT,
   TETHER_CORNER_RADIUS,
+  arcPoint,
   chamferedRectPoints,
   commandBezel,
+  commandSightlines,
   commandVector,
   computeCollisionPillLayout,
   computeInspectorTetherRoute,
@@ -703,10 +705,7 @@ export function paintConstellationLive(
     // Overdrive traveling photon pulse along cross-repo sightlines.
     if (rich) {
       visibleEffects ||= visibleSightline(arc, camera, width, height);
-      const pt = (timeSec * 0.48) % 1;
-      const inv = 1 - pt;
-      const px = inv * inv * arc.start.x + 2 * inv * pt * arc.control.x + pt * pt * arc.end.x;
-      const py = inv * inv * arc.start.y + 2 * inv * pt * arc.control.y + pt * pt * arc.end.y;
+      const { x: px, y: py } = arcPoint(arc, (timeSec * 0.48) % 1);
       ctx.beginPath();
       ctx.arc(px, py, emphasized ? 4.4 : 3.4, 0, TAU);
       ctx.fillStyle = rgba(tokens.cyan, 0.34);
@@ -719,19 +718,19 @@ export function paintConstellationLive(
     ctx.restore();
   }
 
-  for (const link of scene.commandLinks) {
+  for (const { link, arcs, arrow, pointAt } of commandSightlines(scene, camera, plateRects)) {
     const from = systemByThread.get(link.fromThreadId)!;
     const to = systemByThread.get(link.toThreadId)!;
-    const vector = commandVector(link, from, to, selectedThreadId, hoveredThreadId);
-    const { start, control, end, arrow } = vector;
+    const vector = commandVector(link, selectedThreadId, hoveredThreadId);
+    const start = arcs[0]!.start;
     ctx.save();
     ctx.beginPath();
     ctx.setLineDash(vector.dash);
     ctx.moveTo(start.x, start.y);
-    ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
+    for (const { control, end } of arcs) ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
     if (arrow !== null) {
       ctx.moveTo(arrow[0].x, arrow[0].y);
-      ctx.lineTo(end.x, end.y);
+      ctx.lineTo(arrow[1].x, arrow[1].y);
       ctx.lineTo(arrow[2].x, arrow[2].y);
     }
     ctx.strokeStyle = rgba(tokens.brand, vector.alpha);
@@ -746,11 +745,8 @@ export function paintConstellationLive(
       link.kind === "launched" &&
       (from.severity === "active" || to.severity === "active")
     ) {
-      visibleEffects ||= visibleSightline(vector, camera, width, height);
-      const t = (timeSec * 0.44) % 1;
-      const u = 1 - t;
-      const x = u * u * start.x + 2 * u * t * control.x + t * t * end.x;
-      const y = u * u * start.y + 2 * u * t * control.y + t * t * end.y;
+      visibleEffects ||= arcs.some((arc) => visibleSightline(arc, camera, width, height));
+      const { x, y } = pointAt((timeSec * 0.44) % 1);
       ctx.beginPath();
       ctx.arc(x, y, 5, 0, TAU);
       ctx.fillStyle = rgba(tokens.brand, vector.alpha * 0.46);

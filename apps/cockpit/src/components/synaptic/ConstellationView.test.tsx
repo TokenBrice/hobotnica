@@ -291,8 +291,12 @@ describe("ConstellationView", () => {
     expect(cards[1]!.dataset.threadId).toBe("project");
     expect(cards[1]!.textContent).toContain("Launched by Control");
     expect(cards[1]!.textContent).toContain("Launched · 1");
+    const launchCard = Array.from(cards).find((card) => card.dataset.threadId === "launch")!;
+    launchCard.scrollIntoView = vi.fn();
+    cards[1]!.scrollIntoView = vi.fn();
     const roster = container.querySelector('[data-slot="constellation-launches"]')!;
     act(() => roster.querySelector<HTMLButtonElement>('[data-thread-id="launch"] button')!.click());
+    expect(launchCard.scrollIntoView).toHaveBeenCalledOnce();
     expect(
       container
         .querySelector('[data-slot="constellation-inspector"]')
@@ -307,11 +311,64 @@ describe("ConstellationView", () => {
       expect(
         container.querySelector('[data-slot="constellation-launcher"]')?.textContent,
       ).toContain("Покренуто из нити Project lead");
+      act(() =>
+        container.querySelector<HTMLButtonElement>('[data-slot="constellation-launcher"]')!.click(),
+      );
+      expect(cards[1]!.scrollIntoView).toHaveBeenCalledOnce();
     } finally {
       await act(async () => {
         await setLanguage("en");
       });
     }
+  });
+
+  it("reveals offscreen launches and launchers without moving the map on Shift+click", () => {
+    seedFleet({
+      extraThreads: [
+        makeNavThread("head", "proj-b", { chiefOfStaffScope: "global" }),
+        makeNavThread("launch", "proj-a", { launchedByThreadId: "head" }),
+      ],
+    });
+    const onOpenBeside = vi.fn();
+    renderView(vi.fn(), { onOpenBeside });
+    const star = (id: string) =>
+      container.querySelector<HTMLButtonElement>(`[data-star-id="thread:${id}"]`)!;
+    const field = container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    const panAway = () =>
+      act(() => {
+        for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+          field.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              button: 0,
+              pointerId: 1,
+              clientX: type === "pointerdown" ? 10 : -5000,
+              clientY: 10,
+            }),
+          );
+        }
+      });
+    act(() => star("head").click());
+    panAway();
+    const child = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-launches"] [data-thread-id="launch"] button',
+    )!;
+    act(() => {
+      child.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    });
+    expect(onOpenBeside).toHaveBeenCalledWith("launch");
+    expect(star("head").getAttribute("aria-pressed")).toBe("true");
+    expect(parseFloat(star("launch").style.left)).toBeLessThan(0);
+    act(() => child.click());
+    expect(star("launch").getAttribute("aria-pressed")).toBe("true");
+    expect(parseFloat(star("launch").style.left)).toBeGreaterThan(0);
+    panAway();
+    expect(parseFloat(star("head").style.left)).toBeLessThan(0);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-slot="constellation-launcher"]')!.click(),
+    );
+    expect(star("head").getAttribute("aria-pressed")).toBe("true");
+    expect(parseFloat(star("head").style.left)).toBeGreaterThan(0);
   });
 
   it("switches to orchestrator-first Cards view, persists choice, and migrates legacy flat/index storage", () => {
@@ -440,11 +497,17 @@ describe("ConstellationView", () => {
     }
   });
 
-  it("keeps Constellation CSS free of backdrop filters and looping animations", () => {
+  it("keeps dimmed links distinct in forced colors and avoids backdrop filters and looping animations", () => {
     for (const filePath of CONSTELLATION_CSS_FILES) {
       const css = NodeFS.readFileSync(filePath, "utf8");
       expect(css).not.toMatch(/backdrop-filter|@keyframes|animation[^;]*infinite/iu);
     }
+    const forcedColors = NodeFS.readFileSync(CONSTELLATION_CSS_FILES[1]!, "utf8").split(
+      "@media (forced-colors: active)",
+    )[1];
+    expect(forcedColors).toMatch(
+      /\.syn-star-svg-command\[data-dimmed="true"\]\s*\{[^}]*stroke:\s*GrayText;[^}]*stroke-width:\s*1;/s,
+    );
   });
 
   it("re-binds inspector port measurement across selection switches and ResizeObserver updates", () => {

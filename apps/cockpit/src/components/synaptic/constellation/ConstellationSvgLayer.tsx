@@ -3,6 +3,7 @@ import { useId, useMemo } from "react";
 import {
   chamferedPolygonAttr,
   commandBezel,
+  commandSightlines,
   commandVector,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
@@ -240,21 +241,20 @@ export function ConstellationSvgLayer({
             </g>
           );
         })}
-        {scene.commandLinks.map((link) => {
-          const from = systemByThread.get(link.fromThreadId)!;
-          const to = systemByThread.get(link.toThreadId)!;
-          const vector = commandVector(link, from, to, selectedThread, hoveredThreadId);
-          const { start, control, end, arrow } = vector;
+        {commandSightlines(scene, camera, plateRects).map(({ link, arcs, arrow }) => {
+          const vector = commandVector(link, selectedThread, hoveredThreadId);
+          const start = arcs[0]!.start;
           return (
             <g
               key={link.id}
               className="syn-star-svg-command"
               data-kind={link.kind}
+              data-dimmed={vector.dimmed ? "true" : undefined}
               strokeWidth={vector.width}
               opacity={vector.alpha}
             >
               <path
-                d={`M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`}
+                d={`M ${start.x} ${start.y} ${arcs.map(({ control, end }) => `Q ${control.x} ${control.y} ${end.x} ${end.y}`).join(" ")}`}
                 strokeDasharray={vector.dash.join(" ") || undefined}
               />
               {arrow !== null ? (

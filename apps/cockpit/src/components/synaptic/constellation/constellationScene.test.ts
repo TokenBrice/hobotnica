@@ -190,6 +190,7 @@ describe("constellationScene", () => {
       { kind: "launched", fromThreadId: "c", toThreadId: "b" },
       { kind: "tier", fromThreadId: "a", toThreadId: "b" },
     ]);
+    expect(otherLauncher.commandLinks[0]!.id).not.toBe(explicit.commandLinks[0]!.id);
     const projectOnly = build(a, project, { ...c, launchedByThreadId: "b" });
     expect(projectOnly.commandLinks).toHaveLength(1);
     const [unattached, chief, launched] = projectOnly.systems;
@@ -203,6 +204,29 @@ describe("constellationScene", () => {
       plain.systems.map((sys) => sys.center),
     );
     expect(build(a, b, c).commandLinks).toHaveLength(0);
+  });
+
+  it("keeps only the launch vector when a project chief's launch becomes global chief", () => {
+    for (const [global, project] of [
+      ["a", "b"],
+      ["b", "a"],
+    ] as const) {
+      const scene = buildConstellationScene(
+        buildSystems([
+          makeThreadShell(global, {
+            projectId: "proj-a",
+            chiefOfStaffScope: "global",
+            launchedByThreadId: project,
+          }),
+          makeThreadShell(project, { projectId: "proj-a", chiefOfStaffScope: "project" }),
+        ]),
+        { width: 1280, height: 760 },
+      );
+      expect(scene.commandLinks).toMatchObject([
+        { kind: "launched", fromThreadId: project, toThreadId: global },
+      ]);
+      expect(scene.repoLinks).toHaveLength(0);
+    }
   });
 
   it("builds orchestrator star-systems with same-repo MST sightlines and no project hub nodes", () => {
@@ -1377,6 +1401,31 @@ describe("constellationScene", () => {
         }
       }
     };
+
+    const chiefs = [
+      makeThreadShell("head", { chiefOfStaffScope: "global" }),
+      ...Array.from({ length: 12 }, (_, i) =>
+        makeThreadShell(`chief-${i}`, { projectId: `p-${i}`, chiefOfStaffScope: "project" }),
+      ),
+    ];
+    for (const threads of [
+      chiefs,
+      [...chiefs, makeThreadShell("launch", { launchedByThreadId: "chief-9" })],
+    ]) {
+      const scene = buildConstellationScene(buildSystems(threads), { width: 1280, height: 720 });
+      const camera = computeFitCamera(scene, 1280, 720);
+      const projects = scene.systems.filter((s) => s.chiefOfStaffScope === "project");
+      expect(new Set(projects.map((p) => p.center.y)).size).toBe(2);
+      const lastRow = Math.max(...projects.map((p) => p.center.y));
+      for (const system of scene.systems) {
+        if (system.threadId === "launch") expect(system.center.y).toBeGreaterThan(lastRow);
+        const plate = computeStarPlatePlacement(system, camera, 1280, 720);
+        expect(plate.x).toBeGreaterThanOrEqual(0);
+        expect(plate.x + plate.width).toBeLessThanOrEqual(1280);
+        expect(plate.y + plate.height).toBeLessThanOrEqual(720);
+      }
+      assertNoPlateOverlaps(scene, camera, 1280, 720, 4);
+    }
 
     // 1. Reproduce the 5-system mixed constellation (3 same-repo threads with solo above orbiting, plus 6-agent and solo neighbors).
     const fiveThreads = [

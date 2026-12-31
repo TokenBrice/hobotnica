@@ -862,8 +862,8 @@ function seedCommandBands(
   }
 
   const columns = Math.max(
-    3,
-    Math.floor(innerW / (MIN_FIT_ZOOM * (2 * anchors[0]!.plateHalfW + gap))),
+    1,
+    Math.floor((innerW / MIN_FIT_ZOOM + gap) / (2 * anchors[0]!.plateHalfW + gap)),
   );
   const halfWidths = anchors.map((a) => Math.max(a.orbitRadius, a.plateHalfW));
   // Reserve space in the project band for adjacent sibling groups that fit on a single row.
@@ -906,6 +906,22 @@ function seedCommandBands(
       placed.add(i);
     }
   }
+  function placeRows(indices: number[], alignToParents = false) {
+    for (let start = 0; start < indices.length;) {
+      let end = start;
+      let width = -gap;
+      while (end < indices.length && end - start < columns) {
+        const nextWidth = width + 2 * halfWidths[indices[end]!]! + gap;
+        if (end > start && nextWidth * MIN_FIT_ZOOM > innerW) break;
+        width = nextWidth;
+        end++;
+      }
+      const row = indices.slice(start, end);
+      if (!alignToParents || start > 0 || end < indices.length) centerGroup(row, 0);
+      placeRow(row);
+      start = end;
+    }
+  }
   function placeDescendants(parents: number[]) {
     while (parents.length > 0) {
       const next: number[] = [];
@@ -915,31 +931,20 @@ function seedCommandBands(
         centerGroup(group, anchors[parent]!.x);
         next.push(...group);
       }
-      for (let k = 0; k < next.length; k += columns) {
-        const row = next.slice(k, k + columns);
-        if (next.length > columns) centerGroup(row, 0);
-        placeRow(row);
-      }
+      placeRows(next, true);
       parents = next;
     }
   }
 
-  centerGroup(global, 0);
-  placeRow(global);
-  centerGroup(projects, 0);
-  placeRow(projects);
+  placeRows(global);
+  placeRows(projects);
   placeDescendants([...global, ...projects]);
-  for (let k = 0; k < other.length; k += columns) {
-    const row = other.slice(k, k + columns);
-    centerGroup(row, 0);
-    placeRow(row);
-  }
+  placeRows(other);
   placeDescendants(other);
   // A corrupt cycle has no root. Keep its systems accessible without following it.
   if (placed.size < anchors.length) {
     const remaining = [...index.values()].filter((i) => !placed.has(i));
-    centerGroup(remaining, 0);
-    placeRow(remaining);
+    placeRows(remaining);
   }
 }
 
@@ -1165,28 +1170,32 @@ function buildConstellationLinks(
   const commandLinks: CommandConstellationLink[] = [];
   const pairs = new Set<string>();
   const pair = (a: string, b: string) => JSON.stringify(a < b ? [a, b] : [b, a]);
-  for (const [i, sys] of ordered.entries()) {
-    const toThreadId = sys.thread.thread.id;
-    const add = (kind: CommandConstellationLink["kind"], fromThreadId: string) => {
-      const from = byId.get(fromThreadId);
-      if (from === undefined || fromThreadId === toThreadId) return;
-      commandLinks.push({
-        id: `${kind}:${toThreadId}`,
-        kind,
-        fromThreadId,
-        toThreadId,
-        from,
-        to: centers[i]!,
-      });
-      pairs.add(pair(fromThreadId, toThreadId));
-    };
-    if (sys.launchedByThreadId !== null) add("launched", sys.launchedByThreadId);
-    if (
-      global !== undefined &&
-      sys.chiefOfStaffScope === "project" &&
-      sys.launchedByThreadId !== global
-    ) {
-      add("tier", global);
+  const add = (
+    kind: CommandConstellationLink["kind"],
+    fromThreadId: string,
+    toThreadId: string,
+  ) => {
+    const from = byId.get(fromThreadId);
+    const key = pair(fromThreadId, toThreadId);
+    if (from === undefined || fromThreadId === toThreadId || pairs.has(key)) return;
+    pairs.add(key);
+    commandLinks.push({
+      id: JSON.stringify([kind, fromThreadId, toThreadId]),
+      kind,
+      fromThreadId,
+      toThreadId,
+      from,
+      to: byId.get(toThreadId)!,
+    });
+  };
+  // Promotion can reverse the tier direction. Reserve explicit launches before inferred links.
+  for (const sys of ordered) {
+    if (sys.launchedByThreadId !== null)
+      add("launched", sys.launchedByThreadId, sys.thread.thread.id);
+  }
+  if (global !== undefined) {
+    for (const sys of ordered) {
+      if (sys.chiefOfStaffScope === "project") add("tier", global, sys.thread.thread.id);
     }
   }
   const mst = buildRepoConstellationLinks(ordered, centers);

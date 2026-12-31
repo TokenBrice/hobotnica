@@ -54,7 +54,8 @@ function makeSystems(withActiveOrbit = true, command = false) {
         ? {
             t1: { ...t1, chiefOfStaffScope: "global" },
             t2: { ...t2, chiefOfStaffScope: "project", pendingOperatorActionCount: 1 },
-            t3: makeThreadShell("t3", { projectId: "proj-b", launchedByThreadId: "t2" }),
+            t3: makeThreadShell("t3", { projectId: "proj-b", launchedByThreadId: "t1" }),
+            t4: makeThreadShell("t4", { projectId: "proj-c", chiefOfStaffScope: "project" }),
           }
         : { t1, t2 },
     },
@@ -157,9 +158,13 @@ describe("ConstellationField", () => {
     const launch = container.querySelector('.syn-star-svg-command[data-kind="launched"]')!;
     expect(launch.querySelector("polyline")).not.toBeNull();
     expect(launch.querySelector("path")?.getAttribute("stroke-dasharray")).toBeNull();
+    const bends = launch.querySelector("path")!.getAttribute("d")!.match(/Q/g);
+    expect(bends!.length).toBeGreaterThan(1);
     const alpha = Number(launch.getAttribute("opacity"));
     renderField({ systems, selection: { kind: "thread", threadId: "t3" } });
     expect(Number(launch.getAttribute("opacity"))).toBeGreaterThan(alpha);
+    expect(tier.getAttribute("data-dimmed")).toBe("true");
+    expect(launch.hasAttribute("data-dimmed")).toBe(false);
     renderField({ systems: makeSystems(false) });
     expect(legend.textContent).not.toContain("Command link");
     expect(container.querySelector(".syn-star-svg-bezel")).toBeNull();

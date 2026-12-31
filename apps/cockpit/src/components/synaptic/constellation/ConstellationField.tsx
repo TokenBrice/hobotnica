@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,6 +10,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
   type WheelEvent as ReactWheelEvent,
 } from "react";
 
@@ -34,6 +36,7 @@ import { ConstellationSvgLayer } from "./ConstellationSvgLayer.tsx";
 import {
   computeCollisionPillLayout,
   computeStarPlatePlacement,
+  sameRects,
   screenToWorld,
   worldToScreen,
   type CollisionPillLayout,
@@ -250,26 +253,6 @@ function nextFocusId(
   return null;
 }
 
-function sameScreenRects(
-  left: ReadonlyArray<StarScreenRect>,
-  right: ReadonlyArray<StarScreenRect>,
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    const a = left[i]!;
-    const b = right[i]!;
-    if (
-      Math.abs(a.x - b.x) > 0.5 ||
-      Math.abs(a.y - b.y) > 0.5 ||
-      Math.abs(a.w - b.w) > 0.5 ||
-      Math.abs(a.h - b.h) > 0.5
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 interface HoverTooltipAnchor {
   readonly id: string;
   readonly x: number;
@@ -320,6 +303,7 @@ const EMPTY_PLATE_RECTS: ReadonlyArray<StarScreenRect> = [];
 
 export interface ConstellationFieldProps {
   readonly systems: ReadonlyArray<ConstellationSystem>;
+  readonly revealMarkRef?: RefObject<((id: string) => void) | null>;
   readonly selection: ConstellationSelection | null;
   readonly onSelect: (selection: ConstellationSelection | null) => void;
   /** Dismisses any open floating inspector (selection or unowned) on empty-sky click. */
@@ -337,6 +321,7 @@ export interface ConstellationFieldProps {
 
 export function ConstellationField({
   systems,
+  revealMarkRef,
   selection,
   onSelect,
   onDismiss,
@@ -532,7 +517,7 @@ export function ConstellationField({
     resetKey: plateResetKey,
     initialValue: EMPTY_PLATE_RECTS,
     measure: measurePlateRects,
-    equals: sameScreenRects,
+    equals: sameRects,
     targets: plateTargets,
   });
 
@@ -1224,20 +1209,22 @@ export function ConstellationField({
   const resetCamera = useCallback(() => setManualCamera(null), []);
   const cameraMoved = manualCamera !== null;
 
-  /** Ensures a keyboard-focused mark is visible inside the viewport without scrolling the clipped stage. */
+  /** Keep the mark inside the exposed part of the map without scrolling the clipped stage. */
   const bringMarkIntoView = useCallback(
     (markId: string) => {
       const activeFrame = material ? liveFrameRef.current : staticFrame;
       const anchor = resolveMarkAnchor(scene, activeFrame, markId, camera.zoom);
       if (anchor === null) return;
       const screenPt = worldToScreen(anchor.point, camera);
-      const pad = 64;
+      const width = effectivePortEdge === "left" && inspectorPort ? inspectorPort.x : stageWidth;
+      const height = effectivePortEdge === "top" && inspectorPort ? inspectorPort.y : stageHeight;
+      const pad = Math.min(Math.max(64, anchor.half), width / 2, height / 2);
       let dx = 0;
       let dy = 0;
       if (screenPt.x < pad) dx = pad - screenPt.x;
-      else if (screenPt.x > stageWidth - pad) dx = stageWidth - pad - screenPt.x;
+      else if (screenPt.x > width - pad) dx = width - pad - screenPt.x;
       if (screenPt.y < pad) dy = pad - screenPt.y;
-      else if (screenPt.y > stageHeight - pad) dy = stageHeight - pad - screenPt.y;
+      else if (screenPt.y > height - pad) dy = height - pad - screenPt.y;
       if (dx !== 0 || dy !== 0) {
         setManualCamera({
           zoom: camera.zoom,
@@ -1246,8 +1233,18 @@ export function ConstellationField({
         });
       }
     },
-    [camera, material, scene, stageHeight, stageWidth, staticFrame],
+    [
+      camera,
+      effectivePortEdge,
+      inspectorPort,
+      material,
+      scene,
+      stageHeight,
+      stageWidth,
+      staticFrame,
+    ],
   );
+  useImperativeHandle(revealMarkRef, () => bringMarkIntoView, [bringMarkIntoView]);
 
   const order = scene.focusOrder;
   const rovingId =
